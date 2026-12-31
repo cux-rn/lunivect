@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+void dt_probe_delete(unsigned at);
+
 static bool dt_is(const DtPages *p, uint32_t field, const char *want)
 {
     char buf[256];
@@ -112,7 +114,8 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
     case 13u:
     case 14u:
         expect(dt_reads(p, dt_typing_left(step - 11u)), "表情没有删成半个");
-        dt_type(DT_TYPE_DELETE, "");
+        dt_probe_delete(step - 11u);
+        s.wait_ms = 700u;
         break;
     case 15u:
         expect(dt_is(p, DT_FIELD_EMOJI, "A") && !p->broken_emoji, "四个表情按四下删完");

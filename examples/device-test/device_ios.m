@@ -416,6 +416,88 @@ LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to)
     return LNV_OK;
 }
 
+/* PROBE, not to be merged: what UIKit calls when the keyboard's own delete key is pressed. Only lengths are written, no text. */
+static void dt_trace(UIView<UITextInput> *v)
+{
+    static bool on;
+    Class c = [v class];
+    Method m;
+    if (on) return;
+    on = true;
+    m = class_getInstanceMethod(c, @selector(deleteBackward));
+    {
+        void (*was)(id, SEL) = (void (*)(id, SEL))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIView<UITextInput> *me) {
+            NSLog(@"DT-TRACE deleteBackward, selected %ld..%ld", (long)[me offsetFromPosition:me.beginningOfDocument toPosition:me.selectedTextRange.start],
+                  (long)[me offsetFromPosition:me.beginningOfDocument toPosition:me.selectedTextRange.end]);
+            was(me, @selector(deleteBackward));
+        }));
+    }
+    m = class_getInstanceMethod(c, @selector(insertText:));
+    {
+        void (*was)(id, SEL, NSString *) = (void (*)(id, SEL, NSString *))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIView<UITextInput> *me, NSString *t) {
+            NSLog(@"DT-TRACE insertText %lu", (unsigned long)t.length);
+            was(me, @selector(insertText:), t);
+        }));
+    }
+    m = class_getInstanceMethod(c, @selector(setSelectedTextRange:));
+    {
+        void (*was)(id, SEL, UITextRange *) = (void (*)(id, SEL, UITextRange *))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIView<UITextInput> *me, UITextRange *r) {
+            NSLog(@"DT-TRACE setSelectedTextRange %ld..%ld", (long)[me offsetFromPosition:me.beginningOfDocument toPosition:r.start],
+                  (long)[me offsetFromPosition:me.beginningOfDocument toPosition:r.end]);
+            was(me, @selector(setSelectedTextRange:), r);
+        }));
+    }
+    m = class_getInstanceMethod(c, @selector(replaceRange:withText:));
+    {
+        void (*was)(id, SEL, UITextRange *, NSString *) = (void (*)(id, SEL, UITextRange *, NSString *))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIView<UITextInput> *me, UITextRange *r, NSString *t) {
+            NSLog(@"DT-TRACE replaceRange %ld..%ld with %lu", (long)[me offsetFromPosition:me.beginningOfDocument toPosition:r.start],
+                  (long)[me offsetFromPosition:me.beginningOfDocument toPosition:r.end], (unsigned long)t.length);
+            was(me, @selector(replaceRange:withText:), r, t);
+        }));
+    }
+    m = class_getInstanceMethod(c, @selector(setMarkedText:selectedRange:));
+    {
+        void (*was)(id, SEL, NSString *, NSRange) = (void (*)(id, SEL, NSString *, NSRange))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIView<UITextInput> *me, NSString *t, NSRange r) {
+            NSLog(@"DT-TRACE setMarkedText %lu", (unsigned long)t.length);
+            was(me, @selector(setMarkedText:selectedRange:), t, r);
+        }));
+    }
+    m = class_getInstanceMethod(c, @selector(positionFromPosition:offset:));
+    {
+        UITextPosition *(*was)(id, SEL, UITextPosition *, NSInteger) = (UITextPosition *(*)(id, SEL, UITextPosition *, NSInteger))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^UITextPosition *(UIView<UITextInput> *me, UITextPosition *at, NSInteger by) {
+            NSLog(@"DT-TRACE positionFromPosition %ld by %ld", (long)[me offsetFromPosition:me.beginningOfDocument toPosition:at], (long)by);
+            return was(me, @selector(positionFromPosition:offset:), at, by);
+        }));
+    }
+}
+
+void dt_probe_delete(unsigned at)
+{
+    static NSString *const names[] = {@"handleDelete", @"deleteBackward", @"deleteFromInput"};
+    Class impl = NSClassFromString(@"UIKeyboardImpl");
+    UIView<UITextInput> *v = dt_typing();
+    id k = [impl respondsToSelector:NSSelectorFromString(@"activeInstance")] ? [impl performSelector:NSSelectorFromString(@"activeInstance")] : nil;
+    unsigned i, used = 3u;
+    if (v == nil) {
+        NSLog(@"DT-TRACE nobody types");
+        return;
+    }
+    dt_trace(v);
+    for (i = 0u; i < 3u; ++i) {
+        const bool has = [k respondsToSelector:NSSelectorFromString(names[i])];
+        if (at == 0u) NSLog(@"DT-TRACE keyboard %@ %@: %d", k != nil ? NSStringFromClass([k class]) : @"none", names[i], has);
+        if (has && used == 3u) used = i;
+    }
+    NSLog(@"DT-TRACE press %u, %ld units there", at + 1u, (long)[v offsetFromPosition:v.beginningOfDocument toPosition:v.endOfDocument]);
+    if (used < 3u) [k performSelector:NSSelectorFromString(names[used])];
+}
+
 static UIDocumentPickerViewController *dt_picker(const LnvPlatformWindow *window)
 {
     UIViewController *top = dt_view(window).window.rootViewController.presentedViewController;
