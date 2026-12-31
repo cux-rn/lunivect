@@ -1885,6 +1885,117 @@ static void test_custom_before_builtin_restores_flags_and_limits(void)
     }
 }
 
+/* ==== A widget that asks for the insets while it is laid out (RFC-0025 section 4.3) ============ */
+
+/* As high as the keyboard and the safe area below. `first` and `last` do not ask. */
+static float cu_in_high;
+static uint32_t cu_in_measured, cu_in_arranged, cu_in_others;
+static bool cu_in_at_arrange;
+
+static float cu_in_ask(const LnvWidgetSelf *self)
+{
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LNV_CHECK_OK(lnv_ui_get_safe_insets(self->ui, &in));
+    return in.ime.bottom + in.safe.bottom;
+}
+
+static LnvMeasureResult cu_in_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(c);
+    cu_in_measured++;
+    r.size = lnv_vec2(10.0f, cu_in_at_arrange ? 5.0f : cu_in_ask(self));
+    r.baseline = NAN;
+    return r;
+}
+
+static void cu_in_arrange(const LnvWidgetSelf *self, LnvRect content)
+{
+    LNV_UNUSED(content);
+    cu_in_arranged++;
+    if (cu_in_at_arrange) cu_in_high = cu_in_ask(self);
+}
+
+static LnvMeasureResult cu_in_other(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    LNV_UNUSED(c);
+    cu_in_others++;
+    r.size = lnv_vec2(10.0f, 10.0f);
+    r.baseline = NAN;
+    return r;
+}
+
+static void test_custom_asks_for_insets(void)
+{
+    enum { MANY = 12 };       /* more than the interface remembers one by one */
+    static const LnvSafeAreaMode mode[2] = {LNV_SAFE_AREA_AUTO, LNV_SAFE_AREA_MANUAL};
+    uint32_t m, at, many;
+    for (m = 0u; m < 2u; ++m) {
+        for (at = 0u; at < 2u; ++at) {
+            for (many = 1u; many <= MANY; many += MANY - 1u) {
+                CuUi_ f;
+                LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+                LnvWidgetCallbacks asks_cb = lnv_widget_callbacks_init(), quiet_cb = lnv_widget_callbacks_init();
+                LnvWidgetClassId asks = 0u, quiet = 0u;
+                LnvNode col, box, other, n[MANY];
+                LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+                uint32_t i, measured, others;
+                LNV_REQUIRE(cu_open(&f, CU_ALL));
+                cu_in_at_arrange = at != 0u;
+                cu_in_measured = cu_in_arranged = cu_in_others = 0u;
+                d.name = "Asks";
+                asks_cb.measure = cu_in_measure;
+                asks_cb.arrange = cu_in_arrange;
+                d.callbacks = &asks_cb;
+                LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &asks));
+                d = lnv_widget_class_desc_default();
+                d.name = "Quiet";
+                quiet_cb.measure = cu_in_other;
+                d.callbacks = &quiet_cb;
+                LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &quiet));
+                LNV_CHECK_OK(lnv_ui_set_safe_area_mode(f.ui, mode[m]));
+                LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col));
+                LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &box));
+                LNV_CHECK_OK(lnv_node_create(f.ui, quiet, &other));
+                LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), col));
+                LNV_CHECK_OK(lnv_node_append(f.ui, col, box));
+                LNV_CHECK_OK(lnv_node_append(f.ui, col, other));
+                for (i = 0u; i < many; ++i) {
+                    LNV_CHECK_OK(lnv_node_create(f.ui, asks, &n[i]));
+                    LNV_CHECK_OK(lnv_node_append(f.ui, box, n[i]));
+                }
+                cu_step(&f);
+                cu_step(&f);
+                measured = cu_in_measured;
+                others = cu_in_others;
+                cu_step(&f);
+                LNV_CHECK_EQ_U64(cu_in_measured, measured);     /* nothing is different: nobody is asked */
+
+                for (i = 1u; i <= 3u; ++i) {                    /* the keyboard slides in */
+                    in.ime = lnv_thickness(0.0f, 0.0f, 0.0f, 7.0f * (float)i);
+                    in.ime_visible = true;
+                    LNV_CHECK_OK(lnv_ui_set_safe_insets(f.ui, &in));
+                    cu_step(&f);
+                    LNV_CHECK_NEAR(at != 0u ? cu_in_high : lnv_node_bounds(f.ui, n[many - 1u]).h, 7.0f * (float)i, 0.01f);
+                }
+                if (many == 1u) LNV_CHECK_EQ_U64(cu_in_others, others);   /* the others are left alone */
+                in.safe.bottom = 4.0f;                          /* a bar of the system comes, and the window has its size */
+                LNV_CHECK_OK(lnv_ui_set_safe_insets(f.ui, &in));
+                cu_step(&f);
+                LNV_CHECK_NEAR(at != 0u ? cu_in_high : lnv_node_bounds(f.ui, n[0]).h, 25.0f, 0.01f);
+
+                for (i = 0u; i < many; ++i) lnv_node_destroy(f.ui, n[i]);   /* those who asked are gone */
+                in.ime.bottom = 50.0f;
+                LNV_CHECK_OK(lnv_ui_set_safe_insets(f.ui, &in));
+                cu_step(&f);
+                cu_close(&f);
+            }
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.zeroed_property", test_custom_zeroed_property},
     {"ui.custom.known_property", test_custom_known_property},
@@ -1909,6 +2020,7 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.own_events", test_custom_own_events},
     {"ui.custom.each_callback_has_its_state", test_custom_each_callback_has_its_state},
     {"ui.custom.wrong_value", test_custom_wrong_value},
+    {"ui.custom.asks_for_insets", test_custom_asks_for_insets},
     {"ui.custom.before_builtin_restores_flags_and_limits", test_custom_before_builtin_restores_flags_and_limits},
 };
 LNV_TEST_SUITE_COUNT(ui_custom);

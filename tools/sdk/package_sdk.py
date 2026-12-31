@@ -295,7 +295,7 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
 
 CITED_EXAMPLE_RE = re.compile(r"\b(examples|apps)/([A-Za-z0-9][A-Za-z0-9_-]*)")
 # Only sources: there may be pictures and objects of a run in these folders.
-EXAMPLE_SUFFIXES = {".c", ".cpp", ".h", ".hlsl", ".json", ".lnvl", ".lua", ".md", ".txt"}
+EXAMPLE_SUFFIXES = {".c", ".cpp", ".h", ".hlsl", ".json", ".lnvl", ".lua", ".md", ".pbxproj", ".plist", ".swift", ".txt"}
 
 
 def cited_example_files(repo_root: pathlib.Path) -> list[tuple[str, pathlib.Path]]:

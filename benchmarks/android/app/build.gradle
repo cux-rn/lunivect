@@ -1,0 +1,100 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.lunivect.framebench'
+    compileSdk 34
+    ndkVersion '30.0.16248370'
+
+    defaultConfig {
+        applicationId 'org.lunivect.framebench'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                targets 'lnv_frame_bench'
+                arguments '-DANDROID_STL=c++_static',
+                          '-DLNV_ANDROID_NDK_CHECK=ON',
+                          '-DLNV_BUILD_TESTS=OFF',
+                          '-DLNV_BUILD_EXAMPLES=OFF',
+                          '-DLNV_BUILD_APPS=OFF',
+                          '-DLNV_BUILD_BENCHMARKS=ON',
+                          '-DLNV_BUILD_SHARED=OFF',
+                          '-DLNV_ENABLE_AUDIO=OFF',
+                          '-DLNV_ENABLE_MEDIA=OFF',
+                          '-DLNV_ENABLE_TEXT=ON',
+                          '-DLNV_ENABLE_UI=ON',
+                          '-DLNV_ENABLE_LAYOUT=OFF',
+                          '-DLNV_ENABLE_GAME2D=OFF',
+                          '-DLNV_ENABLE_RENDER3D=ON',
+                          '-DLNV_ENABLE_SCENE3D=ON',
+                          '-DLNV_ENABLE_VIEWPORT3D=ON',
+                          '-DLNV_ENABLE_MODEL_IMPORT=OFF',
+                          '-DLNV_GPU_VULKAN=ON',
+                          '-DLNV_GPU_GLES3=ON'
+                if (project.hasProperty('jobs')) {      // -Pjobs=4: no more compilers at the same time
+                    arguments "-DCMAKE_JOB_POOLS=compile=${project.property('jobs')}", '-DCMAKE_JOB_POOL_COMPILE=compile'
+                }
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug     // it is only put on devices of one's own, with adb
+            externalNativeBuild {
+                cmake {
+                    arguments '-DCMAKE_BUILD_TYPE=Release'
+                }
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs = [
+                'src/main/java',
+                '../../../src/platform/android/java',
+                '../../../third_party/agdk/game-activity/src/main/java',
+                '../../../third_party/agdk/game-text-input/src/main/java'
+            ]
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            // AGP 8.2.1 zipaligns uncompressed .so entries to 4 KiB rather than 16 KiB;
+            // compress in APK so Android extracts the 16 KiB-aligned ELF PT_LOAD .so cleanly.
+            useLegacyPackaging = true
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.core:core:1.9.0'
+    implementation 'androidx.annotation:annotation:1.3.0'
+}

@@ -1,0 +1,328 @@
+# iOS: the libraries and the test programs for the iPhone and the iPad, the tests in the simulator, and the test app (T7-IOS-01).
+# Not part of pull requests, for the reason in macos.yml: GitHub's macOS machines often cannot be had for hours, and one that never
+# came used to hold every merge (docs/decisions/2026-12-23-macos-not-on-pull-requests.md). Runs weekly on main; start it by hand on a
+# branch that changes code for iOS and before a release: gh workflow run ios.yml --ref <branch> [-f what=device|pages|tests|package]
+# `device` makes the .ipa for a real iPhone (5 minutes), `pages` goes through examples/device-test and takes pictures (20 minutes),
+# `tests` runs everything that needs no window (30 minutes), `package` makes the XCFrameworks and the Swift package and builds
+# examples/ios-app with them (15 minutes). A job that no machine was there for shows up as "no machine" in the last job.
+# Nothing here is signed with a certificate, and there is none in this repository.
+# SPDX-License-Identifier: MIT
+name: iOS
+
+on:
+  schedule:
+    - cron: '10 20 * * 6'
+  workflow_dispatch:
+    inputs:
+      what:
+        description: Which of the jobs
+        type: choice
+        options: [all, device, pages, tests, package]
+        default: all
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  device:
+    name: iOS device build (arm64)
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'device'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
+    steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake --preset ios-arm64-release -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee configure-device.log
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build --preset ios-arm64-release -- -k 0 2>&1 | tee build-device.log
+      - name: Package the test application (no certificate)
+        env:
+          LNV_COMMIT: ${{ github.sha }}
+        run: |
+          python3 tools/ios/package_app.py --binary build/ios-arm64-release/examples/device-test --plist examples/device-test/Info.plist \
+            --out dist --ipa lunivect-device-test.ipa --commit "$LNV_COMMIT"
+          unzip -l dist/lunivect-device-test.ipa
+      - name: Upload the test application
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: lunivect-device-test
+          path: |
+            dist/lunivect-device-test.ipa
+            dist/symbols/
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-device-logs
+          path: |
+            configure-device.log
+            build-device.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  pages:
+    name: iOS simulator, the test application page by page
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'pages'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 75
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
+    steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list devices available
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake --preset ios-sim-arm64-debug -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee configure-simulator.log
+      - name: Build the test application
+        run: |
+          set -o pipefail
+          cmake --build --preset ios-sim-arm64-debug --target device-test -- -k 0 2>&1 | tee build-application.log
+      - name: Start a simulator
+        run: python3 tools/ios/simulators.py boot iphone >> "$GITHUB_ENV"
+      - name: The test application on an iPhone and an iPad
+        env:
+          LNV_COMMIT: ${{ github.sha }}
+        run: |
+          python3 tools/ios/package_app.py --binary build/ios-sim-arm64-debug/examples/device-test --plist examples/device-test/Info.plist \
+            --out dist --commit "$LNV_COMMIT"
+          result=0
+          python3 tools/ios/device_test.py --app dist/device-test.app --out shots/iphone || result=1
+          # As a computer starts it on a real one: nobody answers, and it has to come to its end.
+          python3 tools/ios/device_test.py --app dist/device-test.app --out shots/iphone-alone --alone || result=1
+          xcrun simctl shutdown "$LNV_IOS_SIMULATOR" || true   # two at a time are too much for the machine
+          eval "export $(python3 tools/ios/simulators.py boot ipad)"
+          python3 tools/ios/device_test.py --app dist/device-test.app --out shots/ipad || result=1
+          exit "$result"
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-device-test-pictures
+          path: shots/
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-pages-logs
+          path: |
+            configure-simulator.log
+            build-application.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  tests:
+    name: iOS simulator tests (arm64)
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'tests'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 90
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
+    steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list devices available
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake --preset ios-sim-arm64-debug -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee configure-simulator.log
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build --preset ios-sim-arm64-debug -- -k 0 2>&1 | tee build-simulator.log
+      - name: Start a simulator
+        if: success() || failure()
+        run: python3 tools/ios/simulators.py boot iphone >> "$GITHUB_ENV"
+      - name: Test
+        if: success() || failure()
+        env:
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: |
+          set -o pipefail
+          ctest --preset ios-sim-arm64-debug --output-on-failure -LE 'conformance|golden' 2>&1 | tee tests-simulator.log
+      - name: Golden images (weekly, for the record; the references are of a Mac)
+        if: github.event_name == 'schedule' && (success() || failure())
+        continue-on-error: true
+        env:
+          LNV_GOLDEN_KEEP: "1"
+        run: ctest --preset ios-sim-arm64-debug --output-on-failure -L golden 2>&1 | tee golden-simulator.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-simulator-logs
+          path: |
+            configure-simulator.log
+            build-simulator.log
+            tests-simulator.log
+            golden-simulator.log
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Upload Golden images
+        if: github.event_name == 'schedule' && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-simulator-golden
+          path: build/ios-sim-arm64-debug/golden-out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  package:
+    name: iOS package (XCFrameworks, Swift package, examples/ios-app)
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'package'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 75
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
+    steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          swift --version
+      - name: The libraries for devices and for both kinds of simulators
+        run: |
+          set -o pipefail
+          for preset in ios-package-device ios-package-sim-arm64 ios-package-sim-x86_64; do
+            cmake --preset "$preset" -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee -a package.log
+            cmake --build --preset "$preset" -- -k 0 2>&1 | tee -a package.log
+          done
+      - name: The package
+        run: |
+          python3 tools/ios/make_package.py --device build/ios-package-device/sdk --simulator build/ios-package-sim-arm64/sdk \
+            --simulator build/ios-package-sim-x86_64/sdk --out dist/ios --url https://example.com/lunivect
+          python3 tools/ios/check_package.py dist/ios/Lunivect --sizes dist/ios/sizes.txt
+      - name: Swift reads both manifests, and unpacks what the second one names
+        run: |
+          swift package --package-path dist/ios/Lunivect describe
+          python3 tools/ios/resolve_package.py dist/ios/release
+      - name: An Xcode project with the package, in C and in Swift
+        run: |
+          set -o pipefail
+          cp -R dist/ios/Lunivect examples/ios-app/Lunivect
+          for scheme in HelloC HelloSwift; do
+            xcodebuild -project examples/ios-app/HelloLunivect.xcodeproj -scheme "$scheme" -configuration Debug -derivedDataPath build/hello \
+              -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build 2>&1 | tee -a xcodebuild.log | tail -n 25
+            xcodebuild -project examples/ios-app/HelloLunivect.xcodeproj -scheme "$scheme" -configuration Release -derivedDataPath build/hello \
+              -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build 2>&1 | tee -a xcodebuild.log | tail -n 25
+            app="build/hello/Build/Products/Release-iphoneos/$scheme.app"
+            manifests=()
+            while IFS= read -r file; do manifests+=(--manifest "$file"); done < <(find "$app" -name PrivacyInfo.xcprivacy)
+            python3 tools/ios/privacy.py "${manifests[@]}" "$app/$scheme"
+            stat -f "$scheme: %z bytes, Release, arm64" "$app/$scheme" | tee -a dist/ios/sizes.txt
+          done
+      - name: Both show something in the simulator
+        run: |
+          eval "export $(python3 tools/ios/simulators.py boot iphone)"
+          result=0
+          for scheme in HelloC HelloSwift; do
+            python3 tools/ios/hello_test.py --app "build/hello/Build/Products/Debug-iphonesimulator/$scheme.app" --out "shots/$scheme.bmp" || result=1
+            sips -s format png "shots/$scheme.bmp" --out "shots/$scheme.png" >/dev/null && rm "shots/$scheme.bmp"
+          done
+          exit "$result"
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: lunivect-ios-package
+          path: |
+            dist/ios/Lunivect/
+            dist/ios/sizes.txt
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload the pictures and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-package-logs
+          path: |
+            shots/
+            package.log
+            xcodebuild.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+  outcome:
+    name: What became of each
+    if: always()
+    needs: [device, pages, tests, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tell a job that failed from one that never had a machine
+        env:
+          DEVICE: ${{ needs.device.result }}:${{ needs.device.outputs.began }}
+          PAGES: ${{ needs.pages.result }}:${{ needs.pages.outputs.began }}
+          TESTS: ${{ needs.tests.result }}:${{ needs.tests.outputs.began }}
+          PACKAGE: ${{ needs.package.result }}:${{ needs.package.outputs.began }}
+        run: |
+          bad=0
+          tell() {
+            case "$2" in
+              success:*) echo "$1: passed" ;;
+              skipped:*) echo "$1: not asked for" ;;
+              failure:yes) echo "::error title=$1::failed, see its log"; bad=1 ;;
+              cancelled:yes) echo "::warning title=$1::stopped in the middle" ;;
+              *) echo "::warning title=$1::no machine, nothing of it has run" ;;
+            esac
+          }
+          tell "device build" "$DEVICE"
+          tell "test application" "$PAGES"
+          tell "tests" "$TESTS"
+          tell "package" "$PACKAGE"
+          exit "$bad"

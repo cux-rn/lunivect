@@ -9,6 +9,45 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- iOS (`T7-IOS-01`, RFC-0025, experimental; tried in the simulator and on an iPad Pro with M4, not on an iPhone):
+  - Added `lnv_ios_main` in `lunivect/platform_ios.h`, and the backend behind it: a window with a `CAMetalLayer`, touches with all the points that the display has skipped, safe area, rotation, split view, back and foreground, memory warnings. Nothing is drawn while nothing changes. `docs/guides/08-ios.md` shows a whole program.
+  - Typing: the soft keyboard with every input method (pinyin, kana, Korean, dictation, emoji), the space bar as a trackpad, hardware keys with repeat, and what the keyboard covers, in step with its animation. Trackpad, mouse and Pencil on an iPad: hover, scroll, pinch, right button, pressure.
+  - The clipboard with text, HTML and pictures: the system asks the user before anything is read, so nothing is read before the user pastes. Files that the user chooses, also in iCloud. Haptics, which way round, full screen, staying awake, web and mail addresses, languages, and the settings for dark, less motion, more contrast, less transparency and the size of text.
+  - Sound: `lnv_platform_set_audio_session` says what the sound is for. A call or an alarm stops an `LnvAudioOutput` and it goes on by itself afterwards; unplugged headphones stop it for good. `LNV_EVENT_AUDIO_INTERRUPTION`, `LNV_EVENT_AUDIO_ROUTE_CHANGED` and `lnv_app_set_audio_suspend_hook` tell the application. Behind a locked screen it goes on if `Info.plist` has the background mode `audio`.
+  - Video with the hardware's decoder, also HEVC with 10 bits, into Metal textures without the CPU. When the system takes the decoder away in the background, it is made again.
+  - VoiceOver: see "Screen readers" below.
+  - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
+- Added `lunivect/media_controls.h` on macOS and iOS: title, cover, position and buttons in the control centre and on the lock screen (RFC-0031).
+- `lnv_gpu_set_timing` works with Metal and OpenGL (ES 3, 3.3) too, where a new bit of `LnvGpuCaps::features`, `LNV_GPU_FEAT_FRAME_TIMING`, says so: the GPU time of whole frames, without scopes (KI-038). `LnvAppFrameStats` has the GPU time there from now on.
+- `LnvRender2DStats` has `layer_textures` and `layer_bytes` (the temporary textures behind layers and filters, and their memory) and `end_ns` (the CPU time of `lnv_render2d_end`).
+- Added `lnv_app_set_timer`: a function that is called about every so many milliseconds, whatever becomes of the windows, also in the background of a phone. For looking after a player.
+- Screen readers (`T7-A11Y-01`, RFC-0059). On every system, so for programs on Windows that exist already:
+  - Added the property `accessibleHeading` (0 to 6): people who listen jump from heading to heading.
+  - A box of the application that hears of clicks, and has a name or nothing in it that is read, is a button now, and can be pressed from the screen reader. So is anything that the keys can reach and that has no name. Both were left out before. A Debug build says once for each class what has no name.
+  - A button without a name is called by the texts and pictures in it, a text field without one by its placeholder.
+  - Fixed: the rows of a `TableView` had no name. They are called by what is written in their cells (KI-2265).
+  - Fixed: what a screen reader set a slider or a text field to did not reach `onChange` and `onValueCommitted` of the application, only `onValueChanged` (KI-2266). A slider without a `step` moves by a tenth of its way now, not by 1.
+  - Fixed: a screen reader found each entry of an open `ComboBox` twice, and one of the two without a place on the screen (KI-2267).
+  - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND` and `_COLLAPSE` to the texts that an application can translate.
+- Wide colours and HDR on macOS and iOS (RFC-0055): `lnv_window_color_auto`, `_wide` and `_hdr` work with Metal too, with Display P3 and, on macOS 10.15 and iOS 16 or later, with light above white. `lnv_platform_window_display_color` tells the headroom of the screen, which the system moves by itself.
+- A package for iOS programs, `tools/ios/make_package.py` (RFC-0025 §10.2): nine XCFrameworks for devices and simulators, as a Swift package for C and Swift, with modules and the privacy manifests that Apple asks for. Parts that a program does not add, and functions that it does not use, are not in it. The guide is `docs/guides/09-ios-app.md`, two programs are in `examples/ios-app`. Nothing is published yet.
+- Fixed: with Metal every colour was stronger than it should be on a screen with more colours than sRGB, because the layer did not say that its colours are sRGB (KI-2274).
+- Fixed: with Metal a display of 120 Hz got 60 frames a second, and each of them later than it had to be. `lnv_gpu_swapchain_wait` waits there for the display, too, and `LnvGpuCaps::present_wait` says so (KI-2271).
+- Fixed: a font name that begins with a dot, like the one that `lnv_font_face_family` gives for `system-ui` on macOS and iOS, was Times New Roman when it was asked for again. Now it is the system's font.
+- Fixed: in a text of more than 3 KB a letter from a soft keyboard could get lost, if it came after a pause and just when the keyboard was given another part of the text; Android and iOS (KI-2269, KI-2273).
+- Fixed: a widget of the application that asks for the insets while it is laid out (`lnv_ui_get_safe_insets` in `measure` or `arrange`) kept its size when the keyboard or a bar of the system came (KI-2272).
+- Fixed: a video that had fallen more than a second behind its sound showed every picture it had missed, one after the other. It goes on from the nearest key picture now (KI-2264).
+- Fixed: on iOS and on macOS 15 and later Chinese text was invisible with the system's font, and on iOS emoji were, too: their outlines and pictures are in formats of Apple's own. Core Text reads them now (KI-2260). The files of the system's fonts are mapped there instead of read into memory.
+- Added `lnv_platform_file_open_uri`, `_display_name`, `_persist_uri`, `_read`, `_write`, `_seek`, `_size` and `_close` (experimental): one way to read and write what a file dialog has given, on the desktop and on iOS, where that is not a path (`LNV_FILE_DIALOG_FLAG_OPAQUE_URI`). `content:` addresses of Android are not supported yet.
+- Added `lnv_ui_set_font_scale` and `LnvSystemPrefs.font_scale`: text as large as the user has set it for the whole system. `LnvApp` does this by itself on iOS and Android; `LNV_APP_PREFS_NO_AUTO_FONT_SCALE` turns it off.
+- "Paste" in the menu of a text control is grey while there is no text to paste. To know, `LnvApp` asks only which types there are; a host of its own can set `LnvUiHostServices.has_clipboard_text`.
+- Added to `TextField`: `keyboard` (text, email, url, number, decimal, search), `enterKey` (default, done, next, search, send, go) and `autocorrect`; to `TextArea`: `autocorrect`. They are for the soft keyboards of Android and iOS. With `enterKey = "next"` the Enter key also goes to the next control, on every system, and with `"done"` it puts the soft keyboard away, unless `onSubmit` sets `handled`.
+- Fixed: showing or hiding the password of a `TextField` that has the focus left the soft keyboard with the old kind of text.
+- Fixed on Android (KI-2263): the action key of an input method ("search", "next", and Enter in a field of one line) did nothing.
+- Fixed on Android (KI-2261): in a password with letters outside of ASCII the caret went to the wrong place, and a control of your own that uses `lnv_platform_window_set_text_input` never got the words that the keyboard finished without changing them.
+- Android: `LnvPlatformCapsEx.system_prefs` is true, as `lnv_platform_system_prefs` has worked there all along.
+- Android: `LnvDisplayInfo.usable_bounds` leaves out the safe area, as documented, and a window that is created while the application has the focus gets `LNV_EVENT_WINDOW_FOCUS_GAINED`.
+- `SKILL.md`: the order of the four numbers of a `Thickness` was wrong; it is left, top, right, bottom.
 - SVG icons and pictures (`T6-PAR-11`, RFC-0056, ADR-0023, experimental):
   - Added `lunivect/drawing.h`: `LnvDrawing`, a picture of shapes that is sharp at any size and has no pixels, with `lnv_drawing_create`, `lnv_canvas_draw_drawing` and `lnv_render2d_image_from_drawing` for whatever takes an image. Its data comes from an `.svg` file. Pictures with stretched gradients, with dashes or with masks need `lnv_drawing_part_fills`, `_strokes` or `_masks`, each with shaders of its own, so that a program has only those that its pictures use; `svgc` writes them down.
   - Added the tool `svgc` and the CMake function `lnv_add_svg`: `.svg` files become a part of the program while it is built, without a reader for XML in it. The build stops at what Lunivect does not draw (text, filters, patterns, markers ...) and says in which line; `ALLOW` lets it pass.

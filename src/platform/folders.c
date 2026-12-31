@@ -262,6 +262,14 @@ static LnvResult folder_find_(LnvPlatform *platform, LnvFolder folder, LnvStrBuf
     char text[PATH_MAX], real[PATH_MAX];
     sysdir_search_path_enumeration_state state;
     LNV_UNUSED(platform);
+#    if defined(LNV_PLATFORM_IOS)
+    /* The folders of an application are all in its container; it has none of the other ones of a user. */
+    if (folder == LNV_FOLDER_DESKTOP || (folder >= LNV_FOLDER_DOWNLOADS && folder <= LNV_FOLDER_VIDEOS)) return LNV_ERR_UNSUPPORTED;
+    if (folder == LNV_FOLDER_TEMP) {
+        const LnvStr value = folder_variable_("TMPDIR");
+        return value.len > 0u ? lnv_strbuf_append(out, value) : folder_in_home_("/tmp", out);
+    }
+#    endif
     if (folder == LNV_FOLDER_TEMP) {
         const size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, text, sizeof(text));
         return n == 0u ? LNV_ERR_IO : n > sizeof(text) ? LNV_ERR_LIMIT_EXCEEDED : lnv_strbuf_append_cstr(out, text);

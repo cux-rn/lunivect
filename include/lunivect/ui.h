@@ -152,6 +152,10 @@ typedef struct LnvUiHostServices {
     /* Optional floating-window title update callback (RFC-0028 §8.5; checked via LNV_DESC_HAS).
      * @stability experimental */
     void (*set_floating_window_title)(void *user, uint64_t host_win_id, const char *title_utf8);
+    /* Optional (checked via LNV_DESC_HAS): is there text to paste? Answer without reading it: iOS asks the user before it lets a program
+     * read what another has copied. NULL: "Paste" in the menu of a text field can always be chosen.
+     * @stability experimental */
+    bool (*has_clipboard_text)(void *user);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
@@ -767,7 +771,7 @@ typedef struct LnvSemanticInfo {
     bool has_text_selection;
 
     /* Tree / table hierarchy & grid coordinates (RFC-0023 §1.4; 1-based, 0 = N/A or unknown) */
-    uint32_t level;
+    uint32_t level;                 /* LNV_ROLE_TREE_ITEM: how deep; anything else: accessibleHeading, 1 to 6 (RFC-0059 §2.6) */
     uint32_t row_index;
     uint32_t col_index;
     uint32_t row_count;
@@ -1951,6 +1955,28 @@ LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
 LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
 
 /**
+ * Make all text larger or smaller, as the user has set it for the whole system: every `fontSize`, from the theme, from a style and set on a
+ * node, is multiplied by `scale` where it is used. The property itself keeps its value. What a control does not measure from its text, like
+ * a fixed `height`, stays, so leave such a size out where people may want large text. lnv_app does this by itself when it creates a window, and on
+ * LNV_EVENT_SYSTEM_PREFS_CHANGED before it calls the `event` callback of the application, unless LNV_APP_PREFS_NO_AUTO_FONT_SCALE is set.
+ * @param scale 1 at first; brought into 0.5 to 3.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not finite, or not above 0), LNV_ERR_PRECONDITION (layout/draw, or in a function that formats
+ *         an item), or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);
+/**
+ * What lnv_ui_set_font_scale has set.
+ * @return The scale; 1 for NULL.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API float lnv_ui_font_scale(const LnvUi *ui);
+
+/**
  * Tell the UI that its window has a ground of its own, like a material of the system (RFC-0054 §4). Then the background that the
  * theme gives to the root is not drawn; one that the application has set on the root itself is. Only the main viewport:
  * a floating window of the dock is an ordinary window. lnv_app does this by itself for LnvWindowDesc::material.
@@ -2524,7 +2550,8 @@ LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn 
 
 /**
  * Queue a transient live-region announcement (valid UTF-8, <= LNV_UI_MAX_ANNOUNCE_BYTES; RFC-0017 §3.2).
- * No-op if no semantic observer is registered or `politeness == LNV_LIVE_OFF`.
+ * No-op if no semantic observer is registered or `politeness == LNV_LIVE_OFF`. One that comes from the same `source` before the next
+ * update takes the place of the first, which is not heard then: two sentences need two sources, or two updates.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies `utf8_text` into internal frame scratch buffer until delivered at end of `lnv_ui_update`.
  * @thread owner-thread
@@ -2607,6 +2634,11 @@ typedef uint32_t LnvUiStringId;
 /* Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other */
 #define LNV_UI_STR_VIEW_TURNS    24u /* "The arrow keys turn it" — `controller` is orbit */
 #define LNV_UI_STR_VIEW_MOVES    25u /* "The arrow keys move it" — panZoom */
+/* What can be done with a row or a thing that opens, where the system has no words of its own for it (RFC-0059 §5.3) */
+#define LNV_UI_STR_MOVE_UP       26u /* "Move up"    — one place towards the first row */
+#define LNV_UI_STR_MOVE_DOWN     27u /* "Move down"  — one place towards the last row */
+#define LNV_UI_STR_EXPAND        28u /* "Expand" */
+#define LNV_UI_STR_COLLAPSE      29u /* "Collapse" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
@@ -3121,6 +3153,8 @@ LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *inset
 
 /**
  * Query the current insets previously applied via `lnv_ui_set_safe_insets` (RFC-0025 §4.3).
+ * A widget may call it in its `measure`, `arrange` and `draw`, in both modes: when the insets change it is measured, arranged and drawn
+ * again, in every frame in which a keyboard moves. Anywhere else, `LNV_EVENT_INSETS_CHANGED` tells when to ask again.
  * @thread owner-thread
  * @ownership Borrows `ui`; writes `*out_insets` within `out_insets->size`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.

@@ -1723,6 +1723,7 @@ typedef struct MobileImeHostSpy_ {
     uint32_t legacy_calls;
     LnvTextInputConfig last_cfg;
     LnvTextInputConfig last_caret_cfg;
+    LnvTextInputConfig last_mirror_cfg;
     char last_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
 } MobileImeHostSpy_;
 
@@ -1738,6 +1739,7 @@ static LnvResult mobile_ime_spy_ex_(void *user, LnvViewportId viewport, const Ln
         s->last_caret_cfg = *cfg;
     } else if (cfg->enabled && cfg->mirror_utf8 != NULL) {
         s->mirror_calls++;
+        s->last_mirror_cfg = *cfg;
         if (cfg->mirror_len > 0u) {
             size_t n = cfg->mirror_len <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES ? cfg->mirror_len : LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
             memcpy(s->last_mirror, cfg->mirror_utf8, n);
@@ -1920,6 +1922,152 @@ static void test_mobile_safe_insets_and_ime_pan(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct KbSubmits_ {
+    uint32_t count;
+    bool take;
+} KbSubmits_;
+
+static void kb_on_submit_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    KbSubmits_ *s = (KbSubmits_ *)user;
+    LNV_UNUSED(ui);
+    s->count += 1u;
+    if (s->take) ev->handled = true;
+}
+
+static void kb_return_(LnvUi *ui, int64_t *now)
+{
+    LnvEvent ev;
+    *now += 10 * LNV_NS_PER_MS;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = *now;
+    ev.u.key.key = LNV_KEY_RETURN;
+    (void)lnv_ui_push_event(ui, &ev);
+    ev.type = LNV_EVENT_KEY_UP;
+    (void)lnv_ui_push_event(ui, &ev);
+    step_frame(ui, 400.0f, 300.0f, *now);
+}
+
+/* The properties of a text field that a soft keyboard goes by: a change of one while the field has the focus is a new text for it, too, as a
+ * keyboard that comes with another layout has let go of the old one. And what the return key does (T7-IOS-01). */
+static void test_mobile_keyboard_kind(void)
+{
+    static const struct {
+        uint32_t value;
+        LnvTextInputKind kind;
+    } kinds[] = { { LNV_PROP_KEYBOARD_EMAIL, LNV_TEXT_INPUT_EMAIL },     { LNV_PROP_KEYBOARD_URL, LNV_TEXT_INPUT_URL },
+                  { LNV_PROP_KEYBOARD_NUMBER, LNV_TEXT_INPUT_NUMBER },   { LNV_PROP_KEYBOARD_DECIMAL, LNV_TEXT_INPUT_DECIMAL },
+                  { LNV_PROP_KEYBOARD_SEARCH, LNV_TEXT_INPUT_SEARCH },   { LNV_PROP_KEYBOARD_TEXT, LNV_TEXT_INPUT_DEFAULT } };
+    static const struct {
+        uint32_t value;
+        LnvTextInputAction action;
+    } keys[] = { { LNV_PROP_ENTER_KEY_DONE, LNV_TEXT_ACTION_DONE }, { LNV_PROP_ENTER_KEY_NEXT, LNV_TEXT_ACTION_NEXT },
+                 { LNV_PROP_ENTER_KEY_SEARCH, LNV_TEXT_ACTION_SEARCH }, { LNV_PROP_ENTER_KEY_SEND, LNV_TEXT_ACTION_SEND },
+                 { LNV_PROP_ENTER_KEY_GO, LNV_TEXT_ACTION_GO }, { LNV_PROP_ENTER_KEY_DEFAULT, LNV_TEXT_ACTION_DEFAULT } };
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    static MobileImeHostSpy_ spy;
+    KbSubmits_ submits = { 0u, false };
+    LnvNode root, a, b, area;
+    int64_t now = 10 * LNV_NS_PER_MS;
+    uint64_t rev;
+    uint32_t i;
+
+    memset(&spy, 0, sizeof(spy));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
+                                                        LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &a) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &b) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &area) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, a, LNV_PROP_TEXT, "abc"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, a));
+    LNV_CHECK_OK(lnv_node_append(ui, root, b));
+    LNV_CHECK_OK(lnv_node_append(ui, root, area));
+    step_frame(ui, 400.0f, 300.0f, now);
+    LNV_CHECK_OK(lnv_node_focus(ui, a, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_DEFAULT);
+    LNV_CHECK_EQ_INT(spy.last_cfg.action, LNV_TEXT_ACTION_DEFAULT);
+    LNV_CHECK(spy.last_cfg.autocorrect);
+
+    for (i = 0u; i < LNV_ARRAY_COUNT(kinds); ++i) {
+        rev = spy.last_cfg.revision;
+        LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_KEYBOARD, kinds[i].value));
+        LNV_CHECK_EQ_INT(spy.last_cfg.kind, kinds[i].kind);
+        LNV_CHECK(spy.last_cfg.revision > rev);
+        LNV_CHECK_EQ_INT(strcmp(spy.last_mirror, "abc"), 0);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(keys); ++i) {
+        LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_ENTER_KEY, keys[i].value));
+        LNV_CHECK_EQ_INT(spy.last_cfg.action, keys[i].action);
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_AUTOCORRECT, false));
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_AUTOCORRECT, true));
+    LNV_CHECK(spy.last_cfg.autocorrect);
+    /* The eye beside a password: what the keyboard has goes with it at once. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_KEYBOARD, LNV_PROP_KEYBOARD_EMAIL));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_PASSWORD);
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_EQ_INT(strcmp(spy.last_mirror, "***"), 0);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_PASSWORD, false));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_EMAIL);
+    LNV_CHECK_EQ_INT(strcmp(spy.last_mirror, "abc"), 0);
+
+    /* Without the focus nobody is told. */
+    i = spy.ex_calls;
+    LNV_CHECK_OK(lnv_node_set_enum(ui, b, LNV_PROP_KEYBOARD, LNV_PROP_KEYBOARD_NUMBER));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, area, LNV_PROP_AUTOCORRECT, false));
+    LNV_CHECK_EQ_INT(spy.ex_calls, i);
+
+    /* Return: `next` goes on, unless the application has something else in mind. */
+    LNV_CHECK_OK(lnv_node_on(ui, a, LNV_UI_EVENT_SUBMIT, 0u, kb_on_submit_, &submits, NULL));
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_INT(submits.count, 1);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, a.id);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_ENTER_KEY, LNV_PROP_ENTER_KEY_NEXT));
+    submits.take = true;
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_INT(submits.count, 2);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, a.id);
+    submits.take = false;
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_INT(submits.count, 3);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, b.id);
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_NUMBER);
+    /* `done` puts the soft keyboard away; where there is none the field keeps the focus. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, b, LNV_PROP_ENTER_KEY, LNV_PROP_ENTER_KEY_DONE));
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, b.id);
+    in.ime = lnv_thickness(0.0f, 0.0f, 0.0f, 120.0f);
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(ui, &in));
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, 0u);
+    LNV_CHECK(!spy.last_cfg.enabled);
+
+    LNV_CHECK_OK(lnv_node_focus(ui, area, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_MULTILINE);
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, area, LNV_PROP_AUTOCORRECT, true));
+    LNV_CHECK(spy.last_cfg.autocorrect);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 static void test_mobile_soft_keyboard_mirror(void)
 {
     LnvContext *ctx = NULL;
@@ -2091,6 +2239,21 @@ static void test_mobile_soft_keyboard_mirror(void)
     LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
     LNV_CHECK_OK(lnv_node_get(ui, pwd, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.u.str.len == 4u && memcmp(v.u.str.ptr, "s3Zt", 4u) == 0);
+    /* A letter of two bytes in the middle is one place in the mirror; the next letter goes behind it (KI-2261). */
+    for (i = 0u; i < 2u; ++i) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.u.text_replace.revision = rev;
+        ev.u.text_replace.replace_start = ev.u.text_replace.replace_end = 2u + i;
+        ev.u.text_replace.selection_start = ev.u.text_replace.selection_end = 3u + i;
+        ev.u.text_replace.composing_start = ev.u.text_replace.composing_end = -1;
+        ev.u.text_replace.text = i == 0u ? "\xC3\xA9" : "x";
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 400.0f, 300.0f, (76 + (int64_t)i) * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
+    LNV_CHECK_OK(lnv_node_get(ui, pwd, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.len == 7u && memcmp(v.u.str.ptr, "s3\xC3\xA9" "xZt", 7u) == 0);
 
     /* 4. TextArea: burst of 20 same-revision TEXT_REPLACE edits (including newline), zero mirror echoes,
      * caret-only update moves caret_dip.y downward, and duplicate TEXT_INPUT is dropped. */
@@ -2161,6 +2324,385 @@ static void test_mobile_soft_keyboard_mirror(void)
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
+}
+
+/* The control that has the focus: its text and selection are what the keyboard was told last. */
+static void mobile_check_told_(LnvUi *ui, LnvNode node, bool area, const MobileImeHostSpy_ *spy, const char *want, int step)
+{
+    LnvTextRange sel = {0u, 0u};
+    LNV_CHECK_OK(area ? lnv_text_area_get_selection(ui, node, &sel) : lnv_text_field_get_selection(ui, node, &sel));
+    if (strcmp(spy->last_mirror, want) != 0 || spy->last_mirror_cfg.selection_start != sel.start_byte ||
+        spy->last_mirror_cfg.selection_end != sel.end_byte || spy->last_cfg.revision != spy->last_mirror_cfg.revision) {
+        lnv_test_failf(__FILE__, __LINE__, "step %d: the keyboard has \"%s\" %u..%u, the control \"%s\" %u..%u", step, spy->last_mirror,
+                       (unsigned)spy->last_mirror_cfg.selection_start, (unsigned)spy->last_mirror_cfg.selection_end, want,
+                       (unsigned)sel.start_byte, (unsigned)sel.end_byte);
+    }
+}
+
+/* KI-2258: whatever way the application writes into the control that has the focus, the keyboard hears of it. Otherwise it goes on with
+ * the text from before, and the places of its next edits are places in that one. */
+static void test_mobile_text_from_the_application(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    MobileImeHostSpy_ spy;
+    LnvNode ta, tf;
+    const LnvTextRange all = {0u, UINT32_MAX}, first = {0u, 3u};
+
+    memset(&spy, 0, sizeof(spy));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), ta));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tf));
+    step_frame(ui, 400.0f, 300.0f, 10 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_node_focus(ui, ta, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, "one two", 7u));
+    mobile_check_told_(ui, ta, true, &spy, "one two", 1);
+    LNV_CHECK_OK(lnv_text_area_set_selection(ui, ta, all));
+    mobile_check_told_(ui, ta, true, &spy, "one two", 2);
+    LNV_CHECK_OK(lnv_text_area_replace_range(ui, ta, first, "1", 1u));
+    mobile_check_told_(ui, ta, true, &spy, "1 two", 3);
+    LNV_CHECK_OK(lnv_text_area_undo(ui, ta));
+    mobile_check_told_(ui, ta, true, &spy, "one two", 4);
+    LNV_CHECK_OK(lnv_text_area_redo(ui, ta));
+    mobile_check_told_(ui, ta, true, &spy, "1 two", 5);
+    LNV_CHECK_OK(lnv_node_set_string(ui, ta, LNV_PROP_TEXT, "bound"));
+    mobile_check_told_(ui, ta, true, &spy, "bound", 6);
+    LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, "", 0u));
+    mobile_check_told_(ui, ta, true, &spy, "", 7);
+    LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, "x", 1u));
+    mobile_check_told_(ui, ta, true, &spy, "x", 8);
+
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "field"));
+    mobile_check_told_(ui, tf, false, &spy, "field", 11);
+    LNV_CHECK_OK(lnv_text_field_set_selection(ui, tf, first));
+    mobile_check_told_(ui, tf, false, &spy, "field", 12);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, ""));
+    mobile_check_told_(ui, tf, false, &spy, "", 13);
+
+    /* A control without the focus is not the keyboard's business. */
+    spy.ex_calls = 0u;
+    LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, "elsewhere", 9u));
+    LNV_CHECK_EQ_U64(spy.ex_calls, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void mobile_keyboard_writes_(LnvUi *ui, uint64_t revision, uint32_t at, uint32_t end, const char *text, int32_t composing, int64_t ns)
+{
+    LnvEvent ev;
+    const uint32_t caret = at + (uint32_t)strlen(text);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.timestamp_ns = ns;
+    ev.u.text_replace.revision = revision;
+    ev.u.text_replace.replace_start = at;
+    ev.u.text_replace.replace_end = end;
+    ev.u.text_replace.selection_start = ev.u.text_replace.selection_end = caret;
+    ev.u.text_replace.composing_start = composing;
+    ev.u.text_replace.composing_end = composing < 0 ? -1 : (int32_t)caret;
+    ev.u.text_replace.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+/* RFC-0025 §5.2: the keyboard has a part of a long text. It gets another part when this one is full or the caret comes near its end, but
+ * only when nobody has typed for half a second: what it writes just then is about the old part, and would be lost. */
+static void test_mobile_part_of_a_long_text(void)
+{
+    enum { DOC = 9000, STEP = 40 };
+    static char doc[DOC + 1];
+    int c;
+    memset(doc, 'k', DOC);
+    doc[DOC] = '\0';
+    for (c = 0; c < 4; ++c) {
+        const bool area = (c & 1) != 0, still = (c & 2) != 0;                 /* still: reduced motion, so the caret does not blink */
+        const LnvTextRange middle = {DOC / 2, DOC / 2};
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUiHostServices hs;
+        MobileImeHostSpy_ spy;
+        LnvNode n;
+        size_t total = 0u;
+        uint32_t i, at, len, calls, typed = 0u;
+        int64_t t = 10 * LNV_NS_PER_MS;
+        memset(&spy, 0, sizeof(spy));
+        memset(&hs, 0, sizeof(hs));
+        hs.size = (uint32_t)sizeof(hs);
+        hs.user = &spy;
+        hs.set_text_input = mobile_ime_spy_legacy_;
+        hs.set_text_input_ex = mobile_ime_spy_ex_;
+        ud.host = &hs;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+        lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), still);
+        LNV_REQUIRE(lnv_node_create(ui, area ? LNV_WIDGET_TEXT_AREA : LNV_WIDGET_TEXT_FIELD, &n) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n));
+        LNV_CHECK_OK(area ? lnv_text_area_set_text(ui, n, doc, DOC) : lnv_node_set_string(ui, n, LNV_PROP_TEXT, doc));
+        LNV_CHECK_OK(area ? lnv_text_area_set_selection(ui, n, middle) : lnv_text_field_set_selection(ui, n, middle));
+        step_frame(ui, 400.0f, 300.0f, t);
+        LNV_CHECK_OK(lnv_node_focus(ui, n, LNV_FOCUS_PROGRAM));
+        len = spy.last_mirror_cfg.mirror_len;
+        LNV_CHECK(len > 2000u && len <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u / 4u);
+
+        /* Somebody types for long, a letter every 100 ms: the part stays the same one, also when it is longer than a new one may be. */
+        calls = spy.mirror_calls;
+        at = spy.last_mirror_cfg.selection_start;
+        while (len < LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 200u) {
+            t += 100 * LNV_NS_PER_MS;
+            mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, at, at, "0123456789012345678901234567890123456789", -1, t);
+            at += STEP;
+            len += STEP;
+            typed += STEP;
+            step_frame(ui, 400.0f, 300.0f, t);
+        }
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls);
+        /* A pause while something is composed is none. */
+        t += 100 * LNV_NS_PER_MS;
+        mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, at, at, "ni", (int32_t)at, t);
+        for (i = 0u; i < 20u; ++i) step_frame(ui, 400.0f, 300.0f, t += 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls);
+        mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, at, at + 2u, "N", -1, t);
+        at += 1u;
+        typed += 1u;
+        for (i = 0u; i < 4u; ++i) step_frame(ui, 400.0f, 300.0f, t += 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls);
+        for (i = 0u; i < 8u; ++i) step_frame(ui, 400.0f, 300.0f, t += 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls + 1u);                       /* once */
+        LNV_CHECK(spy.last_mirror_cfg.mirror_len <= LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u / 4u);
+        LNV_CHECK_EQ_U64(spy.last_mirror_cfg.mirror_origin_byte + spy.last_mirror_cfg.selection_end, DOC / 2 + typed);
+
+        /* The interface was busy for a second: what was typed meanwhile comes only now, so nobody can know yet that somebody has stopped. */
+        calls = spy.mirror_calls;
+        len = spy.last_mirror_cfg.mirror_len;
+        at = spy.last_mirror_cfg.selection_start;
+        while (len < LNV_TEXT_INPUT_MAX_MIRROR_BYTES) {
+            mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, at, at, "0123456789012345678901234567890123456789", -1, t);
+            at += STEP;
+            len += STEP;
+            typed += STEP;
+        }
+        step_frame(ui, 400.0f, 300.0f, t += 1000 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls);
+        mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, at, at, "0123456789012345678901234567890123456789", -1, t - 900 * LNV_NS_PER_MS);
+        typed += STEP;
+        step_frame(ui, 400.0f, 300.0f, t += 1000 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls);
+        for (i = 0u; i < 12u; ++i) step_frame(ui, 400.0f, 300.0f, t += 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls + 1u);
+        LNV_CHECK_EQ_U64(spy.last_mirror_cfg.mirror_origin_byte + spy.last_mirror_cfg.selection_end, DOC / 2 + typed);
+
+        /* The keyboard's own cursor comes near the end of the part. */
+        calls = spy.mirror_calls;
+        len = spy.last_mirror_cfg.mirror_len;
+        mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, len - 300u, len - 300u, "", -1, t);
+        for (i = 0u; i < 12u; ++i) step_frame(ui, 400.0f, 300.0f, t += 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls);
+        mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, len - 100u, len - 100u, "", -1, t);
+        at = spy.last_mirror_cfg.mirror_origin_byte + len - 100u;
+        for (i = 0u; i < 12u; ++i) step_frame(ui, 400.0f, 300.0f, t += 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls + 1u);
+        LNV_CHECK_EQ_U64(spy.last_mirror_cfg.mirror_origin_byte + spy.last_mirror_cfg.selection_end, at);
+        LNV_CHECK(spy.last_mirror_cfg.mirror_len - spy.last_mirror_cfg.selection_end > 1000u);
+
+        /* Without any pause at all: before the platform has no room for more. */
+        calls = spy.mirror_calls;
+        len = spy.last_mirror_cfg.mirror_len;
+        at = spy.last_mirror_cfg.selection_start;
+        while (spy.mirror_calls == calls && len < 3u * LNV_TEXT_INPUT_MAX_MIRROR_BYTES) {
+            t += 10 * LNV_NS_PER_MS;
+            mobile_keyboard_writes_(ui, spy.last_mirror_cfg.revision, at, at, "0123456789012345678901234567890123456789", -1, t);
+            at += STEP;
+            len += STEP;
+            typed += STEP;
+            step_frame(ui, 400.0f, 300.0f, t);
+        }
+        LNV_CHECK(len > LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2000u && len < 2u * LNV_TEXT_INPUT_MAX_MIRROR_BYTES);
+        LNV_CHECK_EQ_U64(spy.mirror_calls, calls + 1u);
+
+        if (area) {
+            LNV_CHECK_OK(lnv_text_area_byte_length(ui, n, &total));
+        } else {
+            LnvValue v;
+            memset(&v, 0, sizeof(v));
+            LNV_CHECK_OK(lnv_node_get(ui, n, LNV_PROP_TEXT, &v));
+            total = v.u.str.len;
+        }
+        LNV_CHECK_EQ_U64(total, DOC + typed);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
+typedef struct MobileLong_ {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode n;
+    MobileImeHostSpy_ spy;
+    int64_t t;
+    bool area;
+} MobileLong_;
+
+/* A text of `len` letters k that the keyboard has a part of, and the caret at `at`. */
+static bool mobile_long_(MobileLong_ *m, bool area, uint32_t len, uint32_t at)
+{
+    static char doc[9001];
+    const LnvTextRange caret = {at, at};
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    memset(m, 0, sizeof(*m));
+    memset(doc, 'k', len);
+    doc[len] = '\0';
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &m->spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+    m->area = area;
+    m->t = 10 * LNV_NS_PER_MS;
+    if (lnv_context_create(NULL, &m->ctx) != LNV_OK || lnv_ui_create(m->ctx, &ud, &m->ui) != LNV_OK) return false;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(m->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(m->ui, area ? LNV_WIDGET_TEXT_AREA : LNV_WIDGET_TEXT_FIELD, &m->n));
+    LNV_CHECK_OK(lnv_node_append(m->ui, lnv_ui_root(m->ui), m->n));
+    LNV_CHECK_OK(area ? lnv_text_area_set_text(m->ui, m->n, doc, len) : lnv_node_set_string(m->ui, m->n, LNV_PROP_TEXT, doc));
+    LNV_CHECK_OK(area ? lnv_text_area_set_selection(m->ui, m->n, caret) : lnv_text_field_set_selection(m->ui, m->n, caret));
+    step_frame(m->ui, 400.0f, 300.0f, m->t);
+    LNV_CHECK_OK(lnv_node_focus(m->ui, m->n, LNV_FOCUS_PROGRAM));
+    return true;
+}
+
+static void mobile_long_close_(MobileLong_ *m)
+{
+    lnv_ui_destroy(m->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(m->ctx), 0u);
+    lnv_context_destroy(m->ctx);
+}
+
+static void mobile_long_step_(MobileLong_ *m) { step_frame(m->ui, 400.0f, 300.0f, m->t += 100 * LNV_NS_PER_MS); }
+
+/* It says `want` at `at`, `len` bytes in all, and the caret is behind it. */
+static bool mobile_long_says_(MobileLong_ *m, uint32_t at, const char *want, size_t len)
+{
+    static char text[24001];
+    LnvTextRange sel = {0u, 0u};
+    size_t n = 0u;
+    if (m->area) {
+        if (lnv_text_area_get_text(m->ui, m->n, 0u, text, sizeof(text), &n) != LNV_OK || lnv_text_area_get_selection(m->ui, m->n, &sel) != LNV_OK) return false;
+    } else {
+        const char *s = lnv_node_get_string(m->ui, m->n, LNV_PROP_TEXT, &n);
+        if (s == NULL || n >= sizeof(text) || lnv_text_field_get_selection(m->ui, m->n, &sel) != LNV_OK) return false;
+        memcpy(text, s, n + 1u);
+    }
+    return n == len && memcmp(text + at, want, strlen(want)) == 0 && sel.start_byte == at + strlen(want) && sel.end_byte == sel.start_byte;
+}
+
+/* A letter that comes just when the keyboard is given another part is about the part before. It must not be lost. */
+static void test_mobile_letter_as_the_part_moves(void)
+{
+    enum { DOC = 9000, AT = DOC - 3200 };
+    const LnvTextRange end = {5u, 5u};
+    int c;
+    for (c = 0; c < 2; ++c) {
+        MobileLong_ m;
+        const LnvTextInputConfig *cfg = &m.spy.last_mirror_cfg;
+        LnvTextInputConfig old;
+        uint32_t i, at, calls;
+        /* The caret near the end of the part, and then nobody types. In any frame of the pause after it a letter may come. */
+        for (i = 0u; i < 14u; ++i) {
+            uint32_t k;
+            LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, AT));
+            calls = m.spy.mirror_calls;
+            at = cfg->mirror_len - 100u;
+            mobile_keyboard_writes_(m.ui, cfg->revision, at, at, "", -1, m.t);
+            for (k = 0u; k < i; ++k) mobile_long_step_(&m);
+            if (m.spy.mirror_calls != calls) break;                               /* another part, and no letter in its way */
+            mobile_keyboard_writes_(m.ui, cfg->revision, at, at, "abc", (int32_t)at, m.t);
+            at += cfg->mirror_origin_byte;
+            mobile_long_step_(&m);
+            LNV_CHECK(mobile_long_says_(&m, at, "abc", DOC + 3u));
+            LNV_CHECK_EQ_U64(m.spy.mirror_calls, calls);                           /* and what is composed goes on */
+            mobile_long_close_(&m);
+        }
+        LNV_REQUIRE(i > 5u && i < 14u);
+
+        /* It has another part since, but has not heard of it yet: two letters for the old one. */
+        old = *cfg;
+        at = old.mirror_len - 100u;
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "", -1, m.t);
+        for (i = 0u; i < 14u && cfg->revision == old.revision; ++i) mobile_long_step_(&m);
+        LNV_CHECK(cfg->revision != old.revision && cfg->mirror_origin_byte != old.mirror_origin_byte);
+        calls = m.spy.mirror_calls;
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "x", (int32_t)at, m.t);
+        mobile_keyboard_writes_(m.ui, old.revision, at, at + 1u, "xy", -1, m.t);
+        mobile_long_step_(&m);
+        at += old.mirror_origin_byte;
+        LNV_CHECK(mobile_long_says_(&m, at, "xy", DOC + 2u));
+        LNV_CHECK(m.spy.mirror_calls > calls);                                     /* the keyboard hears of them */
+        LNV_CHECK_EQ_U64(cfg->mirror_origin_byte + cfg->selection_end, at + 2u);
+
+        /* Once it writes about the new one, the old one is gone. */
+        i = cfg->selection_end;
+        mobile_keyboard_writes_(m.ui, cfg->revision, i, i, "z", -1, m.t);
+        mobile_keyboard_writes_(m.ui, old.revision, 5u, 5u, "wrong", -1, m.t);
+        mobile_long_step_(&m);
+        LNV_CHECK(mobile_long_says_(&m, at, "xyz", DOC + 3u));
+        mobile_long_close_(&m);
+
+        /* And so it is when the application has changed the text since. */
+        LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, AT));
+        old = *cfg;
+        at = old.mirror_len - 100u;
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "", -1, m.t);
+        for (i = 0u; i < 14u && cfg->revision == old.revision; ++i) mobile_long_step_(&m);
+        LNV_CHECK(cfg->revision != old.revision);
+        LNV_CHECK_OK(m.area ? lnv_text_area_set_text(m.ui, m.n, "short", 5u) : lnv_node_set_string(m.ui, m.n, LNV_PROP_TEXT, "short"));
+        LNV_CHECK_OK(m.area ? lnv_text_area_set_selection(m.ui, m.n, end) : lnv_text_field_set_selection(m.ui, m.n, end));
+        mobile_keyboard_writes_(m.ui, old.revision, 0u, 0u, "wrong", -1, m.t);
+        mobile_long_step_(&m);
+        LNV_CHECK(mobile_long_says_(&m, 0u, "short", 5u));
+        mobile_long_close_(&m);
+    }
+}
+
+/* More in one frame than the platform has room for: the part is another one in the middle of it. */
+static void test_mobile_more_than_a_part_at_once(void)
+{
+    enum { DOC = 5000, WORDS = 200, WORD = 40 };
+    static const char word[] = "0123456789012345678901234567890123456789";
+    int c;
+    for (c = 0; c < 2; ++c) {
+        MobileLong_ m;
+        LnvTextInputConfig old;
+        uint32_t i, at, first;
+        LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, DOC));
+        old = m.spy.last_mirror_cfg;
+        at = old.selection_end;
+        first = old.mirror_origin_byte + at;
+        for (i = 0u; i < WORDS; ++i, at += WORD) mobile_keyboard_writes_(m.ui, old.revision, at, at, word, -1, m.t);
+        mobile_long_step_(&m);
+        for (i = 0u; i + 1u < WORDS; i += 50u) LNV_CHECK(!mobile_long_says_(&m, first + i * WORD, word, DOC + WORDS * WORD));  /* the caret is behind the last */
+        LNV_CHECK(mobile_long_says_(&m, first + (WORDS - 1u) * WORD, word, DOC + WORDS * WORD));
+        LNV_CHECK_EQ_U64(m.spy.last_mirror_cfg.mirror_origin_byte + m.spy.last_mirror_cfg.selection_end, DOC + WORDS * WORD);
+        mobile_long_close_(&m);
+    }
 }
 
 /* ==== Wheel scroll destroying ScrollView + command disable updating open menus ============== */
@@ -3801,6 +4343,11 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
     {"ui.events.mobile_safe_insets_and_ime_pan", test_mobile_safe_insets_and_ime_pan},
     {"ui.events.mobile_soft_keyboard_mirror", test_mobile_soft_keyboard_mirror},
+    {"ui.events.mobile_keyboard_kind", test_mobile_keyboard_kind},
+    {"ui.events.mobile_text_from_the_application", test_mobile_text_from_the_application},
+    {"ui.events.mobile_part_of_a_long_text", test_mobile_part_of_a_long_text},
+    {"ui.events.mobile_letter_as_the_part_moves", test_mobile_letter_as_the_part_moves},
+    {"ui.events.mobile_more_than_a_part_at_once", test_mobile_more_than_a_part_at_once},
     {"ui.events.wheel_scroll_model_destroys_view", test_wheel_scroll_model_destroys_view},
     {"ui.events.command_disable_updates_open_menu", test_command_disable_updates_open_menu},
     {"ui.events.captured_control_disabled_or_hidden_cancels", test_captured_control_disabled_or_hidden_cancels},

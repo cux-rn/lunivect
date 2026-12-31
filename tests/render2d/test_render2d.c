@@ -1690,6 +1690,9 @@ static void run_layers_and_nested_clips(LnvGpuBackend backend)
 
     lnv_render2d_stats(f.r2d, &st);
     LNV_CHECK_EQ_INT(st.layers, 2u); /* level 2 + level 3 promoted to offscreen clip layers */
+    LNV_CHECK_EQ_INT(st.layer_textures, 2u);
+    LNV_CHECK(st.end_ns > 0 && st.end_ns < 60 * LNV_NS_PER_SEC);
+    LNV_CHECK(st.layer_bytes >= 2u * 56u * 56u && st.layer_bytes <= 2u * R2D_SZ * R2D_SZ * 4u);
     if (r2d_readback(&f, px)) {
         CHECK_PX_TOL(px, 64, 64, 0, 200, 0, 255, 2);   /* inside all 3 clips */
         CHECK_PX_TOL(px, 24, 24, 0, 0, 0, 255, 2);     /* inside clip 1 only */
@@ -1718,6 +1721,8 @@ static void run_layers_and_nested_clips(LnvGpuBackend backend)
 
     lnv_render2d_stats(f.r2d, &st);
     LNV_CHECK_EQ_INT(st.layers, 1u);
+    LNV_CHECK_EQ_INT(st.layer_textures, 1u);
+    LNV_CHECK_EQ_U64(st.layer_bytes, 128u * 128u * 4u);     /* 108 pixels need a texture of 128 */
     if (r2d_readback(&f, px)) {
         /* Red-only region at (24,24): 0.5 * (240, 20, 20) over black = (120, 10, 10) */
         CHECK_PX_TOL(px, 24, 24, 120, 10, 10, 255, 3);

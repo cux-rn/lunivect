@@ -17,6 +17,14 @@ LNV_DECLARE_SUITE(platform_collate)
 LNV_DECLARE_SUITE(platform_hotkeys)
 LNV_DECLARE_SUITE(window_material)
 LNV_DECLARE_SUITE(window_color)
+LNV_DECLARE_SUITE(mobile_input)
+LNV_DECLARE_SUITE(mobile_system)
+LNV_DECLARE_SUITE(platform_file)
+LNV_DECLARE_SUITE(mobile_text)
+LNV_DECLARE_SUITE(mobile_window)
+#if defined(LNV_TEST_PLATFORM_IOS)
+LNV_DECLARE_SUITE(ios_files)
+#endif
 #if defined(LNV_TEST_PLATFORM_SDL3)
 LNV_DECLARE_SUITE(platform_sdl3)
 LNV_DECLARE_SUITE(platform_hotkeys_sdl3)
@@ -34,6 +42,14 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_hotkeys),
     LNV_SUITE_REF(window_material),
     LNV_SUITE_REF(window_color),
+    LNV_SUITE_REF(mobile_input),
+    LNV_SUITE_REF(mobile_system),
+    LNV_SUITE_REF(platform_file),
+    LNV_SUITE_REF(mobile_text),
+    LNV_SUITE_REF(mobile_window),
+#if defined(LNV_TEST_PLATFORM_IOS)
+    LNV_SUITE_REF(ios_files),
+#endif
 #if defined(LNV_TEST_PLATFORM_SDL3)
     LNV_SUITE_REF(platform_sdl3),
     LNV_SUITE_REF(platform_hotkeys_sdl3),

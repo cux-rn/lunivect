@@ -3,6 +3,7 @@
  * and 10-window open / arbitrary-order close / zero-leak stress test (T2-GAL-01).
  * SPDX-License-Identifier: MIT
  */
+#include "../../src/app/a11y_tree.h"
 #include "gallery_pages.h"
 #include "golden.h"
 #include "lnv_test.h"
@@ -1461,6 +1462,69 @@ static void test_gallery_workbench_page(void)
     lnv_context_destroy(ctx);
 }
 
+/* Whoever cannot see it hears what each thing of a page is: none of the controls is without a name (RFC-0059 §5.2). */
+static void test_gallery_all_is_heard(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvA11yTree_ tree;
+    LnvStrBuf text;
+    int page, step;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    memset(&go, 0, sizeof(go));
+    go.initial_page = LNV_GAL_PAGE_OVERVIEW;
+    go.initial_theme = LNV_BUILTIN_THEME_LIGHT;
+    go.initial_density = LNV_DENSITY_REGULAR;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &go, &gal) == LNV_OK);
+    lnv_a11y_tree_init_(&tree, ui, lnv_default_allocator(), NULL, NULL);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, lnv_a11y_observe_, &tree));
+    lnv_strbuf_init(&text, lnv_default_allocator());
+    fi.width = 1200.0f;
+    fi.height = 1600.0f;
+    for (page = 0; page < (int)LNV_GAL_PAGE_COUNT; ++page) {
+        const LnvA11yStop_ *stops;
+        LnvA11yNews_ news;
+        uint32_t n = 0u, i;
+        LNV_CHECK_OK(lnv_gallery_select_page(&gal, (LnvGalleryPageId)page));
+        for (step = 0; step < 3; ++step) {
+            fi.time_ns += 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            (void)lnv_a11y_news_(&tree, fi.time_ns, &news);
+        }
+        stops = lnv_a11y_stops_(&tree, &n);
+        if (n < 5u) lnv_test_failf(__FILE__, __LINE__, "page %s: only %u things", lnv_gallery_page_slug((LnvGalleryPageId)page), (unsigned)n);
+        for (i = 0u; i < n; ++i) {
+            LnvA11yNode_ node;
+            lnv_strbuf_clear(&text);
+            LNV_CHECK_OK(lnv_a11y_read_(ui, stops[i].id, &text, &node));
+            if (node.name[0] == '\0') {
+                const char *name = lnv_node_name(ui, stops[i].id.node);
+                lnv_test_failf(__FILE__, __LINE__, "page %s: a widget of class %u \"%s\" (part %u, role %u) has no name",
+                               lnv_gallery_page_slug((LnvGalleryPageId)page), (unsigned)lnv_node_widget(ui, stops[i].id.node), name != NULL ? name : "",
+                               (unsigned)stops[i].id.sub_id, (unsigned)node.role);
+            }
+        }
+    }
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, NULL, NULL));
+    lnv_a11y_tree_destroy_(&tree);
+    lnv_strbuf_destroy(&text);
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void gal_t_color_state(void *user, const LnvGalleryState *st, char *out, size_t cap)
 {
     LNV_UNUSED(st);
@@ -1828,6 +1892,7 @@ LNV_TEST_SUITE(gallery_all) = {
      test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction},
     {"app.gallery.header_nav_and_accent_polish", test_gallery_header_nav_and_accent_polish},
     {"app.gallery.workbench_page", test_gallery_workbench_page},
+    {"app.gallery.all_is_heard", test_gallery_all_is_heard},
     {"app.gallery.motion_page_smoke", test_gallery_motion_page_smoke},
     {"app.gallery.motion_machines", test_gallery_motion_machines},
     {"app.gallery.color_page", test_gallery_color_page},

@@ -10,9 +10,9 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (42 functions, 19 types)
+  - [Module app](#module-app) (44 functions, 21 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
-  - [Module core](#module-core) (380 functions, 177 types)
+  - [Module core](#module-core) (380 functions, 181 types)
   - [Module drawing](#module-drawing) (10 functions, 5 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module ext_svg](#module-ext_svg) (3 functions, 4 types)
@@ -23,12 +23,12 @@
   - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (22 functions, 12 types)
   - [Module media](#module-media) (72 functions, 58 types)
-  - [Module platform](#module-platform) (127 functions, 68 types)
+  - [Module platform](#module-platform) (137 functions, 73 types)
   - [Module render2d](#module-render2d) (105 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (34 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (393 functions, 191 types)
+  - [Module ui](#module-ui) (395 functions, 191 types)
 
 ## Error Codes
 
@@ -94,6 +94,7 @@ Source: `include/lunivect/core/base.h`
   - `windowChrome` (`LNV_PROP_WINDOW_CHROME`): `Enum` default=`"none"` [values=none/caption/minimize/maximize/close; flags=bindable] — Custom title-bar hit-test role (RFC-0011 §15.2).
   - `accessibleName` (`LNV_PROP_ACCESSIBLE_NAME`): `String` default=`""` [flags=bindable] — Explicit accessible name overriding the widget's nameFrom property.
   - `accessibleDescription` (`LNV_PROP_ACCESSIBLE_DESCRIPTION`): `String` default=`""` [flags=bindable] — Accessible description for assistive technologies.
+  - `accessibleHeading` (`LNV_PROP_ACCESSIBLE_HEADING`): `Int32` default=`0` [min=0; max=6; flags=bindable] — Users of a screen reader go from heading to heading: 1 = the title of the page, 2 = a section in it, up to 6; 0 = no heading. A large text is not one by itself (RFC-0059).
   - `accessibleHidden` (`LNV_PROP_ACCESSIBLE_HIDDEN`): `Enum` default=`"none"` [values=none/self/subtree; flags=bindable] — What a screen reader does not find: self = this node, and what is in it counts as part of what is around it; subtree = this node and everything in it. The node that has the keyboard focus is found all the same. Has nothing to do with Tab or with what is drawn (RFC-0043 §8.2).
   - `sticky` (`LNV_PROP_STICKY`): `Enum` default=`"none"` [values=none/top/bottom; flags=bindable] — Sticks to the top or bottom edge of the nearest vertical ScrollView while inside its parent content box (RFC-0050).
   - `stickyOffset` (`LNV_PROP_STICKY_OFFSET`): `Float` default=`0.0` [min=0.0; max=10000.0; flags=bindable] — Extra distance in DIP from the ScrollView edge where a sticky node holds (RFC-0050).
@@ -665,6 +666,7 @@ Source: `include/lunivect/core/base.h`
   - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `contentInsets` (`LNV_PROP_CONTENT_INSETS`): `Thickness` default=`0` [flags=bindable,animatable] — Room around the content in DIP, for something that floats over the widget, such as a translucent toolbar. The content is drawn there as well, and can be scrolled out of it to both ends; moving with the keyboard and scrolling to an item keep out of it, and the scrollbars end where it begins. In TableView the top one is below the header, in PropertyGrid the bottom one is above the descriptions. Left and right are not swapped from right to left, as with padding.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
+  - `autocorrect` (`LNV_PROP_AUTOCORRECT`): `Bool` default=`true` [flags=bindable] — Whether the soft keyboard may correct and complete words and begin sentences with a capital letter. Turn it off for names, codes and the like. No effect where there is no soft keyboard. Experimental.
   - `textDrag` (`LNV_PROP_TEXT_DRAG`): `Bool` default=`true` [flags=bindable] — Whether the user can drag selected text out of this control, and drop text into it. Dragged text moves inside of the control and to other text controls of the program, or is copied with Ctrl (Option on macOS); other programs always get a copy. One that is readOnly gives copies and takes nothing. Needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop. An onDrop handler of the application is asked first; the control inserts the text unless the handler sets `handled`, or dropTypes names the type and the text is up to the handler anyway. Experimental.
   - `edgeFade` (`LNV_PROP_EDGE_FADE`): `Float` default=`0.0` [min=0.0; flags=bindable,animatable] — Width in DIP of the linear opacity fade at each edge where more content can be scrolled into view. 0 disables the fade; at a scroll end or while overscrolled on that side the width is 0. Only content fades; backgrounds, borders, focus rings, scrollbars, and TableView headers do not.
 - Events:
@@ -682,6 +684,9 @@ Source: `include/lunivect/core/base.h`
   - `readOnly` (`LNV_PROP_READ_ONLY`): `Bool` default=`false` [flags=bindable] — Prevent edits while still allowing focus and selection.
   - `password` (`LNV_PROP_PASSWORD`): `Bool` default=`false` [flags=bindable] — Mask displayed characters.
   - `maxLength` (`LNV_PROP_MAX_LENGTH`): `Int32` default=`65536` [min=0; flags=bindable] — Maximum character (code point) length (default 65536; 0 = unlimited up to LNV_UI_MAX_STRING_BYTES).
+  - `keyboard` (`LNV_PROP_KEYBOARD`): `Enum` default=`"text"` [values=text/email/url/number/decimal/search; flags=bindable] — Which soft keyboard a phone or tablet shows: email has @ and a point, url / and a point, number the digits, decimal also the sign and the decimal separator, search a search button. It only puts the right keys at hand: pasting, dictation and a hardware keyboard bring in anything, so check the text. A password has a keyboard of its own. No effect where there is no soft keyboard. Experimental.
+  - `enterKey` (`LNV_PROP_ENTER_KEY`): `Enum` default=`"default"` [values=default/done/next/search/send/go; flags=bindable] — What is on the return key of the soft keyboard. It raises onSubmit in any case. If no handler sets `handled`, next then goes to the next control, on a desktop too, and done puts the soft keyboard away. Experimental.
+  - `autocorrect` (`LNV_PROP_AUTOCORRECT`): `Bool` default=`true` [flags=bindable] — Whether the soft keyboard may correct and complete words and begin sentences with a capital letter. Turn it off for names, codes and the like. A password never has it. No effect where there is no soft keyboard. Experimental.
   - `textDrag` (`LNV_PROP_TEXT_DRAG`): `Bool` default=`true` [flags=bindable] — Whether the user can drag selected text out of this control, and drop text into it. Dragged text moves inside of the control and to other text controls of the program, or is copied with Ctrl (Option on macOS); other programs always get a copy. Nothing can be dragged out of or into a password; a field that is readOnly gives copies and takes nothing. Needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop. An onDrop handler of the application is asked first; the control inserts the text unless the handler sets `handled`, or dropTypes names the type and the text is up to the handler anyway. Experimental.
 - Events:
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
@@ -1016,7 +1021,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowColor`, `LnvWindowDesc`, `LnvWindowColorState`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppTimerFn`, `LnvAppAudioSuspendFn`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowColor`, `LnvWindowDesc`, `LnvWindowColorState`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -1025,6 +1030,8 @@ LNV_API LnvResult lnv_app_run(LnvApp *app);;
 LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);;
 LNV_API void lnv_app_quit(LnvApp *app);;
 LNV_API void lnv_app_wake(LnvApp *app);;
+LNV_API LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user);;
+LNV_API LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user);;
 LNV_API LnvContext *lnv_app_context(const LnvApp *app);;
 LNV_API LnvPlatform *lnv_app_platform(const LnvApp *app);;
 LNV_API LnvGpuDevice *lnv_app_device(const LnvApp *app);;
@@ -1122,7 +1129,7 @@ LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint
 
 Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/date.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/mime.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h`, `lunivect/core/url.h`
 
-Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvOklab`, `LnvOklch`, `LnvGradientSpace`, `LnvTonalPalette`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDate`, `LnvTime`, `LnvDateTime`, `LnvWeekday`, `LnvDateParts`, `LnvDateStyle`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvWheelFlags`, `LnvPointerEventData`, `LnvGesturePhase`, `LnvSwipeDirection`, `LnvGestureEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvMediaControls`, `LnvMediaPlaybackState`, `LnvMediaRepeatMode`, `LnvMediaControlCmd`, `LnvMediaControlReason`, `LnvMediaControlEventData`, `LnvOpenFilesEventData`, `LnvHotkeyEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFsFlags`, `LnvFileType`, `LnvFileAttributes`, `LnvFileId`, `LnvFileInfo`, `LnvDir`, `LnvDirEntry`, `LnvFsProgressFn`, `LnvFileCopyDesc`, `LnvFile`, `LnvFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvJsonDoc`, `LnvJsonValue`, `LnvJsonType`, `LnvJsonParseFlags`, `LnvJsonParseDesc`, `LnvJsonError`, `LnvJsonWriteFn`, `LnvJsonWriter`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvFillRule`, `LnvStrokeAlign`, `LnvStrokeCap`, `LnvStrokeJoin`, `LnvPathBoolOp`, `LnvPathOwned`, `LnvPathStrokeDesc`, `LnvPathSample`, `LnvPathPolygonDesc`, `LnvPathStarDesc`, `LnvPathArcDesc`, `LnvPathMeasure`, `LnvSettings`, `LnvSettingsLayer`, `LnvSettingType`, `LnvSettingsListenerId`, `LnvSettingsLoadReport`, `LnvSettingsMigrateFn`, `LnvSettingsListenerFn`, `LnvSettingsDesc`, `LnvCornerShapeKind`, `LnvCornerShape`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvDataOffer`, `LnvDropPhase`, `LnvDropInput`, `LnvDropReply`, `LnvDropFn`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`, `LnvUrlFlags`, `LnvUrl`
+Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvOklab`, `LnvOklch`, `LnvGradientSpace`, `LnvTonalPalette`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDate`, `LnvTime`, `LnvDateTime`, `LnvWeekday`, `LnvDateParts`, `LnvDateStyle`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvTextReplaceEventData`, `LnvTextInputKind`, `LnvTextInputAction`, `LnvTextInputConfig`, `LnvPointerType`, `LnvPointerButton`, `LnvWheelFlags`, `LnvPointerEventData`, `LnvGesturePhase`, `LnvSwipeDirection`, `LnvGestureEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvDragAction`, `LnvDragOutEventData`, `LnvFileDialogEventData`, `LnvMemoryPressureLevel`, `LnvLowMemoryEventData`, `LnvBackPhase`, `LnvBackEdge`, `LnvBackEventData`, `LnvTrayEventData`, `LnvAppMenuRole`, `LnvAppMenuEventData`, `LnvMediaControls`, `LnvMediaPlaybackState`, `LnvMediaRepeatMode`, `LnvMediaControlCmd`, `LnvMediaControlReason`, `LnvMediaControlEventData`, `LnvOpenFilesEventData`, `LnvHotkeyEventData`, `LnvAudioInterruptionPhase`, `LnvAudioInterruptionEventData`, `LnvAudioRouteChangeReason`, `LnvAudioRouteEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFsFlags`, `LnvFileType`, `LnvFileAttributes`, `LnvFileId`, `LnvFileInfo`, `LnvDir`, `LnvDirEntry`, `LnvFsProgressFn`, `LnvFileCopyDesc`, `LnvFile`, `LnvFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvJsonDoc`, `LnvJsonValue`, `LnvJsonType`, `LnvJsonParseFlags`, `LnvJsonParseDesc`, `LnvJsonError`, `LnvJsonWriteFn`, `LnvJsonWriter`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvFillRule`, `LnvStrokeAlign`, `LnvStrokeCap`, `LnvStrokeJoin`, `LnvPathBoolOp`, `LnvPathOwned`, `LnvPathStrokeDesc`, `LnvPathSample`, `LnvPathPolygonDesc`, `LnvPathStarDesc`, `LnvPathArcDesc`, `LnvPathMeasure`, `LnvSettings`, `LnvSettingsLayer`, `LnvSettingType`, `LnvSettingsListenerId`, `LnvSettingsLoadReport`, `LnvSettingsMigrateFn`, `LnvSettingsListenerFn`, `LnvSettingsDesc`, `LnvCornerShapeKind`, `LnvCornerShape`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`, `LnvDataOffer`, `LnvDropPhase`, `LnvDropInput`, `LnvDropReply`, `LnvDropFn`, `LnvUndoStack`, `LnvUndoPushFlags`, `LnvUndoCommandVtbl`, `LnvUndoCommandDesc`, `LnvUndoStateSnapshot`, `LnvUndoListenerFn`, `LnvUndoStackDesc`, `LnvUrlFlags`, `LnvUrl`
 
 ```c
 LNV_API const LnvAllocator *lnv_default_allocator(void);;
@@ -1945,9 +1952,9 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 ### Module platform
 
-Headers: `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`
+Headers: `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`, `lunivect/platform_ios.h`
 
-Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvWindowMaterial`, `LnvDisplayColor`, `LnvWindowDisplayColor`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
+Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvWindowMaterial`, `LnvDisplayColor`, `LnvWindowDisplayColor`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformFile`, `LnvSeekOrigin`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAudioSessionCategory`, `LnvAndroidAgdkOps`, `LnvIosInitFn`, `LnvIosShutdownFn`
 
 ```c
 LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);;
@@ -2042,6 +2049,14 @@ LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWind
 LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);;
 LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn fn, void *user);;
 LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);;
+LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);;
+LNV_API LnvResult lnv_platform_file_display_name(LnvPlatform *platform, const char *uri_utf8, LnvStrBuf *out_name);;
+LNV_API LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvStrBuf *out_token);;
+LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);;
+LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);;
+LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);;
+LNV_API LnvResult lnv_platform_file_size(LnvPlatformFile *file, uint64_t *out_size);;
+LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);;
 LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc, LnvPlatformTray **out_tray);;
 LNV_API void lnv_platform_tray_destroy(LnvPlatformTray *tray);;
 LNV_API uint32_t lnv_platform_tray_id(const LnvPlatformTray *tray);;
@@ -2073,10 +2088,12 @@ LNV_API LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst, L
 LNV_API void lnv_single_instance_destroy(LnvSingleInstance *inst);;
 LNV_API LnvResult lnv_platform_window_raise(LnvPlatform *platform, LnvPlatformWindow *window, const char *activation_token);;
 LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind);;
+LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category);;
 LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);;
 LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops);;
 LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len);;
 LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const void *saved_state, size_t saved_state_size, const LnvAndroidAgdkOps *ops, void (*main_fn)(void *game_activity, const void *saved_state, size_t saved_state_size));;
+LNV_API LnvResult lnv_ios_main(int argc, char **argv, LnvIosInitFn init_fn, LnvIosShutdownFn shutdown_fn, void *user);;
 ```
 
 ### Module render2d
@@ -2410,6 +2427,8 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);;
 LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);;
 LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);;
 LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);;
+LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);;
+LNV_API float lnv_ui_font_scale(const LnvUi *ui);;
 LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);;
 LNV_API bool lnv_ui_window_ground(const LnvUi *ui);;
 LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);;

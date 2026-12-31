@@ -630,6 +630,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui = (LnvUi *)lnv_alloc(alloc, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
     if (ui == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(ui, 0, sizeof(*ui));
+    ui->font_scale = 1.0f;
     ui->self_mut = ui;
     ui->ctx = ctx;
     ui->alloc = alloc;
@@ -668,6 +669,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_floating_window_title)) {
             ui->host.set_floating_window_title = d.host->set_floating_window_title;
         }
+        if (LNV_DESC_HAS(d.host, LnvUiHostServices, has_clipboard_text)) ui->host.has_clipboard_text = d.host->has_clipboard_text;
         ui->has_host = true;
     }
     ui->safe_insets = lnv_ui_safe_insets_default();
@@ -1402,7 +1404,7 @@ LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node)
     if (r != LNV_OK) return r;
     cls = lnv_uireg_class_by_id_(ui, widget);
     if (cls == NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_NOT_FOUND, "lnv_node_create: widget class %u not registered", (unsigned)widget);
+        return lnv_ui_fail_(ui, LNV_ERR_NOT_FOUND, "lnv_node_create: widget class %u is not registered; call its lnv_ui_register_widget_* function first", (unsigned)widget);
     }
     if (cls->abstract_class || cls->id == LNV_WIDGET_ROOT) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_create: class '%s' cannot be instantiated", cls->name);
@@ -2134,6 +2136,10 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "{0} of {1}",          /* LNV_UI_STR_TAB_POSITION */
     "The arrow keys turn it", /* LNV_UI_STR_VIEW_TURNS */
     "The arrow keys move it", /* LNV_UI_STR_VIEW_MOVES */
+    "Move up",             /* LNV_UI_STR_MOVE_UP */
+    "Move down",           /* LNV_UI_STR_MOVE_DOWN */
+    "Expand",              /* LNV_UI_STR_EXPAND */
+    "Collapse",            /* LNV_UI_STR_COLLAPSE */
 };
 
 typedef char lnv_builtin_str_count_check_[
@@ -2409,6 +2415,34 @@ static bool lnv_ui_inset_thickness_valid_(LnvThickness t)
            isfinite(t.bottom) && t.bottom >= 0.0f;
 }
 
+/* Those who asked are laid out again. Nobody else can tell: they get the same room as before. */
+static void lnv_ui_insets_moved_(LnvUi *ui)
+{
+    const uint32_t n = ui->insets_asker_count;
+    uint32_t i;
+    ui->insets_asker_count = 0u;      /* whoever is laid out asks again */
+    if (n > LNV_UI_INSETS_ASKERS_) {
+        lnv_uilay_invalidate_all_measure_ext_(ui);
+        ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+        return;
+    }
+    for (i = 0u; i < n; ++i) {
+        lnv_ui_mark_node_dirty_handle_(ui, ui->insets_askers[i], LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    }
+}
+
+static void lnv_ui_insets_asked_(LnvUi *ui)
+{
+    const LnvNode node = ui->layout_active_node;
+    uint32_t i;
+    if (ui->layout_phase == 0u || node.id == 0u || ui->insets_asker_count > LNV_UI_INSETS_ASKERS_) return;
+    for (i = 0u; i < ui->insets_asker_count; ++i) {
+        if (ui->insets_askers[i].id == node.id) return;
+    }
+    if (i < LNV_UI_INSETS_ASKERS_) ui->insets_askers[i] = node;
+    ui->insets_asker_count = i + 1u;
+}
+
 LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
 {
     LnvUiSafeInsets next;
@@ -2434,11 +2468,17 @@ LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
     }
     next.gesture.top = 0.0f;
     if (memcmp(&ui->safe_insets, &next, sizeof(next)) != 0) {
+        /* A keyboard on its way says its height in every frame. Only popups are laid out by it, and who asks for it; the rest is
+         * moved, below. */
+        const bool only_keyboard = memcmp(&ui->safe_insets.safe, &next.safe, sizeof(next.safe)) == 0 &&
+                                   memcmp(&ui->safe_insets.gesture, &next.gesture, sizeof(next.gesture)) == 0 && ui->popups.count == 0u;
         ui->safe_insets = next;
         if (ui->root.id != 0u) {
             lnv_ui_mark_node_dirty_handle_(ui, ui->root,
-                                           LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                                           only_keyboard ? LNV_UI_DIRTY_RENDER
+                                                         : LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
         }
+        lnv_ui_insets_moved_(ui);
         lnv_ui_apply_ime_avoidance_(ui);
     }
     return LNV_OK;
@@ -2457,6 +2497,7 @@ LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets)
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_get_safe_insets: size %u too small",
                             (unsigned)caller_sz);
     }
+    lnv_ui_insets_asked_((LnvUi *)(uintptr_t)ui);
     copy_sz = (size_t)caller_sz < sizeof(ui->safe_insets) ? (size_t)caller_sz : sizeof(ui->safe_insets);
     memcpy(out_insets, &ui->safe_insets, copy_sz);
     out_insets->size = caller_sz;

@@ -14,6 +14,7 @@
 #include "lunivect/app.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
+#include "a11y_apple.h"
 #include "app_internal.h"
 #include "drag_image.h"
 #include "window_color.h"
@@ -61,6 +62,7 @@ bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurf
 bool lnv_platform_in_callback_(const LnvPlatform *p);
 bool lnv_platform_in_drag_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
+LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
@@ -79,6 +81,13 @@ LNV_EXTERN_C_END
 #define LNV_APP_STATS_DEFAULT 10000u
 #define LNV_APP_RETRY_NS (250 * LNV_NS_PER_MS)          /* device recovery retry while the driver resets */
 #define LNV_APP_SLOT_WAIT_NS (1000 * LNV_NS_PER_MS)     /* longest wait for a swapchain slot */
+#define LNV_APP_CALLED_WAIT_NS (2 * LNV_NS_PER_MS)      /* the same where the display calls: it says a little after its call what it shows */
+#define LNV_APP_SKIP_NS (500 * LNV_NS_PER_MS)           /* a frame is left out to empty the queue at most this often... */
+#define LNV_APP_SKIP_MOST_NS (16 * LNV_NS_PER_SEC)      /* ...and in the end this often if that does not help */
+
+#if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX)
+#  define LNV_APP_HAS_READER_ 1
+#endif
 
 struct LnvWindow {
     LnvApp *app;
@@ -88,6 +97,9 @@ struct LnvWindow {
     LnvGpuSwapchain *sc;
     LnvUi *ui;                   /* NULL unless LnvWindowDesc::ui (floating aux borrows owner_window->ui) */
     LnvA11yWin32Bridge *a11y;    /* Windows UIA bridge (RFC-0017 §4); NULL when inactive */
+#if defined(LNV_APP_HAS_READER_)
+    LnvA11yApple_ *reader;       /* VoiceOver (RFC-0059); NULL with LNV_PLATFORM_WINDOW_NO_A11Y */
+#endif
     LnvCommand cmd_minimize;
     LnvCommand cmd_maximize;
     LnvCommand cmd_close;
@@ -104,6 +116,8 @@ struct LnvWindow {
     float cap_fps;                /* used only when cap_mode == LNV_FRAME_RATE_CAP_FIXED */
     LnvAppFrameCapState_ cap;     /* zero overhead when cap_mode == NONE (period_ns == 0) */
     int64_t cap_wake_ns;          /* earliest due time while deferred in current iteration */
+    int64_t skip_next_ns, skip_hold_ns; /* lnv_app_skip_ */
+    int32_t drawn_w, drawn_h;     /* pixels of the last frame */
     LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
     void *present_cb_user;
     LnvAppPresentQueue_ present_q; /* only touched when present_cb != NULL */
@@ -132,6 +146,7 @@ struct LnvWindow {
     bool dead;           /* destroyed inside a callback: freed at the end of the iteration */
     bool slot_ready;     /* swapchain_wait already succeeded in step 1 of this iteration */
     bool cap_deferred;   /* deferred by frame rate cap before input sampling in step 1 */
+    bool skipped;        /* no frame this time, as the queue in front of the display is full: cap_deferred, too */
     bool has_hit_test;   /* installed LnvPlatformHitTestFn on pw */
     bool has_a11y_hook;  /* installed LnvPlatformA11yGetObjectFn on pw */
 #if defined(LNV_DEBUG)
@@ -206,6 +221,15 @@ struct LnvApp {
     /* lnv_app_apply_date_style_ once lnv_app_set_date_language has been called, for the same reason (RFC-0041 §5). */
     LnvResult (*apply_date_style)(LnvApp *app, const char *language, LnvWindow *only);
     char *date_language;          /* NULL: the regional settings of the user */
+    LnvAppTimerFn timer_fn;       /* lnv_app_set_timer */
+    void *timer_user;
+    int64_t timer_every_ns, timer_next_ns;
+#if defined(LNV_APP_HAS_READER_)
+    bool reader_back;            /* a screen reader wants to go back: with the next events */
+#endif
+    LnvAppAudioSuspendFn audio_fn; /* lnv_app_set_audio_suspend_hook */
+    void *audio_user;
+    bool audio_held;              /* fn(user, true) was for an interruption that has not ended */
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -421,7 +445,9 @@ static void lnv_app_sync_material_(LnvApp *app, LnvWindow *w)
 static void lnv_app_refresh_sys_prefs_(LnvApp *app)
 {
     LnvSystemPrefs prefs = lnv_system_prefs_default();
-    if (lnv_platform_system_prefs(app->platform, &prefs) == LNV_OK) {
+    LnvPlatformCapsEx can = lnv_platform_caps_ex_default();
+    (void)lnv_platform_caps_ex(app->platform, &can);
+    if (can.system_prefs && lnv_platform_system_prefs(app->platform, &prefs) == LNV_OK) {     /* to ask in vain would be in the log */
         app->sys_prefs = prefs;
         app->has_sys_prefs = true;
     } else if (!app->has_sys_prefs) {
@@ -457,6 +483,14 @@ static void lnv_app_apply_reduced_transparency_to_window_(const LnvApp *app, Lnv
     if (w == NULL || w->dead || w->is_floating_aux || w->ui == NULL || !app->has_sys_prefs) return;
     if ((app->sys_prefs.known_mask & LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN) == 0u) return;
     (void)lnv_ui_set_reduced_transparency(w->ui, app->sys_prefs.reduced_transparency);
+}
+
+static void lnv_app_apply_font_scale_to_window_(const LnvApp *app, LnvWindow *w)
+{
+    if (w == NULL || w->dead || w->is_floating_aux || w->ui == NULL || !app->has_sys_prefs) return;
+    if ((app->prefs_flags & LNV_APP_PREFS_NO_AUTO_FONT_SCALE) != 0u) return;
+    if ((app->sys_prefs.known_mask & LNV_SYS_PREF_FONT_SCALE_KNOWN) == 0u) return;
+    (void)lnv_ui_set_font_scale(w->ui, app->sys_prefs.font_scale);
 }
 
 static LnvResult lnv_app_refresh_sys_theme_(LnvApp *app)
@@ -560,6 +594,12 @@ static LnvResult lnv_app_host_get_clipboard_(void *user, LnvStrBuf *out)
     LnvWindow *w = (LnvWindow *)user;
     if (w == NULL || w->app == NULL) return LNV_ERR_INVALID_ARGUMENT;
     return lnv_platform_clipboard_get_text(w->app->platform, out);
+}
+
+static bool lnv_app_host_has_clipboard_(void *user)
+{
+    LnvWindow *w = (LnvWindow *)user;
+    return w != NULL && w->app != NULL && lnv_platform_clipboard_has_format(w->app->platform, "text/plain");
 }
 
 static LnvResult lnv_app_host_set_cursor_(void *user, LnvSystemCursor cursor)
@@ -1888,11 +1928,40 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
     }
 }
 
+static void lnv_app_audio_event_(LnvApp *app, const LnvEvent *ev)
+{
+    const bool lost = ev->type == LNV_EVENT_AUDIO_ROUTE_CHANGED;
+    bool suspend, go_on;
+    if (lost && ev->u.audio_route.reason != LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE) return;
+    suspend = lost || ev->u.audio_interruption.phase == LNV_AUDIO_INTERRUPTION_BEGAN;
+    go_on = !suspend && app->audio_held && ev->u.audio_interruption.should_resume;
+    app->audio_held = suspend && !lost;            /* without the headphones, the end of a call does not begin it again */
+    if (app->audio_fn == NULL || (app->prefs_flags & LNV_APP_PREFS_NO_AUTO_AUDIO_INTERRUPT) != 0u) return;
+    if (!suspend && !go_on) return;
+    app->depth++;
+    app->audio_fn(app->audio_user, suspend);
+    app->depth--;
+}
+
+static void lnv_app_timer_(LnvApp *app, int64_t now_ns)
+{
+    if (app->timer_fn == NULL || now_ns < app->timer_next_ns) return;
+    app->timer_next_ns += app->timer_every_ns;
+    if (app->timer_next_ns <= now_ns) app->timer_next_ns = now_ns + app->timer_every_ns;
+    app->timer_fn(app, now_ns, app->timer_user);
+}
+
 static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
 {
     LnvWindow *w = lnv_app_find_(app, ev->window_id);
     bool handled = false;
     if (ev->type == LNV_EVENT_DRAG_OUT_COMPLETE && app->drag != NULL && app->drag->finished(app, &ev->u.drag_out)) return;
+#if defined(LNV_APP_HAS_READER_)
+    if (ev->type == LNV_EVENT_DID_ENTER_BACKGROUND || ev->type == LNV_EVENT_LOW_MEMORY) {
+        LnvWindow *it;
+        for (it = app->windows; it != NULL; it = it->next) lnv_a11y_apple_rest_(it->reader);
+    }
+#endif
     if (w != NULL) {
         switch (ev->type) {
         case LNV_EVENT_WINDOW_SHOWN:
@@ -2096,6 +2165,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             for (it = app->windows; it != NULL; it = it->next) {
                 lnv_app_apply_reduced_motion_to_window_(app, it);
                 lnv_app_apply_reduced_transparency_to_window_(app, it);
+                lnv_app_apply_font_scale_to_window_(app, it);
             }
         }
     }
@@ -2124,6 +2194,10 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
     }
     if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED) {
         lnv_app_route_app_menu_(app, ev);
+        return;
+    }
+    if (ev->type == LNV_EVENT_AUDIO_INTERRUPTION || ev->type == LNV_EVENT_AUDIO_ROUTE_CHANGED) {
+        lnv_app_audio_event_(app, ev);
         return;
     }
     /* Forward unhandled events to window UI (floating aux windows route to owner->ui + viewport_id;
@@ -2198,6 +2272,16 @@ static void lnv_app_post_(LnvApp *app, LnvEventType type)
 static void lnv_app_drain_events_(LnvApp *app)
 {
     LnvEvent ev;
+#if defined(LNV_APP_HAS_READER_)
+    if (app->reader_back) {
+        app->reader_back = false;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_BACK_REQUESTED;
+        ev.timestamp_ns = lnv_time_now_ns();
+        ev.u.back.phase = LNV_BACK_COMMIT;
+        lnv_app_handle_event_(app, &ev);
+    }
+#endif
     while (lnv_platform_poll_event(app->platform, &ev)) lnv_app_handle_event_(app, &ev);
     lnv_app_flush_deferred_retires_(app);
 }
@@ -2331,8 +2415,14 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     ufi.time_ns = lnv_app_clamp_ui_time_ns_(&owner->last_ui_time_ns, present_time_ns);
     app->depth++;
     lnv_app_menu_bridge_bind_new_bars_(app, owner);   /* or a new MenuBar would be empty for a frame */
+#if defined(LNV_APP_HAS_READER_)
+    lnv_a11y_apple_hold_(owner->reader);
+#endif
     r = lnv_ui_begin_frame(owner->ui, &ufi);
     if (r == LNV_OK) r = lnv_ui_update(owner->ui);
+#if defined(LNV_APP_HAS_READER_)
+    lnv_a11y_apple_update_(owner->reader, ufi.time_ns);
+#endif
     app->depth--;
     if (r != LNV_OK) {
         if (!owner->ui_error_logged) {
@@ -2413,6 +2503,8 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
         if (r != LNV_OK) return r;
     }
+    w->drawn_w = pw;
+    w->drawn_h = ph;
     if (w->color != NULL) {
         cw = lnv_app_color_window_(app, w);
         w->color->ops->plan(w->color, &cw);
@@ -2599,6 +2691,10 @@ static void lnv_window_free_(LnvWindow *w)
         lnv_a11y_win32_destroy(w->a11y);
         w->a11y = NULL;
     }
+#if defined(LNV_APP_HAS_READER_)
+    lnv_a11y_apple_destroy_(w->reader);
+    w->reader = NULL;
+#endif
     if (w->has_hit_test && w->pw != NULL) {
         (void)lnv_platform_window_set_hit_test(w->pw, NULL, NULL);
         w->has_hit_test = false;
@@ -2697,6 +2793,21 @@ static LnvResult lnv_app_wait_slot_(LnvWindow *w, int64_t timeout_ns)
     return lnv_gpu_swapchain_wait(w->sc, timeout_ns);
 }
 
+/* Where the display calls for each frame (iOS), a frame too many in front of it stays there: each one after it is seen one refresh later, and
+ * nothing makes the queue shorter, as one is drawn for each that is seen. Leaving one out does (KI-2271). If the queue is full again at once the
+ * GPU takes that long, and leaving more out would only cost frames: then it is tried more and more seldom. */
+static bool lnv_app_skip_(LnvWindow *w, int64_t now_ns)
+{
+    int32_t pw = 0, ph = 0;
+    if (now_ns < w->skip_next_ns) return false;
+    lnv_platform_window_pixel_size(w->pw, &pw, &ph);
+    if (pw != w->drawn_w || ph != w->drawn_h) return false;   /* the old picture would be seen stretched */
+    if (now_ns - w->skip_next_ns >= w->skip_hold_ns) w->skip_hold_ns = LNV_APP_SKIP_NS;
+    else if (w->skip_hold_ns < LNV_APP_SKIP_MOST_NS) w->skip_hold_ns *= 2;
+    w->skip_next_ns = now_ns + w->skip_hold_ns;
+    return true;
+}
+
 /* ==== Live resize (Platform callback, RFC-0003 §2) ============================================== */
 
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep);
@@ -2740,6 +2851,46 @@ static void lnv_app_live_resize_(void *user, LnvPlatform *platform, uint32_t win
 
 /* ==== Main loop ================================================================================== */
 
+/* How long there is nothing to do, if no window wants a frame: until something of the UI, of a window's rate or of a lost device is due.
+ * -1: until somebody comes. */
+static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
+{
+    const LnvWindow *w;
+    int64_t timeout = -1;
+    int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, now_ns);
+    if (app->timer_fn != NULL && app->timer_next_ns < ui_dl) ui_dl = app->timer_next_ns;
+    if (ui_dl < INT64_MAX) {
+        timeout = ui_dl - now_ns;
+        if (timeout < 0) timeout = 0;
+    }
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->dead) continue;
+        if (w->cap_deferred && w->cap_wake_ns > 0) {
+            int64_t cap_t = w->cap_wake_ns - now_ns;
+            if (cap_t < 0) cap_t = 0;
+            if (timeout < 0 || cap_t < timeout) timeout = cap_t;
+        }
+        if (w->color != NULL && w->color->off_ns != 0) {
+            const int64_t dark = w->color->off_ns > now_ns ? w->color->off_ns - now_ns : 0;
+            if (timeout < 0 || dark < timeout) timeout = dark;
+        }
+        if (w->present_cb != NULL && w->present_q.count > 0u) {
+            int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, now_ns);
+            if (p_dl < INT64_MAX) {
+                int64_t p_t = p_dl - now_ns;
+                if (p_t < 0) p_t = 0;
+                if (timeout < 0 || p_t < timeout) timeout = p_t;
+            }
+        }
+    }
+    if (app->lost && !app->backgrounded) {
+        int64_t rec_t = app->next_recovery_ns - now_ns;
+        if (rec_t < 0) rec_t = 0;
+        if (timeout < 0 || rec_t < timeout) timeout = rec_t;
+    }
+    return timeout;
+}
+
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
 {
     LnvWindow *w;
@@ -2747,7 +2898,9 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     bool want = false;
     /* The system waits for us during a drag: a window whose swapchain has no room gets its frame with the next call. */
     const bool nested = app->drag != NULL && app->drag->holds_thread;
-    const int64_t slot_wait_ns = nested ? 0 : LNV_APP_SLOT_WAIT_NS;
+    /* On iOS it does for every frame, and the touches come on this thread, too. */
+    const bool called = !nested && lnv_platform_kind_(app->platform) == LNV_PLATFORM_BACKEND_IOS;
+    const int64_t slot_wait_ns = nested ? 0 : called ? LNV_APP_CALLED_WAIT_NS : LNV_APP_SLOT_WAIT_NS;
     int64_t t_wait_end, t_input;
     uint64_t live;
     LnvResult r;
@@ -2759,12 +2912,12 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     }
     lnv_app_reap_(app);
     app->depth++;
-    if (app->lost) lnv_app_recover_(app);
+    if (app->lost && !app->backgrounded) lnv_app_recover_(app);   /* iOS ends a program that uses the GPU there */
     /* 1. wait for room in the swapchains that will render (outside GPU frames), or sleep */
     t_wait_end = lnv_time_now_ns();
     for (w = app->windows; w != NULL; w = w->next) {
         if (!nested) w->slot_ready = false;   /* else the loop outside may have waited for it, and only one wait gets each slot */
-        w->cap_deferred = false;
+        w->cap_deferred = w->skipped = false;
         w->cap_wake_ns = 0;
         if (!w->dead && w->color != NULL && w->color->off_ns != 0 && t_wait_end >= w->color->off_ns) {
             LnvAppColorWindow_ cw = lnv_app_color_window_(app, w);
@@ -2794,42 +2947,17 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             } else if (r != LNV_ERR_TIMEOUT) {
                 lnv_app_after_gpu_error_(app, r);
                 break;
+            } else if (called && lnv_app_skip_(w, lnv_time_now_ns())) {
+                w->skipped = w->cap_deferred = true;
+                w->cap_wake_ns = t_wait_end;   /* at once: with the next call */
+            } else if (called) {
+                w->slot_ready = true;          /* acquiring it waits */
             }
         }
     }
     t_wait_end = lnv_time_now_ns();
     if (!want && may_sleep && app->windows != NULL && !lnv_app_quitting_(app) && app->fatal == LNV_OK) {
-        int64_t timeout = -1;
-        int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, t_wait_end);
-        if (ui_dl < INT64_MAX) {
-            timeout = ui_dl - t_wait_end;
-            if (timeout < 0) timeout = 0;
-        }
-        for (w = app->windows; w != NULL; w = w->next) {
-            if (w->dead) continue;
-            if (w->cap_deferred && w->cap_wake_ns > 0) {
-                int64_t cap_t = w->cap_wake_ns - t_wait_end;
-                if (cap_t < 0) cap_t = 0;
-                if (timeout < 0 || cap_t < timeout) timeout = cap_t;
-            }
-            if (w->color != NULL && w->color->off_ns != 0) {
-                const int64_t dark = w->color->off_ns > t_wait_end ? w->color->off_ns - t_wait_end : 0;
-                if (timeout < 0 || dark < timeout) timeout = dark;
-            }
-            if (w->present_cb != NULL && w->present_q.count > 0u) {
-                int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, t_wait_end);
-                if (p_dl < INT64_MAX) {
-                    int64_t p_t = p_dl - t_wait_end;
-                    if (p_t < 0) p_t = 0;
-                    if (timeout < 0 || p_t < timeout) timeout = p_t;
-                }
-            }
-        }
-        if (app->lost) {
-            int64_t rec_t = app->next_recovery_ns - t_wait_end;
-            if (rec_t < 0) rec_t = 0;
-            if (timeout < 0 || rec_t < timeout) timeout = rec_t;
-        }
+        const int64_t timeout = lnv_app_idle_timeout_(app, t_wait_end);
         if (g_app_present_hooks_for_test_.on_wait_event != NULL) {
             g_app_present_hooks_for_test_.on_wait_event(timeout);
         }
@@ -2840,6 +2968,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     /* 2. sample input */
     live = app->counters.live_resize_frames;
     lnv_app_drain_events_(app);
+    lnv_app_timer_(app, lnv_time_now_ns());
     t_input = lnv_time_now_ns();
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
@@ -2850,7 +2979,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     }
     /* Decide deferral for every capped window after events were handled: an idle window may want a frame only since then. */
     for (w = app->windows; w != NULL; w = w->next) {
-        if (w->cap_mode == LNV_FRAME_RATE_CAP_NONE) continue;
+        if (w->cap_mode == LNV_FRAME_RATE_CAP_NONE || w->skipped) continue;
         w->cap_deferred = !lnv_app_frame_cap_check_(&w->cap, w->present_mode == LNV_GPU_PRESENT_FIFO,
                                                     t_input, &w->cap_wake_ns, NULL);
     }
@@ -2923,12 +3052,46 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     return app->fatal;
 }
 
+bool lnv_app_has_windows_(const LnvApp *app)
+{
+    return app->windows != NULL;
+}
+
+float lnv_app_frame_limit_(const LnvApp *app)
+{
+    const LnvWindow *w;
+    int64_t shortest = INT64_MAX;
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->cap_mode != LNV_FRAME_RATE_CAP_FIXED || w->cap.period_ns <= 0) return 0.0f;
+        if (w->cap.period_ns < shortest) shortest = w->cap.period_ns;
+    }
+    return shortest == INT64_MAX ? 0.0f : (float)(1e9 / (double)shortest);
+}
+
+int64_t lnv_app_next_look_(const LnvApp *app, int64_t now_ns)
+{
+    const LnvWindow *w;
+    int64_t timeout;
+    if (!app->lost && app->fatal == LNV_OK) {
+        for (w = app->windows; w != NULL; w = w->next) {
+            if (!w->cap_deferred && lnv_app_wants_frame_(w, now_ns)) return 0;
+        }
+    }
+    timeout = lnv_app_idle_timeout_(app, now_ns);
+    return timeout < 0 ? INT64_MAX : timeout == 0 ? 0 : now_ns + timeout;
+}
+
 LnvResult lnv_app_run(LnvApp *app)
 {
     LnvResult r;
     LNV_VERIFY_ARG(app != NULL);
     r = lnv_app_enter_(app, "lnv_app_run");
     if (r != LNV_OK) return r;
+    if (lnv_platform_kind_(app->platform) == LNV_PLATFORM_BACKEND_IOS) {
+        /* UIKit has the thread: a loop here would keep the touches from it, and iOS ends a program that does not answer. */
+        return lnv_context_fail(app->ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_app_run: on iOS the run loop is UIKit's; start the program with lnv_ios_main, which calls lnv_app_poll");
+    }
     if (lnv_app_busy_(app)) return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "lnv_app_run: called from inside a callback");
     if (app->fatal != LNV_OK) return app->fatal;
     lnv_app_reap_(app);
@@ -2963,6 +3126,33 @@ void lnv_app_quit(LnvApp *app)
 void lnv_app_wake(LnvApp *app)
 {
     if (app != NULL) lnv_platform_wake(app->platform);
+}
+
+#define LNV_APP_TIMER_MAX_NS_ (365 * (int64_t)24 * 3600 * LNV_NS_PER_SEC)      /* and then the sum of now and it is always a time */
+
+LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL && (fn == NULL || interval_ns >= LNV_NS_PER_MS));
+    r = lnv_app_enter_(app, "lnv_app_set_timer");
+    if (r != LNV_OK) return r;
+    app->timer_fn = fn;
+    app->timer_user = user;
+    app->timer_every_ns = interval_ns < LNV_APP_TIMER_MAX_NS_ ? interval_ns : LNV_APP_TIMER_MAX_NS_;
+    app->timer_next_ns = fn != NULL ? lnv_time_now_ns() + app->timer_every_ns : 0;
+    return LNV_OK;
+}
+
+LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL);
+    r = lnv_app_enter_(app, "lnv_app_set_audio_suspend_hook");
+    if (r != LNV_OK) return r;
+    app->audio_fn = fn;
+    app->audio_user = user;
+    app->audio_held = false;                       /* what was paused was paused for another */
+    return LNV_OK;
 }
 
 /* ==== Creation =================================================================================== */
@@ -3139,7 +3329,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (r == LNV_OK) {
         LnvGpuCaps gcaps = lnv_gpu_caps_init();
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "gpu_device_created");
-        if (lnv_gpu_device_caps(app->device, &gcaps) == LNV_OK && gcaps.timestamp_queries &&
+        if (lnv_gpu_device_caps(app->device, &gcaps) == LNV_OK && (gcaps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u &&
             lnv_gpu_set_timing(app->device, true) == LNV_OK) {
             app->timing_enabled = true;
         }
@@ -3296,6 +3486,23 @@ LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path)
 
 /* ==== Windows ===================================================================================== */
 
+#if defined(LNV_APP_HAS_READER_)
+static void lnv_app_reader_kick_(void *user)
+{
+    lnv_app_wake(((LnvWindow *)user)->app);
+}
+
+/* As the button of Android and Esc do it (RFC-0025 §6), but the reader has to be told whether there is anything to go back from. */
+static bool lnv_app_reader_back_(void *user)
+{
+    const LnvWindow *w = (const LnvWindow *)user;
+    if (!w->app->has_back_stack && !lnv_ui_has_open_popup_for_app_(w->ui)) return false;
+    w->app->reader_back = true;
+    lnv_app_wake(w->app);
+    return true;
+}
+#endif
+
 #if defined(_WIN32)
 static intptr_t lnv_app_a11y_get_object_(void *user, uint32_t window_id, uintptr_t wparam, intptr_t lparam)
 {
@@ -3424,6 +3631,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             host.user = w;
             host.set_clipboard_text = lnv_app_host_set_clipboard_;
             host.get_clipboard_text = lnv_app_host_get_clipboard_;
+            if (cx.clipboard_mime) host.has_clipboard_text = lnv_app_host_has_clipboard_;
             host.set_cursor = lnv_app_host_set_cursor_;
             host.set_text_input = lnv_app_host_set_text_input_;
             host.open_url = lnv_app_host_open_url_;
@@ -3452,6 +3660,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
             lnv_app_apply_reduced_motion_to_window_(app, w);
             lnv_app_apply_reduced_transparency_to_window_(app, w);
+            lnv_app_apply_font_scale_to_window_(app, w);
             lnv_app_sync_material_(app, w);
         }
         if (r == LNV_OK && (app->prefs_flags & LNV_APP_PREFS_FOLLOW_SYSTEM_RTL) != 0u) {
@@ -3507,6 +3716,14 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
                 LNV_LOG_WARNF(app->ctx, "app",
                               "lnv_a11y_win32_create failed (%s); Windows UIA disabled", lnv_result_name(ar));
             }
+        }
+#endif
+#if defined(LNV_APP_HAS_READER_)
+        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u && sd.surface.window != NULL &&
+            (sd.surface.kind == LNV_NATIVE_SURFACE_UIKIT || sd.surface.kind == LNV_NATIVE_SURFACE_COCOA)) {
+            const LnvA11yHost_ host = {w, lnv_app_reader_kick_, lnv_app_reader_back_};
+            w->reader = lnv_a11y_apple_create_(w->ui, app->allocator, sd.surface.window, &host);
+            if (w->reader == NULL) LNV_LOG_WARNF(app->ctx, "app", "no memory: a screen reader finds nothing in window %u", (unsigned)w->id);
         }
 #endif
     }

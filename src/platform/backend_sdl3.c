@@ -599,6 +599,7 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE: ev.type = LNV_EVENT_WINDOW_POINTER_LEAVE; break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:   /* on macOS whenever the headroom moves (NSApplicationDidChangeScreenParameters...) */
             if (w->display_color_changed != NULL) w->display_color_changed(p, w);
             return;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -2689,6 +2690,8 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_materials = win_drv ? lnv_win32_materials_() : 0u;
         out->window_display_color = win_drv;
     }
+#elif defined(__APPLE__)
+    out->window_display_color = true;
 #endif
 }
 
@@ -3781,8 +3784,17 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_set_opacity,
     lnv_sdl_window_set_background,
     lnv_sdl_window_set_material,
-    NULL,   /* window_display_color: window_color.c (Windows) */
-    NULL,   /* window_request_headroom: nothing to ask for on Windows */
+    NULL,   /* window_display_color: window_color.c (Windows, macOS) */
+    NULL,   /* window_request_headroom: nothing to ask for on Windows; on macOS the layer asks */
+    NULL,   /* file_open: the dialogs give paths */
+    NULL,   /* file_name */
+    NULL,   /* file_token */
+    NULL,   /* set_audio_session */
+#if defined(__APPLE__)
+    true,   /* display_color_live */
+#else
+    false,
+#endif
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

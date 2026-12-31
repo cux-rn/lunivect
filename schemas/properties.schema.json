@@ -27,6 +27,7 @@
     "TabView.title",
     "acceptTab",
     "accessibleDescription",
+    "accessibleHeading",
     "accessibleHidden",
     "accessibleLiveRegion",
     "accessibleName",
@@ -34,6 +35,7 @@
     "allowEmpty",
     "allowFloating",
     "autoHideOnNativeAppMenu",
+    "autocorrect",
     "backdropFilter",
     "background",
     "borderBrush",
@@ -65,6 +67,7 @@
     "edgeFade",
     "editable",
     "enabled",
+    "enterKey",
     "enterMotion",
     "estimatedItemExtent",
     "exitMotion",
@@ -98,6 +101,7 @@
     "indent",
     "indeterminate",
     "itemExtent",
+    "keyboard",
     "lang",
     "lastChildFill",
     "letterSpacing",
@@ -556,6 +560,21 @@
         "semantics"
       ]
     },
+    "accessibleHeading": {
+      "id": 240,
+      "owner": "Node",
+      "type": "Int32",
+      "default": 0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ],
+      "min": 0,
+      "max": 6
+    },
     "accessibleHidden": {
       "id": 181,
       "owner": "Node",
@@ -662,6 +681,17 @@
         "render",
         "semantics"
       ]
+    },
+    "autocorrect": {
+      "id": 237,
+      "owner": "TextArea",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "backdropFilter": {
       "id": 159,
@@ -1136,6 +1166,25 @@
       "affects": [
         "render",
         "semantics"
+      ]
+    },
+    "enterKey": {
+      "id": 238,
+      "owner": "TextField",
+      "type": "Enum",
+      "default": "default",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "default",
+        "done",
+        "next",
+        "search",
+        "send",
+        "go"
       ]
     },
     "enterMotion": {
@@ -1654,6 +1703,25 @@
         "render"
       ],
       "min": 0.0
+    },
+    "keyboard": {
+      "id": 239,
+      "owner": "TextField",
+      "type": "Enum",
+      "default": "text",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "text",
+        "email",
+        "url",
+        "number",
+        "decimal",
+        "search"
+      ]
     },
     "lang": {
       "id": 41,

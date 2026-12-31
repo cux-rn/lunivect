@@ -19,6 +19,7 @@ LNV_DECLARE_SUITE(ui_grid)
 LNV_DECLARE_SUITE(ui_kit)
 LNV_DECLARE_SUITE(ui_rules)
 LNV_DECLARE_SUITE(ui_a11y)
+LNV_DECLARE_SUITE(ui_reader)
 LNV_DECLARE_SUITE(ui_scroll)
 LNV_DECLARE_SUITE(ui_touch)
 LNV_DECLARE_SUITE(ui_binding)
@@ -85,6 +86,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_kit),
     LNV_SUITE_REF(ui_rules),
     LNV_SUITE_REF(ui_a11y),
+    LNV_SUITE_REF(ui_reader),
     LNV_SUITE_REF(ui_scroll),
     LNV_SUITE_REF(ui_touch),
     LNV_SUITE_REF(ui_binding),

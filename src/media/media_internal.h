@@ -568,6 +568,8 @@ void      lnv_media_apple_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice 
                                             const LnvMediaVideoCapsQuery *query,
                                             LnvMediaVideoCaps *out_caps);
 LnvResult lnv_media_apple_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
+/* For tests: iOS has taken the decoder away, and does not give it back at the next `refuses` tries. */
+void      lnv_media_apple_test_cut_(LnvMediaVideoDecoder *dec, uint32_t refuses);
 
 #if defined(__APPLE__) && defined(LNV_HAS_GPU)
 void     *lnv_media_apple_metal_cache_create_(LnvGpuDevice *gpu);

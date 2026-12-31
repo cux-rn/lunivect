@@ -34,6 +34,10 @@
 #  include "../gpu/common/dxgi_feedback_win32.h"
 #endif
 
+#if defined(__APPLE__)
+#  include <TargetConditionals.h>
+#endif
+
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -780,7 +784,7 @@ static void test_frame_stats(void)
         if (x->gpu_time_ns >= 0) measured++;
         if (i > 0) LNV_CHECK_EQ_U64(x->frame_number, st[i - 1].frame_number + 1u);   /* oldest first */
     }
-    if (caps.timestamp_queries) {
+    if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) {
         /* Completed frames (all except at most frames_in_flight recent frames) carry gpu_time_ns >= 0. */
         printf("  frame_stats: %u/%u measured (oldest gpu_time_ns=%lld)\n", (unsigned)measured, (unsigned)n,
                (long long)st[0].gpu_time_ns);
@@ -3945,6 +3949,8 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     g_app_mock_prefs_.reduced_motion = true;
     g_app_mock_prefs_.reduced_transparency = true;
     g_app_mock_prefs_.accent_color = sys_accent;
+    g_app_mock_prefs_.font_scale = 1.25f;
+    g_app_mock_prefs_.known_mask |= LNV_SYS_PREF_FONT_SCALE_KNOWN;
 
     wd = lnv_window_desc_default();
     wd.title = "SysPrefs Default";
@@ -3957,6 +3963,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
                             app_theme_color_(hc_ref, "window.background")));
     LNV_CHECK(lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
     LNV_CHECK(lnv_ui_reduced_transparency(ui));
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 1.25f, 0.0f);
     LNV_CHECK(!app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
                              sys_accent));
 
@@ -3964,6 +3971,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     g_app_mock_prefs_.high_contrast = false;
     g_app_mock_prefs_.reduced_motion = false;
     g_app_mock_prefs_.reduced_transparency = false;
+    g_app_mock_prefs_.font_scale = 2.0f;
     g_app_mock_prefs_.theme = LNV_THEME_DARK;
     LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
     LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
@@ -3971,6 +3979,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
                             app_theme_color_(dark_ref, "window.background")));
     LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
     LNV_CHECK(!lnv_ui_reduced_transparency(ui));
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 2.0f, 0.0f);
 
     /* A system that cannot tell leaves alone what the application has set. */
     g_app_mock_prefs_.known_mask &= ~(uint32_t)LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN;
@@ -3998,6 +4007,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     ad.callbacks.event = app_keep_glass_event_;
     ad.prefs_flags = LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST |
                      LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION |
+                     LNV_APP_PREFS_NO_AUTO_FONT_SCALE |
                      LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT;
     LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
     plat = lnv_app_platform(f.app);
@@ -4021,6 +4031,7 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
                             app_theme_color_(light_ref, "window.background")));
     LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 1.0f, 0.0f);
     LNV_CHECK(lnv_ui_reduced_transparency(ui));   /* no flag keeps it off; the application does (RFC-0029 §6.4.8) */
     LNV_CHECK_OK(lnv_ui_set_reduced_transparency(ui, false));
     LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
@@ -5121,7 +5132,7 @@ static void test_window_create_fail_after_sc_acks_safely(void)
 
 static void test_app_single_instance_secondary_exits(void)
 {
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)   /* there is only ever one */
     LnvContext *ctx = NULL;
     LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
     LnvSingleInstance *primary = NULL;

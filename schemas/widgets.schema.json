@@ -106,6 +106,7 @@
         "windowChrome",
         "accessibleName",
         "accessibleDescription",
+        "accessibleHeading",
         "accessibleHidden",
         "sticky",
         "stickyOffset"
@@ -1171,6 +1172,7 @@
         "scrollBarStyle",
         "contentInsets",
         "smoothScroll",
+        "autocorrect",
         "textDrag",
         "edgeFade"
       ],
@@ -1201,6 +1203,9 @@
         "readOnly",
         "password",
         "maxLength",
+        "keyboard",
+        "enterKey",
+        "autocorrect",
         "textDrag"
       ],
       "events": [

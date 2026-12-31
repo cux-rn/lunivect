@@ -614,6 +614,51 @@ static void sys_font_worker_fn(void *arg)
 }
 #endif
 
+#if defined(_WIN32) || defined(__APPLE__)
+/* A glyph that has been found has to be seen, too: on iOS the outlines of the Chinese font are in a format of its own (KI-2260). */
+static void check_drawn(LnvTextEngine *eng, const LnvTextLayout *ly, const char *label)
+{
+    uint32_t r, g, seen = 0u;
+    for (r = 0u; r < ly->run_count; ++r) {
+        const LnvGlyphRun *run = &ly->runs[r].pub;
+        for (g = 0u; g < run->glyph_count; ++g) {
+            LnvGlyphRasterDesc rd;
+            LnvGlyphBitmap bm;
+            LnvPathData path;
+            LnvResult res;
+            uint32_t i, top = 0u;
+            memset(&rd, 0, sizeof(rd));
+            rd.size = (uint32_t)sizeof(rd);
+            rd.size_px = 36.0f;
+            rd.mode = LNV_GLYPH_RASTER_COLOR;
+            res = lnv_text_rasterize_glyph(eng, run->face, run->glyphs[g], &rd, &bm);
+            if (res != LNV_OK) {
+                lnv_test_failf(__FILE__, __LINE__, "script '%s', '%s': glyph %u is not drawn: %s", label, lnv_font_face_family(run->face),
+                               (unsigned)run->glyphs[g], lnv_result_name(res));
+                continue;
+            }
+            for (i = 0u; i < bm.pitch * bm.height; ++i) top = bm.pixels[i] > top ? bm.pixels[i] : top;
+            if (top < 200u) continue;
+            seen++;
+            LNV_CHECK(bm.width >= 2u && bm.width <= 80u && bm.height >= 2u && bm.height <= 80u && bm.left > -20 && bm.left < 20 && bm.top > -20 && bm.top <= 60);
+            if (bm.format != LNV_GLYPH_BITMAP_A8) continue;
+            /* What is stroked and warped is the same shape. */
+            LNV_CHECK_OK(lnv_text_glyph_outline(eng, run->face, run->glyphs[g], 36.0f, 0u, &path));
+            {
+                float x0 = 1e9f, x1 = -1e9f;
+                for (i = 0u; i < path.point_count; ++i) {
+                    x0 = path.points[i].x < x0 ? path.points[i].x : x0;
+                    x1 = path.points[i].x > x1 ? path.points[i].x : x1;
+                }
+                LNV_CHECK(path.verb_count >= 4u);
+                LNV_CHECK(x0 > (float)bm.left - 3.0f && x1 < (float)bm.left + (float)bm.width + 3.0f && x1 - x0 > (float)bm.width - 3.0f);
+            }
+        }
+    }
+    if (seen == 0u) lnv_test_failf(__FILE__, __LINE__, "script '%s': nothing can be seen", label);
+}
+#endif
+
 static void test_system_fonts(void)
 {
     LnvTrackingAllocator tracker;
@@ -667,6 +712,32 @@ static void test_system_fonts(void)
         LNV_CHECK(lnv_font_face_id(zh.face) != lnv_font_face_id(ja.face));
     }
 
+#if defined(__APPLE__)
+    /* What the system's own font calls itself begins with a dot, and an application may hand it back. Core Text finds nothing by such a name
+     * and gives Times New Roman: it has to be the system's font, also where the search for another character begins. */
+    {
+        static const char *const k_own[] = {"", ".SFCompact", ".SFUI", ".AppleSystemUIFont"};
+        const uint32_t check_mark = 0x2713u, han = 0x9AA8u;
+        size_t oi;
+        printf("  text.system_fonts: system-ui is '%s'\n", lnv_font_face_family(m.face));
+        for (oi = 0u; oi < sizeof(k_own) / sizeof(k_own[0]); ++oi) {
+            const char *name = k_own[oi][0] != '\0' ? k_own[oi] : lnv_font_face_family(m.face);
+            LnvTextMatchResult_ own, mark, mark_own, zh, zh_own;
+            q.family = name;
+            own = lnv_text_match_font_(sys, &q, "en", 16.0f);
+            mark_own = lnv_text_resolve_cluster_font_(sys, &q, "en", 16.0f, &check_mark, 1u);
+            zh_own = lnv_text_resolve_cluster_font_(sys, &q, "zh-Hans", 16.0f, &han, 1u);
+            q.family = "system-ui";
+            mark = lnv_text_resolve_cluster_font_(sys, &q, "en", 16.0f, &check_mark, 1u);
+            zh = lnv_text_resolve_cluster_font_(sys, &q, "zh-Hans", 16.0f, &han, 1u);
+            LNV_REQUIRE(own.face != NULL && mark.face != NULL && zh.face != NULL);
+            if (own.face != m.face || mark_own.face != mark.face || zh_own.face != zh.face) {
+                lnv_test_failf(__FILE__, __LINE__, "'%s' is '%s', not '%s'", name, lnv_font_face_family(own.face), lnv_font_face_family(m.face));
+            }
+        }
+    }
+#endif
+
     /* Multi-script zero-.notdef coverage (Latin, zh-Hans, ja, ko, ar, th, Emoji) */
     {
         static const struct {
@@ -706,6 +777,7 @@ static void test_system_fonts(void)
                 lnv_test_failf(__FILE__, __LINE__, "script '%s' had %u missing glyphs",
                                k_scripts[si].label, (unsigned)tm.missing_glyphs);
             }
+            check_drawn(eng, ly, k_scripts[si].label);
             lnv_text_layout_destroy(ly);
         }
     }

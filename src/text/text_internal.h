@@ -59,6 +59,7 @@ typedef struct LnvTextBlob_ {
     size_t alloc_size;
     size_t alloc_align;
     bool owned;
+    bool mapped;                 /* `data` is the file itself: lnv_text_blob_map_file_ */
     uint64_t content_hash;
     LnvAtomicU32 refs;
     hb_blob_t *hb_blob;
@@ -84,6 +85,7 @@ struct LnvFontFace {
     bool has_colr;               /* COLR (v0 or v1) + CPAL */
     bool has_bitmap_color;       /* CBDT/CBLC or sbix PNG strikes */
     bool has_color;              /* has_colr || (has_bitmap_color && LNV_HAS_IMAGE) */
+    bool system_draws;           /* its outlines are in a format of the system: lnv_text_plat_glyph_path_ (Apple only) */
     uint16_t upem;
     LnvFontMetrics unit_metrics; /* metrics at size = 1.0 */
     hb_face_t *hb_face;          /* immutable */
@@ -302,6 +304,12 @@ LnvResult lnv_text_blob_create_owned_(const LnvAllocator *alloc, uint8_t *data, 
 LnvResult lnv_text_blob_create_borrowed_(const LnvAllocator *alloc, const void *data, size_t size,
                                          LnvTextBlob_ **out_blob);
 LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob);
+#if defined(__APPLE__)
+/* The same for a file that nobody writes to while we run: it stays where it is, and the system can take its memory back at any time. */
+LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob);
+/* Of all engines together. No allocator counts these, so the tests ask here whether a file has been let go. Any thread. */
+uint64_t lnv_text_mapped_bytes_(void);
+#endif
 void lnv_text_blob_retain_(LnvTextBlob_ *blob);
 void lnv_text_blob_release_(LnvTextBlob_ *blob);
 
@@ -382,6 +390,23 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
  * Returns true if the platform provided breaks (out_breaks[i] = 1 allows break after codepoints[i]). */
 bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,
                                    const char *lang, uint8_t *out_breaks);
+
+/* ---- Glyphs that only the system can draw (Apple, KI-2260) ------------------------------------ */
+/* PingFang, the Chinese font of iOS 18 and macOS 15 and later, has its outlines in the table 'hvgl', and the pictures of Apple Color
+ * Emoji on iOS are 'emjc': FreeType and HarfBuzz read neither. Core Text gives the outline, which then goes the way of all outlines, and
+ * draws the picture. Owner thread. */
+#if defined(__APPLE__)
+#  define LNV_TEXT_NATIVE_GLYPHS_ 1
+#endif
+
+/* A piece of an outline: 1 point for MOVE_TO and LINE_TO, 2 and 3 for the curves, none for CLOSE; x and y of each, 1 is the size of the
+ * font, y goes up. */
+typedef void (*LnvTextSegmentFn_)(void *user, LnvPathVerb verb, const float *xy);
+/* Calls `add` for each piece of the outline of `glyph`; never for a glyph without one. LNV_ERR_NOT_FOUND: not a font of the system. */
+LnvResult lnv_text_plat_glyph_path_(LnvTextPlat_ *plat, const LnvFontFace *face, uint32_t glyph, LnvTextSegmentFn_ add, void *user);
+/* The picture of `glyph` in the raster buffer of the engine. *out_had_color stays false if it has none. */
+LnvResult lnv_text_plat_glyph_picture_(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, float size_px, LnvGlyphBitmap *out,
+                                       bool *out_had_color);
 
 /* ---- Engine scratch pool & shaping cache (text_engine.c) ------------------------------------- */
 void lnv_text_scratch_acquire_(LnvTextEngine *engine, hb_buffer_t **out_hb, void **out_script_loc);

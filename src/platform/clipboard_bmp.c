@@ -162,56 +162,12 @@ static LnvResult lnv_bmp_classify_missing_(LnvPlatform *p, const char *fn)
     return lnv_platform_fail_(p, LNV_ERR_NOT_FOUND, "%s: image/bmp is not on the clipboard", fn);
 }
 
-LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
-                                                 uint32_t width, uint32_t height,
-                                                 const uint8_t *rgba8)
+void lnv_bmp_write_(uint8_t *bmp, uint32_t width, uint32_t height, const uint8_t *rgba8)
 {
-    static const char fn[] = "lnv_platform_clipboard_set_image_rgba8";
-    size_t row_bytes = 0u;
-    size_t pixel_bytes = 0u;
-    size_t header_bytes = LNV_BMP_FILE_HDR_SIZE_ + LNV_BMP_V5_HDR_SIZE_;
-    size_t bmp_bytes = 0u;
-    uint8_t *bmp;
-    uint8_t *dib;
-    uint8_t *dst_pixels;
+    const size_t header_bytes = LNV_BMP_HEADER_, row_bytes = (size_t)width * 4u, pixel_bytes = row_bytes * height;
+    const size_t bmp_bytes = header_bytes + pixel_bytes;
+    uint8_t *dib, *dst_pixels;
     uint32_t y;
-    LnvClipboardItem item;
-    LnvResult r;
-
-    LNV_VERIFY_ARG(platform != NULL && rgba8 != NULL);
-    r = lnv_bmp_enter_(platform, fn);
-    if (r != LNV_OK) return r;
-    if (width == 0u || height == 0u) {
-        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
-                                  "%s: image dimensions must be non-zero (%ux%u)",
-                                  fn, (unsigned)width, (unsigned)height);
-    }
-    if (width > LNV_BMP_MAX_DIM_ || height > LNV_BMP_MAX_DIM_) {
-        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
-                                  "%s: image dimensions %ux%u exceed maximum %u",
-                                  fn, (unsigned)width, (unsigned)height, (unsigned)LNV_BMP_MAX_DIM_);
-    }
-    if (lnv_mul_overflow_size((size_t)width, 4u, &row_bytes) ||
-        lnv_mul_overflow_size(row_bytes, (size_t)height, &pixel_bytes) ||
-        lnv_add_overflow_size(header_bytes, pixel_bytes, &bmp_bytes)) {
-        return lnv_platform_fail_(platform, LNV_ERR_OVERFLOW, "%s: BMP buffer size overflow", fn);
-    }
-    if (pixel_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES || bmp_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
-        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
-                                  "%s: encoded BMP (%zu bytes) exceeds %u byte clipboard limit",
-                                  fn, bmp_bytes, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
-    }
-    if (platform->be->clipboard_set_data == NULL) {
-        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
-                                  fn, platform->be->name);
-    }
-
-    bmp = (uint8_t *)lnv_alloc(platform->allocator, bmp_bytes, 1u);
-    if (bmp == NULL) {
-        return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory allocating %zu-byte BMP",
-                                  fn, bmp_bytes);
-    }
-
     /* 14-byte BITMAPFILEHEADER */
     memset(bmp, 0, header_bytes);
     bmp[0] = (uint8_t)'B';
@@ -250,7 +206,56 @@ LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
             dst_row[o + 3u] = src_row[o + 3u]; /* A */
         }
     }
+}
 
+LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
+                                                 uint32_t width, uint32_t height,
+                                                 const uint8_t *rgba8)
+{
+    static const char fn[] = "lnv_platform_clipboard_set_image_rgba8";
+    size_t row_bytes = 0u;
+    size_t pixel_bytes = 0u;
+    const size_t header_bytes = LNV_BMP_HEADER_;
+    size_t bmp_bytes = 0u;
+    uint8_t *bmp;
+    LnvClipboardItem item;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(platform != NULL && rgba8 != NULL);
+    r = lnv_bmp_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (width == 0u || height == 0u) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: image dimensions must be non-zero (%ux%u)",
+                                  fn, (unsigned)width, (unsigned)height);
+    }
+    if (width > LNV_BMP_MAX_DIM_ || height > LNV_BMP_MAX_DIM_) {
+        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                  "%s: image dimensions %ux%u exceed maximum %u",
+                                  fn, (unsigned)width, (unsigned)height, (unsigned)LNV_BMP_MAX_DIM_);
+    }
+    if (lnv_mul_overflow_size((size_t)width, 4u, &row_bytes) ||
+        lnv_mul_overflow_size(row_bytes, (size_t)height, &pixel_bytes) ||
+        lnv_add_overflow_size(header_bytes, pixel_bytes, &bmp_bytes)) {
+        return lnv_platform_fail_(platform, LNV_ERR_OVERFLOW, "%s: BMP buffer size overflow", fn);
+    }
+    if (pixel_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES || bmp_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
+        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                  "%s: encoded BMP (%zu bytes) exceeds %u byte clipboard limit",
+                                  fn, bmp_bytes, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+    }
+    if (platform->be->clipboard_set_data == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, platform->be->name);
+    }
+
+    bmp = (uint8_t *)lnv_alloc(platform->allocator, bmp_bytes, 1u);
+    if (bmp == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory allocating %zu-byte BMP",
+                                  fn, bmp_bytes);
+    }
+
+    lnv_bmp_write_(bmp, width, height, rgba8);
     item.mime_type = "image/bmp";
     item.data = bmp;
     item.size = bmp_bytes;
@@ -259,8 +264,8 @@ LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
     return r;
 }
 
-static LnvResult lnv_bmp_decode_(LnvPlatform *p, const uint8_t *bmp, size_t bmp_size,
-                                 LnvClipboardImage *out_image, const char *fn)
+LnvResult lnv_bmp_decode_(LnvPlatform *p, const uint8_t *bmp, size_t bmp_size,
+                          LnvClipboardImage *out_image, const char *fn)
 {
     uint32_t bf_off_bits;
     uint32_t bi_size;

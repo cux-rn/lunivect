@@ -42,6 +42,8 @@
 #  include <wchar.h>
 #elif defined(__APPLE__)
 #  include <TargetConditionals.h>
+#  include <objc/message.h>
+#  include <objc/runtime.h>
 #elif defined(__linux__)
 #  include <dlfcn.h>
 #  if !defined(__ANDROID__)
@@ -6013,13 +6015,14 @@ static void test_dialog_callback_wakes_wait(void)
     LNV_REQUIRE(da.req != NULL);
     LNV_REQUIRE(lnv_thread_create(NULL, dialog_cb_wake_thread_, &da, "dlg-wake", &thr) == LNV_OK);
     t0 = lnv_time_now_ns();
-    got = lnv_platform_wait_event(f.p, 500 * LNV_NS_PER_MS, &ev);
+    /* If nothing wakes it, it takes all of the ten seconds: a shared Mac has taken 152 ms, most of them to run the other thread. */
+    got = lnv_platform_wait_event(f.p, 10 * LNV_NS_PER_SEC, &ev);
     dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
     lnv_thread_join(thr);
     printf("  dialog_callback_wake: got=%d type=0x%x req_id=%llu dt=%.2fms\n",
            got ? 1 : 0, (unsigned)ev.type, (unsigned long long)ev.u.dialog.request_id, dt_ms);
     LNV_CHECK(got && ev.type == LNV_EVENT_FILE_DIALOG && ev.u.dialog.request_id == 42u);
-    LNV_CHECK(dt_ms < 150.0);
+    LNV_CHECK(dt_ms < 5000.0);
     sfx_destroy(&f);
 }
 
@@ -6533,6 +6536,17 @@ static void test_set_opacity_rollback_sdl3(void)
     (void)SetParent(hwnd, NULL);
     lnv_platform_window_destroy(w);
     sfx_destroy(&f);
+}
+#endif
+
+#if defined(__APPLE__)
+/* What the system has of this program to show, as text (from an autorelease pool); NULL: nothing. */
+static const char *mac_now_playing_(void)
+{
+    id center = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("MPNowPlayingInfoCenter"), sel_registerName("defaultCenter"));
+    id info = ((id (*)(id, SEL))objc_msgSend)(center, sel_registerName("nowPlayingInfo"));
+    id text = ((id (*)(id, SEL))objc_msgSend)(info, sel_registerName("description"));
+    return ((const char *(*)(id, SEL))objc_msgSend)(text, sel_registerName("UTF8String"));
 }
 #endif
 
@@ -7246,6 +7260,33 @@ static void test_media_controls_sdl3(void)
                 }
             }
         }
+    }
+#elif defined(__APPLE__)
+    /* The control centre of the system is one per process, and belongs to no window. */
+    {
+        LnvMediaControls *second = NULL;
+        const char *shown;
+        LNV_REQUIRE(lnv_media_controls_create(f.p, NULL, &md, &mc) == LNV_OK && mc != NULL);
+        LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &second), LNV_ERR_BUSY);
+        LNV_CHECK(second == NULL && mac_now_playing_() == NULL);
+        meta = lnv_media_metadata_default();
+        meta.title = "Control Centre Track";
+        meta.artist = "Lunivect";
+        meta.track_id = "mac-trk-1";
+        meta.duration_ns = 180000000000ll;
+        meta.artwork_rgba = px4;
+        meta.artwork_width = 2u;
+        meta.artwork_height = 2u;
+        LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, &meta));
+        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PLAYING, LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE | LNV_MEDIA_CAP_SEEK));
+        shown = mac_now_playing_();
+        LNV_CHECK(shown != NULL && strstr(shown, "Control Centre Track") != NULL);
+        LNV_CHECK_OK(lnv_media_controls_set_state(mc, LNV_MEDIA_PLAYBACK_PAUSED, LNV_MEDIA_CAP_PLAY));
+        LNV_CHECK(mac_now_playing_() != NULL);
+        lnv_media_controls_destroy(mc);
+        mc = NULL;
+        LNV_CHECK(mac_now_playing_() == NULL);
+        LNV_CHECK_OK(lnv_media_controls_create(f.p, NULL, &md, &mc));         /* and the place is free again */
     }
 #else
     LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);

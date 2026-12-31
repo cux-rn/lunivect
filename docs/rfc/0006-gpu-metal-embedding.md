@@ -124,7 +124,7 @@ LNV_API void *lnv_gpu_metal_command_queue(const LnvGpuDevice *device);   /* id<M
   - 嵌入设备：宿主调用 `lnv_gpu_device_lost` 和 `lnv_gpu_device_restore_metal`；`lnv_gpu_device_recover` 返回 `LNV_ERR_UNSUPPORTED`（与 D3D11 嵌入一致）。
 - **`LNV_GPU_DEVICE_DEBUG`**：Metal 的 API 验证层只能由进程启动前的环境变量打开（`MTL_DEBUG_LAYER=1`，着色器验证是 `MTL_SHADER_VALIDATION=1`），运行时打不开。这个标志在 Metal 上只打开 Lunivect 自己的额外检查和调试名。CI 的 macOS 任务在测试步骤里设置这两个环境变量。
 - **`LNV_GPU_DEVICE_SOFTWARE`**：Metal 没有软件设备，带这个标志创建 Metal 设备返回 `LNV_ERR_UNSUPPORTED`。测试夹具在 Metal 上不加这个标志。
-- **GPU 计时**：T2-MTL-01 不实现，原因见 KI-038。Metal 设备的 `timestamp_queries` 为 false。
+- **GPU 计时**：T2-MTL-01 不实现，原因见 KI-038。Metal 设备的 `timestamp_queries` 为 false。2026-12-31 起独立设备能量整帧（`LNV_GPU_FEAT_FRAME_TIMING`），导入的设备不能：命令缓冲是宿主的。
 
 ## 兼容性
 

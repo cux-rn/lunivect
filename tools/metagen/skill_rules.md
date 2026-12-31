@@ -139,7 +139,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 - **Node syntax**: `{ WidgetType; prop = value; onClick = "handlerName"; { ChildType; ... }; }` (semicolons or commas separate items).
 - **Attached properties**: Use bracketed string keys: `["Grid.row"] = 0`, `["Grid.column"] = 1`, `["Dock.side"] = "top"`, `["SplitView.size"] = 260`, `["TabView.title"] = "Audio"`.
 - **Length units**: bare number (`24` = `24dp`), `"120dp"`, `"100%"`, `"16px"`, `"1.5em"`, `"auto"`, `"wrap"`, `"fill"`.
-- **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = vertical/horizontal), 4-tuple (`{ top, right, bottom, left }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
+- **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = horizontal/vertical), 4-tuple (`{ left, top, right, bottom }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
 - **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`). Colors beyond sRGB: `"color(display-p3 1 0.45 0.1)"`, `"oklch(0.72 0.19 45)"`, with ` / 0.5` for the alpha; plain numbers only. An ordinary window shows the nearest sRGB color.
 - **7 Intrinsics**:
   - `bind "expr"` or `bind { "expr", mode = "twoway", fallback = "N/A" }` — reactive bytecode binding (whitelisted pure functions: `if`, `fmt`, `len`, `upper`, `lower`, `trim`, `clamp`, `min`, `max`, `round`, `floor`, `ceil`, `time`, `bytes`; operators: `+ - * / % == != < <= > >= and or not ..`; paths up to 16 segments / 256 B; at most 1 dynamic subscript `tracks[idx].title`).

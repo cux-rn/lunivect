@@ -67,6 +67,8 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_OPEN_FILES: return "OPEN_FILES";
     case LNV_EVENT_HOTKEY: return "HOTKEY";
     case LNV_EVENT_HOTKEYS_CHANGED: return "HOTKEYS_CHANGED";
+    case LNV_EVENT_AUDIO_INTERRUPTION: return "AUDIO_INTERRUPTION";
+    case LNV_EVENT_AUDIO_ROUTE_CHANGED: return "AUDIO_ROUTE_CHANGED";
     case LNV_EVENT_GPU_DEVICE_LOST: return "GPU_DEVICE_LOST";
     case LNV_EVENT_GPU_DEVICE_RESTORED: return "GPU_DEVICE_RESTORED";
     default: return "UNKNOWN";

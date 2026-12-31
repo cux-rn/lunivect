@@ -250,12 +250,14 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*device_recreate)(void *self, const void *import, uint64_t completed);
 
     /* Optional (RFC-0003): block up to `timeout_ns` (< 0 = no limit) until the swapchain can take
-     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait); LNV_ERR_TIMEOUT if it
+     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable); LNV_ERR_TIMEOUT if it
      * could not. Called outside frames. After LNV_OK, the next swapchain_acquire must not wait for
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);
 
-    /* Optional group: GPU timing (RFC-0005). All NULL = the backend must report timestamp_queries = false. */
+    /* Optional group: GPU timing (RFC-0005). All NULL = the backend must report timestamp_queries = false. A backend that can only time
+     * whole frames reports LNV_GPU_FEAT_FRAME_TIMING instead: it never gets a LNV_GPU_CMD_TIMESTAMP, and timing_read is asked for the
+     * two timestamps of the frame. */
     /* Allocate the per-frame-slot query resources for `count` timestamps (lnv_gpu_set_timing, recovery). */
     LnvResult (*timing_create)(void *self, uint32_t count);
     void (*timing_destroy)(void *self);
@@ -641,6 +643,13 @@ Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability e
 
 A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, or both, if the
  display has them (lnv_gpu_surface_color_spaces, RFC-0055). @stability experimental
+
+```c
+#define LNV_GPU_FEAT_FRAME_TIMING                      (1ULL << 15)
+```
+
+lnv_gpu_set_timing works and tells LnvGpuFrameTiming::gpu_ns. Scopes are measured only where LnvGpuCaps::timestamp_queries is true, too;
+ elsewhere (Metal, OpenGL) all of them count as dropped. @stability experimental
 
 #### `LnvGpuCaps`
 
@@ -1926,7 +1935,7 @@ LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t tim
 
 Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
 so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency
-waitable object (D3D11) or VK_KHR_present_wait (Vulkan, where the device has it); the next
+waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it) or what the drawables say (Metal); the next
 lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
 swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
 @param timeout_ns < 0 = no limit.
@@ -2451,7 +2460,7 @@ LNV_API LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled);
 
 Turn GPU timing on or off. Takes effect at the next lnv_gpu_begin_frame; off by default.
 @ownership Borrows `device`.
-@return LNV_OK, LNV_ERR_UNSUPPORTED (LnvGpuCaps::timestamp_queries is false), LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_UNSUPPORTED (without LNV_GPU_FEAT_FRAME_TIMING), LNV_ERR_WRONG_THREAD.
 @thread owner thread
 
 #### `lnv_gpu_cmd_begin_timing`
@@ -2496,7 +2505,7 @@ typedef struct LnvGpuFrameTiming {
     uint64_t frame;
     uint64_t gpu_ns;              /* start of the frame's first command buffer to the end of its last */
     uint32_t scope_count;         /* scopes measured; may exceed the capacity passed in */
-    uint32_t dropped_scopes;      /* beyond LNV_GPU_MAX_TIMING_SCOPES */
+    uint32_t dropped_scopes;      /* beyond LNV_GPU_MAX_TIMING_SCOPES; or all, without LnvGpuCaps::timestamp_queries */
 } LnvGpuFrameTiming;
 ```
 

@@ -113,6 +113,21 @@ if(TARGET Lunivect::UI AND TARGET Lunivect::Image)
     endif()
 endif()
 
+# ios-app: an Xcode project of its own (docs/guides/09-ios-app.md). Its page can be looked at without iOS.
+if(TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Image AND NOT IOS AND NOT ANDROID)
+    add_executable(ios-app-page ios-app/page_test.c widget-test-host/host.c widget-test-host/host.h)
+    target_include_directories(ios-app-page PRIVATE widget-test-host)
+    target_link_libraries(ios-app-page PRIVATE Lunivect::App Lunivect::UI Lunivect::Image)
+    if(NOT WIN32)
+        target_link_libraries(ios-app-page PRIVATE m)
+    endif()
+    lnv_apply_defaults(ios-app-page)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME example.ios_app_page COMMAND ios-app-page)
+        set_tests_properties(example.ios_app_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # custom-widget: LogView, a widget of an application for ten million lines, used in a layout, with its test.
 if(TARGET Lunivect::Layout)
     add_executable(custom-widget custom-widget/log_view_test.c custom-widget/log_view.c custom-widget/log_view.h
@@ -194,6 +209,62 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET SDL3::SDL3-static
     lnv_apply_defaults(machine-demo)
 endif()
 
+# device-test: what a phone or a tablet does with Lunivect, for people who have the device but no computer with it (T7-IOS-01). On iOS
+# tools/ios/package_app.py makes the application of it; elsewhere the program is there to be compiled, and tests/apps/test_device_test.c
+# draws its pages.
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media AND NOT ANDROID)
+    set(_device_test "${CMAKE_CURRENT_SOURCE_DIR}/device-test")
+    set(_device_inc "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen/device-test.lnvl.inc")
+    add_custom_command(OUTPUT "${_device_inc}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen"
+        COMMAND "${CMAKE_COMMAND}" "-DIN=${_device_test}/device-test.lnvl" "-DOUT=${_device_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
+        DEPENDS "${_device_test}/device-test.lnvl" "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
+        VERBATIM)
+    add_library(lunivect_device_test STATIC device-test/pages.c device-test/typing.c device-test/system.c device-test/sound.c
+        device-test/color.c device-test/voice.c device-test/report.c "${_device_inc}")
+    target_include_directories(lunivect_device_test PUBLIC device-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen")
+    target_link_libraries(lunivect_device_test PUBLIC Lunivect::Layout Lunivect::Platform Lunivect::Audio Lunivect::Media)
+    if(WIN32)
+        target_compile_definitions(lunivect_device_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lunivect_device_test PRIVATE m)
+    endif()
+    lnv_apply_defaults(lunivect_device_test)
+    if((IOS OR TARGET SDL3::SDL3-static) AND TARGET lunivect_frame_bench)
+        add_executable(device-test device-test/main.c device-test/measure.c device-test/typing_steps.c device-test/typing_probe.c device-test/system_steps.c
+            device-test/sound_steps.c device-test/color_steps.c device-test/voice_steps.c)
+        target_link_libraries(device-test PRIVATE lunivect_device_test lunivect_frame_bench Lunivect::App)
+        if(IOS)
+            target_sources(device-test PRIVATE device-test/device_ios.m device-test/film_ios.m)
+            set_source_files_properties(device-test/device_ios.m device-test/film_ios.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
+            target_link_libraries(device-test PRIVATE "-framework UIKit" "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics"
+                "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
+        else()
+            target_sources(device-test PRIVATE device-test/device_other.c)
+        endif()
+        lnv_apply_defaults(device-test)
+    endif()
+    if(LNV_BUILD_TESTS)
+        set(_lnv_tests "${PROJECT_SOURCE_DIR}/tests")
+        add_executable(lnv_device_test_tests "${_lnv_tests}/apps/test_device_test.c" device-test/voice_steps.c device-test/color_steps.c "${_lnv_tests}/golden/golden.c"
+            "${_lnv_tests}/unit/files_fixture.c" "${_lnv_tests}/unit/lnv_test_runner.c"
+            "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"      # in App, but not on a desktop
+            "${PROJECT_SOURCE_DIR}/benchmarks/app/bench_arguments.c" "${PROJECT_SOURCE_DIR}/benchmarks/app/frame_pace.c")
+        target_include_directories(lnv_device_test_tests PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks/app" "${_lnv_tests}/unit" "${_lnv_tests}/golden" "${PROJECT_SOURCE_DIR}/src/app")
+        target_link_libraries(lnv_device_test_tests PRIVATE lunivect_device_test)
+        target_compile_definitions(lnv_device_test_tests PRIVATE _CRT_SECURE_NO_WARNINGS
+            LNV_GOLDEN_REF_DIR="${_lnv_tests}/golden/ref" LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")
+        if(LNV_GPU_D3D11)
+            target_compile_definitions(lnv_device_test_tests PRIVATE LNV_DEVICE_TEST_DRAWS=1)    # a device in software, on every Windows
+        endif()
+        if(NOT WIN32)
+            target_link_libraries(lnv_device_test_tests PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_device_test_tests)
+        add_test(NAME example.device_test COMMAND lnv_device_test_tests device_test.)
+        set_tests_properties(example.device_test PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)

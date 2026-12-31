@@ -478,6 +478,40 @@ void lnv_te_arm_blink_(const LnvWidgetSelf *self, bool read_only)
     }
 }
 
+/* ==== The part of a long text that the soft keyboard has ====================================== */
+
+#define LNV_TE_IME_IDLE_NS (500LL * LNV_NS_PER_MS)
+#define LNV_TE_IME_NEAR_END 256u
+/* The platform keeps 2 * LNV_TEXT_INPUT_MAX_MIRROR_BYTES (src/platform/mobile_text.h) and takes nothing more from the keyboard then. */
+#define LNV_TE_IME_FULL (2u * LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 1024u)
+
+bool lnv_te_ime_part_edited_(const LnvWidgetSelf *self, LnvTeImePart_ *part, bool composing, uint32_t len, uint32_t caret,
+                             bool more_before, bool more_behind)
+{
+    part->edited = true;
+    part->composing = composing;
+    part->due = len >= LNV_TEXT_INPUT_MAX_MIRROR_BYTES || (more_before && caret < LNV_TE_IME_NEAR_END) ||
+                (more_behind && len - caret < LNV_TE_IME_NEAR_END);
+    if (part->due && self->ui->has_frame) {
+        lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, LNV_TE_IME_IDLE_NS));
+    }
+    return len >= LNV_TE_IME_FULL && !composing;
+}
+
+bool lnv_te_ime_part_idle_(const LnvWidgetSelf *self, LnvTeImePart_ *part)
+{
+    int64_t at;
+    if (!part->due || part->composing || !self->ui->has_frame) return false;
+    /* Counted from a frame that found nothing new, not from the time of the last edit: after a long frame more of them may be on their way.
+     * Timers come before the events of an update, so there may be one right here. */
+    if (part->edited || lnv_uiev_keyboard_waits_(self->ui)) part->calm_ns = self->ui->frame.time_ns;
+    part->edited = false;
+    at = lnv_ui_deadline_add_(part->calm_ns, LNV_TE_IME_IDLE_NS);
+    if (self->ui->frame.time_ns >= at) return true;
+    lnv_widget_request_timer(self, at);
+    return false;
+}
+
 /* ==== Shared Right-Click Context Menu (Cut / Copy / Paste / Select All) ====================== */
 
 static void lnv_te_menu_item_cb_(LnvUi *ui, LnvUiEvent *event, void *user)
@@ -535,7 +569,8 @@ LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *men
     LnvPopupDesc pd;
     LnvResult r;
     uint32_t i;
-    bool has_clip = ui->has_host && ui->host.get_clipboard_text != NULL;
+    bool has_clip = ui->has_host && ui->host.get_clipboard_text != NULL &&
+                    (read_only || ui->host.has_clipboard_text == NULL || ui->host.has_clipboard_text(ui->host.user));
     const LnvUiNode_ *on = lnv_ui_get_node_(ui, owner);
 
     if (ui == NULL || menu == NULL || fn == NULL) return LNV_ERR_INVALID_ARGUMENT;

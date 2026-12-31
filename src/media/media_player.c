@@ -36,6 +36,7 @@
 #endif
 
 #define LNV_MP_MAX_VIDEO_Q        16u
+#define LNV_MP_LEFT_BEHIND_NS_ 1000000000LL          /* so far the pictures may be late before those in between are left out */
 #define LNV_MP_DEFAULT_VIDEO_Q    4u
 #define LNV_MP_PRES_RING_MAX      4u
 #define LNV_MP_EVENT_CAP          64u
@@ -2483,18 +2484,24 @@ static bool mp_video_wanted_locked_(const LnvMediaPlayer *p)
 
 /* Whether to decode now, and if `out_key_ns` is not below 0, after a jump to the key frame there. A decoder that is too
  * slow for the rate goes from key frame to key frame, and only forward: it rests until the next one is due. What comes
- * after the last one is decoded, or the clip would never be over. */
+ * after the last one is decoded, or the clip would never be over.
+ * One that has been left behind, as nobody has looked for a while or the system had taken the decoder away, jumps once: the
+ * pictures in between are not shown any more. */
 static bool mp_video_next_locked_(LnvMediaPlayer *p, int64_t *out_key_ns)
 {
     int64_t now_ns;
+    bool slow;
     *out_key_ns = -1;
     if (p->seek_pending || p->worker_stop || !mp_video_wanted_locked_(p)) return false;
-    if (!p->keyframe_fallback || p->state != LNV_MEDIA_PLAYER_PLAYING || !(p->playback_rate > 2.0f)) return true;
+    if (p->state != LNV_MEDIA_PLAYER_PLAYING) return true;
+    slow = p->keyframe_fallback && p->playback_rate > 2.0f;
+    if (!slow && (p->video_q_count != 0u || p->video_dec_ns < 0)) return true;
     now_ns = mp_clock_locked_(p, 0).content_ns;
+    if (!slow && now_ns - p->video_dec_ns < LNV_MP_LEFT_BEHIND_NS_) return true;
     if (now_ns < p->key_ns || now_ns >= p->next_key_ns) {
         p->key_ns = lnv_media_video_key_frame_before_(p->video_dec, now_ns, &p->next_key_ns);
     }
-    if (p->key_ns <= p->video_dec_ns) return p->next_key_ns == INT64_MAX;
+    if (p->key_ns <= p->video_dec_ns) return !slow || p->next_key_ns == INT64_MAX;
     *out_key_ns = p->key_ns;
     return true;
 }

@@ -90,6 +90,8 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_HOTKEY 0x608u              /* LnvHotkeyEventData, see lunivect/hotkeys.h: pressed; not repeated while the keys
                                               * are held; window_id is always 0 (RFC-0042 §5) */
 #define LNV_EVENT_HOTKEYS_CHANGED 0x609u     /* the state of some hotkey has changed: ask lnv_platform_hotkey_state; window_id is always 0 */
+#define LNV_EVENT_AUDIO_INTERRUPTION 0x60Au  /* the system takes the sound, or gives it back; u.audio_interruption (RFC-0025 §8.5.2) */
+#define LNV_EVENT_AUDIO_ROUTE_CHANGED 0x60Bu /* headphones and the like come and go; u.audio_route */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 /* LNV_EVENT_USER and above: application-defined (LnvUserEventData) */
@@ -347,12 +349,16 @@ typedef struct LnvDragOutEventData {
     float x, y;                   /* dropped: where, in the source window, DIP; NAN: unknown */
 } LnvDragOutEventData;
 
+/* `paths` are no paths but names that only lnv_platform_file_open_uri and its like can use (iOS, RFC-0025 §7). */
+#define LNV_FILE_DIALOG_FLAG_OPAQUE_URI 0x1u
+
 typedef struct LnvFileDialogEventData {
     uint64_t request_id;          /* the id given to lnv_platform_show_file_dialog */
     const char *const *paths;     /* chosen paths (UTF-8); NULL when cancelled */
     uint32_t path_count;
     int32_t filter;               /* index of the filter the user picked; -1 = none/unknown */
     LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
+    uint32_t flags;               /* LNV_FILE_DIALOG_FLAG_* */
 } LnvFileDialogEventData;
 
 typedef uint32_t LnvMemoryPressureLevel;
@@ -454,8 +460,8 @@ typedef uint32_t LnvMediaControlCmd;
 /** Reason for an inbound system media control command (RFC-0031 §2.1). @stability experimental */
 typedef uint32_t LnvMediaControlReason;
 #define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
-#define LNV_MEDIA_REASON_INTERRUPTION 1u /* incoming call, Android audio focus loss */
-#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* ACTION_AUDIO_BECOMING_NOISY, iOS route change */
+#define LNV_MEDIA_REASON_INTERRUPTION 1u /* Android: the audio focus is lost. iOS: see LNV_EVENT_AUDIO_INTERRUPTION */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* Android: headphones are pulled out. iOS: see LNV_EVENT_AUDIO_ROUTE_CHANGED */
 
 /**
  * Inbound system media control command payload (LNV_EVENT_MEDIA_CONTROL, RFC-0031 §2.1).
@@ -521,6 +527,29 @@ typedef struct LnvHotkeyEventData {
     const char *activation_token; /* nullable; for lnv_platform_window_raise. Valid until the next poll or wait */
 } LnvHotkeyEventData;             /* 16 B, align 8 */
 
+/** Where an interruption of the sound stands. @stability experimental */
+typedef uint32_t LnvAudioInterruptionPhase;
+#define LNV_AUDIO_INTERRUPTION_BEGAN 0u  /* a call, an alarm, another player: the sound is off already */
+#define LNV_AUDIO_INTERRUPTION_ENDED 1u  /* does not come after every BEGAN: another player may keep the sound for good */
+
+/** The system took the sound of the program, or gives it back: iOS (RFC-0025 §8.5.2). window_id is always 0. @stability experimental */
+typedef struct LnvAudioInterruptionEventData {
+    LnvAudioInterruptionPhase phase;
+    uint32_t reason;              /* 0: not known; 1: for a while; 2: for good. iOS does not say */
+    bool should_resume;           /* with ENDED: the system thinks that what was heard before should go on */
+} LnvAudioInterruptionEventData;  /* 12 B, align 4 */
+
+/** Why the sound comes out somewhere else. @stability experimental */
+typedef uint32_t LnvAudioRouteChangeReason;
+#define LNV_AUDIO_ROUTE_OTHER 0u
+#define LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE 1u /* headphones unplugged, Bluetooth out of reach: what plays should pause */
+#define LNV_AUDIO_ROUTE_NEW_DEVICE_AVAILABLE 2u
+
+/** The sound comes out somewhere else: iOS (RFC-0025 §8.5.2). window_id is always 0. @stability experimental */
+typedef struct LnvAudioRouteEventData {
+    LnvAudioRouteChangeReason reason;
+} LnvAudioRouteEventData;         /* 4 B, align 4 */
+
 typedef struct LnvUserEventData {
     int32_t code;
     void *data1, *data2;
@@ -548,6 +577,8 @@ typedef struct LnvEvent {
         LnvMediaControlEventData media_control; /* @stability experimental (RFC-0031 §2.1) */
         LnvOpenFilesEventData open_files;     /* @stability experimental (RFC-0032 §2.1) */
         LnvHotkeyEventData hotkey;            /* @stability experimental (RFC-0042 §5.2) */
+        LnvAudioInterruptionEventData audio_interruption; /* @stability experimental (RFC-0025 §8.5.2) */
+        LnvAudioRouteEventData audio_route;   /* @stability experimental (RFC-0025 §8.5.2) */
         LnvUserEventData user;
     } u;
 } LnvEvent;

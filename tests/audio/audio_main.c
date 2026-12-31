@@ -12,6 +12,7 @@ LNV_DECLARE_SUITE(audio_concurrency)
 LNV_DECLARE_SUITE(audio_dsp)
 LNV_DECLARE_SUITE(audio_analysis)
 LNV_DECLARE_SUITE(audio_follow)
+LNV_DECLARE_SUITE(audio_session)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(audio_core),
@@ -22,6 +23,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(audio_dsp),
     LNV_SUITE_REF(audio_analysis),
     LNV_SUITE_REF(audio_follow),
+    LNV_SUITE_REF(audio_session),
 };
 
 int main(int argc, char **argv)

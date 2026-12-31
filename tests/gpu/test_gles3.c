@@ -50,6 +50,7 @@ typedef struct MockGlState_ {
     LnvGLint max_draw_buffers;
     LnvGLint max_tex_units;
     LnvGLint ubo_align;
+    LnvGLint timer_bits;             /* of GL_TIMESTAMP */
     const char *missing_sym;
 } MockGlState_;
 
@@ -97,6 +98,10 @@ static void LNV_GL_APIENTRY mock_glGetFloatv(LnvGLenum pname, LnvGLfloat *data)
     (void)pname;
     *data = 1.0f;
 }
+static void LNV_GL_APIENTRY mock_glGetQueryiv(LnvGLenum target, LnvGLenum pname, LnvGLint *data)
+{
+    *data = target == LNV_GL_TIMESTAMP && pname == LNV_GL_QUERY_COUNTER_BITS ? g_mock_gl.timer_bits : 0;
+}
 static void LNV_GL_APIENTRY mock_glDummy(void) {}
 
 static void *mock_get_proc(const char *name, void *user)
@@ -109,6 +114,7 @@ static void *mock_get_proc(const char *name, void *user)
     if (strcmp(name, "glGetStringi") == 0) { const LnvGLubyte *(LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLuint) = mock_glGetStringi; memcpy(&p, &f, sizeof(p)); return p; }
     if (strcmp(name, "glGetIntegerv") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLint *) = mock_glGetIntegerv; memcpy(&p, &f, sizeof(p)); return p; }
     if (strcmp(name, "glGetFloatv") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLfloat *) = mock_glGetFloatv; memcpy(&p, &f, sizeof(p)); return p; }
+    if (strcmp(name, "glGetQueryiv") == 0) { void (LNV_GL_APIENTRY *f)(LnvGLenum, LnvGLenum, LnvGLint *) = mock_glGetQueryiv; memcpy(&p, &f, sizeof(p)); return p; }
     {
         void (LNV_GL_APIENTRY *f)(void) = mock_glDummy;
         memcpy(&p, &f, sizeof(p));
@@ -177,7 +183,15 @@ static void test_gles3_loader_rejection(void)
     g_mock_gl.major = 3;
     g_mock_gl.minor = 3;
     g_mock_gl.profile_mask = (LnvGLint)LNV_GL_CONTEXT_CORE_PROFILE_BIT;
-    LNV_CHECK_OK(lnv_gles3_load_and_probe_(ctx, mock_get_proc, NULL, &procs, &probe));
+    {
+        static const LnvGLint bits[][2] = {{0, 0}, {29, 0}, {30, 30}, {64, 64}, {65, 0}};       /* what it says, what is made of it */
+        uint32_t i;
+        for (i = 0u; i < LNV_ARRAY_COUNT(bits); ++i) {
+            g_mock_gl.timer_bits = bits[i][0];
+            LNV_CHECK_OK(lnv_gles3_load_and_probe_(ctx, mock_get_proc, NULL, &procs, &probe));
+            LNV_CHECK_EQ_U64(probe.timestamp_bits, (uint64_t)bits[i][1]);
+        }
+    }
     LNV_CHECK(!probe.is_es);
     LNV_CHECK(probe.software);
 

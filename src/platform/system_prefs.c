@@ -66,6 +66,7 @@ bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b)
         a->reduced_transparency != b->reduced_transparency) {
         return false;
     }
+    if ((a->known_mask & LNV_SYS_PREF_FONT_SCALE_KNOWN) != 0u && a->font_scale != b->font_scale) return false;
     if ((a->known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u) {
         if (a->accent_color.r != b->accent_color.r ||
             a->accent_color.g != b->accent_color.g ||

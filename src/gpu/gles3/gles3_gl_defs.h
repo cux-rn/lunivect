@@ -102,8 +102,9 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT  0x84FFu
 #define LNV_GL_TEXTURE_MAX_ANISOTROPY_EXT      0x84FEu
 #define LNV_GL_QUERY_COUNTER_BITS              0x8864u
-#define LNV_GL_TIME_ELAPSED                    0x88BFu
 #define LNV_GL_TIMESTAMP                       0x8E28u
+#define LNV_GL_QUERY_RESULT                    0x8866u
+#define LNV_GL_GPU_DISJOINT_EXT                0x8FBBu
 
 /* Buffer targets & usage */
 #define LNV_GL_ARRAY_BUFFER         0x8892u
@@ -515,6 +516,11 @@ typedef struct LnvGlProcs_ {
     void (LNV_GL_APIENTRY *GetInternalformativ)(LnvGLenum target, LnvGLenum internalformat, LnvGLenum pname,
                                                 LnvGLsizei bufSize, LnvGLint *params);
     LnvGLenum (LNV_GL_APIENTRY *GetGraphicsResetStatus)(void);
+    void (LNV_GL_APIENTRY *GenQueries)(LnvGLsizei n, LnvGLuint *ids);
+    void (LNV_GL_APIENTRY *DeleteQueries)(LnvGLsizei n, const LnvGLuint *ids);
+    void (LNV_GL_APIENTRY *QueryCounter)(LnvGLuint id, LnvGLenum target);
+    void (LNV_GL_APIENTRY *GetQueryiv)(LnvGLenum target, LnvGLenum pname, LnvGLint *params);
+    void (LNV_GL_APIENTRY *GetQueryObjectui64v)(LnvGLuint id, LnvGLenum pname, LnvGLuint64 *params);
 } LnvGlProcs_;
 
 typedef struct LnvGlProbe_ {
@@ -555,6 +561,7 @@ typedef struct LnvGlProbe_ {
     bool has_float_blend;
     bool has_texture_float_linear;
     bool has_texture_half_float_linear;
+    uint32_t timestamp_bits;         /* of GL_TIMESTAMP, in ns; 0: there are none, or too few to be of use */
 } LnvGlProbe_;
 
 typedef void *(*LnvGlGetProcFn_)(const char *name, void *user);

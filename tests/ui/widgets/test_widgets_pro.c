@@ -9452,6 +9452,18 @@ static void ta_push_ptr_(LnvUi *ui, uint32_t type, LnvPointerButton btn, float x
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
 }
 
+static bool ta_text_there_(void *user)
+{
+    LNV_UNUSED(user);
+    return true;
+}
+
+static bool ta_no_text_there_(void *user)
+{
+    LNV_UNUSED(user);
+    return false;
+}
+
 static void test_pro_text_area_e2e_mouse(void)
 {
     ProFx_ f;
@@ -9584,6 +9596,32 @@ static void test_pro_text_area_e2e_mouse(void)
         ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
         ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
         ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    }
+
+    /* "Paste" is there to choose if there is something to paste; the host looks without reading it. */
+    {
+        uint32_t i;
+        for (i = 0u; i < 3u; ++i) {
+            const LnvRect fb = lnv_ui_get_node_(f.ui, tf)->layout.bounds;
+            const LnvUiNode_ *item;
+            uint32_t k;
+            f.ui->host.has_clipboard_text = i == 0u ? NULL : i == 1u ? ta_text_there_ : ta_no_text_there_;
+            ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_RIGHT, fb.x + 15.0f, fb.y + 10.0f, 1u, 0.0f, ++ts);
+            ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_RIGHT, fb.x + 15.0f, fb.y + 10.0f, 1u, 0.0f, ++ts);
+            ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+            LNV_REQUIRE(f.ui->popups.count >= 1u);
+            item = lnv_ui_get_node_(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, f.ui->popups.count - 1u)->content);
+            for (k = 0u; k < 2u && item != NULL; ++k) {
+                item = lnv_ui_get_node_(f.ui, item->first_child);
+                if (item != NULL && item->widget_id != LNV_WIDGET_COLUMN) break;
+            }
+            for (k = 0u; k < 2u && item != NULL; ++k) item = lnv_ui_get_node_(f.ui, item->next_sibling);
+            LNV_REQUIRE(item != NULL);
+            LNV_CHECK(lnv_node_get_bool(f.ui, item->self_handle, LNV_PROP_ENABLED) == (i != 2u));
+            ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+            ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        }
+        f.ui->host.has_clipboard_text = NULL;
     }
 
     /* Read-only TextArea context menu opens without corrupting text. */

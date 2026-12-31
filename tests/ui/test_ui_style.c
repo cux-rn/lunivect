@@ -2552,7 +2552,112 @@ static void test_theme_swap_during_reconcile_with_semantics(void)
     }
 }
 
+/* ==== Text as large as the user wants it ====================================================== */
+
+typedef struct FontTold_ {
+    int times;
+    float old;
+} FontTold_;
+
+static void font_told_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    FontTold_ *t = (FontTold_ *)user;
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    if (a->property != LNV_PROP_FONT_SIZE) return;
+    t->times += 1;
+    t->old = a->old_value.u.f;
+}
+
+static void font_frame_(LnvUi *ui)
+{
+    static int64_t ms;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 800.0f;
+    fi.height = 600.0f;
+    fi.content_scale = 1.0f;
+    ms += 16;
+    fi.time_ns = ms * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void test_font_scale(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode root, column, text, large, later;
+    FontTold_ told = {0, 0.0f};
+    float h, w, before_large;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &column) == LNV_OK && lnv_node_append(ui, root, column) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &text) == LNV_OK && lnv_node_append(ui, column, text) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &large) == LNV_OK && lnv_node_append(ui, column, large) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, column, LNV_PROP_CROSS_ALIGN, 1u));
+    LNV_CHECK_OK(lnv_node_set_string(ui, text, LNV_PROP_TEXT, "Abcdefghij"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, large, LNV_PROP_TEXT, "Abcdefghij"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, large, LNV_PROP_FONT_SIZE, 20.0f));
+    LNV_CHECK_OK(lnv_node_on(ui, text, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, font_told_, &told, NULL));
+    font_frame_(ui);
+    font_frame_(ui);
+    told.times = 0;
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 1.0f, 0.0f);
+    w = lnv_node_bounds(ui, text).w;
+    h = lnv_node_bounds(ui, text).h;
+    before_large = lnv_node_bounds(ui, large).w;
+    LNV_CHECK(w > 10.0f && before_large > w);
+
+    /* Inherited and set on the node: once each. The property says what it was set to, and nobody hears of a change. */
+    LNV_CHECK_OK(lnv_ui_set_font_scale(ui, 1.5f));
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 1.5f, 0.0f);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    font_frame_(ui);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, text).w, 1.5f * w, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, text).h, 1.5f * h, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, large).w, 1.5f * before_large, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, text, LNV_PROP_FONT_SIZE), 14.0f, 1e-5f);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, large, LNV_PROP_FONT_SIZE), 20.0f, 1e-5f);
+    LNV_CHECK_EQ_INT(told.times, 0);
+
+    /* What comes later has it, too, and what is set to another size. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &later) == LNV_OK && lnv_node_append(ui, column, later) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, later, LNV_PROP_TEXT, "Abcdefghij"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, column, LNV_PROP_FONT_SIZE, 20.0f));
+    font_frame_(ui);
+    font_frame_(ui);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, later).w, 1.5f * before_large, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, text).w, 1.5f * before_large, 1.0f);
+    LNV_CHECK_EQ_INT(told.times, 1);
+    LNV_CHECK_NEAR(told.old, 14.0f, 1e-4f);
+
+    /* And back again. */
+    LNV_CHECK_OK(lnv_node_clear(ui, column, LNV_PROP_FONT_SIZE));
+    LNV_CHECK_OK(lnv_ui_set_font_scale(ui, 1.0f));
+    font_frame_(ui);
+    font_frame_(ui);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, text).w, w, 0.01f);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, large).w, before_large, 0.01f);
+    LNV_CHECK_OK(lnv_ui_set_font_scale(ui, 1.0f));
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    LNV_CHECK_OK(lnv_ui_set_font_scale(ui, 100.0f));
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 3.0f, 0.0f);
+    LNV_CHECK_OK(lnv_ui_set_font_scale(ui, 0.001f));
+    LNV_CHECK_NEAR(lnv_ui_font_scale(ui), 0.5f, 0.0f);
+    LNV_CHECK_EQ_INT(lnv_ui_set_font_scale(ui, 0.0f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_set_font_scale(ui, NAN), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_set_font_scale(NULL, 1.0f), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_NEAR(lnv_ui_font_scale(NULL), 1.0f, 0.0f);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_style) = {
+    {"ui.style.font_scale", test_font_scale},
     {"ui.style.text_clip", test_text_clip},
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},

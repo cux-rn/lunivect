@@ -17,7 +17,7 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
 
 ### 1. GPU：`lnv_gpu_swapchain_wait(swapchain, timeout_ns)`
 
-- 在帧外等待交换链可以接收下一帧：D3D11 用 DXGI 帧延迟可等待对象（已有 `SetMaximumFrameLatency(1)`），Vulkan 在设备有 `VK_KHR_present_wait` 时用 `vkWaitForPresentKHR`。等到的"名额"留给下一次 acquire，acquire 不再重复等待；名额未用前再次调用立即返回。
+- 在帧外等待交换链可以接收下一帧：D3D11 用 DXGI 帧延迟可等待对象（已有 `SetMaximumFrameLatency(1)`），Vulkan 在设备有 `VK_KHR_present_wait` 时用 `vkWaitForPresentKHR`，Metal 数交出去还没显示的画布（2026-12-31 起，KI-2271）。等到的"名额"留给下一次 acquire，acquire 不再重复等待；名额未用前再次调用立即返回。
 - 后端没有这种信号（或交换链为 0×0）时立即返回 `LNV_OK`，acquire/present 照旧按驱动需要阻塞。
 - 返回 `LNV_OK`、`LNV_ERR_TIMEOUT`（不记为错误）、`LNV_ERR_PRECONDITION`（在帧内调用）、`LNV_ERR_DEVICE_LOST`。
 - 后端 SPI（`include/lunivect/backend/gpu.h`）在接口末尾加可选成员 `swapchain_wait`。接口靠 `size` 字段判断版本，已按新头文件编译的后端不受影响；树外后端要重新编译（Phase 1 没有树外后端）。

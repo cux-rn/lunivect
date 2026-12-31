@@ -255,6 +255,7 @@ typedef struct LnvAudioStreamRt_ {
     uint32_t            owner_pending_seek_gen;
     int64_t             owner_pending_seek_ns;
     bool                owner_disconnected_paused;
+    bool                owner_goes_on;     /* paused because the system took the sound: it plays again if the system says so */
     uint64_t            owner_count_base;  /* ring position of the last seek_reset or stop: frame 0 of the count */
     uint64_t            owner_follow_prev; /* the stream this one was told to wait for; 0 = none */
     uint32_t            owner_follow_seq;  /* how often it was told; it still waits while follow_done is less */
@@ -584,6 +585,8 @@ struct LnvAudioEngine {
     uint64_t                    owner_thread_id;
     LnvAudioEngineFlags         flags;
     bool                        force_null_backend; /* test hook for TSan real-callback stress */
+    bool                        sleeps;  /* the device runs only while something plays, and the system can take it: audio_session.c */
+    LnvAtomicU32                session; /* LNV_AUDIO_SESSION_*, written by the threads of the system */
     uint32_t                    open_outputs;
     const LnvAudioBackendVtbl_ *backend;
     void                       *backend_data;
@@ -599,6 +602,13 @@ struct LnvAudioOutput {
 
     LnvAudioChainInfo    chain_info;
     bool                 disconnected;
+
+    /* audio_session.c; all of it stays 0 unless the engine `sleeps`. */
+    bool                 asleep;         /* the device stands still, and no RT thread runs */
+    bool                 broken;         /* it has to be opened again */
+    uint32_t             session_seen;
+    int64_t              asleep_ns, failed_ns, quiet_since_ns;
+
     uint32_t             poll_depth;     /* > 0 while lnv_audio_output_poll dispatches on_event */
     bool                 close_deferred; /* lnv_audio_output_close called from inside on_event */
     bool                 resampler_reconfig_pending; /* stream resampler rebuild failed; retried by poll */
@@ -663,6 +673,8 @@ struct LnvAudioOutput {
     int64_t              offline_sim_latency_ns;
     double               offline_sim_clock_drift_ppm;
     int64_t              offline_sim_jitter_ns;
+    LnvResult            offline_sim_start;      /* what output_start says */
+    uint32_t             offline_starts, offline_stops;
     uint64_t             offline_rng_state;
     void               (*offline_after_follow_at_hook)(LnvAudioOutput *output, uint64_t stream_id, void *user);
     void                *offline_hook_user;
@@ -684,7 +696,42 @@ struct LnvAudioBackendVtbl_ {
     LnvResult (*output_reopen)(LnvAudioOutput *output, const char *new_device_id, LnvAudioSpec req_spec);
     LnvResult (*set_hardware_volume)(LnvAudioOutput *output, float volume);
     int64_t   (*query_device_latency_ns)(LnvAudioOutput *output);
+    LnvResult (*output_start)(LnvAudioOutput *output);       /* after output_stop, and the first time if the engine `sleeps` */
 };
+
+/* ==== The sound of a phone (audio_session.c) ================================================= */
+
+#define LNV_AUDIO_SESSION_TAKEN_ 0x1u     /* somebody else has the sound: a call, an alarm, another player */
+#define LNV_AUDIO_SESSION_GO_ON_ 0x2u     /* when it was given back: the system says to go on */
+#define LNV_AUDIO_SESSION_AWAY_  0x4u     /* in the background, where this program may not play */
+/* Where the counts begin. They say what has happened since the last look, also if it is over. */
+#define LNV_AUDIO_SESSION_TAKINGS_ 3u
+#define LNV_AUDIO_SESSION_GIVINGS_ 8u
+#define LNV_AUDIO_SESSION_STOPS_   13u    /* the device has stopped by itself, or for the background */
+#define LNV_AUDIO_SESSION_UNPLUGS_ 18u    /* headphones are gone */
+#define LNV_AUDIO_SESSION_BREAKS_  23u    /* the audio service of the system has died, and all devices with it */
+
+/* Any thread. */
+void lnv_audio_session_taken_(LnvAtomicU32 *word);
+void lnv_audio_session_given_(LnvAtomicU32 *word, bool go_on);
+void lnv_audio_session_away_(LnvAtomicU32 *word, bool away);
+void lnv_audio_session_stopped_(LnvAtomicU32 *word);
+void lnv_audio_session_unplugged_(LnvAtomicU32 *word);
+void lnv_audio_session_broken_(LnvAtomicU32 *word);
+
+/* The owner, and only if the engine `sleeps`. */
+bool lnv_audio_session_follow_(LnvAudioOutput *output);     /* in each poll; false: on_event has closed the output */
+void lnv_audio_session_play_(LnvAudioOutput *output);       /* something is to be heard */
+
+/* For the RT thread. While the output is asleep there is none: then the owner does what waits, and says what has become of it. */
+bool lnv_audio_command_(LnvAudioOutput *output, const LnvAudioCmd_ *cmd);
+void lnv_audio_do_commands_(LnvAudioOutput *output);
+
+/* Of the engine, for audio_session.c. */
+bool      lnv_audio_dispatch_event_(LnvAudioOutput *output, const LnvAudioEvent *ev);
+void      lnv_audio_sync_clock_map_(LnvAudioOutput *output);
+void      lnv_audio_clock_again_(LnvAudioOutput *output);
+LnvResult lnv_audio_open_again_(LnvAudioOutput *output);
 
 /* Backend vtables. */
 const LnvAudioBackendVtbl_ *lnv_audio_backend_offline_(void);

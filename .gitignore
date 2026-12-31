@@ -14,6 +14,9 @@
 # Agent session scratch (per-session caches, renders, scripts)
 /.claude/
 
+# The package that somebody puts next to the example for Xcode (docs/guides/09-ios-app.md)
+/examples/ios-app/Lunivect/
+
 # Fuzzing artifacts (corpora that matter live under tests/fuzz/corpus/)
 crash-*
 leak-*

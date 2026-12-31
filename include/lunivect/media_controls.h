@@ -38,7 +38,7 @@ typedef struct LnvMediaControlsDesc {
     const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
     const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
     uint32_t flags;               /* LnvMediaControlsFlags */
-    bool enable_bg_audio;         /* hint for Android foreground service / iOS AVAudioSession */
+    bool enable_bg_audio;         /* Android: a foreground service. iOS: the PLAYBACK session, unless the application has chosen one */
 } LnvMediaControlsDesc;
 
 /** Return default-initialized LnvMediaControlsDesc. @stability experimental */
@@ -101,6 +101,8 @@ LNV_INLINE LnvMediaTimeline lnv_media_timeline_default(void)
  * On Linux, create never blocks the owner thread: missing bus address or an already-failed
  * connection returns LNV_ERR_UNSUPPORTED; while still connecting, create returns LNV_OK and
  * subsequent updates return LNV_ERR_IO (logged once) if the connection later fails.
+ * On macOS and iOS there is one per process, made on the main thread; `window` may be NULL. iOS shows it on the lock screen once
+ * the program has really been heard with the PLAYBACK session (see `enable_bg_audio`, lnv_platform_set_audio_session).
  * @thread owner thread
  * @ownership Caller owns `*out` and must destroy it with lnv_media_controls_destroy before `platform`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.

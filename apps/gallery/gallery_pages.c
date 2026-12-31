@@ -566,6 +566,7 @@ static void gal_build_range_page(LnvGalleryState *st, LnvNode page)
 
     if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &sl) == LNV_OK) {
         (void)lnv_node_set_length(ui, sl, LNV_PROP_WIDTH, lnv_length_dp(360.0f));
+        (void)lnv_node_set_string(ui, sl, LNV_PROP_ACCESSIBLE_NAME, "Linked value");
         (void)lnv_node_set_float(ui, sl, LNV_PROP_MIN, 0.0f);
         (void)lnv_node_set_float(ui, sl, LNV_PROP_MAX, 100.0f);
         (void)lnv_node_set_float(ui, sl, LNV_PROP_STEP, 1.0f);
@@ -578,12 +579,14 @@ static void gal_build_range_page(LnvGalleryState *st, LnvNode page)
         (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 16.0f);
         if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &sl_dis) == LNV_OK) {
             (void)lnv_node_set_length(ui, sl_dis, LNV_PROP_WIDTH, lnv_length_dp(240.0f));
+            (void)lnv_node_set_string(ui, sl_dis, LNV_PROP_ACCESSIBLE_NAME, "Disabled slider");
             (void)lnv_node_set_float(ui, sl_dis, LNV_PROP_VALUE, 35.0f);
             (void)lnv_node_set_bool(ui, sl_dis, LNV_PROP_ENABLED, false);
             (void)lnv_node_append(ui, row, sl_dis);
         }
         if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &sl_v) == LNV_OK) {
             (void)lnv_node_set_enum(ui, sl_v, LNV_PROP_ORIENTATION, 1u); /* vertical */
+            (void)lnv_node_set_string(ui, sl_v, LNV_PROP_ACCESSIBLE_NAME, "Vertical slider");
             (void)lnv_node_set_length(ui, sl_v, LNV_PROP_HEIGHT, lnv_length_dp(72.0f));
             (void)lnv_node_set_float(ui, sl_v, LNV_PROP_VALUE, 70.0f);
             (void)lnv_node_append(ui, row, sl_v);
@@ -595,17 +598,20 @@ static void gal_build_range_page(LnvGalleryState *st, LnvNode page)
     if (lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &pb1) == LNV_OK) {
         (void)lnv_node_set_length(ui, pb1, LNV_PROP_WIDTH, lnv_length_dp(360.0f));
         (void)lnv_node_set_float(ui, pb1, LNV_PROP_VALUE, 64.0f);
+        (void)lnv_node_set_string(ui, pb1, LNV_PROP_ACCESSIBLE_NAME, "Linked value as a bar");
         (void)lnv_node_append(ui, c_body, pb1);
         st->range_progress = pb1;
     }
     if (lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &pb2) == LNV_OK) {
         (void)lnv_node_set_length(ui, pb2, LNV_PROP_WIDTH, lnv_length_dp(360.0f));
         (void)lnv_node_set_float(ui, pb2, LNV_PROP_VALUE, 100.0f);
+        (void)lnv_node_set_string(ui, pb2, LNV_PROP_ACCESSIBLE_NAME, "All done");
         (void)lnv_node_append(ui, c_body, pb2);
     }
     if (lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &pb3) == LNV_OK) {
         (void)lnv_node_set_length(ui, pb3, LNV_PROP_WIDTH, lnv_length_dp(360.0f));
         (void)lnv_node_set_bool(ui, pb3, LNV_PROP_INDETERMINATE, true);
+        (void)lnv_node_set_string(ui, pb3, LNV_PROP_ACCESSIBLE_NAME, "Busy");
         (void)lnv_node_append(ui, c_body, pb3);
     }
 }
@@ -624,6 +630,7 @@ static void gal_build_colors_and_fonts(LnvUi *ui, LnvNode page)
         for (i = 0u; i < 2u; ++i) {
             if (lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &n) != LNV_OK) break;
             (void)lnv_node_set_bool(ui, n, LNV_PROP_SHOW_ALPHA, i == 1u);
+            (void)lnv_node_set_string(ui, n, LNV_PROP_ACCESSIBLE_NAME, i == 0u ? "Line color" : "Fill color");
             (void)lnv_node_set_color(ui, n, LNV_PROP_COLOR, i == 0u ? swatches[1] : swatches[5]);
             (void)lnv_color_picker_set_swatches(ui, n, swatches, 6u);
             (void)lnv_node_append(ui, row, n);
@@ -654,6 +661,7 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
     if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK) {
         (void)lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(360.0f));
         (void)lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Editable text with IME & Undo");
+        (void)lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "Text to edit");
         (void)lnv_node_set_string(ui, tf, LNV_PROP_TOOL_TIP, "Supports grapheme editing, clipboard, undo/redo, and inline IME.");
         (void)lnv_node_append(ui, c_body, tf);
         st->input_primary_tf = tf;
@@ -669,12 +677,14 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK) {
             (void)lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(176.0f));
             (void)lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "hunter2");
+            (void)lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "Password");
             (void)lnv_node_set_bool(ui, tf, LNV_PROP_PASSWORD, true);
             (void)lnv_node_append(ui, row, tf);
         }
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK) {
             (void)lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(176.0f));
             (void)lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Invalid value");
+            (void)lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "A field with a mistake");
             (void)lnv_node_set_state(ui, tf, LNV_STATE_INVALID, true);
             (void)lnv_node_append(ui, row, tf);
         }
@@ -685,12 +695,14 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK) {
             (void)lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(176.0f));
             (void)lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Read-only field");
+            (void)lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "A field to read");
             (void)lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, true);
             (void)lnv_node_append(ui, row, tf);
         }
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK) {
             (void)lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(176.0f));
             (void)lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Disabled field");
+            (void)lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "A disabled field");
             (void)lnv_node_set_bool(ui, tf, LNV_PROP_ENABLED, false);
             (void)lnv_node_append(ui, row, tf);
         }
@@ -705,8 +717,9 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
 
     (void)lnv_node_append(ui, page, gal_make_card(ui, "DateTimePicker (Date / Time / Both) & Calendar", &c_body));
     if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
-        static const struct { uint32_t parts; const char *value; } boxes[3] = {
-            {LNV_PROP_PARTS_DATE, "2026-12-25"}, {LNV_PROP_PARTS_TIME, "09:05"}, {LNV_PROP_PARTS_DATE_TIME, "2026-12-25T14:30"},
+        static const struct { uint32_t parts; const char *value, *name; } boxes[3] = {
+            {LNV_PROP_PARTS_DATE, "2026-12-25", "Day"}, {LNV_PROP_PARTS_TIME, "09:05", "Time"},
+            {LNV_PROP_PARTS_DATE_TIME, "2026-12-25T14:30", "Day and time"},
         };
         uint32_t i;
         (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
@@ -715,6 +728,7 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
             if (lnv_node_create(ui, LNV_WIDGET_DATE_TIME_PICKER, &box) != LNV_OK) break;
             (void)lnv_node_set_enum(ui, box, LNV_PROP_PARTS, boxes[i].parts);
             (void)lnv_node_set_string(ui, box, LNV_PROP_DATE_TIME, boxes[i].value);
+            (void)lnv_node_set_string(ui, box, LNV_PROP_ACCESSIBLE_NAME, boxes[i].name);
             (void)lnv_node_append(ui, row, box);
         }
         (void)lnv_node_append(ui, c_body, row);
@@ -1392,6 +1406,7 @@ static void gal_build_overlays_page(LnvGalleryState *st, LnvNode parent)
                 (void)lnv_node_append(ui, col0, gal_make_text(ui, "Inactive tab pages keep their state intact.", 13.0f));
                 if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf0) == LNV_OK) {
                     (void)lnv_node_set_string(ui, tf0, LNV_PROP_TEXT, "Preserved draft");
+                    (void)lnv_node_set_string(ui, tf0, LNV_PROP_ACCESSIBLE_NAME, "Draft");
                     (void)lnv_node_set_length(ui, tf0, LNV_PROP_WIDTH, lnv_length_dp(240.0f));
                     (void)lnv_node_append(ui, col0, tf0);
                 }
@@ -1415,11 +1430,13 @@ static void gal_build_overlays_page(LnvGalleryState *st, LnvNode parent)
                 (void)lnv_node_append(ui, col1, gal_make_text(ui, "10-Band Parametric EQ", 13.0f));
                 if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &s1) == LNV_OK) {
                     (void)lnv_node_set_float(ui, s1, LNV_PROP_VALUE, 0.65f);
+                    (void)lnv_node_set_string(ui, s1, LNV_PROP_ACCESSIBLE_NAME, "Low band");
                     (void)lnv_node_set_length(ui, s1, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
                     (void)lnv_node_append(ui, col1, s1);
                 }
                 if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &s2) == LNV_OK) {
                     (void)lnv_node_set_float(ui, s2, LNV_PROP_VALUE, 0.45f);
+                    (void)lnv_node_set_string(ui, s2, LNV_PROP_ACCESSIBLE_NAME, "High band");
                     (void)lnv_node_set_length(ui, s2, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
                     (void)lnv_node_append(ui, col1, s2);
                 }
@@ -1790,6 +1807,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
         if (lnv_node_create(ui, LNV_WIDGET_SPIN_BOX, &st->pro_spin) == LNV_OK) {
             (void)lnv_node_set_length(ui, st->pro_spin, LNV_PROP_WIDTH, lnv_length_dp(96.0f));
             (void)lnv_node_set_length(ui, st->pro_spin, LNV_PROP_HEIGHT, lnv_length_dp(28.0f));
+            (void)lnv_node_set_string(ui, st->pro_spin, LNV_PROP_ACCESSIBLE_NAME, "Line width");
             (void)lnv_spin_box_set_range(ui, st->pro_spin, 0.5, 4.0, 0.25, 2);
             (void)lnv_spin_box_set_value(ui, st->pro_spin, 1.5);
             (void)lnv_node_append(ui, top_row, st->pro_spin);
@@ -1799,6 +1817,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
             (void)lnv_node_set_length(ui, st->pro_combo, LNV_PROP_WIDTH, lnv_length_dp(116.0f));
             (void)lnv_node_set_length(ui, st->pro_combo, LNV_PROP_HEIGHT, lnv_length_dp(28.0f));
             (void)lnv_combo_box_set_items(ui, st->pro_combo, k_backends, 4u);
+            (void)lnv_node_set_string(ui, st->pro_combo, LNV_PROP_ACCESSIBLE_NAME, "Graphics backend");
             (void)lnv_node_set_int(ui, st->pro_combo, LNV_PROP_SELECTED_INDEX, 1);
             (void)lnv_node_append(ui, top_row, st->pro_combo);
         }
@@ -1885,6 +1904,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &st->pro_textarea) == LNV_OK) {
             LnvTextRange sel = {27u, 47u};
             (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_WIDTH, lnv_length_dp(248.0f));
+            (void)lnv_node_set_string(ui, st->pro_textarea, LNV_PROP_ACCESSIBLE_NAME, "Source text");
             (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_HEIGHT, lnv_length_dp(72.0f));
             (void)lnv_node_set_string(ui, st->pro_textarea, LNV_PROP_FONT_FAMILY, "monospace");
             (void)lnv_node_set_enum(ui, st->pro_textarea, LNV_PROP_DIRECTION, 1u); /* LTR code editor content */
@@ -1962,6 +1982,7 @@ static LnvNode gal_wb_make_doc_body(LnvUi *ui, const char *heading, const char *
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK) {
             (void)lnv_node_set_length(ui, ta, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
             (void)lnv_node_set_length(ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(140.0f));
+            (void)lnv_node_set_string(ui, ta, LNV_PROP_ACCESSIBLE_NAME, heading);
             (void)lnv_node_set_string(ui, ta, LNV_PROP_FONT_FAMILY, "monospace");
             (void)lnv_node_set_enum(ui, ta, LNV_PROP_DIRECTION, 1u);
             (void)lnv_node_set_float(ui, ta, LNV_PROP_FONT_SIZE, 12.0f);

@@ -5133,7 +5133,7 @@ static void test_loop_range_is_seamless(void)
         TpDesc_ d = {0};
         LnvMediaPlayerItemDesc it = tq_desc_(0u, TP_MS(500), TP_MS(1500));
         LnvMediaPosition pos;
-        uint32_t generation, n, i, rounds = k % 3 == 2 ? 10u : 2u, at;
+        uint32_t generation, n, i, rounds = k % 3 == 2 ? 10u : 2u, at, begin = 0u;
         d.frames = 48000u * 2u;
         d.flags = k < 3 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
         LNV_REQUIRE(tq_open_(&q, &d));
@@ -5150,9 +5150,13 @@ static void test_loop_range_is_seamless(void)
             want[i].to = o + b;
             want[i].gain = 0.0f;
         }
-        n = (uint32_t)(b + (int64_t)rounds * (b - a)) + 960u; /* 20 ms in one more round */
+        /* On a slow machine the worker has written past B before this thread has set it. That is thrown away with the first block
+         * (lnv_media_player_set_loop_range says so), and the sound begins with the second (KI-2262). */
+        tq_render_(&q, 480u);
+        if (k >= 3 && tq_number_(&q, 0u, 1.0f) == TQ_SILENT) begin = 480u;
+        n = begin + (uint32_t)(b + (int64_t)rounds * (b - a)) + 960u; /* 20 ms in one more round */
         while (q.count < n) tq_render_(&q, 480u);
-        (void)tq_check_(&q, 0u, want, rounds + 1u, false);
+        (void)tq_check_(&q, begin, want, rounds + 1u, false);
         pos = tp_pos_(&q.g);
         LNV_CHECK_EQ_INT(pos.generation, generation + rounds + 1u);
         LNV_CHECK_NEAR(pos.content_ns, a / 48 * 1000000 + TP_MS(20), 1000);
@@ -6680,7 +6684,7 @@ static void test_video_with_a_slow_timer(void)
  * the same one again and again until then. */
 #if defined(LNV_TEST_MEDIA_DAV1D)
 typedef struct CountedReader_ {
-    uint8_t  data[8192];
+    uint8_t  data[98304];
     size_t   size;
     size_t   pos;
     uint32_t reads;
@@ -6781,6 +6785,84 @@ static void test_key_frames_for_a_slow_owner(void)
     LNV_CHECK(ended);
     LNV_CHECK_EQ_U64(n, 1u);
     LNV_CHECK(c.reads <= 20u); /* of 30: those between the key frames are left out */
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+#endif
+}
+
+/* The window was hidden for a while, or a phone had taken the decoder away: nobody wants to see all that was missed go by. */
+static void test_left_behind(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.left_behind: LNV_MEDIA_CODEC_AV1=OFF\n");
+#else
+    static CountedReader_ c;
+    static uint8_t one[8192];
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaPresentedFrame pf;
+    LnvMediaPosition pos;
+    LnvMediaReader reader;
+    char path[512];
+    size_t size;
+    uint32_t round, frames = 0u;
+    FILE *fp;
+
+    /* The clip of a second, twelve times, each time from its key frame. */
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "av1_bt709_8bit_gop15.ivf");
+    fp = fopen(path, "rb");
+    LNV_REQUIRE(fp != NULL);
+    size = fread(one, 1u, sizeof(one), fp);
+    (void)fclose(fp);
+    LNV_REQUIRE(size > 32u && size < sizeof(one) && size * 12u < sizeof(c.data));
+    memset(&c, 0, sizeof(c));
+    memcpy(c.data, one, 32u);
+    c.size = 32u;
+    for (round = 0u; round < 12u; ++round) {
+        size_t at = 32u;
+        while (at + 12u <= size) {
+            const uint32_t n = (uint32_t)one[at] | (uint32_t)one[at + 1u] << 8u | (uint32_t)one[at + 2u] << 16u;
+            LNV_REQUIRE(at + 12u + n <= size);
+            memcpy(c.data + c.size, one + at, 12u + n);
+            memset(c.data + c.size + 4u, 0, 8u);
+            c.data[c.size + 4u] = (uint8_t)frames;
+            c.data[c.size + 5u] = (uint8_t)(frames >> 8u);
+            c.size += 12u + n;
+            at += 12u + n;
+            frames += 1u;
+        }
+    }
+    c.data[24] = (uint8_t)frames;
+    c.data[25] = (uint8_t)(frames >> 8u);
+    LNV_CHECK_EQ_U64(frames, 360u);
+
+    memset(&reader, 0, sizeof(reader));
+    reader.size = (uint32_t)sizeof(reader);
+    reader.user = &c;
+    reader.read = cr_read_;
+    reader.seek = cr_seek_;
+    reader.total_size = cr_size_;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_reader(ctx, &reader, NULL, &src) == LNV_OK);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_set_rate(player, 4.0f));
+    LNV_CHECK_OK(lnv_media_player_play(player));
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 100u, 0u));
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+    lnv_sleep_ns(900 * LNV_NS_PER_MS);                       /* 3.6 s of the clip, 108 pictures */
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+    c.reads = 0u;
+    LNV_CHECK_OK(lnv_media_player_step_manual(player, 100u, 0u));
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    LNV_CHECK(pos.content_ns > 3 * LNV_NS_PER_SEC);
+    LNV_CHECK(pf.has_frame && pf.pts_ns <= pos.content_ns && pos.content_ns - pf.pts_ns < LNV_NS_PER_SEC);
+    if (c.reads > 30u) lnv_test_failf(__FILE__, __LINE__, "%u pictures decoded to get there", (unsigned)c.reads);
     lnv_media_player_destroy(player);
     lnv_media_source_destroy(src);
     lnv_context_destroy(ctx);
@@ -9609,6 +9691,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
     {"media.player.video_with_a_slow_timer", test_video_with_a_slow_timer},
     {"media.player.key_frames_for_a_slow_owner", test_key_frames_for_a_slow_owner},
+    {"media.player.left_behind", test_left_behind},
     {"media.player.new_seek_ends_the_running_one", test_new_seek_ends_the_running_one},
 };
 LNV_TEST_SUITE_COUNT(media_player_transport);

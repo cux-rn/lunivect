@@ -2288,6 +2288,70 @@ static void test_sticky_bar_and_keyboard(void)
     st_page_close_(&t);
 }
 
+/* A keyboard comes up in many steps, each with another height. What it does not cover is not measured and not arranged for it. */
+static void test_sticky_keyboard_lays_out_nothing(void)
+{
+    StPage_ t;
+    LnvWidgetClassId cls = 0u;
+    LnvWidgetClassDesc cdesc = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks ccb = lnv_widget_callbacks_init();
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LnvNode beside, inside, field, top;
+    const StCountState_ *b, *i;
+    StCountState_ b0, i0;
+    uint32_t step;
+    st_page_open_(&t, 300.0f);
+    ccb.measure = st_count_measure_;
+    ccb.arrange = st_count_arrange_;
+    cdesc.name = "StickyCountLeaf";
+    cdesc.base = "Control";
+    cdesc.state_size = sizeof(StCountState_);
+    cdesc.state_align = LNV_ALIGNOF(StCountState_);
+    cdesc.callbacks = &ccb;
+    LNV_REQUIRE(lnv_ui_register_widget(t.ui, &cdesc, &cls) == LNV_OK);
+    beside = st_page_add_(&t, cls, lnv_ui_root(t.ui), 20.0f);
+    inside = st_page_add_(&t, cls, t.col, 20.0f);
+    top = st_page_add_(&t, LNV_WIDGET_TEXT_FIELD, t.col, 30.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 150.0f);
+    field = st_page_add_(&t, LNV_WIDGET_TEXT_FIELD, t.col, 30.0f);
+    in.safe.top = 30.0f;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(t.ui, &in));
+    LNV_CHECK_OK(lnv_node_focus(t.ui, top, LNV_FOCUS_POINTER));
+    st_page_frame_(&t);
+    st_page_frame_(&t);
+    b = (const StCountState_ *)lnv_ui_get_node_(t.ui, beside)->widget_state;
+    i = (const StCountState_ *)lnv_ui_get_node_(t.ui, inside)->widget_state;
+    LNV_CHECK(b->measure_count > 0u && i->measure_count > 0u);
+    b0 = *b;
+    i0 = *i;
+    in.ime_visible = true;
+    for (step = 1u; step <= 20u; ++step) {                 /* the field is above all of it: nothing on the page moves */
+        in.ime.bottom = 5.0f * (float)step;
+        LNV_CHECK_OK(lnv_ui_set_safe_insets(t.ui, &in));
+        LNV_CHECK((t.ui->tree_dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u);
+        st_page_frame_(&t);
+    }
+    LNV_CHECK(b->measure_count == b0.measure_count && b->arrange_count == b0.arrange_count);
+    LNV_CHECK(i->measure_count == i0.measure_count && i->arrange_count == i0.arrange_count);
+    LNV_CHECK(st_page_offset_(&t, t.sv) == 0.0f);
+    LNV_CHECK_OK(lnv_node_focus(t.ui, field, LNV_FOCUS_POINTER));
+    st_page_frame_(&t);
+    for (step = 1u; step <= 10u; ++step) {                 /* this one is behind it: the page scrolls, and nothing in it is measured */
+        in.ime.bottom = 100.0f + 10.0f * (float)step;
+        LNV_CHECK_OK(lnv_ui_set_safe_insets(t.ui, &in));
+        st_page_frame_(&t);
+        LNV_CHECK(st_page_top_(&t, field) + 30.0f <= 400.0f - in.ime.bottom);
+    }
+    LNV_CHECK(st_page_offset_(&t, t.sv) > 0.0f);
+    LNV_CHECK(b->measure_count == b0.measure_count && b->arrange_count == b0.arrange_count);
+    LNV_CHECK(i->measure_count == i0.measure_count && i->arrange_count == i0.arrange_count);
+    in.safe.top = 50.0f;                                   /* and this moves everything */
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(t.ui, &in));
+    st_page_frame_(&t);
+    LNV_CHECK(fabsf(lnv_node_window_bounds(t.ui, t.sv).y - 50.0f) < 0.5f);
+    st_page_close_(&t);
+}
+
 LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.random_oracle", test_sticky_random_oracle},
     {"ui.sticky.draw_hit_zorder_and_oom", test_sticky_draw_hit_zorder_and_oom},
@@ -2304,6 +2368,7 @@ LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.stuck_does_not_slide", test_sticky_stuck_does_not_slide},
     {"ui.sticky.put_in_again", test_sticky_put_in_again},
     {"ui.sticky.bar_and_keyboard", test_sticky_bar_and_keyboard},
+    {"ui.sticky.keyboard_lays_out_nothing", test_sticky_keyboard_lays_out_nothing},
     {"ui.sticky.list_random_edits", test_sticky_list_random_edits},
     {"ui.sticky.list_random_million", test_sticky_list_random_million},
     {"ui.sticky.list_scroll_draw_hit_motion_drop_sem", test_sticky_list_scroll_draw_hit_motion_drop_sem},

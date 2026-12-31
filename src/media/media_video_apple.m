@@ -1,6 +1,7 @@
 /*
- * Lunivect Media - macOS AVFoundation + VideoToolbox video decoder & Metal CVMetalTextureCache
- * zero-copy backend (T4-MED-04, ADR-0008, RFC-0019 §2.3 & §3.2-3.4).
+ * Lunivect Media - macOS and iOS: AVFoundation + VideoToolbox video decoder & Metal CVMetalTextureCache
+ * zero-copy backend (T4-MED-04, ADR-0008, RFC-0019 §2.3 & §3.2-3.4). iOS takes the decoder away in the
+ * background; then the player gets LNV_ERR_TIMEOUT until it is there again (T7-IOS-01).
  * SPDX-License-Identifier: MIT
  *
  * Manual reference counting (-fno-objc-arc): every Objective-C entry point wraps autoreleased
@@ -10,6 +11,7 @@
 
 #if defined(__APPLE__) && defined(LNV_MEDIA_HAS_PLATFORM)
 
+#include <TargetConditionals.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -26,6 +28,14 @@
 #include <unistd.h>
 
 #define LNV_APPLE_MAX_TEMP_BYTES (256ULL * 1024ULL * 1024ULL)
+#define LNV_APPLE_RETRY_NS_ (250 * LNV_NS_PER_MS)    /* between two tries to get the decoder back */
+#define LNV_APPLE_TRIES_ 20u                         /* and how many, if the system does not say itself that it has taken it */
+
+#if TARGET_OS_OSX
+#  define LNV_VT_ "macos-vt"
+#else
+#  define LNV_VT_ "ios-vt"
+#endif
 
 static NSString *mac_cfstr_(CFStringRef s)
 {
@@ -47,11 +57,9 @@ static bool mac_vt_hw_supported_(LnvMediaCodec codec)
 {
     CMVideoCodecType cm = mac_codec_to_cm_(codec);
     if (cm == 0u) return false;
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 101300
-    if (@available(macOS 10.13, *)) {
+    if (@available(macOS 10.13, iOS 11.0, *)) {
         return VTIsHardwareDecodeSupported(cm) ? true : false;
     }
-#endif
     return false;
 }
 
@@ -82,8 +90,8 @@ void lnv_media_apple_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
         out_caps->max_bit_depth = (query->codec == LNV_MEDIA_CODEC_HEVC) ? 10u : 8u;
         out_caps->preferred_layer = LNV_MEDIA_LAYER_PLATFORM;
         snprintf(out_caps->detail, sizeof(out_caps->detail), "%s",
-                 (has_metal && hw) ? "macos-vt-metal-hw"
-                 : (has_metal ? "macos-vt-metal-iosurface" : "macos-vt-sw"));
+                 (has_metal && hw) ? LNV_VT_ "-metal-hw"
+                 : (has_metal ? LNV_VT_ "-metal-iosurface" : LNV_VT_ "-sw"));
     } else if (query->codec == LNV_MEDIA_CODEC_AV1) {
         hw = mac_vt_hw_supported_(LNV_MEDIA_CODEC_AV1);
         if (has_metal && hw) {
@@ -93,7 +101,7 @@ void lnv_media_apple_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
             out_caps->max_height = 4320u;
             out_caps->max_bit_depth = 10u;
             out_caps->preferred_layer = LNV_MEDIA_LAYER_PLATFORM;
-            snprintf(out_caps->detail, sizeof(out_caps->detail), "%s", "macos-vt-av1-hw+dav1d");
+            snprintf(out_caps->detail, sizeof(out_caps->detail), "%s", LNV_VT_ "-av1-hw+dav1d");
         }
     } else if (query->codec == LNV_MEDIA_CODEC_VP9) {
         hw = mac_vt_hw_supported_(LNV_MEDIA_CODEC_VP9);
@@ -106,7 +114,7 @@ void lnv_media_apple_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
             out_caps->max_bit_depth = 10u;
             out_caps->preferred_layer = LNV_MEDIA_LAYER_PLATFORM;
             snprintf(out_caps->detail, sizeof(out_caps->detail), "%s",
-                     has_metal ? "macos-vt-vp9-metal" : "macos-vt-vp9");
+                     has_metal ? LNV_VT_ "-vp9-metal" : LNV_VT_ "-vp9");
         }
     }
 }
@@ -278,6 +286,14 @@ typedef struct MacVtDecImpl_ {
     bool                      is_10bit;
     LnvYuvColorSpace          fallback_cs;
     LnvMediaVideoFrame       *pending_frame;
+    int64_t                   from_ns;         /* where the reader was asked to begin; */
+    bool                      exact;           /* with the picture there, not one before it */
+    int64_t                   last_ns;         /* the newest picture given out since then; -1: none */
+    bool                      cut;             /* the system has taken the decoder away: a new reader is needed */
+    bool                      again;           /* that one begins with what has been given out */
+    int64_t                   retry_ns;        /* then: not before this time */
+    uint32_t                  tries;           /* in a row, without a picture */
+    uint32_t                  test_refuses;
 } MacVtDecImpl_;
 
 static void mac_vt_extract_colorspace_(CVPixelBufferRef pb, const LnvYuvColorSpace *fallback,
@@ -342,6 +358,47 @@ static void mac_vt_extract_colorspace_(CVPixelBufferRef pb, const LnvYuvColorSpa
     if (own_trc) CFRelease(trc_ref);
 }
 
+/* Has the system only taken the decoder away for a time? That is so on iOS in the background, and when its media services start anew.
+ * `*sure`: it says so itself; the others can also mean that something is broken. */
+static bool mac_vt_is_cut_(NSError *e, bool *sure)
+{
+    uint32_t depth;
+    bool cut = false;
+    *sure = false;
+    for (depth = 0u; e != nil && depth < 4u; ++depth) {
+        if ([e.domain isEqualToString:AVFoundationErrorDomain]) {
+            /* AVErrorOperationInterrupted, AVErrorMediaServicesWereReset, AVErrorDecoderTemporarilyUnavailable: macOS does not have all the names. */
+            if (e.code == -11847 || e.code == -11819) *sure = true;
+            if (*sure || e.code == -11839) cut = true;
+        } else if ([e.domain isEqualToString:NSOSStatusErrorDomain]) {
+            if (e.code == kVTInvalidSessionErr || e.code == kVTVideoDecoderMalfunctionErr || e.code == -12913) cut = true;   /* ...NotAvailableNowErr */
+        }
+        e = e.userInfo[NSUnderlyingErrorKey];
+    }
+    return cut;
+}
+
+static void mac_vt_drop_reader_(MacVtDecImpl_ *im)
+{
+    [im->reader cancelReading];
+    [im->reader release];
+    im->reader = nil;
+    [im->output release];
+    im->output = nil;
+}
+
+/* The reader has ended with `error`: LNV_ERR_TIMEOUT if it is worth to try again later, else `r`. */
+static LnvResult mac_vt_failed_(MacVtDecImpl_ *im, NSError *error, LnvResult r)
+{
+    bool sure;
+    if (!mac_vt_is_cut_(error, &sure) || (!sure && im->tries >= LNV_APPLE_TRIES_)) return r;
+    im->tries += 1u;
+    im->cut = true;
+    im->retry_ns = lnv_time_now_ns() + LNV_APPLE_RETRY_NS_;
+    return LNV_ERR_TIMEOUT;
+}
+
+/* As mac_vt_failed_ says it, too. */
 static LnvResult mac_vt_start_reader_(MacVtDecImpl_ *im, int64_t start_ns)
 {
     @autoreleasepool {
@@ -353,19 +410,16 @@ static LnvResult mac_vt_start_reader_(MacVtDecImpl_ *im, int64_t start_ns)
             ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 
-        if (im->reader != nil) {
-            [im->reader cancelReading];
-            [im->reader release];
-            im->reader = nil;
-        }
-        if (im->output != nil) {
-            [im->output release];
-            im->output = nil;
+        mac_vt_drop_reader_(im);
+        im->cut = false;
+        if (im->test_refuses != 0u) {
+            im->test_refuses -= 1u;
+            return mac_vt_failed_(im, [NSError errorWithDomain:AVFoundationErrorDomain code:-11847 userInfo:nil], LNV_ERR_IO);
         }
 
         reader = [[AVAssetReader alloc] initWithAsset:im->asset error:&err];
         if (reader == nil) {
-            return LNV_ERR_INVALID_DATA;
+            return mac_vt_failed_(im, err, LNV_ERR_INVALID_DATA);
         }
         if (start_ns > 0) {
             reader.timeRange = CMTimeRangeMake(CMTimeMake(start_ns, 1000000000), kCMTimePositiveInfinity);
@@ -387,9 +441,10 @@ static LnvResult mac_vt_start_reader_(MacVtDecImpl_ *im, int64_t start_ns)
         output.alwaysCopiesSampleData = NO;
         [reader addOutput:output];
         if (![reader startReading]) {
+            const LnvResult r = mac_vt_failed_(im, reader.error, LNV_ERR_IO);
             [output release];
             [reader release];
-            return LNV_ERR_IO;
+            return r;
         }
 
         im->reader = reader;
@@ -422,16 +477,11 @@ static bool mac_sample_is_keyframe_(CMSampleBufferRef sb)
     return !CFBooleanGetValue(not_sync);
 }
 
-static LnvResult mac_vt_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
+/* The next one of the reader. LNV_ERR_TIMEOUT: it is gone, see mac_vt_failed_. */
+static LnvResult mac_vt_read_next_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
 {
     MacVtDecImpl_ *im = (MacVtDecImpl_ *)dec->impl;
     *out_frame = NULL;
-
-    if (im->pending_frame != NULL) {
-        *out_frame = im->pending_frame;
-        im->pending_frame = NULL;
-        return LNV_OK;
-    }
     if (im->reader == nil || im->output == nil) return LNV_OK;
 
     @autoreleasepool {
@@ -445,7 +495,7 @@ static LnvResult mac_vt_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
 
             if (sb == NULL) {
                 if (im->reader.status == AVAssetReaderStatusFailed) {
-                    return LNV_ERR_IO;
+                    return mac_vt_failed_(im, im->reader.error, LNV_ERR_IO);
                 }
                 return LNV_OK; /* EOF */
             }
@@ -558,6 +608,63 @@ static LnvResult mac_vt_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
     }
 }
 
+/* A new reader where it is wanted now. The microsecond: our times are rounded, and it leaves out what begins before. */
+static LnvResult mac_vt_begin_(MacVtDecImpl_ *im)
+{
+    const int64_t at = im->last_ns >= 0 ? im->last_ns : im->from_ns;
+    im->again = im->last_ns >= 0;
+    return mac_vt_start_reader_(im, im->again || im->exact ? at - 1000 : at);
+}
+
+/* In order, and each once, also over a new reader. */
+static LnvResult mac_vt_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
+{
+    MacVtDecImpl_ *im = (MacVtDecImpl_ *)dec->impl;
+    LnvMediaVideoFrame *before = NULL;               /* the last one before the target: the clip can end there */
+    LnvResult r;
+    *out_frame = im->pending_frame;
+    im->pending_frame = NULL;
+    if (*out_frame != NULL) return LNV_OK;
+    if (im->cut) {
+        const int64_t left = im->retry_ns - lnv_time_now_ns();
+        if (left > 0) {                              /* the player asks again at once */
+            lnv_sleep_ns(left < 10 * LNV_NS_PER_MS ? left : 10 * LNV_NS_PER_MS);
+            return LNV_ERR_TIMEOUT;
+        }
+        r = mac_vt_begin_(im);
+        if (r != LNV_OK) return r;
+    }
+    for (;;) {
+        LnvMediaVideoFrame *f;
+        r = mac_vt_read_next_(dec, &f);
+        if (r != LNV_OK || f == NULL) break;
+        if (im->last_ns >= 0 ? !im->again || f->info.pts_ns > im->last_ns : !im->exact || f->info.pts_ns >= im->from_ns - 1000) {
+            if (before != NULL) lnv_media_video_frame_release(before);
+            before = f;
+            break;
+        }
+        if (im->last_ns >= 0) {                      /* seen already */
+            lnv_media_video_frame_release(f);
+        } else {
+            if (before != NULL) lnv_media_video_frame_release(before);
+            before = f;
+        }
+        if (lnv_vid_gives_up_(dec)) {
+            r = LNV_ERR_CANCELLED;
+            break;
+        }
+    }
+    if (r != LNV_OK) {
+        if (before != NULL) lnv_media_video_frame_release(before);
+        return r;
+    }
+    im->tries = 0u;
+    im->again = false;
+    if (before != NULL) im->last_ns = before->info.pts_ns;
+    *out_frame = before;
+    return LNV_OK;
+}
+
 static LnvResult mac_vt_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode,
                               int64_t *out_actual_ns)
 {
@@ -569,43 +676,18 @@ static LnvResult mac_vt_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
         im->pending_frame = NULL;
     }
 
-    r = mac_vt_start_reader_(im, target_ns);
-    if (r != LNV_OK) return r;
-
-    if (mode == LNV_MEDIA_SEEK_FAST) {
-        if (out_actual_ns != NULL) *out_actual_ns = target_ns;
-        return LNV_OK;
+    im->from_ns = target_ns;
+    im->last_ns = -1;
+    im->exact = mode == LNV_MEDIA_SEEK_EXACT;
+    if (out_actual_ns != NULL) *out_actual_ns = target_ns;
+    r = mac_vt_begin_(im);
+    if (r == LNV_OK && im->exact) {
+        LnvMediaVideoFrame *f;
+        r = mac_vt_read_frame_(dec, &f);
+        im->pending_frame = f;
+        if (f != NULL && out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
     }
-
-    /* EXACT seek: decode forward until pts >= target_ns (keeping last frame on EOF). */
-    {
-        LnvMediaVideoFrame *last = NULL;
-        for (;;) {
-            LnvMediaVideoFrame *f = NULL;
-            r = mac_vt_read_frame_(dec, &f);
-            if (r != LNV_OK) {
-                if (last != NULL) lnv_media_video_frame_release(last);
-                return r;
-            }
-            if (f == NULL) {
-                im->pending_frame = last;
-                if (out_actual_ns != NULL) *out_actual_ns = (last != NULL) ? last->info.pts_ns : target_ns;
-                return LNV_OK;
-            }
-            if (f->info.pts_ns >= target_ns) {
-                if (last != NULL) lnv_media_video_frame_release(last);
-                im->pending_frame = f;
-                if (out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
-                return LNV_OK;
-            }
-            if (last != NULL) lnv_media_video_frame_release(last);
-            last = f;
-            if (lnv_vid_gives_up_(dec)) {
-                lnv_media_video_frame_release(last);
-                return LNV_ERR_CANCELLED;
-            }
-        }
-    }
+    return r == LNV_ERR_TIMEOUT ? LNV_OK : r;        /* it begins there when it can */
 }
 
 static void mac_vt_destroy_(LnvMediaVideoDecoder *dec)
@@ -617,15 +699,7 @@ static void mac_vt_destroy_(LnvMediaVideoDecoder *dec)
         im->pending_frame = NULL;
     }
     @autoreleasepool {
-        if (im->reader != nil) {
-            [im->reader cancelReading];
-            [im->reader release];
-            im->reader = nil;
-        }
-        if (im->output != nil) {
-            [im->output release];
-            im->output = nil;
-        }
+        mac_vt_drop_reader_(im);
         if (im->track != nil) {
             [im->track release];
             im->track = nil;
@@ -749,6 +823,7 @@ LnvResult lnv_media_apple_video_create_(LnvMediaVideoDecoder *dec, const LnvMedi
     im->zero_copy = want_hw && has_metal;
     im->is_10bit = (dec->track.bit_depth > 8u);
     im->fallback_cs = dec->track.color_space;
+    im->last_ns = -1;
 
     if (!mac_vt_materialize_url_(dec->source, im, file_path, sizeof(file_path))) {
         dec->impl = im;
@@ -782,12 +857,12 @@ LnvResult lnv_media_apple_video_create_(LnvMediaVideoDecoder *dec, const LnvMedi
     }
 
     r = mac_vt_start_reader_(im, 0);
-    if (r != LNV_OK && im->zero_copy && desc->allow_software_fallback) {
+    if (r != LNV_OK && r != LNV_ERR_TIMEOUT && im->zero_copy && desc->allow_software_fallback) {
         im->zero_copy = false;
         fb = LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR;
         r = mac_vt_start_reader_(im, 0);
     }
-    if (r != LNV_OK) {
+    if (r != LNV_OK && r != LNV_ERR_TIMEOUT) {
         dec->impl = im;
         mac_vt_destroy_(dec);
         return lnv_context_fail(dec->ctx, LNV_ERR_UNSUPPORTED, "media/apple: AVAssetReader failed to start");
@@ -800,8 +875,19 @@ LnvResult lnv_media_apple_video_create_(LnvMediaVideoDecoder *dec, const LnvMedi
     dec->decode_info.zero_copy_active = im->zero_copy;
     dec->decode_info.fallback_reason = im->zero_copy ? LNV_MEDIA_HW_FALLBACK_NONE : fb;
     snprintf(dec->decode_info.detail, sizeof(dec->decode_info.detail), "%s",
-             im->zero_copy ? (hw_cap ? "macos-vt-metal-hw" : "macos-vt-metal-iosurface") : "macos-vt-sw");
+             im->zero_copy ? (hw_cap ? LNV_VT_ "-metal-hw" : LNV_VT_ "-metal-iosurface") : LNV_VT_ "-sw");
     return LNV_OK;
+}
+
+void lnv_media_apple_test_cut_(LnvMediaVideoDecoder *dec, uint32_t refuses)
+{
+    MacVtDecImpl_ *im = (MacVtDecImpl_ *)dec->impl;
+    @autoreleasepool {
+        mac_vt_drop_reader_(im);
+    }
+    im->test_refuses = refuses;
+    im->cut = true;
+    im->retry_ns = 0;
 }
 
 #elif defined(__APPLE__)

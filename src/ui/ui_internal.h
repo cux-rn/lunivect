@@ -32,6 +32,8 @@
 #define LNV_UI_DIRTY_ALL 0x7Fu
 #define LNV_UI_DIRTY_MOT_MOVED 0x0100u /* pre-update bounds already captured by ui_motion.c this frame */
 
+#define LNV_UI_INSETS_ASKERS_ 8u
+
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
 #define LNV_UI_NODE_FLAG_SHARED_GRID 0x04u
@@ -470,6 +472,7 @@ typedef struct LnvUiClassEntry_ {
     bool uses_builtin_strs;
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
     bool pinches;                /* a class of ours whose `event` takes a pinch */
+    bool said_nameless;          /* debug builds have said once that a reader does not know what it is */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
@@ -1117,6 +1120,7 @@ struct LnvUi {
     uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
     struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
+    float font_scale;            /* lnv_ui_set_font_scale; the font_size of every inherit_cache has it */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     bool window_ground;          /* lnv_ui_set_window_ground */
     bool has_wide;               /* there has been a COLOR_WIDE: a Text looks whether its color is one */
@@ -1329,7 +1333,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 26u
+#define LNV_UI_BUILTIN_STR_COUNT_ 30u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1348,6 +1352,8 @@ struct LnvUi {
 
     /* Safe-area, system-gesture & soft-keyboard insets + IME avoidance (RFC-0025 §4.3, §5.4). */
     LnvUiSafeInsets safe_insets;
+    LnvNode insets_askers[LNV_UI_INSETS_ASKERS_];   /* widgets that have asked for them while they were laid out, since the last change */
+    uint32_t insets_asker_count;                    /* more than there is room for: anybody may have */
     LnvSafeAreaMode safe_area_mode;
     float ime_pan_y;             /* <= 0 vertical pan for root when no ScrollView ancestor handles IME */
     LnvNode ime_scroll_node;     /* ScrollView carrying temporary IME bottom padding */
@@ -1591,6 +1597,8 @@ bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
+bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node);     /* that it draws itself, for a screen reader (RFC-0059) */
+bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);     /* a dialog or a menu, or its class could say that it is one */
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
@@ -2031,6 +2039,8 @@ void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEve
 void lnv_uiev_refresh_cursor_(LnvUi *ui);
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);
+/* The soft keyboard has edited the text, and the control has not heard of it yet. */
+bool lnv_uiev_keyboard_waits_(const LnvUi *ui);
 /* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
  * event of a notched wheel can do. */
 LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);
@@ -2257,6 +2267,9 @@ void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, u
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
+#define LNV_UI_MAX_ROW_NAME_ 512u    /* bytes; after that no more words are begun */
+LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out);
+void lnv_uisem_notify_use_(LnvUi *ui, LnvNode node);    /* it can have the focus now, or hears of clicks, or no more */
 void lnv_uisem_notify_states_(LnvUi *ui, LnvSemanticId id, uint32_t changed);
 /* After the focus has moved: a hidden node (accessibleHidden) is there for a screen reader while it has it. */
 void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to);

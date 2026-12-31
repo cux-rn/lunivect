@@ -18,11 +18,14 @@
  *    destroyed unused), then blitted before user commands and released once that frame completes.
  *  - Frame completion (RFC-0006): retains the last MTLCommandBuffer committed for each frame and
  *    polls cmd.status on the owner thread (no completion blocks).
- *  - GPU timing SPI is left NULL (KI-038): caps.timestamp_queries is false.
- *  - Swapchains use LNV_NATIVE_SURFACE_COCOA (NSView + optional CAMetalLayer) with owner-thread
- *    in-flight present pacing in swapchain_wait (no completion blocks).
+ *  - GPU timing: whole frames, by the times that command buffers tell (KI-038); caps.timestamp_queries is false.
+ *  - On iOS swapchains use LNV_NATIVE_SURFACE_UIKIT, a UIView whose layer is a CAMetalLayer; on macOS
+ *    LNV_NATIVE_SURFACE_COCOA (NSView + optional CAMetalLayer).
+ *  - swapchain_wait: the GPU has finished enough of the frames (polled on the owner thread, no completion blocks), and the display has
+ *    shown enough of them (metal_queue.h; every drawable says so itself, on a thread of Core Animation's).
  */
 #include "../common/gpu_internal.h"
+#include "metal_queue.h"
 #include "lunivect/gpu_metal.h"
 
 #include <TargetConditionals.h>
@@ -47,6 +50,17 @@
 - (void)setLayer:(CALayer *)layer;
 - (id<LnvMtlCocoaWindow_>)window;
 @end
+#else
+/* The same for UIKit. A UIView has the layer that its class says, for good: the view that shows Lunivect has a CAMetalLayer. */
+@protocol LnvMtlUIView_ <NSObject>
+- (CALayer *)layer;
+@end
+#endif
+
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#  define LNV_MTL_SURFACE_KIND_ LNV_NATIVE_SURFACE_COCOA
+#else
+#  define LNV_MTL_SURFACE_KIND_ LNV_NATIVE_SURFACE_UIKIT
 #endif
 
 #include <float.h>
@@ -157,10 +171,12 @@ typedef struct LnvMtlGroup_ {
 
 #define LNV_MTL_FB_CAP 64u
 
-/* Refcounted, mutex-guarded bounded queue so addPresentedHandler blocks never touch a freed swapchain. */
+/* What the display says of the frames. Refcounted and guarded, so that addPresentedHandler blocks never touch a freed swapchain. */
 @interface LnvMtlFeedbackBox_ : NSObject {
 @public
     pthread_mutex_t lock;
+    pthread_cond_t moved;                    /* the queue is shorter */
+    LnvMtlQueue_ queue;
     LnvGpuPresentFeedback items[LNV_MTL_FB_CAP];
     uint32_t count;
     uint64_t last_taken;
@@ -168,6 +184,9 @@ typedef struct LnvMtlGroup_ {
 - (void)pushPresent:(uint64_t)present displayNs:(int64_t)displayNs flags:(uint32_t)flags;
 - (uint32_t)drainTo:(LnvGpuPresentFeedback *)out capacity:(uint32_t)capacity;
 - (void)clear;
+- (uint64_t)give;
+- (void)gone:(uint64_t)frame seen:(bool)seen;
+- (bool)roomWithin:(int64_t)timeoutNs;
 @end
 
 @implementation LnvMtlFeedbackBox_
@@ -176,13 +195,13 @@ typedef struct LnvMtlGroup_ {
     self = [super init];
     if (self != nil) {
         pthread_mutex_init(&lock, NULL);
-        count = 0u;
-        last_taken = 0u;
+        pthread_cond_init(&moved, NULL);     /* the rest is zero: alloc does that */
     }
     return self;
 }
 - (void)dealloc
 {
+    pthread_cond_destroy(&moved);
     pthread_mutex_destroy(&lock);
     [super dealloc];
 }
@@ -237,6 +256,40 @@ typedef struct LnvMtlGroup_ {
     count = 0u;
     pthread_mutex_unlock(&lock);
 }
+- (uint64_t)give
+{
+    uint64_t frame;
+    pthread_mutex_lock(&lock);
+    frame = lnv_mtl_queue_give_(&queue, lnv_time_now_ns());
+    pthread_mutex_unlock(&lock);
+    return frame;
+}
+- (void)gone:(uint64_t)frame seen:(bool)seen
+{
+    pthread_mutex_lock(&lock);
+    lnv_mtl_queue_gone_(&queue, frame, seen, lnv_time_now_ns());
+    pthread_cond_signal(&moved);
+    pthread_mutex_unlock(&lock);
+}
+/* Another frame would not have to stand behind others, or will not before `timeoutNs` are over. */
+- (bool)roomWithin:(int64_t)timeoutNs
+{
+    const int64_t begin = lnv_time_now_ns();
+    int64_t wait, passed = 0;
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        struct timespec t;
+        wait = lnv_mtl_queue_wait_(&queue, begin + passed);
+        if (wait == 0 || passed >= timeoutNs) break;
+        if (wait > timeoutNs - passed) wait = timeoutNs - passed;
+        t.tv_sec = (time_t)(wait / LNV_NS_PER_SEC);
+        t.tv_nsec = (long)(wait % LNV_NS_PER_SEC);
+        (void)pthread_cond_timedwait_relative_np(&moved, &lock, &t);
+        passed = lnv_time_now_ns() - begin;
+    }
+    pthread_mutex_unlock(&lock);
+    return wait == 0;
+}
 @end
 
 typedef struct LnvMtlSwapchain_ {
@@ -247,18 +300,27 @@ typedef struct LnvMtlSwapchain_ {
     LnvGpuPresentMode present_mode;
     uint32_t width, height;
     bool owns_layer;                /* true when created and attached to NSView by us */
+    LnvGpuColorSpace color_space;
+    bool with_layer;                /* the next picture comes together with what was changed at the layer */
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
     id<LnvMtlCocoaView_> attached_view;   /* borrowed: only cleared if owns_layer */
 #endif
-    /* Frame pacing: in-flight presented command buffers (owner thread only, no blocks). */
+    /* Frame pacing: in-flight presented command buffers (owner thread only, no blocks), and those not yet seen (display_box). */
     id<MTLCommandBuffer> present_cb[LNV_MTL_MAX_SWAPCHAIN_INFLIGHT];
     uint32_t present_head, present_count, max_in_flight;
     bool slot_ready;
-    /* Presentation feedback (RFC-0033 §2.3): allocated only when enabled. */
-    LnvMtlFeedbackBox_ *feedback_box;
+    LnvMtlFeedbackBox_ *display_box;
+    /* Presentation feedback (RFC-0033 §2.3) */
     uint64_t next_feedback_present;
     bool feedback_enabled;
 } LnvMtlSwapchain_;
+
+/* The command buffers of a frame that is timed; both may be the same one. */
+typedef struct LnvMtlFrameTime_ {
+    uint64_t frame;               /* 0 = nothing to be read */
+    id<MTLCommandBuffer> first;   /* retained */
+    id<MTLCommandBuffer> last;    /* retained; without the one of present, which draws nothing */
+} LnvMtlFrameTime_;
 
 typedef struct LnvMtl_ {
     LnvContext *ctx;
@@ -294,6 +356,8 @@ typedef struct LnvMtl_ {
     LnvMtlPendingFrame_ pending[LNV_MTL_MAX_PENDING_FRAMES];
     uint32_t pending_head, pending_count;
     uint64_t completed;
+    LnvMtlFrameTime_ times[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    double timed_until;           /* GPUEndTime of the last frame that was read, in seconds */
 
     /* Execution state (valid during a render/compute pass inside execute). */
     const LnvMtlPipeline_ *pipeline;
@@ -388,6 +452,21 @@ static bool lnv_mtl_swapchain_format_ok_(LnvGpuFormat f)
 {
     /* CAMetalLayer supports BGRA8 (linear/sRGB) and RGBA16Float; RGBA8 is rejected by Metal. */
     return f == LNV_GPU_FORMAT_BGRA8_UNORM || f == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
+}
+
+/* What the numbers in a picture of the layer mean. Without a colour space they go to the screen as they are: on one with more colours than
+ * sRGB every colour is stronger than it should be (KI-2274). */
+static bool lnv_mtl_layer_color_(CAMetalLayer *layer, LnvGpuColorSpace space)
+{
+    const CFStringRef name = space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR ? kCGColorSpaceExtendedLinearSRGB
+                             : space == LNV_GPU_COLOR_SPACE_DISPLAY_P3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(name);
+    if (cs == NULL) return false;
+    layer.colorspace = cs;
+    CGColorSpaceRelease(cs);
+    /* Makes the backlight brighter as long as it is on, so only for what can be brighter than white. */
+    if (@available(macOS 10.15, iOS 16.0, *)) layer.wantsExtendedDynamicRangeContent = space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR ? YES : NO;
+    return true;
 }
 
 static MTLVertexFormat lnv_mtl_vertex_format_(LnvGpuVertexFormat f)
@@ -601,6 +680,16 @@ static void lnv_mtl_poll_(LnvMtl_ *d)
     lnv_mtl_collect_staging_(d, false);
 }
 
+static void lnv_mtl_forget_times_(LnvMtl_ *d)
+{
+    uint32_t i;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LNV_MTL_RELEASE(d->times[i].first);
+        LNV_MTL_RELEASE(d->times[i].last);
+        d->times[i].frame = 0;
+    }
+}
+
 static void lnv_mtl_release_device_(LnvMtl_ *d)
 {
     @autoreleasepool {
@@ -612,6 +701,7 @@ static void lnv_mtl_release_device_(LnvMtl_ *d)
         d->pending_head = 0;
         d->pending_count = 0;
         LNV_MTL_RELEASE(d->active_cb);
+        lnv_mtl_forget_times_(d);
         d->active_frame = 0;
         d->external_cb = nil;
         d->external_frame = 0;
@@ -643,7 +733,11 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->size = (uint32_t)sizeof(*c);
     c->backend = LNV_GPU_BACKEND_METAL;
     c->shader_format = LNV_GPU_SHADER_MSL;
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    c->max_texture_2d = 8192u;           /* and a descriptor of a larger one ends the program */
+#else
     c->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
+#endif
     c->max_texture_array_layers = 2048u;
     c->uniform_offset_alignment = 256u;
     if (d->imported) {
@@ -658,17 +752,28 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
         c->tearing_supported = false;
 #endif
     }
-    c->present_wait = false;   /* swapchain_wait paces in-flight GPU presents; no display-scanout waitable */
+#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)
+    c->present_wait = true;    /* every drawable says when it was shown; the simulator's do not */
+#endif
     c->software = false;
     c->external_texture_nv12 = true;   /* CVMetalTextureCacheCreateTextureFromImage -> lnv_gpu_texture_import_metal (RFC-0019 §2.3) */
-    c->timestamp_queries = false;   /* KI-038: not implemented in T2-MTL-01 */
+    c->timestamp_queries = false;   /* KI-038: counters are sampled between passes only, and only by some GPUs */
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
                   LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
-                  LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
+                  LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
                   LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP |
                   LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS |
-                  LNV_GPU_FEATURE_STORAGE_TEXTURES | LNV_GPU_FEATURE_INDIRECT_DRAW |
-                  LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+                  LNV_GPU_FEATURE_INDIRECT_DRAW | LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)
+    /* The simulator is an Apple2 GPU: 31 textures for a function, and storage textures begin at LNV_MTL_STORAGE_TEX_BASE.
+     * Every GPU that the backend takes (Apple4, Mac2) has at least 96. */
+    c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_STORAGE_TEXTURES;
+#endif
+    if (!d->imported) {
+        c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+        if (@available(macOS 10.15, iOS 10.3, *)) c->features |= LNV_GPU_FEAT_FRAME_TIMING;
+        if (@available(macOS 10.15, iOS 16.0, *)) c->hdr_output = true;
+    }
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
@@ -715,7 +820,8 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
         c->dedicated_video_memory = (uint64_t)d->device.recommendedMaxWorkingSetSize;
     }
 #else
-    c->shared_system_memory = (uint64_t)d->device.recommendedMaxWorkingSetSize;
+    if (@available(iOS 16.0, *)) c->shared_system_memory = (uint64_t)d->device.recommendedMaxWorkingSetSize;
+    else c->shared_system_memory = (uint64_t)[NSProcessInfo processInfo].physicalMemory;   /* one memory for both */
 #endif
 }
 
@@ -723,6 +829,9 @@ static bool lnv_mtl_device_supported_(id<MTLDevice> dev)
 {
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
     return [dev supportsFamily:MTLGPUFamilyMac2] ? true : false;
+#elif defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    LNV_UNUSED(dev);                 /* it answers for less than the graphics processor of the Mac behind it can do */
+    return true;
 #else
     return [dev supportsFamily:MTLGPUFamilyApple4] ? true : false;
 #endif
@@ -874,7 +983,7 @@ static LnvGpuFormatFeatures lnv_mtl_format_features(void *self, LnvGpuFormat for
         bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
         if (!lnv_gpu_format_is_integer_(format)) bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
     }
-    if (!info->srgb) {
+    if (!info->srgb && (d->caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0u) {
         bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
     }
     return bits;
@@ -1205,6 +1314,7 @@ static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc,
         const char *entry = (desc->entry_point != NULL && desc->entry_point[0] != '\0') ? desc->entry_point : "main";
         NSString *entry_ns;
         LnvMtlShader_ *s;
+        const int64_t began = lnv_time_now_ns();
 
         src = [[NSString alloc] initWithBytes:desc->code length:desc->code_size encoding:NSUTF8StringEncoding];
         if (src == nil) {
@@ -1227,6 +1337,8 @@ static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc,
             return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
                                     "Metal: entry point '%s' not found in MSL library", entry);
         }
+        LNV_LOG_DEBUGF(d->ctx, "gpu", "Metal: library in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6,
+                       desc->debug_name != NULL ? desc->debug_name : "");
         if (desc->debug_name != NULL && desc->debug_name[0] != '\0') {
             NSString *lbl = [NSString stringWithUTF8String:desc->debug_name];
             if (lbl != nil) {
@@ -1281,6 +1393,7 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
         id<MTLRenderPipelineState> pso;
         id<MTLDepthStencilState> dss = nil;
         LnvMtlPipeline_ *p;
+        int64_t began;
         uint32_t i;
         uint32_t sc = desc->sample_count != 0u ? desc->sample_count : 1u;
 
@@ -1365,6 +1478,7 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
                 return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newDepthStencilStateWithDescriptor failed");
             }
         }
+        began = lnv_time_now_ns();
         pso = [d->device newRenderPipelineStateWithDescriptor:rpd error:&err];
         [rpd release];
         if (pso == nil) {
@@ -1373,6 +1487,8 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
             return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newRenderPipelineStateWithDescriptor failed: %s",
                                     msg != NULL ? msg : "unknown error");
         }
+        LNV_LOG_DEBUGF(d->ctx, "gpu", "Metal: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6,
+                       desc->debug_name != NULL ? desc->debug_name : "");
         p = (LnvMtlPipeline_ *)lnv_alloc(d->allocator, sizeof(LnvMtlPipeline_), LNV_ALIGNOF(LnvMtlPipeline_));
         if (p == NULL) {
             LNV_MTL_RELEASE(dss);
@@ -1990,9 +2106,80 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             LNV_MTL_RELEASE(d->active_cb);
             d->active_cb = [cb retain];
             d->active_frame = frame;
+            {
+                LnvMtlFrameTime_ *t = &d->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+                if (t->frame == frame) {
+                    if (t->first == nil) t->first = [cb retain];
+                    LNV_MTL_RELEASE(t->last);
+                    t->last = [cb retain];
+                }
+            }
         }
         return LNV_OK;
     }
+}
+
+/* ==== Timing of frames (RFC-0005) ================================================================ */
+
+static LnvResult lnv_mtl_timing_create(void *self, uint32_t count)
+{
+    LNV_UNUSED(count);
+    lnv_mtl_(self)->timed_until = 0.0;
+    return LNV_OK;
+}
+
+static void lnv_mtl_timing_destroy(void *self)
+{
+    @autoreleasepool {
+        lnv_mtl_forget_times_(lnv_mtl_(self));
+    }
+}
+
+static LnvResult lnv_mtl_timing_begin_frame(void *self, uint64_t frame)
+{
+    LnvMtlFrameTime_ *t = &lnv_mtl_(self)->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    @autoreleasepool {
+        LNV_MTL_RELEASE(t->first);
+        LNV_MTL_RELEASE(t->last);
+    }
+    t->frame = frame;
+    return LNV_OK;
+}
+
+static LnvResult lnv_mtl_timing_end_frame(void *self, uint64_t frame)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(frame);
+    return LNV_OK;
+}
+
+/* From where the GPU began with the frame to where it was done with it. It begins with the vertices of a frame while it still colors
+ * the one before: that time is not counted, or a GPU that is busy all the time would seem to need twice as long. */
+static LnvResult lnv_mtl_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlFrameTime_ *t = &d->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    *out_valid = false;
+    if (t->frame != frame || count < 2u) return LNV_OK;
+    t->frame = 0;
+    @autoreleasepool {
+        if (@available(macOS 10.15, iOS 10.3, *)) {
+            if (t->first != nil && t->first.status == MTLCommandBufferStatusCompleted &&
+                t->last.status == MTLCommandBufferStatusCompleted) {
+                double begin = t->first.GPUStartTime, end = t->last.GPUEndTime;
+                if (begin > 0.0 && end >= begin) {
+                    if (begin < d->timed_until) begin = d->timed_until < end ? d->timed_until : end;
+                    out_ns[0] = 0;
+                    out_ns[1] = (uint64_t)((end - begin) * 1e9);
+                    d->timed_until = end;
+                    *out_valid = true;
+                }
+            }
+        }
+        LNV_MTL_RELEASE(t->first);
+        LNV_MTL_RELEASE(t->last);
+    }
+    return LNV_OK;
 }
 
 /* ==== Frame completion =========================================================================== */
@@ -2072,7 +2259,7 @@ static LnvResult lnv_mtl_wait_frame(void *self, uint64_t frame)
     }
 }
 
-/* ==== Swapchains (Cocoa: NSView + CAMetalLayer) ================================================== */
+/* ==== Swapchains (Cocoa: NSView + CAMetalLayer; UIKit: UIView + CAMetalLayer) ==================== */
 
 static void lnv_mtl_swapchain_drain_(LnvMtl_ *d, LnvMtlSwapchain_ *s)
 {
@@ -2111,13 +2298,14 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         LnvGpuFormat chosen = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
         MTLPixelFormat pf;
         CAMetalLayer *layer = nil;
+        LnvMtlFeedbackBox_ *box;
         bool owns_layer = false;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         id<LnvMtlCocoaView_> attached_view = nil;
 #endif
-        if (desc->surface.kind != LNV_NATIVE_SURFACE_COCOA) {
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "Metal: swapchains need a cocoa surface, not %s",
+        if (desc->surface.kind != LNV_MTL_SURFACE_KIND_) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: swapchains need a %s surface, not %s",
+                                    lnv_native_surface_kind_name(LNV_MTL_SURFACE_KIND_),
                                     lnv_native_surface_kind_name(desc->surface.kind));
         }
         if (!lnv_mtl_swapchain_format_ok_(chosen)) {
@@ -2165,8 +2353,23 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                 attached_view = view;
             }
 #else
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "Metal: cocoa swapchains are macOS only");
+            Class uiview_cls;
+            id raw_view = (id)desc->surface.window;
+            CALayer *own;
+            if (![NSThread isMainThread]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
+                                        "Metal: a swapchain for a UIView alone is made on the main thread (pass surface.layer off the main thread)");
+            }
+            uiview_cls = NSClassFromString(@"UIView");
+            if (raw_view == nil || uiview_cls == Nil || ![raw_view isKindOfClass:uiview_cls]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT, "Metal: uikit surface.window must be a UIView");
+            }
+            own = [(id<LnvMtlUIView_>)raw_view layer];
+            if (own == nil || ![own isKindOfClass:[CAMetalLayer class]]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                        "Metal: the layer of the UIView is not a CAMetalLayer (say so in +layerClass, or pass surface.layer)");
+            }
+            layer = [(CAMetalLayer *)own retain];
 #endif
         }
 
@@ -2174,14 +2377,20 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         layer.pixelFormat = pf;
         layer.framebufferOnly = YES;
         layer.drawableSize = CGSizeMake((CGFloat)desc->width, (CGFloat)desc->height);
-        layer.maximumDrawableCount = (d->fif <= 2u) ? 2u : 3u;
+        /* One that is seen, one that waits for its turn, one to draw into, however many frames are in flight. With two an iPad with a display of
+         * 120 Hz waited 15.7 ms for each of them: 60 frames a second. That not all three wait for their turn is up to swapchain_wait. */
+        layer.maximumDrawableCount = 3u;
         layer.allowsNextDrawableTimeout = YES;
+        /* An application that has given its layer a colour space has done so for what it draws. */
+        if (layer.colorspace == NULL && chosen != LNV_GPU_FORMAT_RGBA16_FLOAT) (void)lnv_mtl_layer_color_(layer, LNV_GPU_COLOR_SPACE_SRGB);
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         layer.displaySyncEnabled = (desc->present_mode == LNV_GPU_PRESENT_IMMEDIATE) ? NO : YES;
 #endif
 
-        s = (LnvMtlSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvMtlSwapchain_), LNV_ALIGNOF(LnvMtlSwapchain_));
+        box = [[LnvMtlFeedbackBox_ alloc] init];
+        s = box != nil ? (LnvMtlSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvMtlSwapchain_), LNV_ALIGNOF(LnvMtlSwapchain_)) : NULL;
         if (s == NULL) {
+            LNV_MTL_RELEASE(box);
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
             if (owns_layer && attached_view != nil && [attached_view layer] == layer) {
                 [attached_view setLayer:nil];
@@ -2191,6 +2400,7 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
         }
         memset(s, 0, sizeof(*s));
+        s->display_box = box;
         s->layer = layer;
         s->format = chosen;
         s->present_mode = desc->present_mode;
@@ -2224,7 +2434,9 @@ static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
         s->present_count = 0;
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
-        LNV_MTL_RELEASE(s->feedback_box);
+        LNV_MTL_RELEASE(s->display_box);
+        if (s->with_layer) s->layer.presentsWithTransaction = NO;
+        if (s->color_space != LNV_GPU_COLOR_SPACE_SRGB) (void)lnv_mtl_layer_color_(s->layer, LNV_GPU_COLOR_SPACE_SRGB);   /* the next one begins with it */
         s->feedback_enabled = false;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         if (s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer) {
@@ -2259,44 +2471,74 @@ static LnvResult lnv_mtl_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
     return LNV_OK;
 }
 
+static uint32_t lnv_mtl_surface_color_spaces(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB, p3 = 1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3;
+    LNV_UNUSED(swapchain);
+    if (surface->kind != LNV_MTL_SURFACE_KIND_) return srgb;
+    return srgb | p3 | (lnv_mtl_(self)->caps.hdr_output ? 1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR : 0u);
+}
+
+/* The layer converts to the colours of the screen, whatever that is. Its pictures stay as many as they are, and those that wait to be seen
+ * are seen: only new ones have the new format. */
+static LnvResult lnv_mtl_swapchain_set_color_space(void *self, LnvGpuNative n, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                   LnvGpuFormat *out_format)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    const bool linear = color_space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    const LnvGpuFormat chosen = format != LNV_GPU_FORMAT_UNDEFINED ? format : linear ? LNV_GPU_FORMAT_RGBA16_FLOAT : LNV_GPU_FORMAT_BGRA8_UNORM;
+    if ((linear && !d->caps.hdr_output) || !lnv_mtl_swapchain_format_ok_(chosen)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: no swapchain with color space %u and this format", (unsigned)color_space);
+    }
+    @autoreleasepool {
+        bool ok;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        ok = lnv_mtl_layer_color_(s->layer, color_space);
+        if (ok) {
+            s->layer.pixelFormat = lnv_mtl_format_(chosen);
+            /* A picture goes to the screen when it is ready, the layer when its transaction is over: the old picture would be shown with
+             * the new colours for a frame, or the other way round. Once, they go together. */
+            s->layer.presentsWithTransaction = YES;
+        }
+        [CATransaction commit];
+        if (!ok) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: no color space %u", (unsigned)color_space);
+        s->with_layer = true;
+        s->back.texture = nil;
+        LNV_MTL_RELEASE(s->drawable);
+        s->format = chosen;
+        s->color_space = color_space;
+        *out_format = chosen;
+        return LNV_OK;
+    }
+}
+
 static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
 {
     LnvMtl_ *d = lnv_mtl_(self);
     LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
     @autoreleasepool {
-        int64_t start;
-        lnv_mtl_swapchain_drain_(d, s);
-        if (d->device_lost) {
-            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
-        }
-        if (s->slot_ready || s->present_count < s->max_in_flight) {
-            s->slot_ready = true;
-            return LNV_OK;
-        }
-        if (timeout_ns == 0) {
-            return LNV_ERR_TIMEOUT;
-        }
-        if (timeout_ns < 0) {
-            [s->present_cb[s->present_head] waitUntilCompleted];
-            lnv_mtl_swapchain_drain_(d, s);
-            if (d->device_lost) {
-                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
-            }
-            s->slot_ready = true;
-            return LNV_OK;
-        }
-        start = lnv_time_now_ns();
+        const int64_t begin = lnv_time_now_ns();
         for (;;) {
+            bool idle;
+            int64_t left;
             lnv_mtl_swapchain_drain_(d, s);
             if (d->device_lost) {
                 return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
             }
-            if (s->present_count < s->max_in_flight) {
+            if (s->slot_ready) return LNV_OK;
+            left = timeout_ns < 0 ? LNV_NS_PER_SEC : timeout_ns - (lnv_time_now_ns() - begin);   /* a second: ask again after it */
+            if (left < 0) left = 0;
+            idle = s->present_count < s->max_in_flight;
+            if (idle && (s->present_mode == LNV_GPU_PRESENT_IMMEDIATE || [s->display_box roomWithin:left])) {
                 s->slot_ready = true;
                 return LNV_OK;
             }
-            if (lnv_time_now_ns() - start >= timeout_ns) return LNV_ERR_TIMEOUT;
-            lnv_sleep_ns(500000);
+            if (timeout_ns >= 0 && lnv_time_now_ns() - begin >= timeout_ns) return LNV_ERR_TIMEOUT;
+            if (idle) continue;
+            if (timeout_ns < 0) [s->present_cb[s->present_head] waitUntilCompleted];
+            else lnv_sleep_ns(left < 500000 ? left : 500000);
         }
     }
 }
@@ -2355,14 +2597,18 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
             LNV_MTL_RELEASE(s->drawable);
             return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil on present");
         }
-        if (s->feedback_enabled && s->feedback_box != nil) {
-            uint64_t present_id = s->next_feedback_present++;
+#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)   /* its MTLDrawable does not say when it was shown */
+        {
+            const uint64_t present_id = s->feedback_enabled ? s->next_feedback_present++ : 0u;
             /* Under MRC, Block_copy retains captured ObjC objects automatically and releases on block dealloc. */
-            LnvMtlFeedbackBox_ *box = s->feedback_box;
+            LnvMtlFeedbackBox_ *box = s->display_box;
+            const uint64_t given = [box give];
             [s->drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
                 CFTimeInterval pt = presentedDrawable.presentedTime;
                 int64_t display_ns = -1;
                 uint32_t flags = 0u;
+                [box gone:given seen:pt > 0.0];
+                if (present_id == 0u) return;
                 if (pt <= 0.0) {
                     flags = LNV_GPU_PRESENT_FEEDBACK_DROPPED;
                 } else {
@@ -2393,8 +2639,18 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
                 [box pushPresent:present_id displayNs:display_ns flags:flags];
             }];
         }
-        [cb presentDrawable:s->drawable];
-        [cb commit];
+#endif
+        if (s->with_layer) {
+            [cb commit];
+            [cb waitUntilScheduled];           /* not until it is drawn */
+            [s->drawable present];
+            s->layer.presentsWithTransaction = NO;
+            [CATransaction flush];             /* now, and not when somebody comes to the run loop: swapchain_wait may be before that */
+            s->with_layer = false;
+        } else {
+            [cb presentDrawable:s->drawable];
+            [cb commit];
+        }
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
 
@@ -2421,22 +2677,19 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
 static LnvResult lnv_mtl_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled,
                                                         uint64_t present_count)
 {
-    LnvMtl_ *d = lnv_mtl_(self);
     LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    if (enabled) return lnv_context_fail(lnv_mtl_(self)->ctx, LNV_ERR_UNSUPPORTED, "Metal: the iOS simulator does not say when a frame was shown");
+#else
+    LNV_UNUSED(self);
+#endif
     @autoreleasepool {
         if (!enabled) {
             s->feedback_enabled = false;
-            if (s->feedback_box != nil) [s->feedback_box clear];
+            [s->display_box clear];
             return LNV_OK;
         }
-        if (s->feedback_box == nil) {
-            s->feedback_box = [[LnvMtlFeedbackBox_ alloc] init];
-            if (s->feedback_box == nil) {
-                return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: feedback queue allocation failed");
-            }
-        } else {
-            [s->feedback_box clear];
-        }
+        [s->display_box clear];
         s->next_feedback_present = present_count + 1u;
         s->feedback_enabled = true;
         return LNV_OK;
@@ -2448,8 +2701,8 @@ static uint32_t lnv_mtl_swapchain_poll_present_feedback(void *self, LnvGpuNative
 {
     LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
     LNV_UNUSED(self);
-    if (!s->feedback_enabled || s->feedback_box == nil || out == NULL || capacity == 0u) return 0u;
-    return [s->feedback_box drainTo:out capacity:capacity];
+    if (!s->feedback_enabled || out == NULL || capacity == 0u) return 0u;
+    return [s->display_box drainTo:out capacity:capacity];
 }
 
 /* ==== Backend vtable & entry point =============================================================== */
@@ -2486,18 +2739,18 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     lnv_mtl_device_release,
     lnv_mtl_device_recreate,
     lnv_mtl_swapchain_wait,
-    NULL,   /* timing_create (KI-038) */
-    NULL,   /* timing_destroy */
-    NULL,   /* timing_begin_frame */
-    NULL,   /* timing_end_frame */
-    NULL,   /* timing_read */
+    lnv_mtl_timing_create,
+    lnv_mtl_timing_destroy,
+    lnv_mtl_timing_begin_frame,
+    lnv_mtl_timing_end_frame,
+    lnv_mtl_timing_read,
     lnv_mtl_format_features,
     lnv_mtl_compute_pipeline_create,
     lnv_mtl_compute_pipeline_destroy,
     lnv_mtl_swapchain_set_present_feedback,
     lnv_mtl_swapchain_poll_present_feedback,
-    NULL,   /* surface_color_spaces */
-    NULL,   /* swapchain_set_color_space */
+    lnv_mtl_surface_color_spaces,
+    lnv_mtl_swapchain_set_color_space,
 };
 
 static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
@@ -2532,7 +2785,7 @@ static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
     lnv_mtl_device_release,
     lnv_mtl_device_recreate,
     NULL,   /* swapchain_wait */
-    NULL,   /* timing_create (KI-038) */
+    NULL,   /* timing_create: the command buffer is the host's, and so is its time */
     NULL,   /* timing_destroy */
     NULL,   /* timing_begin_frame */
     NULL,   /* timing_end_frame */

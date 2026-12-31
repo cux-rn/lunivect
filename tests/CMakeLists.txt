@@ -69,6 +69,9 @@ foreach(suite base alloc memory containers text math thread time date fs pak con
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
+if(IOS)   # a simulator on a busy machine in the cloud: 103 s and 122 s
+    set_tests_properties(core.files_ops PROPERTIES TIMEOUT 400)
+endif()
 
 # Number formatting while the process exits under a running thread (its own process: it calls exit()).
 add_executable(lnv_numfmt_exit_test unit/numfmt_exit_main.c)
@@ -147,6 +150,12 @@ if(NOT ANDROID AND NOT IOS)
             lnv_add_parts_test(layout.unused_machines lnv_lay_machines layout/unused_machines_main.c Lunivect::Layout layout)
             lnv_add_parts_test(layout.unused_checker lnv_lay_binary layout/unused_machines_main.c Lunivect::Layout layout_binary)
             target_compile_definitions(lnv_lay_binary_unused PRIVATE LNV_TEST_ONLY_BINARY)
+        endif()
+        if(TARGET Lunivect::App AND NOT APPLE)
+            # What the bridges of iOS, macOS and Android share is not in a program for Windows or Linux (RFC-0059 section 2).
+            lnv_add_parts_test(app.unused_reader lnv_reader app/unused_reader_main.c Lunivect::App app)
+            target_sources(lnv_reader_used PRIVATE "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c")
+            target_include_directories(lnv_reader_used PRIVATE "${PROJECT_SOURCE_DIR}/src/app")
         endif()
     endif()
 endif()
@@ -356,7 +365,11 @@ if(TARGET Lunivect::GPU)
         target_sources(lnv_gpu_tests PRIVATE gpu/test_metal.m)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_METAL=1)
         # test_metal.m creates an NSWindow/NSView to test the Cocoa swapchain (ADR-0012: GPU library itself does not link AppKit).
-        target_link_libraries(lnv_gpu_tests PRIVATE "-framework AppKit")
+        if(IOS)
+            target_link_libraries(lnv_gpu_tests PRIVATE "-framework UIKit" "-framework CoreGraphics")
+        else()
+            target_link_libraries(lnv_gpu_tests PRIVATE "-framework AppKit")
+        endif()
         list(APPEND _lnv_gpu_suites metal)
     endif()
     # Golden images (T1-GPU-05): one reference set per backend under golden/ref/<backend>/.
@@ -528,7 +541,7 @@ if(TARGET Lunivect::GPU)
         set_tests_properties(gpu.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
     endforeach()
 
-    if(APPLE)
+    if(APPLE AND NOT IOS)
         # Metal capability probe (T2-MTL-01 PR 1, ADR-0012): inspects Metal device, CAMetalLayer
         # drawable creation, and stage-boundary timestamp counter sampling on macOS runners.
         add_executable(lnv_metal_probe gpu/metal_probe.m)
@@ -658,9 +671,16 @@ if(TARGET Lunivect::Text)
         text/test_text.c
         text/test_font_list.c
         text/test_pieces.c
+        text/test_system_glyphs.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
-    target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)
+    target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz lnv_freetype)
+    set(_lnv_text_font "${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(ANDROID)
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_GOLDEN_FONT_PATH="${LNV_ANDROID_GOLDEN_FONT_PATH}")
+    else()
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_GOLDEN_FONT_PATH="${_lnv_text_font}")
+    endif()
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_text_tests PRIVATE LNV_HAS_IMAGE=1)
     endif()
@@ -672,6 +692,9 @@ if(TARGET Lunivect::Text)
     lnv_apply_defaults(lnv_text_tests)
     add_test(NAME text.core COMMAND lnv_text_tests text.)
     set_tests_properties(text.core PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST text.core APPEND PROPERTY ENVIRONMENT "LNV_GOLDEN_FONT_PATH=${_lnv_text_font}") # adb_run.py copies it
+    endif()
     if(LNV_CONFIG_HAS_FONTCONFIG)
         # fontconfig puts the names of the language of the user first, and reads that only once in a program.
         target_compile_definitions(lnv_text_tests PRIVATE LNV_TEST_FONTCONFIG=1)
@@ -697,10 +720,15 @@ endif()
 if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
         platform/test_clip_formats.c platform/test_clip_offer.c
-        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c platform/test_window_color.c unit/files_fixture.c
+        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c platform/test_window_color.c platform/test_mobile_input.c platform/test_mobile_system.c platform/test_mobile_text.c platform/test_mobile_window.c platform/test_platform_file.c unit/files_fixture.c
         unit/lnv_test_runner.c unit/no_drag_win32.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
+    if(IOS)
+        target_sources(lnv_platform_tests PRIVATE platform/test_ios_files.m)
+        target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_IOS=1)
+        target_link_libraries(lnv_platform_tests PRIVATE "-framework UIKit" "-framework Foundation")
+    endif()
     if(TARGET SDL3::SDL3-static)
         target_sources(lnv_platform_tests PRIVATE conformance/platform/test_platform_sdl3.c conformance/platform/test_hotkeys_sdl3.c)
         target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_SDL3=1)
@@ -741,6 +769,10 @@ if(TARGET Lunivect::Platform)
     set_tests_properties(platform.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.window_color COMMAND lnv_platform_tests color.)
     set_tests_properties(platform.window_color PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME platform.file COMMAND lnv_platform_tests platform.file.)
+    set_tests_properties(platform.file PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME platform.mobile COMMAND lnv_platform_tests mobile.)
+    set_tests_properties(platform.mobile PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.collate COMMAND lnv_platform_tests platform.collate.)
     set_tests_properties(platform.collate PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.hotkeys COMMAND lnv_platform_tests platform.hotkeys.)
@@ -810,6 +842,7 @@ if(TARGET Lunivect::Audio)
         audio/test_audio.c
         audio/test_audio_dsp.c
         audio/test_audio_follow.c
+        audio/test_audio_session.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_audio_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/audio")
     target_link_libraries(lnv_audio_tests PRIVATE Lunivect::Audio)
@@ -822,7 +855,7 @@ if(TARGET Lunivect::Audio)
         target_link_libraries(lnv_audio_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_audio_tests)
-    foreach(suite core bitperfect clock resampler concurrency dsp analysis)
+    foreach(suite core bitperfect clock resampler concurrency dsp analysis session)
         add_test(NAME audio.${suite} COMMAND lnv_audio_tests audio.${suite}.)
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
     endforeach()
@@ -963,7 +996,7 @@ if(TARGET Lunivect::Media)
     # Optional dynamic FFmpeg ABI 59/57, 61/59, and mismatch-rejection tests (T4S-TEST-01, ADR-0008 §5).
     # Compiles src/media/media_video_ffmpeg.c with LNV_MEDIA_HAS_FFMPEG=1 (runtime dlopen/LoadLibraryExW
     # only; never statically links FFmpeg) against isolated mock shared libraries per ABI pair.
-    if(NOT ANDROID)
+    if(NOT ANDROID AND NOT IOS)
         function(lnv_add_mock_ffmpeg_lib target out_dir role file_major reported_major)
             # Use MODULE (not SHARED) so mock libraries use CMAKE_MODULE_LINKER_FLAGS and never
             # inherit CI's CMAKE_SHARED_LINKER_FLAGS (/MAP:lunivect.map / -Wl,-Map=lunivect.map).
@@ -1210,7 +1243,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c gpu/test_backend.c
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
         unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
@@ -1223,6 +1256,19 @@ if(TARGET Lunivect::App)
     else()
         target_link_libraries(lnv_app_tests PRIVATE m)
     endif()
+    if(IOS)
+        target_sources(lnv_app_tests PRIVATE app/test_a11y_ios.m)
+        target_compile_definitions(lnv_app_tests PRIVATE LNV_TEST_APP_IOS=1)
+        target_link_libraries(lnv_app_tests PRIVATE "-framework UIKit" "-framework Foundation")
+        add_test(NAME a11y.ios COMMAND lnv_app_tests a11y.ios.)
+        set_tests_properties(a11y.ios PROPERTIES TIMEOUT 120 LABELS "unit")
+    elseif(APPLE)
+        target_sources(lnv_app_tests PRIVATE app/test_a11y_macos.m)
+        target_compile_definitions(lnv_app_tests PRIVATE LNV_TEST_APP_MACOS=1)
+        target_link_libraries(lnv_app_tests PRIVATE "-framework AppKit" "-framework Foundation")
+        add_test(NAME a11y.macos COMMAND lnv_app_tests a11y.macos.)
+        set_tests_properties(a11y.macos PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
     lnv_apply_defaults(lnv_app_tests)
     add_test(NAME app.args COMMAND lnv_app_tests app.args)
     set_tests_properties(app.args PROPERTIES TIMEOUT 60 LABELS "unit")
@@ -1234,6 +1280,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_color COMMAND lnv_app_tests color.)   # no window
     set_tests_properties(app.window_color PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.ios COMMAND lnv_app_tests app.ios.)   # no window, on every system
+    set_tests_properties(app.ios PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
     set_tests_properties(app.single_instance PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
@@ -1243,7 +1291,7 @@ if(TARGET Lunivect::App)
     if(WIN32)
         add_executable(lnv_a11y_win32_tests app/test_a11y_win32.cpp unit/lnv_test_runner.c)
         target_include_directories(lnv_a11y_win32_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/app")
-        target_link_libraries(lnv_a11y_win32_tests PRIVATE Lunivect::App ole32 oleaut32 user32 uuid)
+        target_link_libraries(lnv_a11y_win32_tests PRIVATE Lunivect::App imm32 ole32 oleaut32 user32 uuid)
         target_compile_definitions(lnv_a11y_win32_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
         lnv_apply_defaults(lnv_a11y_win32_tests)
         add_test(NAME a11y.win32 COMMAND lnv_a11y_win32_tests a11y.win32.)
@@ -1271,6 +1319,9 @@ if(TARGET Lunivect::UI)
         ui/test_ui_kit.c
         ui/test_ui_rules.c
         ui/test_ui_a11y.c
+        ui/test_ui_reader.c
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c"
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_motion.c
@@ -1383,6 +1434,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.rules PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.a11y COMMAND lnv_ui_tests ui.a11y.)
     set_tests_properties(ui.a11y PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.reader COMMAND lnv_ui_tests ui.reader.)
+    set_tests_properties(ui.reader PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
     add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.doc_tabs. ui.widgets.basic. ui.widgets.controls.
              ui.widgets.extended. ui.edge_fade.)
@@ -1580,7 +1633,7 @@ if(TARGET Lunivect::Ext::Svg)
     if(WIN32)
         target_compile_definitions(lnv_svg_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    if(TARGET svgc OR LNV_SVGC)
+    if((TARGET svgc OR LNV_SVGC) AND NOT ANDROID)      # its files are not on the device
         set(_lnv_svg_files ../apps/gallery/svg/landscape.svg ../apps/gallery/svg/icons/star.svg ../apps/gallery/svg/icons/arrow-left.svg)
         lnv_add_svg(lnv_svg_tests HEADER made_icons.h PREFIX made_ FILES ${_lnv_svg_files})
         target_sources(lnv_svg_tests PRIVATE ext/test_svgc.c)
@@ -1719,6 +1772,10 @@ if(TARGET lnv_miniaudio)
     endif()
     if(APPLE)
         target_link_libraries(lnv_deps_audio_tests PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+        if(IOS)
+            set_source_files_properties(deps/test_audio_deps.c PROPERTIES COMPILE_OPTIONS "-x;objective-c")
+            target_link_libraries(lnv_deps_audio_tests PRIVATE "-framework AVFoundation" "-framework Foundation" "-lobjc")
+        endif()
     elseif(UNIX AND NOT ANDROID)
         find_package(Threads REQUIRED)
         target_link_libraries(lnv_deps_audio_tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
@@ -1837,7 +1894,8 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_text.h")
     endif()
     if(LNV_ENABLE_APP)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/platform_ios.h")
     endif()
     if(LNV_ENABLE_UI)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")
@@ -2007,9 +2065,11 @@ if(TARGET Lunivect::Ext::ModelImport)
 endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
-if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_gallery_tests
         apps/test_gallery.c
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c"
         golden/golden.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_gallery_tests PRIVATE unit golden)
@@ -2047,6 +2107,8 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.workbench_page
              COMMAND lnv_gallery_tests app.gallery.workbench_page)
     set_tests_properties(app.gallery.workbench_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.all_is_heard COMMAND lnv_gallery_tests app.gallery.all_is_heard)
+    set_tests_properties(app.gallery.all_is_heard PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.gallery.motion_page_smoke
              COMMAND lnv_gallery_tests app.gallery.motion_page_smoke)
     set_tests_properties(app.gallery.motion_page_smoke PROPERTIES TIMEOUT 120 LABELS "unit")
@@ -2068,7 +2130,7 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
 endif()
 
 # ---- Player Demo headless functional & offscreen Golden tests (T3-VAL-01) ------------------
-if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_player_demo_tests
         apps/test_player_demo.c
         golden/golden.c
@@ -2106,7 +2168,7 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
 endif()
 
 # ---- Lunivect Rhythm validation app tests & Goldens (T4-VAL-02) -----------------------------
-if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
+if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_rhythm_tests
         apps/test_rhythm.c
         golden/golden.c
@@ -2144,7 +2206,7 @@ if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
 endif()
 
 # ---- Compile & link every C example and layoutc-check every .lnvl pattern in SKILL.md (T2-AI-01, T3-AI-02) --
-if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND NOT IOS AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         set(_lnv_skill_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_examples")
@@ -2189,7 +2251,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
 endif()
 
 # ---- Compile-only check (C17 + C++17) of every ```c snippet in docs/guides/*.md (T4S-DOC-01) --
-if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND NOT IOS
    AND EXISTS "${PROJECT_SOURCE_DIR}/docs/guides")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
@@ -2254,7 +2316,7 @@ if(TARGET Lunivect::Layout AND TARGET layoutc AND NOT ANDROID AND EXISTS "${PROJ
 endif()
 
 # ---- Reproducible SDK release packager self-test (T4S-SDK-01, ADR-0018 §4.2-4.3) ------------
-if(NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
+if(NOT ANDROID AND NOT IOS AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME sdk.package.self_test

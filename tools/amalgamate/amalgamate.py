@@ -59,7 +59,7 @@ PUBLIC = {
            "include/lunivect/ui_machine.h", "include/lunivect/image_ui.h"],
     "inspect": ["include/lunivect/inspect.h"],
     "layout": ["include/lunivect/layout.h"],
-    "app": ["include/lunivect/app.h"],
+    "app": ["include/lunivect/app.h", "include/lunivect/platform_ios.h"],
     "audio": ["include/lunivect/audio.h"],
 }
 
@@ -141,6 +141,83 @@ EXTRA_BACKENDS = [
         "desc": "macOS global hotkeys (Carbon); compile alongside backends/lunivect_platform_sdl3.c on macOS and link Carbon",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios.m",
+        "source": "src/platform/backend_ios.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS backend (Objective-C, -fno-objc-arc); compile with LNV_PLATFORM_HAS_IOS defined for it, the other iOS files, clip_types_apple.m and lunivect.c, and link UIKit, QuartzCore, CoreGraphics, UniformTypeIdentifiers, Foundation",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_keyboard.m",
+        "source": "src/platform/ios_keyboard.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS keyboards and input methods (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_pointer.m",
+        "source": "src/platform/ios_pointer.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iPad trackpad, mouse and Pencil hover (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_system.m",
+        "source": "src/platform/ios_system.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS settings, orientation, bars, haptics and addresses (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_clipboard.m",
+        "source": "src/platform/ios_clipboard.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS clipboard (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m and clip_types_apple.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_files.m",
+        "source": "src/platform/ios_files.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS file browser and the files chosen there (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_audio.m",
+        "source": "src/platform/ios_audio.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS audio session: its kind, calls and headphones (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m and link AVFoundation",
+    },
+    {
+        "module": "audio",
+        "out": "backends/lunivect_audio_session_ios.m",
+        "source": "src/audio/session_ios.m",
+        "guard": "defined(__APPLE__)",
+        "desc": "iOS audio session as the sound output sees it (Objective-C, -fno-objc-arc); compile alongside lunivect.c on iOS and link AVFoundation",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_clip_types_apple.m",
+        "source": "src/platform/clip_types_apple.m",
+        "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",
+        "desc": "Names of clipboard types on macOS and iOS (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_clipboard_cocoa.m or lunivect_platform_ios_clipboard.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_media_controls_apple.m",
+        "source": "src/platform/media_controls_apple.m",
+        "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",
+        "desc": "What plays, in the control centre and on the lock screen of macOS and iOS (Objective-C, -fno-objc-arc); links MediaPlayer by itself",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_window_color_apple.m",
+        "source": "src/platform/window_color_apple.m",
+        "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",
+        "desc": "What a screen of macOS and iOS can show (Objective-C, -fno-objc-arc); compile alongside lunivect.c, with the same definitions",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",
@@ -153,6 +230,20 @@ EXTRA_BACKENDS = [
         "source": "src/app/a11y_win32.cpp",
         "guard": "defined(_WIN32)",
         "desc": "Windows UI Automation accessibility bridge (C++17)",
+    },
+    {
+        "module": "app",
+        "out": "backends/lunivect_app_a11y_ios.m",
+        "source": "src/app/a11y_ios.m",
+        "guard": "defined(LNV_PLATFORM_IOS)",
+        "desc": "iOS bridge to VoiceOver (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "app",
+        "out": "backends/lunivect_app_a11y_macos.m",
+        "source": "src/app/a11y_macos.m",
+        "guard": "defined(__APPLE__) && !defined(LNV_PLATFORM_IOS)",
+        "desc": "macOS bridge to VoiceOver (Objective-C, -fno-objc-arc; AppKit)",
     },
 ]
 
@@ -258,6 +349,8 @@ def cmake_sources(module, modules):
                       "!defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__) && !defined(__ANDROID__)"))
     elif module == "app":
         items.append(("src/app/a11y_stub.c", "!defined(_WIN32)"))
+        items.append(("src/app/a11y_name.c", "defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__)"))
+        items.append(("src/app/a11y_tree.c", "defined(__APPLE__) || defined(__ANDROID__)"))
 
     return items
 
@@ -481,7 +574,7 @@ def generate(profile, out_root, commit):
                   "    third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
                   "    link dxgi, dxguid (d3d12.dll and dcomp.dll are loaded dynamically).\n"
                   "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
-                  "    -framework Metal -framework QuartzCore -framework Foundation.\n"
+                  "    -framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation.\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"
                   "    third_party/volk_impl.cpp and third_party/vma_impl.cpp (C++), with these definitions for all files:\n"
                   "    VK_NO_PROTOTYPES, VMA_STATIC_VULKAN_FUNCTIONS=0, VMA_DYNAMIC_VULKAN_FUNCTIONS=1 and the window systems\n"
@@ -493,6 +586,8 @@ def generate(profile, out_root, commit):
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
+                  "    backends/lunivect_platform_clip_types_apple.m, backends/lunivect_platform_media_controls_apple.m,\n"
+                  "    backends/lunivect_platform_window_color_apple.m,\n"
                   "    backends/lunivect_platform_cursor_cocoa.m, backends/lunivect_platform_system_prefs_cocoa.m,\n"
                   "    backends/lunivect_platform_drag_out_cocoa.m and backends/lunivect_platform_app_menu_cocoa.m\n"
                   "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"
@@ -505,7 +600,7 @@ def generate(profile, out_root, commit):
                   "    third_party, third_party/freetype/include, third_party/harfbuzz/src, third_party/sheenbidi/Headers,\n"
                   "    third_party/libunibreak/src.\n"
                   "    Windows: also compile backends/lunivect_text_win.cpp (C++17) and link dwrite.\n"
-                  "    macOS: link -framework CoreText -framework CoreFoundation.\n"
+                  "    macOS: link -framework CoreText -framework CoreGraphics -framework CoreFoundation.\n"
                   "    Android: link dl, m (AFontMatcher/ASystemFontIterator and libicu.so loaded dynamically).\n"
                   "    Linux: define LNV_TEXT_HAS_FONTCONFIG=1 and link fontconfig (if available).\n"
                   "    GCC users must compile lunivect.c with -ffp-contract=off for deterministic COLRv1 float evaluation.\n")
@@ -516,7 +611,8 @@ def generate(profile, out_root, commit):
         notes += ("  - Audio (miniaudio, SpeexDSP, KISS FFT): add SYSTEM include directories third_party/miniaudio,\n"
                   "    third_party/speexdsp/include, third_party/speexdsp/libspeexdsp, third_party/lnv_speexdsp_compat,\n"
                   "    third_party/lnv_speexdsp_compat/speex, third_party/kissfft.\n"
-                  "    macOS: link -framework CoreFoundation -framework CoreAudio -framework AudioToolbox.\n")
+                  "    macOS: link -framework CoreFoundation -framework CoreAudio -framework AudioToolbox.\n"
+                  "    iOS: the same and -framework AVFoundation, and compile lunivect.c as Objective-C (-x objective-c).\n")
     write(dest / "AMALGAMATION.txt", notes)
     return dest
 

@@ -15,7 +15,7 @@ LnvResult r = lnv_ui_register_builtin_widgets(
 if (r != LNV_OK) { /* handle error */ }
 ```
 
-四个位掩码，按需要写，没有登记的控件不会链接进程序：
+四个位掩码，按需要写。**在意程序大小时不要用这个函数**，改成逐个写 `lnv_ui_register_widget_button(ui)` 这样的（每个控件都有一个）：没登记的控件不会链接进程序；而这个函数不管写了哪几组，都会把四组的 42 个控件全部带进来（KI-2276）。
 - `LNV_WIDGETS_LAYOUT`：布局，如 `Row`、`Grid`、`ScrollView`
 - `LNV_WIDGETS_BASIC`：基础，如 `Text`、`Button`、`TextField`
 - `LNV_WIDGETS_EXTENDED`：`ListView`、`SplitView`、`Menu`、`Dialog`、`TabView` 等
@@ -168,9 +168,54 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 - **只要画一个图**：`Canvas` 控件加 `lnv_ui_canvas_set_draw`。绘制函数里只画，不能调用会改界面的函数（返回 `LNV_ERR_PRECONDITION`）。
 - **自己的控件**（十六进制查看器、终端、时间轴、节点图）：见 [怎么自己做控件](07-custom-widgets.md)。从最小的 60 行开始，一直到滚动、选择、读屏、主题、布局语言和测试。
 
-## 3.6 无障碍（Windows UI Automation）
+## 3.6 让看不见的人也能用（读屏软件）
 
-在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_ACCESSIBLE_NAME`。内置控件的内容变化会自己通知读屏软件；自己写的控件要说出里面有什么，并在变化时调用 `lnv_node_semantics_changed`，见 [怎么自己做控件](07-custom-widgets.md) 的 7.11。
+用 `LnvApp` 的程序不用接任何东西：Windows 上的“讲述人”、NVDA（UI Automation），iOS 和 macOS 上的 VoiceOver 都能读窗口里的内置控件，念名字、是什么、现在的值，也能按、能调、能翻页。没有人用读屏时，iOS 和 macOS 上每帧不多花一点时间。macOS 的一份写好了，还没有在 Mac 上跑过；Android 和 Linux 还没有。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
+
+内置控件会自己说“按钮”“已选中”“第 3 项，共 20 项”。**它们不知道的只有一件事：没有文字的东西叫什么。** 写界面时要管的是下面几样：
+
+| 什么时候 | 写什么 | 不写会怎样 |
+|---|---|---|
+| 只有图标的按钮 | `accessibleName = "删除"` | 只念“按钮” |
+| 滑杆、开关、进度条、输入框 | `accessibleName`，和旁边那行字一样；输入框有 `placeholder` 时可以不写 | 念“50%”，不知道是什么的 50% |
+| 图片 | 有意思的写 `accessibleName`；只是好看的什么都不写，读屏会跳过 | 有意思的那张没有人知道 |
+| 一节的标题 | `accessibleHeading = 2`（1 到 6，整页的标题是 1） | 读屏的人常常从标题跳到标题，没有标题只能从头听到尾 |
+| 自己会变的一行字（“已保存”“3 个错误”） | `accessibleLiveRegion = "polite"`，变了就念 | 变了，但是没有人告诉他们 |
+| 按了以后画面别处才有变化 | `lnv_ui_semantic_announce` 说一句 | 按了好像没有反应 |
+| 一样的内容出现两遍，或者只是装饰 | `accessibleHidden = "subtree"` | 念两遍 |
+| 名字说不完的 | `accessibleDescription`，念在最后，能关掉 | — |
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 12; padding = 16;
+    { Text; text = "声音"; fontSize = 20; accessibleHeading = 2; };
+    { Row; gap = 12;
+        { Text; text = "音量"; };
+        { Slider; id = "volume"; width = 200; accessibleName = "音量"; };
+    };
+    { Button; variant = "ghost"; width = 44; height = 44; accessibleName = "静音"; { Icon; iconName = "x" } };
+    { Text; id = "state"; accessibleLiveRegion = "polite"; };
+};
+```
+
+做完一件事、画面上看得出来而听不出来时，说一句。`LNV_LIVE_POLITE` 等正在念的念完，`LNV_LIVE_ASSERTIVE` 打断它，只留给出错：
+
+```c
+static void say_deleted(LnvUi *ui, LnvNode list, unsigned count)
+{
+    char text[64];
+    if (snprintf(text, sizeof(text), "%u items deleted", count) < 0) return;
+    (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(list), LNV_LIVE_POLITE, text);
+}
+```
+
+- **能点的盒子**（`onClick` 写在 `Box`、`Row` 上）念成按钮，名字是里面的文字。里面只有图标时，把 `accessibleName` 写在盒子上。调试构建里，能点而没有名字的会在日志里写一行，说是哪个类、哪个 `id`。
+- 从对话框、菜单出来以后，光标回到原来的地方；列表滚到哪里、删掉的那一行由谁接替，也都管了。
+- 密码框只给圆点，内容不给读屏软件。
+- 自己写的控件要说出里面有什么，见 [怎么自己做控件](07-custom-widgets.md) 的 7.11。
+- 不想让读屏看见整个窗口（比如只画一个准星的覆盖层），建窗口时加 `LNV_PLATFORM_WINDOW_NO_A11Y`。
+
+**自己听一遍，五分钟。** 没有别的办法能知道听起来顺不顺：Windows 按 `Ctrl+Win+Enter` 打开讲述人；iPhone 在“设置 → 辅助功能 → 旁白”；Mac 按 `Cmd+F5`。然后闭着眼睛，把界面上最常做的那件事做一遍。
 
 ## 3.7 拖放
 
@@ -598,7 +643,7 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 - **`provide` 失败**时对方什么也得不到，剪贴板不变，下次还会来问。
 - **退出后内容还在**：`lnv_platform_destroy` 会先把没有生成的都生成好。用别的办法结束进程之前，先调用 `lnv_platform_clipboard_flush`。
 - **真的等到粘贴才生成，目前只有 Windows。** 其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
-- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢时照常出帧。这一点目前也只有 Windows，其他系统在回答你的那次取事件里读，可能要等。
+- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢、iOS 正在问用户“允许粘贴吗”时照常出帧。目前是 Windows 和 iOS 这样，其他系统在回答你的那次取事件里读，可能要等。
 - Windows 上 `text/html`、`text/uri-list` 会和系统的 `HTML Format`、文件列表互相转换，所以能和浏览器、Office、资源管理器互相复制粘贴。
 
 ## 3.10 触摸和手势
@@ -654,6 +699,39 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
 - **在滚动容器里也能用**：一根手指滚动，第二根落下就改成缩放；没有人写 `onPinch` 或 `onRotate` 时，第二根手指不影响滚动。
 - `rotation_rad` 以逆时针为正；`lnv_mat3_rotate` 在向下为正的坐标里以顺时针为正，所以转图片要减去它。
 - **轻扫**（`onSwipe`）只在这次拖动没有被别的东西用掉时才有：横向轻扫写在只能纵向滚动的页面上没有问题。
+
+### 手机上的键盘
+
+`TextField` 获得焦点时键盘自己出来，光标被挡住时页面自己让开。两个框之间切换，键盘不收起再弹出。要写的只有想要哪一种键盘：
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 12; width = "fill";
+    { TextField; id = "mail"; width = "fill"; placeholder = "邮箱"; keyboard = "email"; enterKey = "next"; };
+    { TextField; id = "code"; width = "fill"; placeholder = "验证码"; keyboard = "number"; };
+    { TextField; id = "secret"; width = "fill"; placeholder = "密码"; password = true; enterKey = "done"; };
+    { TextArea; id = "note"; width = "fill"; minLines = 3; autocorrect = false; };
+}
+```
+
+- **`keyboard`**：`text`、`email`、`url`、`number`、`decimal`、`search`。它只决定键盘的样子，粘贴和硬件键盘仍能放进任何字，所以内容照样要检查。`number` 是只有数字的键盘，iOS 上它没有回车键；要回车就同时写 `enterKey`。
+- **`enterKey`**：回车键上写什么。`next` 去下一个控件，`done` 收起键盘，`search`、`send`、`go` 只发 `onSubmit`。`onSubmit` 总是先发；在里面设 `event->handled = true`，就不再去下一个或收起。
+- **`autocorrect = false`**：不更正单词，句首不变大写，引号不变弯。用户名、代码、编号这类框要写。`password` 的框总是没有，系统也只看到星号。
+- 硬件键盘在所有系统上一样：方向键、Tab、Command 或 Control 的快捷键都是 `onKeyDown`；正在选字时按键归输入法。
+
+### 跟着系统的文字大小
+
+手机的“设置”里能调文字大小。`Lunivect::App` 会读它，把界面里所有的字一起放大或缩小（iOS 和 Android；桌面系统没有这个设置），应用不用写代码。要在自己的设置页里给一个选项，就关掉自动的，自己定：
+
+```c
+LnvAppDesc ad = lnv_app_desc_default();
+LnvUi *ui = lnv_window_ui((LnvWindow *)my_window_ctx);
+ad.prefs_flags |= LNV_APP_PREFS_NO_AUTO_FONT_SCALE; /* 建应用之前 */
+(void)lnv_ui_set_font_scale(ui, 1.25f);             /* 所有的 fontSize 乘 1.25；0.5 到 3 */
+```
+
+- 倍率乘在用到 `fontSize` 的地方，属性本身不变：读回来仍是你写的数。
+- **高度交给内容。** 写死的 `height` 不跟着变，字放大以后会被切掉；要一个最小的高度用 `minHeight`，长的内容放进 `ScrollView`。
 
 ### 自己处理手指
 

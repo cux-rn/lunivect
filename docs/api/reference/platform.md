@@ -156,7 +156,8 @@ LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const
 Path of a well-known folder: absolute, with '/', none at the end. The folder may not exist yet; before writing to
 CONFIG, DATA or CACHE call lnv_fs_make_dir with LNV_FS_PARENTS | LNV_FS_PRIVATE.
 Linux: DESKTOP to VIDEOS are what the user has set in user-dirs.dirs. Android has CONFIG, DATA, CACHE and TEMP only;
-use a file dialog for the files of the user.
+use a file dialog for the files of the user. iOS has those, PROGRAM, and HOME and DOCUMENTS of the application alone: the
+user sees DOCUMENTS in "Files" if the Info.plist allows it (UIFileSharingEnabled, LSSupportsOpeningDocumentsInPlace).
 @thread any-thread (Android: platform-thread)
 @param platform Needed on Android only; may be NULL elsewhere.
 @param app_id   As in LnvSingleInstanceDesc ("com.example.player"): 1 to 128 letters, digits, '.', '_' and '-', no '.' at
@@ -568,7 +569,7 @@ typedef struct LnvMediaControlsDesc {
     const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
     const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
     uint32_t flags;               /* LnvMediaControlsFlags */
-    bool enable_bg_audio;         /* hint for Android foreground service / iOS AVAudioSession */
+    bool enable_bg_audio;         /* Android: a foreground service. iOS: the PLAYBACK session, unless the application has chosen one */
 } LnvMediaControlsDesc;
 ```
 
@@ -650,6 +651,8 @@ Only one live registration per `platform` is allowed (a second returns LNV_ERR_B
 On Linux, create never blocks the owner thread: missing bus address or an already-failed
 connection returns LNV_ERR_UNSUPPORTED; while still connecting, create returns LNV_OK and
 subsequent updates return LNV_ERR_IO (logged once) if the connection later fails.
+On macOS and iOS there is one per process, made on the main thread; `window` may be NULL. iOS shows it on the lock screen once
+the program has really been heard with the PLAYBACK session (see `enable_bg_audio`, lnv_platform_set_audio_session).
 @thread owner thread
 @ownership Caller owns `*out` and must destroy it with lnv_media_controls_destroy before `platform`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
@@ -804,10 +807,11 @@ typedef uint32_t LnvPlatformBackend;
 ```
 
 ```c
-#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, Android on Android, otherwise host */
+#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, Android on Android, iOS on iOS, otherwise host */
 #define LNV_PLATFORM_BACKEND_SDL3 1u
 #define LNV_PLATFORM_BACKEND_HOST 2u
 #define LNV_PLATFORM_BACKEND_ANDROID 3u /* AGDK GameActivity + GameTextInput (RFC-0025 §2.1) */
+#define LNV_PLATFORM_BACKEND_IOS 4u     /* UIKit + CAMetalLayer, in a program that starts with lnv_ios_main (RFC-0025 §2.1, §3.1.2) */
 ```
 
 #### `LnvSystemTheme`
@@ -858,6 +862,7 @@ System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
 #define LNV_SYS_PREF_REDUCED_MOTION_KNOWN 0x2u
 #define LNV_SYS_PREF_ACCENT_COLOR_KNOWN   0x4u
 #define LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN 0x8u
+#define LNV_SYS_PREF_FONT_SCALE_KNOWN 0x10u
 ```
 
 #### `LnvSystemPrefs`
@@ -871,6 +876,7 @@ typedef struct LnvSystemPrefs {
     bool reduced_motion;              /* default false */
     LnvColor8 accent_color;           /* default {0,0,0,0}; sRGB straight-alpha (a=255) when KNOWN */
     bool reduced_transparency;        /* default false; no such setting on Android and Linux: never KNOWN there */
+    float font_scale;                 /* default 1; how much larger the user wants text, 0.5 to 3: Android and iOS */
 } LnvSystemPrefs;
 ```
 
@@ -1949,9 +1955,10 @@ LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPl
 
 What the display that shows most of `window` can do now (RFC-0055). The first call also starts
 LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED for this window: whenever a value has changed because the window is on another display or
-the settings of the display are different. There is no message for the brightness of ordinary windows on an HDR display of
-Windows, so ask again before each frame that depends on it: the function remembers the answer and looks no more than once a
-second. (No event for what a call finds out by itself.)
+the settings of the display are different. Ask again before each frame that depends on it. On Windows there is no message for the
+brightness of ordinary windows on an HDR display; the function remembers the answer and looks no more than once a second. macOS and
+iOS move the headroom by themselves, in many small steps, with the light in the room and after it was asked for: there every call has
+the newest value, and the event comes when it is another one by more than 5 percent. (No event for what a call finds out by itself.)
 @param out_color `size` must be set (lnv_window_display_color_init); the rest is written, as far as `size` goes.
 @thread owner thread
 @ownership Borrows `platform` and `window`; writes caller-owned `*out_color`.
@@ -1965,8 +1972,10 @@ second. (No event for what a call finds out by itself.)
 LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);
 ```
 
-Ask for light above white for `window`, or give it back (RFC-0055). Phones and Macs make the backlight brighter for it, which
-costs power, so ask only while something needs it. Elsewhere this does nothing.
+Say that `window` shows light above white, or that it does not any more (RFC-0055). Phones and Macs make the backlight brighter
+for it, which costs power, so only while something needs it: they do so for a swapchain with LNV_GPU_COLOR_SPACE_SCRGB_LINEAR. iOS has
+no message for the headroom, so this is also what makes the platform look for LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED while the window
+stands still. Elsewhere this does nothing.
 @thread owner thread
 @ownership Borrows `platform` and `window`.
 @return LNV_OK (also where there is nothing to ask for); LNV_ERR_INVALID_ARGUMENT; LNV_ERR_PRECONDITION or LNV_ERR_IO: the window
@@ -2214,8 +2223,9 @@ LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const
 Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
 lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
 destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
-Only Windows reads on another thread so far; elsewhere the content is read inside that later call, which can take as long as
-lnv_platform_clipboard_get_data.
+Windows and iOS read on another thread; elsewhere the content is read inside that later call, which can take as long as
+lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
+paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
@@ -2495,9 +2505,155 @@ LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const Lnv
 
 Show a system file dialog without blocking. The result arrives as an LNV_EVENT_FILE_DIALOG
 event with `request_id`. All strings are copied.
+iOS: one at a time, no LNV_FILE_DIALOG_FOLDER, and of `default_location` only the name counts, for SAVE. The user has made an empty file
+when SAVE ends; open it with lnv_platform_file_open_uri and write.
 @thread platform thread
 @ownership Borrows `platform` and `desc` (strings copied).
-@return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_BUSY (iOS: there is one already), LNV_ERR_IO.
+
+### Files that the user has chosen (RFC-0025 §7, @stability experimental)
+
+#### `LnvPlatformFile`
+
+```c
+typedef struct LnvPlatformFile LnvPlatformFile;
+```
+
+An open file; opaque. @stability experimental
+
+```c
+#define LNV_PLATFORM_FILE_READ     0x1u
+#define LNV_PLATFORM_FILE_WRITE    0x2u
+#define LNV_PLATFORM_FILE_TRUNCATE 0x4u      /* with WRITE: it is empty at first, and made if it is not there */
+```
+
+#### `LnvSeekOrigin`
+
+```c
+typedef uint32_t LnvSeekOrigin;
+```
+
+```c
+#define LNV_SEEK_SET 0u
+#define LNV_SEEK_CUR 1u
+#define LNV_SEEK_END 2u
+```
+
+```c
+#define LNV_PLATFORM_MAX_URI_BYTES 8192u
+```
+
+#### `lnv_platform_file_open_uri`
+
+```c
+LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
+```
+
+Open what LNV_EVENT_FILE_DIALOG has given, on every system: a path on the desktop, a URI on iOS. Also what
+lnv_platform_file_persist_uri has made of it. To save over a file, use LNV_PLATFORM_FILE_WRITE | LNV_PLATFORM_FILE_TRUNCATE; without
+TRUNCATE the rest of a longer file stays.
+
+iOS: only what the user has chosen can be opened. What is written becomes the file when it is closed, all at once, so a save that
+fails leaves the old file as it was. A file that is still in the cloud is fetched first: on another thread this waits for it;
+on the thread of the platform it begins, and LNV_ERR_BUSY says to try again.
+@thread any-thread; one file is for one thread at a time
+@ownership Borrows `platform` and `uri_utf8`. The caller closes `*out_file` with lnv_platform_file_close, best before
+           lnv_platform_destroy, and at the latest before lnv_context_destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED (also for a folder), LNV_ERR_BUSY,
+        LNV_ERR_LIMIT_EXCEEDED (`uri_utf8` is longer than LNV_PLATFORM_MAX_URI_BYTES), LNV_ERR_UNSUPPORTED (Android: a content: URI),
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_platform_file_display_name`
+
+```c
+LNV_API LnvResult lnv_platform_file_display_name(LnvPlatform *platform, const char *uri_utf8, LnvStrBuf *out_name);
+```
+
+The name of such a file for people, for a title bar or a list of recent files. On the desktop that is the last part of the path, whether
+the file is there or not.
+@thread any-thread
+@ownership Borrows `platform` and `uri_utf8`; appends to `out_name`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_platform_file_persist_uri`
+
+```c
+LNV_API LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvStrBuf *out_token);
+```
+
+Text to store that opens the same file when the program runs the next time: on iOS a bookmark that also follows a file that is moved or
+renamed, on the desktop the full path. Everything here that takes a URI takes it.
+@thread any-thread
+@ownership Borrows `platform` and `uri_utf8`; appends up to LNV_PLATFORM_MAX_URI_BYTES bytes to `out_token`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_platform_file_read`
+
+```c
+LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);
+```
+
+Read up to `size` bytes. `*out_read == 0` with LNV_OK: the end.
+@thread one thread per file at a time
+@ownership Borrows `file` and `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not opened for it), or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_write`
+
+```c
+LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);
+```
+
+Write `size` bytes. `out_written` (may be NULL) is less only after an error.
+@thread one thread per file at a time
+@ownership Borrows `file` and `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not opened for it), LNV_ERR_NO_SPACE, or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_seek`
+
+```c
+LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);
+```
+
+Where the next read or write is. `out_pos` (may be NULL) gets it from the beginning of the file.
+@thread one thread per file at a time
+@ownership Borrows `file`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: before the beginning), LNV_ERR_UNSUPPORTED (a pipe or the like), or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_size`
+
+```c
+LNV_API LnvResult lnv_platform_file_size(LnvPlatformFile *file, uint64_t *out_size);
+```
+
+How large it is, with what has been written.
+@thread one thread per file at a time
+@ownership Borrows `file`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (a pipe or the like), or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_close`
+
+```c
+LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
+```
+
+Close it. After writing, what this returns says whether the file is on the disk; on iOS it is only now put where the user has chosen, and
+after a write that failed it is not; it can wait there until other programs let go of the file, so close a large one on another thread.
+NULL is nothing to do.
+@thread one thread per file at a time
+@ownership Consumes `file`, also after an error.
+@return LNV_OK, LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, or LNV_ERR_IO.
+@stability experimental
 
 ### System Tray (RFC-0026 §5, @stability experimental)
 
@@ -3335,6 +3491,35 @@ Automatically released on lnv_platform_destroy.
         host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
+#### `LnvAudioSessionCategory`
+
+```c
+typedef uint32_t LnvAudioSessionCategory;
+```
+
+What the sound of a program is to the system of a phone (RFC-0025 §8.5.2). @stability experimental
+
+```c
+#define LNV_AUDIO_SESSION_PLAYBACK 0u /* music, films: heard although the phone is switched to silent, and the others are silent meanwhile */
+#define LNV_AUDIO_SESSION_AMBIENT  1u /* games, sounds of an interface: silent with the phone, and over the music of others */
+#define LNV_AUDIO_SESSION_RECORD   2u /* plays and records: calls, voice notes */
+```
+
+#### `lnv_platform_set_audio_session`
+
+```c
+LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category);
+```
+
+Say what the sound of the program is, once, before the first sound. iOS: without it the sound is silent with the phone, and silences
+others. The sound also goes on in the background if it is PLAYBACK or RECORD and Info.plist has `audio` in UIBackgroundModes. Desktops
+have nothing like it: LNV_OK, and nothing happens. The device rests when nothing has been heard for 3 s, but others whose music was
+silenced go on only when the last LnvAudioOutput is closed.
+@thread owner thread
+@ownership Borrows `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO (the system refuses), LNV_ERR_NOT_IMPLEMENTED (Android), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ## `lunivect/platform_android.h`
 
 Lunivect Platform - Android GameActivity entry and activity binding (RFC-0025 §3.1.1, §10.1).
@@ -3377,6 +3562,7 @@ typedef struct LnvAndroidAgdkOps {
     void (*hide_soft_input)(void *activity, uint32_t flags);
     void (*set_ime_editor_info)(void *activity, uint32_t input_type,
                                 uint32_t action_id, uint32_t ime_options);
+    /** Called on Java's main thread; the keyboard has the text when it returns. */
     void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
                                  int32_t sel_start, int32_t sel_end,
                                  int32_t comp_start, int32_t comp_end);
@@ -3451,4 +3637,75 @@ Validates and copies the required `ops` table, installs lifecycle/input callback
 @ownership Borrows `game_activity` and `ops` (table copied internally); copies `saved_state`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO,
         or LNV_ERR_UNSUPPORTED on non-Android platforms.
+@stability experimental
+
+## `lunivect/platform_ios.h`
+
+Lunivect iOS entry point (RFC-0025 §3.1.2, T7-IOS-01). In Lunivect::App.
+SPDX-License-Identifier: MIT
+
+iOS starts a program with `UIApplicationMain`, which has the main thread from then on and never returns it. So there is no loop to
+write: `lnv_ios_main` starts UIKit, asks for the application once there is a window, and looks at it whenever the display wants a frame.
+A program for all systems has both:
+
+    static LnvResult make(void *user, LnvApp **out_app) { ... lnv_app_create ... lnv_window_create ... }
+
+    int main(int argc, char **argv)
+    {
+    #if defined(LNV_PLATFORM_IOS)
+        return lnv_ios_main(argc, argv, make, NULL, NULL) == LNV_OK ? 0 : 1;
+    #else
+        LnvApp *app = NULL;
+        if (make(NULL, &app) != LNV_OK) return 1;
+        lnv_app_run(app);
+        lnv_app_destroy(app);
+        return 0;
+    #endif
+    }
+
+What the Info.plist needs is in docs/guides/08-ios.md; examples/device-test has a complete one.
+
+#### `LnvIosInitFn`
+
+```c
+typedef LnvResult (*LnvIosInitFn)(void *user, LnvApp **out_app);
+```
+
+Create the context, the application and its window, and give the application back.
+
+Called once, on the main thread, when the program comes to the front for the first time: the window then has its size, and the GPU may be
+used. A program that the system starts in the background gets this call later, or never.
+@return LNV_OK with `*out_app` set. Anything else ends the process with exit code 1, after the reason has been logged: there is
+        nothing that could be shown.
+@stability experimental
+
+#### `LnvIosShutdownFn`
+
+```c
+typedef void (*LnvIosShutdownFn)(void *user, LnvApp *app);
+```
+
+Destroy what `LnvIosInitFn` has made, `app` included. Called once, before the process ends. An application that the user leaves is not
+ended but put into the background, and iOS may end it there without another word: save when LNV_EVENT_WILL_ENTER_BACKGROUND comes, not
+here.
+@stability experimental
+
+#### `lnv_ios_main`
+
+```c
+LNV_API LnvResult lnv_ios_main(int argc, char **argv, LnvIosInitFn init_fn, LnvIosShutdownFn shutdown_fn, void *user);
+```
+
+Start UIKit (`UIApplicationMain`), call `init_fn`, and drive `lnv_app_poll` from the display's callback without ever blocking the run
+loop. While nothing changes the callback is stopped, and in the background nothing is called and nothing is given to the GPU.
+
+`lnv_app_quit`, and closing the last window, call `shutdown_fn` and end the process with exit code 0. Apple wants applications not to
+do that by themselves; it is there for tools and tests. `lnv_app_run` returns LNV_ERR_UNSUPPORTED on iOS.
+
+@param shutdown_fn NULL: the application is destroyed with lnv_app_destroy.
+@param user Passed to both functions.
+@thread main-thread (becomes the owner thread for LnvContext / LnvPlatform / LnvApp)
+@ownership `init_fn` creates `*out_app`; `shutdown_fn` (or default cleanup) destroys it.
+@return Does not return on iOS once UIApplicationMain starts. LNV_ERR_INVALID_ARGUMENT (`init_fn` is NULL), LNV_ERR_WRONG_THREAD (not
+        the main thread), LNV_ERR_BUSY (called twice), LNV_ERR_UNSUPPORTED on all other systems.
 @stability experimental

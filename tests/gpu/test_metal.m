@@ -8,13 +8,28 @@
 #include "lunivect/core/time.h"
 #include "lunivect/gpu_metal.h"
 
-#import <AppKit/AppKit.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#  import <AppKit/AppKit.h>
+#  define MTL_TEST_SURFACE LNV_NATIVE_SURFACE_COCOA
+#else
+#  import <UIKit/UIKit.h>
+#  define MTL_TEST_SURFACE LNV_NATIVE_SURFACE_UIKIT
+#endif
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <stdio.h>
 #include <string.h>
+
+/* In the simulator every device is taken: what it says of itself is less than it can do. */
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+#  define LNV_TEST_ANY_DEVICE 1
+#else
+#  define LNV_TEST_ANY_DEVICE 0
+#endif
 
 /* Minimal proxies to deterministically test unsupported GPU family and foreign-device textures
  * on single-GPU macOS CI runners. */
@@ -100,6 +115,7 @@
         }                   \
     } while (0)
 
+#if TARGET_OS_OSX
 static NSWindow *mtl_test_window(uint32_t w, uint32_t h)
 {
     NSApplication *app = [NSApplication sharedApplication];
@@ -112,6 +128,17 @@ static NSWindow *mtl_test_window(uint32_t w, uint32_t h)
     if (win != nil) [win setReleasedWhenClosed:NO];
     return win;
 }
+#else
+/* What the view of an app looks like to the backend. */
+@interface LnvTestMetalView_ : UIView
+@end
+@implementation LnvTestMetalView_
++ (Class)layerClass
+{
+    return [CAMetalLayer class];
+}
+@end
+#endif
 
 static void mtl_draw_present_frame(LnvGpuDevice *dev, LnvGpuSwapchain *sc, float r, float g, float b)
 {
@@ -142,6 +169,41 @@ static void mtl_draw_present_frame(LnvGpuDevice *dev, LnvGpuSwapchain *sc, float
     LNV_CHECK_OK(lnv_gpu_end_frame(dev));
 }
 
+#if TARGET_OS_OSX
+/* A loop like that of LnvApp: how many frames a second it gets out, and how long after its input a frame is seen, with `drawables` pictures in
+ * the layer. Written down and not judged, as it depends on the display; a machine without one says nothing. */
+static void mtl_measure_pace(LnvGpuDevice *dev, LnvGpuSwapchain *sc, CAMetalLayer *layer, NSUInteger drawables)
+{
+    enum { FRAMES = 120 };
+    const uint64_t first = lnv_gpu_swapchain_present_count(sc) + 1u;
+    int64_t taken[FRAMES], from = 0, until = 0, lag = 0;
+    uint32_t i, k, n, seen = 0u;
+    LnvGpuPresentFeedback fb[16];
+    layer.maximumDrawableCount = drawables;
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, true));
+    for (i = 0u; i < (uint32_t)FRAMES + 10u; ++i) {
+        if (i < (uint32_t)FRAMES) {
+            LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+            taken[i] = lnv_time_now_ns();
+            mtl_draw_present_frame(dev, sc, (float)(i % 2u), 0.4f, 0.6f);
+        } else {
+            lnv_sleep_ns(20 * LNV_NS_PER_MS);              /* the last ones are still on their way */
+        }
+        n = lnv_gpu_swapchain_poll_present_feedback(sc, fb, 16u);
+        for (k = 0u; k < n; ++k) {
+            const uint64_t which = fb[k].present - first;
+            if ((fb[k].flags & LNV_GPU_PRESENT_FEEDBACK_DROPPED) != 0u || fb[k].display_ns <= 0 || which >= (uint64_t)FRAMES || which < 20u) continue;
+            if (seen == 0u) from = fb[k].display_ns;
+            until = fb[k].display_ns;
+            lag += fb[k].display_ns - taken[which];
+            seen++;
+        }
+    }
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, false));
+    printf("  [metal-pace] drawables=%u seen=%u fps=%.1f input_to_seen=%.2fms\n", (unsigned)drawables, seen,
+           seen > 1u && until > from ? (double)(seen - 1u) * 1e9 / (double)(until - from) : 0.0, seen > 0u ? (double)lag / seen / 1e6 : 0.0);
+}
+
 static void test_metal_swapchain(void)
 {
     RenderFx f;
@@ -166,6 +228,7 @@ static void test_metal_swapchain(void)
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO)) != 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_MAILBOX)) == 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_IMMEDIATE)) != 0);
+    LNV_CHECK(caps.present_wait);
 
     @autoreleasepool {
         NSWindow *win = mtl_test_window(128, 128);
@@ -214,6 +277,7 @@ static void test_metal_swapchain(void)
         LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
         LNV_CHECK([view.layer isKindOfClass:[CAMetalLayer class]]);
         LNV_CHECK(((CAMetalLayer *)view.layer).contentsScale == want_scale);
+        LNV_CHECK(((CAMetalLayer *)view.layer).maximumDrawableCount == 3u);   /* with two every other frame has to wait (KI-2271) */
         {
             uint32_t fb_polls = 0u, fb_valid = 0u, fb_dropped = 0u, k;
             LnvGpuPresentFeedback fbs[16];
@@ -239,6 +303,15 @@ static void test_metal_swapchain(void)
             printf("  [metal-fb] present_count=%llu polls=%u valid=%u dropped=%u\n",
                    (unsigned long long)lnv_gpu_swapchain_present_count(sc), fb_polls, fb_valid, fb_dropped);
             LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, false));
+        }
+        {
+            CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+            const NSUInteger own = layer.maximumDrawableCount;
+            [win orderFrontRegardless];
+            mtl_measure_pace(f.dev, sc, layer, 2u);
+            mtl_measure_pace(f.dev, sc, layer, 3u);
+            layer.maximumDrawableCount = own;
+            [win orderOut:nil];
         }
 
         /* Resize refreshes contentsScale on self-created layer; 0x0 minimized (acquire -> BUSY, wait -> OK). */
@@ -320,6 +393,194 @@ static void test_metal_swapchain(void)
 
     render_fx_destroy(&f, __LINE__);
 }
+#else
+/* The view of an app, a layer alone, and what is neither. */
+static void test_metal_swapchain(void)
+{
+    RenderFx f;
+    LnvGpuCaps caps;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+    int i;
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK_EQ_U64(caps.present_modes, 1u << LNV_GPU_PRESENT_FIFO);
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_BGRA8_UNORM) & LNV_GPU_FORMAT_FEATURE_SWAPCHAIN) != 0u);
+
+    @autoreleasepool {
+        const CGRect frame = CGRectMake(0.0, 0.0, 64.0, 64.0);
+        UIView *view = [[LnvTestMetalView_ alloc] initWithFrame:frame];
+        UIView *plain = [[UIView alloc] initWithFrame:frame];
+        CAMetalLayer *layer = [[CAMetalLayer alloc] init];
+        LNV_REQUIRE(view != nil && plain != nil && layer != nil);
+
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        sd.surface.window = view;
+        sd.width = 128;
+        sd.height = 128;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        sd.debug_name = "metal-uiview";
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
+        sd.surface.kind = LNV_NATIVE_SURFACE_UIKIT;
+        sd.surface.window = plain;                 /* its layer cannot be changed */
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_INVALID_ARGUMENT);
+        sd.surface.window = layer;                 /* no view */
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(sc == NULL);
+
+        sd.surface.window = view;
+        view.layer.contentsScale = 3.0;            /* is the business of the view */
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(((CAMetalLayer *)view.layer).maximumDrawableCount == 3u);   /* with two every other frame has to wait (KI-2271) */
+        for (i = 0; i < 4; ++i) mtl_draw_present_frame(f.dev, sc, 0.2f * (float)i, 0.4f, 0.6f);
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 160, 100));
+        LNV_CHECK(view.layer.contentsScale == 3.0);
+        mtl_draw_present_frame(f.dev, sc, 0.1f, 0.8f, 0.3f);
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_acquire(sc, &back), LNV_ERR_BUSY);
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        lnv_gpu_swapchain_destroy(sc);
+        sc = NULL;
+
+        sd.surface.layer = layer;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        for (i = 0; i < 3; ++i) mtl_draw_present_frame(f.dev, sc, 0.5f, 0.2f * (float)i, 0.8f);
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        lnv_gpu_swapchain_destroy(sc);
+        LNV_TEST_RELEASE(layer);
+        LNV_TEST_RELEASE(plain);
+        LNV_TEST_RELEASE(view);
+    }
+
+    render_fx_destroy(&f, __LINE__);
+}
+#endif
+
+/* ==== Colour spaces (RFC-0055) ================================================================ */
+
+static bool mtl_layer_is_(CAMetalLayer *layer, CFStringRef space, MTLPixelFormat format, BOOL bright)
+{
+    CFStringRef name = layer.colorspace != NULL ? CGColorSpaceCopyName(layer.colorspace) : NULL;
+    bool ok = name != NULL && CFEqual(name, space) && layer.pixelFormat == format && layer.maximumDrawableCount == 3u;
+    if (@available(macOS 10.15, iOS 16.0, *)) ok = ok && layer.wantsExtendedDynamicRangeContent == bright;
+    if (name != NULL) CFRelease(name);
+    return ok;
+}
+
+/* The picture that a swapchain gives has this format, and is shown; what is changed at the layer for the first of them is back after it. */
+static void mtl_color_frames_(LnvGpuDevice *dev, LnvGpuSwapchain *sc, CAMetalLayer *layer, LnvGpuFormat format, float light)
+{
+    int i;
+    for (i = 0; i < 3; ++i) {
+        const uint64_t before = lnv_gpu_swapchain_present_count(sc);
+        mtl_draw_present_frame(dev, sc, light, 0.5f * light, 0.0f);
+        LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(sc), before + 1u);
+        LNV_CHECK(!layer.presentsWithTransaction);
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_format(sc), format);
+    }
+}
+
+static void test_metal_color_space(void)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB, p3 = 1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3, linear = 1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    RenderFx f;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LnvNativeSurface other;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK((caps.features & LNV_GPU_FEAT_WIDE_SWAPCHAIN) != 0u);
+    if (@available(macOS 10.15, iOS 16.0, *)) LNV_CHECK(caps.hdr_output);
+    else LNV_CHECK(!caps.hdr_output);
+    @autoreleasepool {
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        CAMetalLayer *layer = [[CAMetalLayer alloc] init];
+#if TARGET_OS_OSX
+        NSWindow *win = mtl_test_window(128, 128);
+        LNV_REQUIRE(win != nil);
+        [win.contentView setWantsLayer:YES];
+        [win.contentView setLayer:layer];
+#endif
+        LNV_REQUIRE(layer != nil);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = MTL_TEST_SURFACE;
+#if TARGET_OS_OSX
+        sd.surface.window = win.contentView;
+#else
+        sd.surface.window = layer;                 /* not looked at: there is a layer */
+#endif
+        sd.surface.layer = layer;
+        sd.width = sd.height = 64;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        sd.debug_name = "metal-color";
+        LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &sd.surface), srgb | p3 | (caps.hdr_output ? linear : 0u));
+        other = sd.surface;
+        other.kind = LNV_NATIVE_SURFACE_WIN32;
+        LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &other), srgb);
+
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceDisplayP3, MTLPixelFormatBGRA8Unorm, NO));
+        LNV_CHECK(layer.presentsWithTransaction);   /* the first picture comes with it */
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+        if (caps.hdr_output) {
+            LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR));
+            LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceExtendedLinearSRGB, MTLPixelFormatRGBA16Float, YES));
+            mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_RGBA16_FLOAT, 4.0f);
+            LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 96, 80));
+            mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_RGBA16_FLOAT, 4.0f);
+            LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceExtendedLinearSRGB, MTLPixelFormatRGBA16Float, YES));
+        }
+        /* What CAMetalLayer does not have is refused, and nothing is different after it. */
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_RGBA8_UNORM, LNV_GPU_COLOR_SPACE_DISPLAY_P3), LNV_ERR_UNSUPPORTED);
+        if (caps.hdr_output) LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceExtendedLinearSRGB, MTLPixelFormatRGBA16Float, YES));
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+
+        /* Without a picture in between, and also while there is no size. */
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        lnv_gpu_swapchain_destroy(sc);             /* the layer is as it was, for whoever has it next */
+        sc = NULL;
+        LNV_CHECK(!layer.presentsWithTransaction);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
+
+        /* An application that has said what its layer means is right. */
+        {
+            CGColorSpaceRef own = CGColorSpaceCreateWithName(kCGColorSpaceAdobeRGB1998);
+            layer.colorspace = own;
+            CGColorSpaceRelease(own);
+        }
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceAdobeRGB1998, MTLPixelFormatBGRA8Unorm, NO));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        lnv_gpu_swapchain_destroy(sc);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceAdobeRGB1998, MTLPixelFormatBGRA8Unorm, NO));
+#if TARGET_OS_OSX
+        [win.contentView setLayer:nil];
+        [win close];
+        LNV_TEST_RELEASE(win);
+#endif
+        LNV_TEST_RELEASE(layer);
+    }
+    render_fx_destroy(&f, __LINE__);
+}
 
 typedef struct MtlOffThreadArgs_ {
     void *view;
@@ -357,7 +618,7 @@ static void mtl_off_thread_fn_(void *user)
         }
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
-        sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        sd.surface.kind = MTL_TEST_SURFACE;
         sd.surface.window = a->view;
         sd.width = 128;
         sd.height = 128;
@@ -386,13 +647,15 @@ static void mtl_off_thread_fn_(void *user)
 static void test_metal_swapchain_off_main_thread(void)
 {
     @autoreleasepool {
+#if TARGET_OS_OSX
         NSWindow *win = mtl_test_window(128, 128);
-        NSView *view;
+        NSView *view = [win contentView];
+#else
+        UIView *view = [[LnvTestMetalView_ alloc] initWithFrame:CGRectMake(0.0, 0.0, 128.0, 128.0)];
+#endif
         CAMetalLayer *layer;
         MtlOffThreadArgs_ args;
         LnvThread *th = NULL;
-        LNV_REQUIRE(win != nil);
-        view = [win contentView];
         LNV_REQUIRE(view != nil);
         layer = [[CAMetalLayer alloc] init];
         LNV_REQUIRE(layer != nil);
@@ -409,9 +672,13 @@ static void test_metal_swapchain_off_main_thread(void)
         LNV_CHECK(args.has_layer_hint);
         LNV_CHECK_OK(args.layer_res);
 
-        [win close];
         LNV_TEST_RELEASE(layer);
+#if TARGET_OS_OSX
+        [win close];
         LNV_TEST_RELEASE(win);
+#else
+        LNV_TEST_RELEASE(view);
+#endif
     }
 }
 
@@ -500,8 +767,8 @@ static void test_metal_embed(void)
     @autoreleasepool {
         id<MTLDevice> host_dev = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> host_q;
-        LnvTestUnsupportedDevice_ *bad_dev;
-        NSWindow *win;
+        LnvTestUnsupportedDevice_ *bad_dev = nil;
+        CAMetalLayer *own_layer;
         id<MTLTexture> host_src, host_rt;
         id<MTLCommandBuffer> cb1, cb2;
         LNV_REQUIRE(host_dev != nil);
@@ -519,11 +786,15 @@ static void test_metal_embed(void)
         imp.flags = 0u;
         imp.device = @"not-an-mtl-device";
         LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+#if !LNV_TEST_ANY_DEVICE
         bad_dev = [[LnvTestUnsupportedDevice_ alloc] initWithDevice:host_dev];
         imp.device = bad_dev;
         LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(f.dev == NULL);
         LNV_TEST_RELEASE(bad_dev);
+#else
+        LNV_UNUSED(bad_dev);
+#endif
 
         /* Valid import. */
         imp.device = host_dev;
@@ -536,20 +807,20 @@ static void test_metal_embed(void)
         LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_UNSUPPORTED);
 
         /* Swapchains are unsupported on imported Metal devices. */
-        win = mtl_test_window(64, 64);
-        LNV_REQUIRE(win != nil);
+        own_layer = [[CAMetalLayer alloc] init];
+        LNV_REQUIRE(own_layer != nil);
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
-        sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
-        sd.surface.window = [win contentView];
+        sd.surface.kind = MTL_TEST_SURFACE;
+        sd.surface.window = own_layer;     /* not looked at when there is a layer */
+        sd.surface.layer = own_layer;
         sd.width = 64;
         sd.height = 64;
         sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
         sd.present_mode = LNV_GPU_PRESENT_FIFO;
         LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(sc == NULL);
-        [win close];
-        LNV_TEST_RELEASE(win);
+        LNV_TEST_RELEASE(own_layer);
 
         /* set_command_buffer requires an open frame. */
         cb1 = [host_q commandBuffer];
@@ -713,7 +984,6 @@ static void test_metal_texture_import_errors(void)
         id<MTLTexture> arr_tex, msaa_tex;
         NSObject *dummy_dev = [[NSObject alloc] init];
         LnvTestForeignTexture_ *foreign_tex;
-        NSWindow *win;
         CAMetalLayer *layer;
         id<CAMetalDrawable> drawable;
 
@@ -790,16 +1060,12 @@ static void test_metal_texture_import_errors(void)
         LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
 
         /* framebufferOnly texture (CAMetalLayer drawable): allows RENDER_TARGET only, rejects SAMPLED/COPY_SRC. */
-        win = mtl_test_window(64, 64);
-        LNV_REQUIRE(win != nil);
         layer = [[CAMetalLayer alloc] init];
         LNV_REQUIRE(layer != nil);
         layer.device = dev;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = YES;
         layer.drawableSize = CGSizeMake(64.0, 64.0);
-        [[win contentView] setWantsLayer:YES];
-        [[win contentView] setLayer:layer];
         drawable = [layer nextDrawable];
         LNV_REQUIRE(drawable != nil && drawable.texture != nil && drawable.texture.framebufferOnly);
 
@@ -813,10 +1079,7 @@ static void test_metal_texture_import_errors(void)
         LNV_CHECK(out_tex.id != 0);
         lnv_gpu_texture_destroy(f.dev, out_tex);
 
-        [[win contentView] setLayer:nil];
-        [win close];
         LNV_TEST_RELEASE(layer);
-        LNV_TEST_RELEASE(win);
         LNV_TEST_RELEASE(dummy_dev);
         LNV_TEST_RELEASE(unk_fmt_tex);
         LNV_TEST_RELEASE(rt_only_tex);
@@ -942,7 +1205,7 @@ static void test_metal_embed_restore(void)
         id<MTLDevice> dev2 = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> q2;
         id<MTLTexture> host_tex;
-        LnvTestUnsupportedDevice_ *bad_dev;
+        LnvTestUnsupportedDevice_ *bad_dev = nil;
         id<MTLCommandBuffer> cb;
         LNV_REQUIRE(dev1 != nil && dev2 != nil);
         q2 = [dev2 newCommandQueue];
@@ -986,10 +1249,14 @@ static void test_metal_embed_restore(void)
         LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_INVALID_ARGUMENT);
         imp.flags = 0u;
 
+#if !LNV_TEST_ANY_DEVICE
         bad_dev = [[LnvTestUnsupportedDevice_ alloc] initWithDevice:dev2];
         imp.device = bad_dev;
         LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_UNSUPPORTED);
         LNV_TEST_RELEASE(bad_dev);
+#else
+        LNV_UNUSED(bad_dev);
+#endif
         /* Still lost: begin_frame must report DEVICE_LOST. */
         LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_ERR_DEVICE_LOST);
 
@@ -1043,6 +1310,7 @@ static void test_metal_embed_restore(void)
 
 LNV_TEST_SUITE(gpu_metal) = {
     {"gpu.metal.swapchain", test_metal_swapchain},
+    {"gpu.metal.color_space", test_metal_color_space},
     {"gpu.metal.swapchain_off_main_thread", test_metal_swapchain_off_main_thread},
     {"gpu.metal.native_access", test_metal_native_access},
     {"gpu.metal.embed", test_metal_embed},

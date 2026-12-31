@@ -446,6 +446,30 @@ static void test_make_dir_dotdot(void)
 
 typedef LnvResult (*FoRename)(const char *from, const char *to, LnvFsFlags flags);
 
+/* The simulator of iOS has the disk of the Mac, for which "a" and "A" are one name, and tells its programs that they are two, as on an
+ * iPhone. So a name in other letters is not there, and cannot be made either. Only the system's own rename gets past that. */
+static bool fo_letters_lie_(FilesFolder *f)
+{
+#if defined(LNV_PLATFORM_IOS)
+    if (files_exists(files_in(f, "EMPTY"))) return false;       /* `empty` is there */
+    if (!files_make_dir(files_in(f, "EMPTY"))) return true;
+    LNV_CHECK(files_remove(files_in(f, "EMPTY")));
+    return false;
+#else
+    LNV_UNUSED(f);
+    return false;
+#endif
+}
+
+static LnvResult fo_other_letters_(FoRename rename_it, FilesFolder *f, const char *from, const char *to, LnvFsFlags flags)
+{
+    if (rename_it != lnv_fs_rename && fo_letters_lie_(f)) {
+        const LnvResult r = rename_it(files_in(f, from), files_in(f, "between"), 0u);
+        return r != LNV_OK ? r : rename_it(files_in(f, "between"), files_in(f, to), flags);
+    }
+    return rename_it(files_in(f, from), files_in(f, to), flags);
+}
+
 static void fo_rename(FoRename rename_it)
 {
     static char text[FILES_PATH_MAX], other[FILES_PATH_MAX + 8];
@@ -495,9 +519,9 @@ static void fo_rename(FoRename rename_it)
     LNV_CHECK_OK(rename_it(files_in(&f, "empty/dir2"), files_in(&f, "dir"), T_REPLACE));
 
     /* Only the case. */
-    LNV_CHECK_OK(rename_it(files_in(&f, "dir"), files_in(&f, "DIR"), 0u));
-    LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "B"), 0u));
-    LNV_CHECK_OK(rename_it(files_in(&f, "B"), files_in(&f, "b"), T_REPLACE));
+    LNV_CHECK_OK(fo_other_letters_(rename_it, &f, "dir", "DIR", 0u));
+    LNV_CHECK_OK(fo_other_letters_(rename_it, &f, "b", "B", 0u));
+    LNV_CHECK_OK(fo_other_letters_(rename_it, &f, "B", "b", T_REPLACE));
     LNV_CHECK(files_has(files_in(&f, "DIR/x"), "x") && files_has(files_in(&f, "b"), "a") && files_count(f.path) == 3);
 
     /* Two names of one file: nothing can be lost, so the system may leave both and say that all is well. */

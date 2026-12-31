@@ -77,7 +77,7 @@ typedef struct LnvGpuTextureRegion {
 
 /**
  * Turn GPU timing on or off. Takes effect at the next lnv_gpu_begin_frame; off by default.
- * @return LNV_OK, LNV_ERR_UNSUPPORTED (LnvGpuCaps::timestamp_queries is false), LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (without LNV_GPU_FEAT_FRAME_TIMING), LNV_ERR_WRONG_THREAD.
  * @thread owner thread
  */
 LNV_API LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled);
@@ -141,7 +141,12 @@ LNV_API LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, Lnv
 - **各后端怎么实现**：
   - **D3D11**：每帧一个 `D3D11_QUERY_TIMESTAMP_DISJOINT`，各时间戳用 `D3D11_QUERY_TIMESTAMP`。结果用 `GetData(..., D3D11_ASYNC_GETDATA_DONOTFLUSH)` 在帧完成后读取。disjoint 为真时，整帧结果作废。
   - **Vulkan**：每个帧槽一个 `VkQueryPool`（`VK_QUERY_TYPE_TIMESTAMP`），在帧的第一个命令缓冲开头重置。时间戳用 `vkCmdWriteTimestamp`：开始写在 `TOP_OF_PIPE`，结束写在 `BOTTOM_OF_PIPE`。换算用 `timestampPeriod`，并按队列族的 `timestampValidBits` 掩码处理回绕。队列族的 `timestampValidBits` 为 0 时，`timestamp_queries` 报告 false。
-  - **Metal**（T2-MTL-01）：用 `MTLCounterSampleBuffer` 在编码器边界采样。这是作用域必须在渲染通道之外的原因。
+  - **Metal**（T2-MTL-01）：用 `MTLCounterSampleBuffer` 在编码器边界采样。这是作用域必须在渲染通道之外的原因。（没有这样做，见下一条。）
+- **只能量整帧的设备（2026-12-31 修订，KI-038）**：新能力位 `LNV_GPU_FEAT_FRAME_TIMING (1ULL << 15)` 表示 `lnv_gpu_set_timing` 能用、有整帧的 `gpu_ns`。`timestamp_queries` 的意思不变：作用域也量得到；它为 true 时能力位一定也在。只有能力位的设备上，`lnv_gpu_cmd_begin_timing`、`lnv_gpu_cmd_end_timing` 照样检查配对，但不产生命令，全部计入 `dropped_scopes`。
+  - 代价：`LnvApp` 一直开着它。平板（Adreno 650，GLES 3）和手机（Adreno 750，Vulkan）上各开、关三遍 `bench-frame-parts`，每帧差不超过 0.1 毫秒，在两遍之间的误差以内，所以不加开关。
+  - **Metal**：帧里第一个命令缓冲的 `GPUStartTime` 到最后一个的 `GPUEndTime`（上屏用的那个不算）。显卡会在上一帧还在着色时就开始算这一帧的顶点，重叠的那一段不算，否则一直忙着的显卡看起来要用两倍时间。macOS 10.15、iOS 10.3 起。
+  - **GLES 3**：两个 `GL_TIMESTAMP`（`glQueryCounter`），第一条命令之前一个，交换缓冲之前（或帧尾）`glFlush` 之后一个。ES 上要 `GL_EXT_disjoint_timer_query`，时钟变过（`GL_GPU_DISJOINT_EXT`）的那几帧作废；桌面 3.3 是核心功能。分块渲染的显卡会把命令攒到换目标或更晚才执行，不冲刷就打点，每一帧都是 0.02 毫秒，所以没有作用域。`GL_TIME_ELAPSED` 不能用：Adreno 650 每换一次目标就把各块重算一遍，一帧 20 毫秒的辉光报 100 毫秒（2026-12-31 实测，8 个滤镜通道，1920×1080）。
+  - 宿主导入的设备（Metal 的命令缓冲、GL 的上下文是宿主的）没有这个能力位。
 
 #### 后端 SPI（`lunivect/backend/gpu.h`）
 

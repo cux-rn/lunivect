@@ -226,7 +226,7 @@ LnvResult lnv_gpu_timing_recreate_(LnvGpuDevice *dev)
 {
     LnvResult r;
     if (!dev->timing_enabled) return LNV_OK;
-    if (!dev->caps.timestamp_queries || dev->be->timing_create == NULL) {
+    if ((dev->caps.features & LNV_GPU_FEAT_FRAME_TIMING) == 0u || dev->be->timing_create == NULL) {
         dev->timing_enabled = false;
         return LNV_OK;
     }
@@ -850,9 +850,9 @@ static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInte
     if (any_tm && !all_tm) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: timing members are all or nothing");
     }
-    if (!all_tm && caps->timestamp_queries) {
+    if (!all_tm && (caps->timestamp_queries || (caps->features & LNV_GPU_FEAT_FRAME_TIMING) != 0u)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
-                                "backend caps: timestamp_queries is true without timing interface members");
+                                "backend caps: timestamp_queries or FRAME_TIMING without timing interface members");
     }
     if (caps->shader_format == LNV_GPU_SHADER_NONE || caps->shader_format >= LNV_GPU_SHADER_FORMAT_COUNT_) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend caps: invalid shader_format %u",
@@ -907,7 +907,12 @@ void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps)
     caps->backend = be->kind;
     if (caps->max_texture_2d > LNV_GPU_TEXTURE_SIZE_LIMIT) caps->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
     if (be->swapchain_create == NULL) caps->present_modes = 0u;
-    if (be->timing_create == NULL) caps->timestamp_queries = false;
+    if (be->timing_create == NULL) {
+        caps->timestamp_queries = false;
+        caps->features &= ~(uint64_t)LNV_GPU_FEAT_FRAME_TIMING;
+    } else if (caps->timestamp_queries) {
+        caps->features |= LNV_GPU_FEAT_FRAME_TIMING;
+    }
     if (caps->max_uniform_block_size == 0u || caps->max_uniform_block_size > LNV_GPU_MAX_UNIFORM_SIZE) {
         caps->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     }
@@ -1247,8 +1252,8 @@ LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled)
     r = lnv_gpu_enter_(device, fn);
     if (r != LNV_OK) return r;
     if (enabled) {
-        if (!device->caps.timestamp_queries || device->be->timing_create == NULL) {
-            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: timestamp queries are not supported by this device", fn);
+        if ((device->caps.features & LNV_GPU_FEAT_FRAME_TIMING) == 0u || device->be->timing_create == NULL) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: this device cannot time frames", fn);
         }
         if (!device->timing_allocated) {
             lnv_gpu_backend_begin_(device);

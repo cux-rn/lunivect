@@ -1938,6 +1938,9 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
     uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the canvas is there */
     uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
+    uint32_t layer_textures;         /* temporary textures behind layers and filter_passes; several of these share one where they can */
+    uint64_t layer_bytes;            /* their memory. Each of the 1 + layers + filter_passes passes draws into another texture than the one before */
+    int64_t end_ns;                  /* how long lnv_render2d_end took, on the CPU */
 } LnvRender2DStats;
 
 /** Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -1963,6 +1966,9 @@ LNV_INLINE LnvRender2DStats lnv_render2d_stats_init(void)
     s.filter_passes = 0u;
     s.dropped_commands = 0u;
     s.approximated_gradients = 0u;
+    s.layer_textures = 0u;
+    s.layer_bytes = 0u;
+    s.end_ns = 0;
     return s;
 }
 

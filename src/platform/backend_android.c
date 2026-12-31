@@ -14,6 +14,9 @@
  *   - Non-Android builds compile the bottom stub so platform_android.h links cleanly everywhere.
  */
 #include "folders_internal.h"
+#include "mobile_input.h"
+#include "mobile_system.h"
+#include "mobile_window.h"
 #include "platform_internal.h"
 #include "lunivect/platform_android.h"
 
@@ -35,7 +38,7 @@ static LnvResult lnv_and_validate_agdk_ops_(const LnvAndroidAgdkOps *ops)
     return LNV_OK;
 }
 
-/* ==== Pure-C GameTextInput codec & mirror diff helpers (testable on all hosts) ================= */
+/* ==== Pure-C GameTextInput codec (testable on all hosts) ====================================== */
 
 static bool lnv_and_is_utf8_cont_(unsigned char c)
 {
@@ -232,88 +235,6 @@ size_t lnv_and_utf8_to_mutf8_(const char *src, size_t src_len, char *dst, size_t
     return o;
 }
 
-uint32_t lnv_and_utf16_to_utf8_offset_(const char *utf8, size_t utf8_len, int32_t utf16_idx)
-{
-    const unsigned char *s = (const unsigned char *)utf8;
-    size_t i = 0u;
-    int32_t u16 = 0;
-    if (utf8 == NULL || utf8_len == 0u || utf16_idx <= 0) return 0u;
-    while (i < utf8_len && u16 < utf16_idx) {
-        size_t prev = i;
-        uint32_t cp = lnv_and_decode_utf8_cp_(s, utf8_len, &i);
-        int32_t units = (cp > 0xFFFFu) ? 2 : 1;
-        if (u16 + units > utf16_idx) return (uint32_t)prev; /* Never split a surrogate pair. */
-        u16 += units;
-    }
-    return (uint32_t)i;
-}
-
-int32_t lnv_and_utf8_to_utf16_offset_(const char *utf8, size_t utf8_len, uint32_t utf8_off)
-{
-    const unsigned char *s = (const unsigned char *)utf8;
-    size_t limit = (utf8_off < utf8_len) ? (size_t)utf8_off : utf8_len;
-    size_t i = 0u;
-    int32_t u16 = 0;
-    if (utf8 == NULL || limit == 0u) return 0;
-    while (i < limit) {
-        uint32_t cp = lnv_and_decode_utf8_cp_(s, limit, &i);
-        u16 += (cp > 0xFFFFu) ? 2 : 1;
-    }
-    return u16;
-}
-
-void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
-                          const char *new_utf8, size_t new_len,
-                          uint32_t *out_replace_start, uint32_t *out_replace_end,
-                          const char **out_ins_ptr, size_t *out_ins_len)
-{
-    const unsigned char *o = (const unsigned char *)(old_utf8 != NULL ? old_utf8 : "");
-    const unsigned char *n = (const unsigned char *)(new_utf8 != NULL ? new_utf8 : "");
-    size_t min_len = old_len < new_len ? old_len : new_len;
-    size_t pre = 0u;
-    size_t suf = 0u;
-    size_t max_suf;
-
-    while (pre < min_len && o[pre] == n[pre]) pre++;
-    while (pre > 0u && pre < old_len && lnv_and_is_utf8_cont_(o[pre])) pre--;
-    while (pre > 0u && pre < new_len && lnv_and_is_utf8_cont_(n[pre])) pre--;
-
-    max_suf = min_len - pre;
-    while (suf < max_suf && o[old_len - 1u - suf] == n[new_len - 1u - suf]) suf++;
-    while (suf > 0u && lnv_and_is_utf8_cont_(o[old_len - suf])) suf--;
-    while (suf > 0u && lnv_and_is_utf8_cont_(n[new_len - suf])) suf--;
-
-    *out_replace_start = (uint32_t)pre;
-    *out_replace_end = (uint32_t)(old_len - suf);
-    *out_ins_ptr = (new_utf8 != NULL) ? (new_utf8 + pre) : "";
-    *out_ins_len = new_len - pre - suf;
-}
-
-bool lnv_and_ime_mirror_diff_checked_(const char *old_utf8, size_t old_len,
-                                      const char *new_mutf8, size_t new_mutf8_len,
-                                      bool input_truncated,
-                                      char *out_new_utf8, size_t new_utf8_cap,
-                                      size_t *out_new_len,
-                                      uint32_t *out_replace_start, uint32_t *out_replace_end,
-                                      const char **out_ins_ptr, size_t *out_ins_len)
-{
-    size_t new_len = 0u;
-    if (out_new_len != NULL) *out_new_len = 0u;
-    if (out_replace_start != NULL) *out_replace_start = 0u;
-    if (out_replace_end != NULL) *out_replace_end = 0u;
-    if (out_ins_ptr != NULL) *out_ins_ptr = "";
-    if (out_ins_len != NULL) *out_ins_len = 0u;
-    if (input_truncated) return false;
-    if (!lnv_and_mutf8_to_utf8_checked_(new_mutf8 != NULL ? new_mutf8 : "", new_mutf8_len,
-                                        out_new_utf8, new_utf8_cap, &new_len)) {
-        return false;
-    }
-    if (out_new_len != NULL) *out_new_len = new_len;
-    lnv_and_diff_mirror_(old_utf8, old_len, out_new_utf8, new_len,
-                         out_replace_start, out_replace_end, out_ins_ptr, out_ins_len);
-    return true;
-}
-
 void lnv_and_compute_ime_editor_info_(uint32_t kind, uint32_t action, bool autocorrect,
                                       uint32_t *out_type, uint32_t *out_action_id,
                                       uint32_t *out_ime_options)
@@ -384,6 +305,7 @@ bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_regi
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_window.h>
 #include <errno.h>
 #include <game-activity/GameActivity.h>
@@ -392,7 +314,9 @@ bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_regi
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/eventfd.h>
 #include <time.h>
+#include <unistd.h>
 
 #define LNV_AND_LOG_TAG_ "LunivectPlatform"
 #define LNV_AND_RING_CAP_ 2048u
@@ -416,7 +340,8 @@ typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_TERMINATING_,
     LNV_AND_MSG_POINTER_,
     LNV_AND_MSG_KEY_,
-    LNV_AND_MSG_BACK_
+    LNV_AND_MSG_BACK_,
+    LNV_AND_MSG_ACTION_
 } LnvAndMsgKind_;
 
 typedef struct LnvAndMsg_ {
@@ -440,8 +365,17 @@ typedef struct LnvAndMsg_ {
     int32_t ime_sel_end;
     int32_t ime_comp_start;
     int32_t ime_comp_end;
+    uint64_t ime_seq;       /* the text of ours that the keyboard was working on */
     bool flag;
 } LnvAndMsg_;
+
+/* A text for the keyboard, on its way to Java's main thread. */
+typedef struct LnvAndText_ {
+    char *mutf8;            /* malloc-owned; NULL: nothing is on its way */
+    int32_t len;
+    int32_t sel_start, sel_end, comp_start, comp_end;
+    uint64_t seq;
+} LnvAndText_;
 
 typedef struct LnvAndroidBridge_ {
     GameActivity *activity;
@@ -478,6 +412,14 @@ typedef struct LnvAndroidBridge_ {
     bool back_intercept;
     bool back_cb_registered;   /* true iff API 33+ OnBackInvokedCallback is registered */
 
+    /* The keyboard edits on the main thread and has the next text only when that thread takes it. What it says before is about the text
+     * that it had, which may be another control's. So the main thread takes it here, and every edit says which text it is about. */
+    ALooper *main_looper;
+    int text_fd;                      /* eventfd: text_next is there */
+    LnvAndText_ text_next;            /* guarded by mu */
+    uint64_t text_given;              /* guarded by mu: how many there were; a platform that is made again goes on counting */
+    uint64_t text_seq;                /* what the keyboard has; main thread only */
+
     LnvAndMsg_ ring[LNV_AND_RING_CAP_];
     uint32_t head;
     uint32_t count;
@@ -485,49 +427,24 @@ typedef struct LnvAndroidBridge_ {
 
 typedef struct LnvAndroidState_ {
     LnvAndroidBridge_ *bridge;
-    LnvPlatformWindow *window;
+    LnvMobileShell_ shell;          /* the window, its size and focus: what iOS has too */
     ANativeWindow *cur_nw;
-    int32_t pixel_w;
-    int32_t pixel_h;
-    float scale;
-    bool backgrounded;
     bool app_owns_acks;             /* true when owned by LnvApp (disables pump fallback acks) */
     bool has_surface_pending_ack;
     uint64_t pending_surface_seq;
     uint64_t delivered_surface_seq;
-    bool requeue_surface_destroyed;
-    uint32_t requeue_surface_wid;
-    int64_t requeue_surface_ts;
-    bool requeue_surface_logged;
     bool has_bg_pending_ack;
     uint64_t pending_bg_seq;
     uint64_t delivered_bg_seq;
-    bool requeue_will_bg;
-    bool requeue_did_bg;
-    int64_t requeue_bg_ts;
-    bool requeue_bg_logged;
-    bool window_focused_state;      /* deduplicates onResume/onPause vs onWindowFocusChanged */
     bool has_vibrator;              /* probed once via JNI at init for caps_ex.haptics */
-    bool insets_emitted;            /* avoids duplicate initial INSETS_CHANGED events */
-    bool ime_active;
-    bool ime_has_state;
-    bool ime_mirror_mode;           /* true iff session opened via set_text_input_ex with mirror_utf8 != NULL */
-    LnvRect ime_caret_dip;
+    LnvMobileText_ text;            /* what the soft keyboard works on */
+    uint64_t text_seq;              /* the last one that it was given: LnvAndText_::seq */
+    LnvMobilePast_ text_past;       /* the one before, which it may still be working on */
     uint32_t ime_last_type;
     uint32_t ime_last_action;
     uint32_t ime_last_opts;
-    uint32_t ime_sel_start;
-    uint32_t ime_sel_end;
-    int32_t ime_comp_start;
-    int32_t ime_comp_end;
-    uint64_t ime_revision;
-    char ime_mirror[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
-    uint32_t ime_mirror_len;
-    bool ime_had_composition;
-    LnvSystemPrefs last_prefs;
-    bool has_last_prefs;
-    LnvStrBuf last_locales;
-    bool has_last_locales;
+    int64_t action_ns;                 /* see lnv_mobile_action_again_ */
+    LnvMobileSettings_ settings;
     jclass back_helper_cls;         /* global ref resolved via Activity.getClassLoader() */
     jmethodID back_set_intercept;
     jmethodID back_move_to_back;
@@ -918,9 +835,33 @@ static void lnv_and_cb_text_input_(GameActivity *activity, const GameTextInputSt
     m.ime_sel_end = state->selection.end;
     m.ime_comp_start = state->composingRegion.start;
     m.ime_comp_end = state->composingRegion.end;
+    m.ime_seq = br->text_seq;
     pthread_mutex_lock(&br->mu);
     lnv_and_push_locked_(br, &m);
     pthread_mutex_unlock(&br->mu);
+}
+
+/* On the main thread: the keyboard gets the text that waits. */
+static int lnv_and_main_text_(int fd, int events, void *user)
+{
+    LnvAndroidBridge_ *br = (LnvAndroidBridge_ *)user;
+    void (*set)(void *, const char *, int32_t, int32_t, int32_t, int32_t, int32_t);
+    LnvAndText_ t;
+    uint64_t n;
+    LNV_UNUSED(events);
+    if (read(fd, &n, sizeof(n)) != (ssize_t)sizeof(n)) return 1;      /* taken already */
+    pthread_mutex_lock(&br->mu);
+    t = br->text_next;
+    memset(&br->text_next, 0, sizeof(br->text_next));
+    set = br->agdk != NULL ? br->agdk->set_text_input_state : NULL;
+    pthread_mutex_unlock(&br->mu);
+    if (t.mutf8 == NULL) return 1;
+    if (set != NULL) {
+        br->text_seq = t.seq;         /* before the call: it can call back with the new text */
+        set(br->activity, t.mutf8, t.len, t.sel_start, t.sel_end, t.comp_start, t.comp_end);
+    }
+    free(t.mutf8);
+    return 1;
 }
 
 static void lnv_and_cb_trim_memory_(GameActivity *activity, int level)
@@ -1087,6 +1028,42 @@ static bool lnv_and_cb_key_up_(GameActivity *activity, const GameActivityKeyEven
     return lnv_and_cb_key_(activity, ev, false);
 }
 
+/* The button of the soft keyboard that is no new line, and Return on a hardware keyboard: neither comes as a key (KI-2263). */
+static bool lnv_and_cb_action_(GameActivity *activity, int action)
+{
+    LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
+    LnvAndMsg_ m;
+    LNV_UNUSED(action);
+    if (br == NULL) return false;
+    memset(&m, 0, sizeof(m));
+    m.kind = LNV_AND_MSG_ACTION_;
+    m.ts_ns = lnv_time_now_ns();
+    pthread_mutex_lock(&br->mu);
+    lnv_and_push_locked_(br, &m);
+    pthread_mutex_unlock(&br->mu);
+    return true;
+}
+
+/* On the main thread, when nobody else uses it any more. */
+static void lnv_and_bridge_free_(LnvAndroidBridge_ *br)
+{
+    if (br->text_fd >= 0) {
+        if (br->main_looper != NULL) (void)ALooper_removeFd(br->main_looper, br->text_fd);
+        (void)close(br->text_fd);
+    }
+    if (br->main_looper != NULL) ALooper_release(br->main_looper);
+    free(br->text_next.mutf8);
+    while (br->count > 0u) {
+        free(br->ring[br->head].ime_mutf8);
+        br->head = (br->head + 1u) % LNV_AND_RING_CAP_;
+        br->count--;
+    }
+    free(br->saved_state);
+    pthread_cond_destroy(&br->ack_cond);
+    pthread_mutex_destroy(&br->mu);
+    free(br);
+}
+
 static void lnv_and_cb_destroy_(GameActivity *activity)
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
@@ -1110,17 +1087,8 @@ static void lnv_and_cb_destroy_(GameActivity *activity)
     pthread_mutex_unlock(&br->mu);
 
     if (join) (void)pthread_join(br->thread, NULL);
-    while (br->count > 0u) {
-        free(br->ring[br->head].ime_mutf8);
-        br->ring[br->head].ime_mutf8 = NULL;
-        br->head = (br->head + 1u) % LNV_AND_RING_CAP_;
-        br->count--;
-    }
     activity->instance = NULL;
-    free(br->saved_state);
-    pthread_cond_destroy(&br->ack_cond);
-    pthread_mutex_destroy(&br->mu);
-    free(br);
+    lnv_and_bridge_free_(br);
 }
 
 static void *lnv_and_thread_main_(void *arg)
@@ -1175,12 +1143,20 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
     pthread_cond_init(&br->ack_cond, &cattr);
     pthread_condattr_destroy(&cattr);
 
+    br->text_fd = eventfd(0u, EFD_NONBLOCK | EFD_CLOEXEC);
+    br->main_looper = ALooper_forThread();
+    if (br->main_looper != NULL) ALooper_acquire(br->main_looper);
+    if (br->text_fd < 0 || br->main_looper == NULL ||
+        ALooper_addFd(br->main_looper, br->text_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, lnv_and_main_text_, br) != 1) {
+        __android_log_print(ANDROID_LOG_ERROR, LNV_AND_LOG_TAG_, "GameActivity_onCreate: no way to the main thread (errno=%d)", errno);
+        lnv_and_bridge_free_(br);
+        return LNV_ERR_IO;
+    }
+
     if (saved_state != NULL && saved_state_size > 0u) {
         br->saved_state = malloc(saved_state_size);
         if (br->saved_state == NULL) {
-            pthread_cond_destroy(&br->ack_cond);
-            pthread_mutex_destroy(&br->mu);
-            free(br);
+            lnv_and_bridge_free_(br);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         memcpy(br->saved_state, saved_state, saved_state_size);
@@ -1206,6 +1182,7 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
     br->callbacks.onTouchEvent = lnv_and_cb_touch_;
     br->callbacks.onKeyDown = lnv_and_cb_key_down_;
     br->callbacks.onKeyUp = lnv_and_cb_key_up_;
+    br->callbacks.onEditorAction = lnv_and_cb_action_;
 
     activity->instance = br;
     pthread_mutex_lock(&g_lnv_and_reg_mu_);
@@ -1231,10 +1208,7 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
         memset(activity->callbacks, 0, sizeof(*activity->callbacks));
     }
     activity->instance = NULL;
-    free(br->saved_state);
-    pthread_cond_destroy(&br->ack_cond);
-    pthread_mutex_destroy(&br->mu);
-    free(br);
+    lnv_and_bridge_free_(br);
     return LNV_ERR_IO;
 }
 
@@ -1346,50 +1320,14 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type)
     pthread_mutex_unlock(&st->bridge->mu);
 }
 
-static void lnv_and_apply_window_metrics_(LnvAndroidState_ *st, int32_t pw, int32_t ph, float scale)
-{
-    if (scale > 0.0f && isfinite(scale)) st->scale = scale;
-    if (pw > 0 && ph > 0) {
-        st->pixel_w = pw;
-        st->pixel_h = ph;
-    }
-    if (st->window != NULL) {
-        st->window->scale = st->scale;
-        st->window->pixel_width = st->pixel_w;
-        st->window->pixel_height = st->pixel_h;
-        st->window->width = (st->scale > 0.0f) ? (int32_t)((float)st->pixel_w / st->scale + 0.5f) : st->pixel_w;
-        st->window->height = (st->scale > 0.0f) ? (int32_t)((float)st->pixel_h / st->scale + 0.5f) : st->pixel_h;
-    }
-}
-
-static void lnv_and_emit_focus_(LnvPlatform *p, LnvAndroidState_ *st, uint32_t wid, int64_t ts_ns, bool focused)
-{
-    LnvEvent ev;
-    if (st->window == NULL || st->window_focused_state == focused) return;
-    st->window_focused_state = focused;
-    memset(&ev, 0, sizeof(ev));
-    ev.window_id = wid;
-    ev.timestamp_ns = ts_ns;
-    ev.type = focused ? LNV_EVENT_WINDOW_FOCUS_GAINED : LNV_EVENT_WINDOW_FOCUS_LOST;
-    (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-}
-
-static float lnv_and_px_to_dip_(int32_t px, float scale)
-{
-    float v;
-    if (px <= 0) return 0.0f;
-    v = (float)px / (scale > 0.0f ? scale : 1.0f);
-    return (isfinite(v) && v > 0.0f) ? v : 0.0f;
-}
-
 static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns, bool force_emit)
 {
     GameActivity *act;
     int32_t sb[4] = {0, 0, 0, 0}, cut[4] = {0, 0, 0, 0}, ime[4] = {0, 0, 0, 0}, gest[4] = {0, 0, 0, 0};
+    LnvMobileEdges_ e;
     LnvWindowInsets next;
-    float sc;
-    bool changed;
-    if (st->window == NULL || st->bridge == NULL || st->bridge->activity == NULL) return;
+    uint32_t i;
+    if (st->shell.window == NULL || st->bridge == NULL || st->bridge->activity == NULL) return;
     if (st->bridge->agdk == NULL || st->bridge->agdk->get_window_insets == NULL) return;
     act = st->bridge->activity;
     st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_BARS, sb);
@@ -1397,217 +1335,81 @@ static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t
     st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_IME, ime);
     st->bridge->agdk->get_window_insets(act, GAMECOMMON_INSETS_TYPE_SYSTEM_GESTURES, gest);
 
-    sc = st->scale > 0.0f ? st->scale : 1.0f;
-    next = lnv_window_insets_default();
-    next.safe_left = lnv_and_px_to_dip_(sb[0] > cut[0] ? sb[0] : cut[0], sc);
-    next.safe_top = lnv_and_px_to_dip_(sb[1] > cut[1] ? sb[1] : cut[1], sc);
-    next.safe_right = lnv_and_px_to_dip_(sb[2] > cut[2] ? sb[2] : cut[2], sc);
-    next.safe_bottom = lnv_and_px_to_dip_(sb[3] > cut[3] ? sb[3] : cut[3], sc);
-    next.ime_left = lnv_and_px_to_dip_(ime[0], sc);
-    next.ime_top = lnv_and_px_to_dip_(ime[1], sc);
-    next.ime_right = lnv_and_px_to_dip_(ime[2], sc);
-    next.ime_bottom = lnv_and_px_to_dip_(ime[3], sc);
-    next.gesture_left = lnv_and_px_to_dip_(gest[0], sc);
-    next.gesture_right = lnv_and_px_to_dip_(gest[2], sc);
-    next.gesture_bottom = lnv_and_px_to_dip_(gest[3], sc);
-    next.ime_visible = (st->bridge->agdk != NULL && st->bridge->agdk->is_soft_keyboard_visible != NULL &&
-                        st->bridge->agdk->is_soft_keyboard_visible(act)) ||
-                       next.ime_bottom > 0.0f || next.ime_top > 0.0f ||
-                       next.ime_left > 0.0f || next.ime_right > 0.0f;
-
-    changed = (memcmp(&st->window->insets, &next, sizeof(next)) != 0);
-    st->window->insets = next;
-    if (changed || (force_emit && !st->insets_emitted)) {
-        LnvEvent ev;
-        st->insets_emitted = true;
-        memset(&ev, 0, sizeof(ev));
-        ev.window_id = st->window->id;
-        ev.timestamp_ns = ts_ns;
-        ev.type = LNV_EVENT_INSETS_CHANGED;
-        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+    for (i = 0u; i < 4u; ++i) {
+        e.bars[i] = (float)sb[i];
+        e.cutout[i] = (float)cut[i];
+        e.keyboard[i] = (float)ime[i];
+        e.gestures[i] = (float)gest[i];
     }
+    e.keyboard_visible = st->bridge->agdk->is_soft_keyboard_visible != NULL && st->bridge->agdk->is_soft_keyboard_visible(act);
+    next = lnv_mobile_insets_of_(&e, st->shell.scale);
+    lnv_mobile_insets_(p, &st->shell, &next, force_emit, ts_ns);
 }
 
-static void lnv_and_reset_ime_to_mirror_(LnvAndroidState_ *st)
+/* The keyboard gets the text, the selection and what is composed as they are here; what it was composing is over. */
+static void lnv_and_push_text_(LnvAndroidState_ *st)
 {
-    char mutf8[LNV_AND_IME_MAX_MUTF8_BYTES_ + 1u];
-    size_t mlen;
-    int32_t sel_s, sel_e, comp_s, comp_e;
-    if (st == NULL || !st->ime_has_state || st->bridge == NULL ||
-        st->bridge->activity == NULL || st->bridge->agdk == NULL ||
+    const LnvMobileText_ *t = &st->text;
+    LnvAndroidBridge_ *br = st->bridge;
+    const size_t cap = (size_t)t->len * 3u + 1u;      /* 4 bytes become 6, a NUL 2, a byte that is no character the 3 of U+FFFD */
+    const uint64_t one = 1u;
+    LnvAndText_ next, before;
+    if (!t->known || st->bridge == NULL || st->bridge->activity == NULL || st->bridge->agdk == NULL ||
         st->bridge->agdk->set_text_input_state == NULL) {
         return;
     }
-    mlen = lnv_and_utf8_to_mutf8_(st->ime_mirror, st->ime_mirror_len, mutf8, sizeof(mutf8));
-    sel_s = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, st->ime_sel_start);
-    sel_e = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, st->ime_sel_end);
-    if (st->ime_comp_start >= 0 && st->ime_comp_end >= st->ime_comp_start) {
-        comp_s = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, (uint32_t)st->ime_comp_start);
-        comp_e = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, (uint32_t)st->ime_comp_end);
-    } else {
-        comp_s = SPAN_UNDEFINED;
-        comp_e = SPAN_UNDEFINED;
-    }
-    st->bridge->agdk->set_text_input_state(st->bridge->activity, mutf8, (int32_t)mlen,
-                                           sel_s, sel_e, comp_s, comp_e);
+    pthread_mutex_lock(&br->mu);
+    st->text_seq = next.seq = ++br->text_given;       /* also without memory for it: what the keyboard says then is about an older one */
+    pthread_mutex_unlock(&br->mu);
+    next.mutf8 = (char *)malloc(cap);
+    if (next.mutf8 == NULL) return;
+    next.len = (int32_t)lnv_and_utf8_to_mutf8_(t->text, t->len, next.mutf8, cap);
+    next.sel_start = lnv_mobile_utf8_to_utf16_(t->text, t->len, t->sel_start);
+    next.sel_end = lnv_mobile_utf8_to_utf16_(t->text, t->len, t->sel_end);
+    next.comp_start = t->comp_start >= 0 ? lnv_mobile_utf8_to_utf16_(t->text, t->len, (uint32_t)t->comp_start) : SPAN_UNDEFINED;
+    next.comp_end = t->comp_start >= 0 ? lnv_mobile_utf8_to_utf16_(t->text, t->len, (uint32_t)t->comp_end) : SPAN_UNDEFINED;
+    pthread_mutex_lock(&br->mu);
+    before = br->text_next;                           /* the main thread has not come to it: nobody needs it any more */
+    br->text_next = next;
+    pthread_mutex_unlock(&br->mu);
+    free(before.mutf8);
+    (void)!write(br->text_fd, &one, sizeof(one));     /* fails only when it is full, and then it is readable, too */
 }
 
 static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, const LnvAndMsg_ *m)
 {
-    char new_utf8[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
-    size_t new_len = 0u;
+    char now[LNV_MOBILE_TEXT_MAX_ + 1u];
+    LnvMobileText_ *t;
+    size_t len = 0u;
     bool stop_stale = false;
-    uint32_t sel_s, sel_e, rep_s = 0u, rep_e = 0u;
     int32_t comp_s = -1, comp_e = -1;
-    const char *ins_ptr = "";
-    size_t ins_len = 0u;
-    char ins_buf[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
-    LnvEvent ev;
 
-    if (st->window == NULL || !lnv_platform_ime_accept_backend_event_(p, st->window, m->ts_ns, &stop_stale)) {
+    if (st->shell.window == NULL || !lnv_platform_ime_accept_backend_event_(p, st->shell.window, m->ts_ns, &stop_stale)) {
         if (stop_stale && st->bridge != NULL && st->bridge->activity != NULL &&
             st->bridge->agdk != NULL && st->bridge->agdk->hide_soft_input != NULL) {
             st->bridge->agdk->hide_soft_input(st->bridge->activity, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
         }
         return;
     }
-    if (!lnv_and_ime_mirror_diff_checked_(st->ime_mirror, st->ime_mirror_len,
-                                          m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len,
-                                          m->ime_truncated,
-                                          new_utf8, sizeof(new_utf8), &new_len,
-                                          &rep_s, &rep_e, &ins_ptr, &ins_len) ||
-        ins_len > LNV_AND_IME_RECV_MAX_BYTES_) {
-        /* Input exceeded receive capacity: discard without diffing and restore Java mirror. */
+    t = lnv_mobile_text_about_(&st->text, st->text_seq, &st->text_past, m->ime_seq);
+    if (t == NULL) return;                            /* about a text that is gone, which may have been another control's (KI-2259) */
+    if (m->ime_truncated ||
+        !lnv_and_mutf8_to_utf8_checked_(m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len, now, sizeof(now), &len)) {
+        /* More than there is room for. What is missing at the end would look deleted, so the keyboard gets back what it had. */
         LNV_LOG_WARNF(p->ctx, "platform",
                       "android_ime input overflow (mutf8_len=%u truncated=%d); resetting mirror",
                       m->ime_mutf8_len, m->ime_truncated ? 1 : 0);
-        lnv_and_reset_ime_to_mirror_(st);
+        if (t == &st->text) lnv_and_push_text_(st);   /* else it has something else soon anyway */
         return;
-    }
-    sel_s = lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_sel_start);
-    sel_e = lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_sel_end);
-    if (sel_s > sel_e) {
-        uint32_t t = sel_s; sel_s = sel_e; sel_e = t;
     }
     if (m->ime_comp_start >= 0 && m->ime_comp_end >= m->ime_comp_start) {
-        comp_s = (int32_t)lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_comp_start);
-        comp_e = (int32_t)lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_comp_end);
+        comp_s = (int32_t)lnv_mobile_utf16_to_utf8_(now, len, m->ime_comp_start);
+        comp_e = (int32_t)lnv_mobile_utf16_to_utf8_(now, len, m->ime_comp_end);
     }
-    if (st->ime_has_state && rep_s == rep_e && ins_len == 0u &&
-        sel_s == st->ime_sel_start && sel_e == st->ime_sel_end &&
-        comp_s == st->ime_comp_start && comp_e == st->ime_comp_end) {
-        return;
-    }
-    if (ins_len > 0u) memcpy(ins_buf, ins_ptr, ins_len);
-    ins_buf[ins_len] = '\0';
-
-    /* Apply edit to platform-side mirror keeping the same revision (RFC-0025 §5.2). */
-    memcpy(st->ime_mirror, new_utf8, new_len + 1u);
-    st->ime_mirror_len = (uint32_t)new_len;
-    st->ime_has_state = true;
-    st->ime_sel_start = sel_s;
-    st->ime_sel_end = sel_e;
-    st->ime_comp_start = comp_s;
-    st->ime_comp_end = comp_e;
-
-    if (st->ime_mirror_mode) {
-        /* Mirror session (set_text_input_ex with mirror_utf8 != NULL): emit ONLY TEXT_REPLACE (RFC-0025 §5.2). */
-        memset(&ev, 0, sizeof(ev));
-        ev.window_id = st->window->id;
-        ev.timestamp_ns = m->ts_ns;
-        ev.type = LNV_EVENT_TEXT_REPLACE;
-        ev.u.text_replace.revision = st->ime_revision;
-        ev.u.text_replace.replace_start = rep_s;
-        ev.u.text_replace.replace_end = rep_e;
-        ev.u.text_replace.selection_start = sel_s;
-        ev.u.text_replace.selection_end = sel_e;
-        ev.u.text_replace.composing_start = comp_s;
-        ev.u.text_replace.composing_end = comp_e;
-        {
-            const char *str = ins_buf;
-            (void)lnv_platform_queue_event_(p, &ev, &str, 1u);
-        }
-    } else if (comp_s >= 0 && comp_e > comp_s) {
-        /* Legacy session (set_text_input or no mirror): emit ONLY TEXT_EDITING / TEXT_INPUT. */
-        size_t clen = (size_t)(comp_e - comp_s);
-        char cbuf[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
-        const char *cstr = cbuf;
-        if (clen > LNV_AND_IME_RECV_MAX_BYTES_) clen = LNV_AND_IME_RECV_MAX_BYTES_;
-        memcpy(cbuf, new_utf8 + comp_s, clen);
-        cbuf[clen] = '\0';
-        memset(&ev, 0, sizeof(ev));
-        ev.window_id = st->window->id;
-        ev.timestamp_ns = m->ts_ns;
-        ev.type = LNV_EVENT_TEXT_EDITING;
-        ev.u.editing.cursor = (int32_t)clen;
-        ev.u.editing.selection_length = 0;
-        (void)lnv_platform_queue_event_(p, &ev, &cstr, 1u);
-        st->ime_had_composition = true;
-    } else {
-        if (st->ime_had_composition) {
-            const char *empty = "";
-            memset(&ev, 0, sizeof(ev));
-            ev.window_id = st->window->id;
-            ev.timestamp_ns = m->ts_ns;
-            ev.type = LNV_EVENT_TEXT_EDITING;
-            ev.u.editing.cursor = 0;
-            ev.u.editing.selection_length = 0;
-            (void)lnv_platform_queue_event_(p, &ev, &empty, 1u);
-            st->ime_had_composition = false;
-        }
-        if (ins_len > 0u) {
-            const char *istr = ins_buf;
-            memset(&ev, 0, sizeof(ev));
-            ev.window_id = st->window->id;
-            ev.timestamp_ns = m->ts_ns;
-            ev.type = LNV_EVENT_TEXT_INPUT;
-            (void)lnv_platform_queue_event_(p, &ev, &istr, 1u);
-        }
-    }
-}
-
-static void lnv_and_retry_pending_sync_events_(LnvPlatform *p, LnvAndroidState_ *st)
-{
-    LnvEvent ev;
-    if (st->requeue_surface_destroyed) {
-        if (st->window == NULL) {
-            st->requeue_surface_destroyed = false;
-            st->requeue_surface_logged = false;
-            if (st->has_surface_pending_ack) {
-                pthread_mutex_lock(&st->bridge->mu);
-                lnv_and_ack_locked_(st, st->pending_surface_seq, 0ull);
-                st->has_surface_pending_ack = false;
-                pthread_mutex_unlock(&st->bridge->mu);
-            }
-        } else {
-            memset(&ev, 0, sizeof(ev));
-            ev.window_id = st->requeue_surface_wid;
-            ev.timestamp_ns = st->requeue_surface_ts;
-            ev.type = LNV_EVENT_SURFACE_DESTROYED;
-            if (lnv_platform_queue_event_(p, &ev, NULL, 0u) == LNV_OK) {
-                st->requeue_surface_destroyed = false;
-                st->requeue_surface_logged = false;
-            }
-        }
-    }
-    if (st->requeue_will_bg) {
-        memset(&ev, 0, sizeof(ev));
-        ev.window_id = 0u;
-        ev.timestamp_ns = st->requeue_bg_ts;
-        ev.type = LNV_EVENT_WILL_ENTER_BACKGROUND;
-        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) == LNV_OK) {
-            st->requeue_will_bg = false;
-        }
-    }
-    if (!st->requeue_will_bg && st->requeue_did_bg) {
-        memset(&ev, 0, sizeof(ev));
-        ev.window_id = 0u;
-        ev.timestamp_ns = st->requeue_bg_ts;
-        ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
-        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) == LNV_OK) {
-            st->requeue_did_bg = false;
-            st->requeue_bg_logged = false;
-        }
+    if (lnv_mobile_text_becomes_(p, st->shell.window->id, t, m->ts_ns, now, len,
+                                 lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_start),
+                                 lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_end), comp_s, comp_e)) {
+        st->action_ns = 0;
     }
 }
 
@@ -1615,12 +1417,12 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
 {
     LnvAndroidBridge_ *br = st->bridge;
     if (br == NULL) return;
-    lnv_and_retry_pending_sync_events_(p, st);
+    lnv_mobile_retry_(p, &st->shell);
     for (;;) {
         LnvAndMsg_ m;
         ANativeWindow *nw_now = NULL;
+        LnvNativeSurface surface;
         LnvEvent ev;
-        uint32_t wid = (st->window != NULL) ? st->window->id : 0u;
         pthread_mutex_lock(&br->mu);
         if (br->count == 0u) {
             pthread_mutex_unlock(&br->mu);
@@ -1633,70 +1435,34 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
         pthread_mutex_unlock(&br->mu);
 
         memset(&ev, 0, sizeof(ev));
-        ev.window_id = wid;
+        ev.window_id = (st->shell.window != NULL) ? st->shell.window->id : 0u;
         ev.timestamp_ns = m.ts_ns;
 
         switch (m.kind) {
         case LNV_AND_MSG_SURFACE_CREATED_:
             st->cur_nw = nw_now;
-            lnv_and_apply_window_metrics_(st, m.a, m.b, m.x);
-            if (st->window != NULL) {
-                if (nw_now != NULL) {
-                    st->window->surface.kind = LNV_NATIVE_SURFACE_ANDROID;
-                    st->window->surface.window = nw_now;
-                }
-                ev.type = LNV_EVENT_SURFACE_CREATED;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-                ev.type = LNV_EVENT_WINDOW_RESIZED;
-                ev.u.window.width = st->window->width;
-                ev.u.window.height = st->window->height;
-                ev.u.window.pixel_width = st->window->pixel_width;
-                ev.u.window.pixel_height = st->window->pixel_height;
-                ev.u.window.scale = st->window->scale;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-                lnv_and_update_insets_(p, st, m.ts_ns, true);
-            }
+            lnv_mobile_set_metrics_(&st->shell, m.a, m.b, m.x);
+            memset(&surface, 0, sizeof(surface));
+            surface.kind = LNV_NATIVE_SURFACE_ANDROID;
+            surface.window = nw_now;
+            lnv_mobile_surface_created_(p, &st->shell, nw_now != NULL ? &surface : NULL, m.ts_ns);
+            lnv_and_update_insets_(p, st, m.ts_ns, true);
             break;
         case LNV_AND_MSG_SURFACE_RESIZED_:
-            lnv_and_apply_window_metrics_(st, m.a, m.b, m.x);
-            if (st->window != NULL) {
-                ev.type = LNV_EVENT_WINDOW_RESIZED;
-                ev.u.window.width = st->window->width;
-                ev.u.window.height = st->window->height;
-                ev.u.window.pixel_width = st->window->pixel_width;
-                ev.u.window.pixel_height = st->window->pixel_height;
-                ev.u.window.scale = st->window->scale;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-                lnv_and_update_insets_(p, st, m.ts_ns, true);
-            }
+            lnv_mobile_set_metrics_(&st->shell, m.a, m.b, m.x);
+            lnv_mobile_resized_(p, &st->shell, m.ts_ns);
+            lnv_and_update_insets_(p, st, m.ts_ns, true);
             break;
         case LNV_AND_MSG_SURFACE_REDRAW_:
-            if (st->window != NULL) {
-                ev.type = LNV_EVENT_WINDOW_EXPOSED;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+            lnv_mobile_exposed_(p, &st->shell, m.ts_ns);
             break;
         case LNV_AND_MSG_SURFACE_DESTROYED_:
             st->cur_nw = NULL;
-            if (st->window != NULL) {
-                memset(&st->window->surface, 0, sizeof(st->window->surface));
+            if (st->shell.window != NULL) {
+                /* Before the event: Java waits until the application has had it, also when there was no memory for it yet. */
                 st->pending_surface_seq = m.sync_seq;
                 st->has_surface_pending_ack = true;
-                ev.type = LNV_EVENT_SURFACE_DESTROYED;
-                if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {
-                    /* Retain pending event for retry so app-owned acks are never dropped under OOM. */
-                    st->requeue_surface_destroyed = true;
-                    st->requeue_surface_wid = wid;
-                    st->requeue_surface_ts = m.ts_ns;
-                    if (!st->requeue_surface_logged) {
-                        st->requeue_surface_logged = true;
-                        LNV_LOG_ERRORF(p->ctx, "platform",
-                                       "android: failed to queue SURFACE_DESTROYED; retrying before ack");
-                    }
-                } else {
-                    st->requeue_surface_destroyed = false;
-                    st->requeue_surface_logged = false;
-                }
+                (void)lnv_mobile_surface_destroyed_(p, &st->shell, m.ts_ns);
             } else {
                 pthread_mutex_lock(&br->mu);
                 lnv_and_ack_locked_(st, m.sync_seq, 0ull);
@@ -1704,87 +1470,30 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
             }
             break;
         case LNV_AND_MSG_START_:
-            if (st->backgrounded) {
-                ev.window_id = 0u;
-                ev.type = LNV_EVENT_WILL_ENTER_FOREGROUND;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+            lnv_mobile_foreground_soon_(p, &st->shell, m.ts_ns);
             break;
         case LNV_AND_MSG_RESUME_:
-            if (st->backgrounded) {
-                st->backgrounded = false;
-                ev.window_id = 0u;
-                ev.type = LNV_EVENT_DID_ENTER_FOREGROUND;
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+            lnv_mobile_foreground_(p, &st->shell, m.ts_ns);
             lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
-            lnv_and_emit_focus_(p, st, wid, m.ts_ns, true);
+            lnv_mobile_focus_(p, &st->shell, true, m.ts_ns);
             break;
         case LNV_AND_MSG_PAUSE_:
-            /* RFC-0025 §3.2: Pause emits ONLY FOCUS_LOST (deduplicated against onWindowFocusChanged). */
-            lnv_and_emit_focus_(p, st, wid, m.ts_ns, false);
+            /* RFC-0025 §3.2: the focus only; onWindowFocusChanged says the same again. */
+            lnv_mobile_focus_(p, &st->shell, false, m.ts_ns);
             break;
         case LNV_AND_MSG_STOP_:
-            st->backgrounded = true;
             st->pending_bg_seq = m.sync_seq;
             st->has_bg_pending_ack = true;
-            st->requeue_bg_ts = m.ts_ns;
-            ev.window_id = 0u;
-            ev.type = LNV_EVENT_WILL_ENTER_BACKGROUND;
-            if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {
-                st->requeue_will_bg = true;
-                st->requeue_did_bg = true;
-                if (!st->requeue_bg_logged) {
-                    st->requeue_bg_logged = true;
-                    LNV_LOG_ERRORF(p->ctx, "platform",
-                                   "android: failed to queue WILL_ENTER_BACKGROUND; retrying before ack");
-                }
-            } else {
-                st->requeue_will_bg = false;
-                ev.type = LNV_EVENT_DID_ENTER_BACKGROUND;
-                if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {
-                    st->requeue_did_bg = true;
-                    if (!st->requeue_bg_logged) {
-                        st->requeue_bg_logged = true;
-                        LNV_LOG_ERRORF(p->ctx, "platform",
-                                       "android: failed to queue DID_ENTER_BACKGROUND; retrying before ack");
-                    }
-                } else {
-                    st->requeue_did_bg = false;
-                    st->requeue_bg_logged = false;
-                }
-            }
+            lnv_mobile_background_(p, &st->shell, m.ts_ns);
             break;
         case LNV_AND_MSG_FOCUS_:
-            lnv_and_emit_focus_(p, st, wid, m.ts_ns, m.flag);
+            lnv_mobile_focus_(p, &st->shell, m.flag, m.ts_ns);
             break;
-        case LNV_AND_MSG_CONFIG_: {
-            bool scale_chg = (m.x > 0.0f && isfinite(m.x) && fabsf(m.x - st->scale) > 0.001f);
-            bool size_chg = (m.a > 0 && m.b > 0 && (m.a != st->pixel_w || m.b != st->pixel_h));
+        case LNV_AND_MSG_CONFIG_:
             lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
-            if (scale_chg || size_chg) {
-                lnv_and_apply_window_metrics_(st, size_chg ? m.a : st->pixel_w,
-                                              size_chg ? m.b : st->pixel_h,
-                                              scale_chg ? m.x : st->scale);
-                if (st->window != NULL) {
-                    ev.u.window.scale = st->scale;
-                    ev.u.window.width = st->window->width;
-                    ev.u.window.height = st->window->height;
-                    ev.u.window.pixel_width = st->window->pixel_width;
-                    ev.u.window.pixel_height = st->window->pixel_height;
-                    if (scale_chg) {
-                        ev.type = LNV_EVENT_WINDOW_SCALE_CHANGED;
-                        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-                    }
-                    if (size_chg) {
-                        ev.type = LNV_EVENT_WINDOW_RESIZED;
-                        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-                    }
-                }
-            }
+            lnv_mobile_configured_(p, &st->shell, m.a, m.b, m.x, m.ts_ns);
             lnv_and_update_insets_(p, st, m.ts_ns, false);
             break;
-        }
         case LNV_AND_MSG_INSETS_:
             lnv_and_update_insets_(p, st, m.ts_ns, false);
             break;
@@ -1798,43 +1507,29 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
             else if (m.a >= 80) lvl = LNV_MEM_PRESSURE_CRITICAL;             /* COMPLETE */
             else if (m.a >= 10 && m.a < 15) lvl = LNV_MEM_PRESSURE_HIGH;     /* RUNNING_LOW */
             else if (m.a >= 60) lvl = LNV_MEM_PRESSURE_HIGH;                 /* MODERATE */
-            ev.window_id = 0u;
-            ev.type = LNV_EVENT_LOW_MEMORY;
-            ev.u.low_memory.level = lvl;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+            lnv_mobile_low_memory_(p, lvl, m.ts_ns);
             break;
         }
         case LNV_AND_MSG_TERMINATING_:
-            ev.window_id = 0u;
-            ev.type = LNV_EVENT_TERMINATING;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+            lnv_mobile_terminating_(p, m.ts_ns);
             break;
-        case LNV_AND_MSG_POINTER_:
-            if (st->window != NULL) {
-                float sc = st->scale > 0.0f ? st->scale : 1.0f;
-                ev.type = m.ptr_ev_type;
-                ev.u.pointer.pointer_type = m.pointer_type;
-                ev.u.pointer.pointer_id = m.pointer_id;
-                ev.u.pointer.x = m.x / sc;
-                ev.u.pointer.y = m.y / sc;
-                ev.u.pointer.pressure = m.pressure;
-                ev.u.pointer.mods = lnv_and_meta_to_mods_((uint32_t)m.a);
-                if (m.ptr_ev_type == LNV_EVENT_POINTER_DOWN) {
-                    ev.u.pointer.button = LNV_BUTTON_LEFT;
-                    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
-                    ev.u.pointer.clicks = 1u;
-                } else if (m.ptr_ev_type == LNV_EVENT_POINTER_UP) {
-                    ev.u.pointer.button = LNV_BUTTON_LEFT;
-                    ev.u.pointer.buttons = 0u;
-                    ev.u.pointer.clicks = 1u;
-                } else if (m.ptr_ev_type == LNV_EVENT_POINTER_MOVE) {
-                    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
-                }
-                (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-            }
+        case LNV_AND_MSG_POINTER_: {
+            const float px_per_dip = st->shell.scale > 0.0f ? st->shell.scale : 1.0f;
+            LnvMobilePointer_ at;
+            memset(&at, 0, sizeof(at));
+            at.type = m.ptr_ev_type;
+            at.pointer_type = m.pointer_type;
+            at.id = m.pointer_id;
+            at.x = m.x / px_per_dip;
+            at.y = m.y / px_per_dip;
+            at.pressure = m.pressure;
+            at.mods = lnv_and_meta_to_mods_((uint32_t)m.a);
+            at.ns = m.ts_ns;
+            lnv_mobile_pointer_(p, &st->shell, &at);
             break;
+        }
         case LNV_AND_MSG_KEY_:
-            if (st->window != NULL) {
+            if (st->shell.window != NULL) {
                 LnvKey key = LNV_KEY_UNKNOWN;
                 uint32_t sc = 0u;
                 lnv_and_map_key_(m.key_code, &key, &sc);
@@ -1846,9 +1541,14 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             }
             break;
+        case LNV_AND_MSG_ACTION_:
+            if (st->shell.window != NULL && !lnv_mobile_action_again_(&st->action_ns, m.ts_ns)) {
+                lnv_mobile_press_(p, st->shell.window->id, LNV_KEY_RETURN, LNV_SCANCODE_RETURN, 0u, m.ts_ns);
+            }
+            break;
         case LNV_AND_MSG_BACK_:
-            if (st->window != NULL) {
-                float sc = st->scale > 0.0f ? st->scale : 1.0f;
+            if (st->shell.window != NULL) {
+                float sc = st->shell.scale > 0.0f ? st->shell.scale : 1.0f;
                 ev.type = LNV_EVENT_BACK_REQUESTED;
                 ev.u.back.phase = (LnvBackPhase)m.a;
                 ev.u.back.edge = (LnvBackEdge)m.b;
@@ -1888,7 +1588,7 @@ static void lnv_and_destroy(LnvPlatform *p)
         pthread_cond_broadcast(&st->bridge->ack_cond);
         pthread_mutex_unlock(&st->bridge->mu);
     }
-    lnv_strbuf_destroy(&st->last_locales);
+    lnv_mobile_settings_free_(&st->settings);
     lnv_free(p->allocator, st, sizeof(LnvAndroidState_), LNV_ALIGNOF(LnvAndroidState_));
     p->be_state = NULL;
 }
@@ -1913,6 +1613,7 @@ static void lnv_and_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->haptics = (st != NULL) ? st->has_vibrator : false;
     out->orientation = true;
     out->back_intercept = true;
+    out->system_prefs = (st != NULL && st->bridge != NULL && st->bridge->activity != NULL);
 }
 
 static LnvResult lnv_and_window_get_insets(const LnvPlatform *p, const LnvPlatformWindow *w,
@@ -1940,12 +1641,8 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
     }
     act = st->bridge->activity;
     if (!cfg->enabled) {
-        st->ime_active = false;
-        st->ime_has_state = false;
-        st->ime_mirror_mode = false;
-        st->ime_mirror_len = 0u;
-        st->ime_mirror[0] = '\0';
-        st->ime_had_composition = false;
+        lnv_mobile_text_close_(&st->text);
+        lnv_mobile_past_forget_(&st->text_past);
         if (st->bridge->agdk != NULL && st->bridge->agdk->hide_soft_input != NULL) {
             st->bridge->agdk->hide_soft_input(act, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
         }
@@ -1957,7 +1654,7 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         bool editor_info_changed;
         lnv_and_compute_ime_editor_info_((uint32_t)cfg->kind, (uint32_t)cfg->action,
                                          cfg->autocorrect, &itype, &action_id, &opts);
-        editor_info_changed = !st->ime_active || itype != st->ime_last_type ||
+        editor_info_changed = !st->text.open || itype != st->ime_last_type ||
                               action_id != st->ime_last_action || opts != st->ime_last_opts;
         if (editor_info_changed &&
             st->bridge->agdk != NULL && st->bridge->agdk->set_ime_editor_info != NULL) {
@@ -1969,9 +1666,7 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
 
         /* Caret-only update on an active session with matching revision AND unchanged EditorInfo:
          * never call GameTextInput_setState or restartInput so composition is preserved (RFC-0025 §5.2). */
-        if (st->ime_active && !editor_info_changed && cfg->revision == st->ime_revision &&
-            (cfg->mirror_utf8 == NULL || st->ime_mirror_mode)) {
-            st->ime_caret_dip = cfg->caret_dip;
+        if (!editor_info_changed && lnv_mobile_text_only_caret_(&st->text, cfg)) {
             LNV_LOG_DEBUGF(p->ctx, "platform",
                            "android_ime caret_only rev=%llu rect=(%.1f,%.1f,%.1f,%.1f)",
                            (unsigned long long)cfg->revision,
@@ -1980,69 +1675,17 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         }
     }
 
-    st->ime_caret_dip = cfg->caret_dip;
-    st->ime_mirror_mode = (cfg->mirror_utf8 != NULL);
-
-    {
-        bool need_push = !st->ime_active || cfg->revision != st->ime_revision ||
-                         cfg->mirror_len != st->ime_mirror_len ||
-                         (cfg->mirror_len > 0u &&
-                          memcmp(cfg->mirror_utf8, st->ime_mirror, cfg->mirror_len) != 0);
-        if (need_push) {
-            char mutf8[LNV_AND_IME_MAX_MUTF8_BYTES_ + 1u];
-            size_t mlen = 0u;
-            const char *src = (cfg->mirror_utf8 != NULL && cfg->mirror_len > 0u) ? cfg->mirror_utf8 : "";
-            GameTextInputState gs;
-            memset(&gs, 0, sizeof(gs));
-            mlen = lnv_and_utf8_to_mutf8_(src, cfg->mirror_len, mutf8, sizeof(mutf8));
-            gs.text_UTF8 = mutf8;
-            gs.text_length = (int32_t)mlen;
-            gs.selection.start = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, cfg->selection_start);
-            gs.selection.end = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, cfg->selection_end);
-            if (cfg->composing_start >= 0 && cfg->composing_end >= cfg->composing_start) {
-                gs.composingRegion.start = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, (uint32_t)cfg->composing_start);
-                gs.composingRegion.end = lnv_and_utf8_to_utf16_offset_(src, cfg->mirror_len, (uint32_t)cfg->composing_end);
-            } else {
-                gs.composingRegion.start = SPAN_UNDEFINED;
-                gs.composingRegion.end = SPAN_UNDEFINED;
-            }
-            if (cfg->mirror_len > 0u) memcpy(st->ime_mirror, src, cfg->mirror_len);
-            st->ime_mirror[cfg->mirror_len] = '\0';
-            st->ime_mirror_len = cfg->mirror_len;
-            st->ime_revision = cfg->revision;
-            st->ime_has_state = true;
-            st->ime_sel_start = cfg->selection_start <= cfg->mirror_len ? cfg->selection_start : cfg->mirror_len;
-            st->ime_sel_end = cfg->selection_end <= cfg->mirror_len ? cfg->selection_end : cfg->mirror_len;
-            if (st->ime_sel_start > st->ime_sel_end) {
-                uint32_t t = st->ime_sel_start;
-                st->ime_sel_start = st->ime_sel_end;
-                st->ime_sel_end = t;
-            }
-            if (cfg->composing_start >= 0 && cfg->composing_end >= cfg->composing_start) {
-                uint32_t cs = (uint32_t)cfg->composing_start;
-                uint32_t ce = (uint32_t)cfg->composing_end;
-                st->ime_comp_start = (int32_t)(cs <= cfg->mirror_len ? cs : cfg->mirror_len);
-                st->ime_comp_end = (int32_t)(ce <= cfg->mirror_len ? ce : cfg->mirror_len);
-            } else {
-                st->ime_comp_start = -1;
-                st->ime_comp_end = -1;
-            }
-            if (st->bridge->agdk != NULL && st->bridge->agdk->set_text_input_state != NULL) {
-                LNV_LOG_DEBUGF(p->ctx, "platform",
-                               "android_ime set_state rev=%llu len=%u sel=[%u,%u] rect=(%.1f,%.1f,%.1f,%.1f)",
-                               (unsigned long long)cfg->revision, cfg->mirror_len,
-                               st->ime_sel_start, st->ime_sel_end,
-                               cfg->caret_dip.x, cfg->caret_dip.y, cfg->caret_dip.w, cfg->caret_dip.h);
-                st->bridge->agdk->set_text_input_state(act, gs.text_UTF8, gs.text_length,
-                                                       gs.selection.start, gs.selection.end,
-                                                       gs.composingRegion.start, gs.composingRegion.end);
-            }
-        }
-        if (!st->ime_active) {
-            st->ime_active = true;
-            if (st->bridge->agdk != NULL && st->bridge->agdk->show_soft_input != NULL) {
-                st->bridge->agdk->show_soft_input(act, GAMEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
-            }
+    if (lnv_mobile_text_next_(&st->text, st->text_seq, &st->text_past, cfg)) {
+        LNV_LOG_DEBUGF(p->ctx, "platform",
+                       "android_ime set_state rev=%llu len=%u sel=[%u,%u] rect=(%.1f,%.1f,%.1f,%.1f)",
+                       (unsigned long long)st->text.revision, st->text.len, st->text.sel_start, st->text.sel_end,
+                       cfg->caret_dip.x, cfg->caret_dip.y, cfg->caret_dip.w, cfg->caret_dip.h);
+        lnv_and_push_text_(st);
+    }
+    if (!st->text.open) {
+        st->text.open = true;
+        if (st->bridge->agdk->show_soft_input != NULL) {
+            st->bridge->agdk->show_soft_input(act, GAMEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
         }
     }
     return LNV_OK;
@@ -2249,7 +1892,7 @@ static void lnv_and_pump(LnvPlatform *p, int64_t timeout_ns)
         pthread_mutex_unlock(&st->bridge->mu);
     }
     if (timeout_ns != 0) {
-        if (st->requeue_surface_destroyed || st->requeue_will_bg || st->requeue_did_bg) {
+        if (lnv_mobile_owes_(&st->shell)) {
             const int64_t retry_ns = 10 * LNV_NS_PER_MS;
             if (timeout_ns < 0 || timeout_ns > retry_ns) timeout_ns = retry_ns;
         }
@@ -2266,27 +1909,18 @@ static void lnv_and_wake(LnvPlatform *p)
 static LnvResult lnv_and_window_create(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    LnvResult r;
     if (st == NULL || st->bridge == NULL) return LNV_ERR_PRECONDITION;
-    if (desc != NULL &&
-        (desc->flags & (LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_NO_ACTIVATE)) != 0u) {
-        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_window_create: TRANSPARENT and NO_ACTIVATE are unsupported on Android");
-    }
-    /* RFC-0025 §4.1: single native window on mobile; ignore desktop-only fields on first window. */
-    if (st->window != NULL) {
-        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_window_create: Android supports only one native window");
-    }
-    st->window = w;
-    st->insets_emitted = false;
+    r = lnv_mobile_can_open_(p, &st->shell, desc);
+    if (r != LNV_OK) return r;
     pthread_mutex_lock(&st->bridge->mu);
     st->cur_nw = st->bridge->native_window;
-    st->pixel_w = st->bridge->pixel_w;
-    st->pixel_h = st->bridge->pixel_h;
-    st->scale = st->bridge->density > 0.0f ? st->bridge->density : 1.0f;
+    st->shell.pixel_w = st->bridge->pixel_w;
+    st->shell.pixel_h = st->bridge->pixel_h;
+    st->shell.scale = st->bridge->density > 0.0f ? st->bridge->density : 1.0f;
     pthread_mutex_unlock(&st->bridge->mu);
 
-    lnv_and_apply_window_metrics_(st, st->pixel_w, st->pixel_h, st->scale);
+    lnv_mobile_attach_(p, &st->shell, w, lnv_time_now_ns());
     if (st->cur_nw != NULL) {
         w->surface.kind = LNV_NATIVE_SURFACE_ANDROID;
         w->surface.window = st->cur_nw;
@@ -2301,13 +1935,10 @@ static LnvResult lnv_and_set_back_intercept(LnvPlatform *p, LnvPlatformWindow *w
 static void lnv_and_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
-    if (st != NULL && st->window == w) {
+    if (st != NULL && st->shell.window == w) {
         (void)lnv_and_set_back_intercept(p, w, false);
-        st->window = NULL;
-        st->insets_emitted = false;
+        lnv_mobile_detach_(&st->shell);
         if (st->bridge != NULL) {
-            st->requeue_surface_destroyed = false;
-            st->requeue_surface_logged = false;
             pthread_mutex_lock(&st->bridge->mu);
             if (st->has_surface_pending_ack) {
                 lnv_and_ack_locked_(st, st->pending_surface_seq, 0ull);
@@ -2479,42 +2110,16 @@ static uint32_t lnv_and_display_count(LnvPlatform *p)
 static LnvResult lnv_and_display_info(LnvPlatform *p, uint32_t index, LnvDisplayInfo *out)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
-    float sc;
-    float w_dip, h_dip;
     if (index != 0u || st == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    sc = st->scale > 0.0f ? st->scale : 1.0f;
-    w_dip = (float)st->pixel_w / sc;
-    h_dip = (float)st->pixel_h / sc;
-    out->id = 1u;
-    (void)snprintf(out->name, sizeof(out->name), "Android Primary");
-    out->bounds = lnv_rect(0.0f, 0.0f, w_dip, h_dip);
-    out->usable_bounds = out->bounds;
-    out->content_scale = sc;
-    out->refresh_rate = 60.0f;
+    lnv_mobile_display_(&st->shell, "Android Primary", 60.0f, out);
     return LNV_OK;
 }
 
 static LnvResult lnv_and_display_info_ex(LnvPlatform *p, uint32_t index, LnvDisplayInfoEx *out)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
-    float sc;
     if (index != 0u || st == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    sc = st->scale > 0.0f ? st->scale : 1.0f;
-    out->id = 1u;
-    out->desktop_x = 0;
-    out->desktop_y = 0;
-    out->desktop_w = st->pixel_w;
-    out->desktop_h = st->pixel_h;
-    out->pixel_w = st->pixel_w;
-    out->pixel_h = st->pixel_h;
-    out->usable_x = 0;
-    out->usable_y = 0;
-    out->usable_w = st->pixel_w;
-    out->usable_h = st->pixel_h;
-    out->content_scale = sc;
-    out->coord_scale = sc;
-    out->refresh_rate = 60.0f;
-    out->primary = true;
+    lnv_mobile_display_ex_(&st->shell, 60.0f, out);
     return LNV_OK;
 }
 
@@ -2570,47 +2175,16 @@ static LnvSystemTheme lnv_and_system_theme(LnvPlatform *p)
 
 static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns)
 {
-    LnvStrBuf cur_loc;
-    uint32_t loc_count = 0u;
-    LnvSystemPrefs cur_prefs;
+    LnvStrBuf names;
+    uint32_t count = 0u;
+    LnvSystemPrefs prefs = lnv_system_prefs_default();
     if (p == NULL || st == NULL) return;
-
-    lnv_strbuf_init(&cur_loc, p->allocator);
-    if (lnv_and_preferred_locales(p, &cur_loc, &loc_count) == LNV_OK) {
-        bool loc_changed = false;
-        if (st->has_last_locales) {
-            if (cur_loc.len != st->last_locales.len ||
-                (cur_loc.len > 0u && memcmp(cur_loc.data, st->last_locales.data, cur_loc.len) != 0)) {
-                loc_changed = true;
-            }
-        }
-        lnv_strbuf_destroy(&st->last_locales);
-        st->last_locales = cur_loc;
-        memset(&cur_loc, 0, sizeof(cur_loc));
-        if (loc_changed) {
-            LnvEvent ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = LNV_EVENT_LOCALE_CHANGED;
-            ev.window_id = 0u;
-            ev.timestamp_ns = ts_ns;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-        }
-        st->has_last_locales = true;
-    } else {
-        lnv_strbuf_destroy(&cur_loc);
-    }
-
-    cur_prefs = lnv_system_prefs_default();
-    if (lnv_and_system_prefs(p, &cur_prefs) == LNV_OK) {
-        if (st->has_last_prefs && cur_prefs.theme != st->last_prefs.theme) {
-            LnvEvent ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = LNV_EVENT_THEME_CHANGED;
-            ev.window_id = 0u;
-            ev.timestamp_ns = ts_ns;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-        }
-        lnv_system_prefs_emit_if_changed_(p, &st->last_prefs, &st->has_last_prefs, &cur_prefs);
+    lnv_strbuf_init(&names, p->allocator);
+    if (lnv_and_preferred_locales(p, &names, &count) == LNV_OK) lnv_mobile_locales_(p, &st->settings, &names, ts_ns);
+    lnv_strbuf_destroy(&names);
+    if (lnv_and_system_prefs(p, &prefs) == LNV_OK) {
+        lnv_mobile_theme_(p, &st->shell, prefs.theme, ts_ns);
+        lnv_mobile_prefs_(p, &st->settings, &prefs, ts_ns);
     }
 }
 
@@ -2633,6 +2207,12 @@ static LnvResult lnv_and_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
     LNV_UNUSED(kind);
     return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED,
                               "lnv_platform_set_keep_awake: FLAG_KEEP_SCREEN_ON / WakeLock not yet implemented on Android (KI-1098)");
+}
+
+static LnvResult lnv_and_set_audio_session(LnvPlatform *p, LnvAudioSessionCategory category)
+{
+    LNV_UNUSED(category);
+    return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED, "lnv_platform_set_audio_session: audio focus is not implemented on Android yet");
 }
 
 static const LnvPlatformBackendIface k_lnv_android_be_ = {
@@ -2697,7 +2277,12 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* window_set_background */
     NULL,                        /* window_set_material */
     NULL,                        /* window_display_color */
-    NULL                         /* window_request_headroom */
+    NULL,                        /* window_request_headroom */
+    NULL,                        /* file_open: content: URIs later */
+    NULL,                        /* file_name */
+    NULL,                        /* file_token */
+    lnv_and_set_audio_session,
+    false                        /* display_color_live */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2727,10 +2312,11 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
         }
     }
     st->cur_nw = br->native_window;
-    st->pixel_w = br->pixel_w;
-    st->pixel_h = br->pixel_h;
-    st->scale = br->density > 0.0f ? br->density : 1.0f;
-    st->backgrounded = br->backgrounded;
+    st->shell.os = "Android";
+    st->shell.pixel_w = br->pixel_w;
+    st->shell.pixel_h = br->pixel_h;
+    st->shell.scale = br->density > 0.0f ? br->density : 1.0f;
+    st->shell.backgrounded = br->backgrounded;
     br->attached_platform = p;
     br->platform_attached = true;
     br->platform_detached = false;
@@ -2738,7 +2324,7 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
 
     p->be = &k_lnv_android_be_;
     p->be_state = st;
-    lnv_strbuf_init(&st->last_locales, p->allocator);
+    lnv_mobile_settings_init_(&st->settings, p->allocator);
     lnv_and_refresh_locale_and_prefs_(p, st, lnv_time_now_ns());
     return LNV_OK;
 }

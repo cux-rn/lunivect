@@ -11,7 +11,7 @@
  *     - Continuous wheel scrolling over the Gallery ScrollView content area (down and back up),
  *       exercising layout/clip updates, text/glyph rendering, and batching.
  *   Measures per-frame UI update CPU time, Render2D+UI draw CPU time, total CPU time, RHI GPU
- *   timestamp duration (when LnvGpuCaps::timestamp_queries is true), batch/instance/upload counts,
+ *   timestamp duration (with LNV_GPU_FEAT_FRAME_TIMING), batch/instance/upload counts,
  *   steady-state heap allocations, and (on Windows) DXGI QueryVideoMemoryInfo VRAM usage.
  *
  * Usage:
@@ -359,7 +359,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "bench-gallery-ui: lnv_gpu_device_caps failed\n");
         goto cleanup;
     }
-    if (caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK) {
+    if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u && lnv_gpu_set_timing(dev, true) == LNV_OK) {
         timing_enabled = true;
     }
 

@@ -757,6 +757,8 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.backend == LNV_PLATFORM_BACKEND_AUTO) {
 #if defined(LNV_PLATFORM_HAS_ANDROID)
         d.backend = LNV_PLATFORM_BACKEND_ANDROID;
+#elif defined(LNV_PLATFORM_HAS_IOS)
+        d.backend = LNV_PLATFORM_BACKEND_IOS;
 #elif defined(LNV_PLATFORM_HAS_SDL3)
         d.backend = LNV_PLATFORM_BACKEND_SDL3;
 #else
@@ -765,7 +767,8 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     }
     if (d.backend != LNV_PLATFORM_BACKEND_SDL3 &&
         d.backend != LNV_PLATFORM_BACKEND_HOST &&
-        d.backend != LNV_PLATFORM_BACKEND_ANDROID) {
+        d.backend != LNV_PLATFORM_BACKEND_ANDROID &&
+        d.backend != LNV_PLATFORM_BACKEND_IOS) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown backend %u", fn, (unsigned)d.backend);
     }
 #if !defined(LNV_PLATFORM_HAS_SDL3)
@@ -777,6 +780,11 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.backend == LNV_PLATFORM_BACKEND_ANDROID) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                 "%s: the Android backend is not built here (LNV_PLATFORM_ANDROID)", fn);
+    }
+#endif
+#if !defined(LNV_PLATFORM_HAS_IOS)
+    if (d.backend == LNV_PLATFORM_BACKEND_IOS) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: the iOS backend is not built here", fn);
     }
 #endif
     if (d.host != NULL && d.backend != LNV_PLATFORM_BACKEND_HOST) {
@@ -868,6 +876,10 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.backend == LNV_PLATFORM_BACKEND_ANDROID) r = lnv_platform_android_init_(p, &d);
     else
 #endif
+#if defined(LNV_PLATFORM_HAS_IOS)
+    if (d.backend == LNV_PLATFORM_BACKEND_IOS) r = lnv_platform_ios_init_(p);
+    else
+#endif
         r = lnv_platform_host_init_(p);
     if (r != LNV_OK) {
         lnv_cond_destroy(&p->wake_cond);
@@ -928,6 +940,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_destroy_all_trays_(platform);
     if (platform->mc_destroy_all != NULL) platform->mc_destroy_all(platform);
     if (platform->hotkeys != NULL) platform->hotkeys_close(platform);
+    if (platform->files != NULL) platform->files_end(platform);
     lnv_platform_app_menu_free_(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,
@@ -1136,6 +1149,11 @@ bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t
     return true;
 }
 
+LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p)
+{
+    return p->kind;
+}
+
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform)
 {
     if (platform == NULL || platform->be == NULL || platform->be->window_set_text_input_ex == NULL) {
@@ -1171,7 +1189,8 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: APP_MENU_ACTIVATED must have window_id == 0", fn);
     }
-    if ((event->type == LNV_EVENT_MEDIA_CONTROL || event->type == LNV_EVENT_HOTKEY || event->type == LNV_EVENT_HOTKEYS_CHANGED) && event->window_id != 0u) {
+    if ((event->type == LNV_EVENT_MEDIA_CONTROL || event->type == LNV_EVENT_HOTKEY || event->type == LNV_EVENT_HOTKEYS_CHANGED ||
+         event->type == LNV_EVENT_AUDIO_INTERRUPTION || event->type == LNV_EVENT_AUDIO_ROUTE_CHANGED) && event->window_id != 0u) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: %s must have window_id == 0", fn, lnv_event_type_name(event->type));
     }
     if (event->type == LNV_EVENT_OPEN_FILES) {
@@ -1419,7 +1438,7 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
     *out_surface = window->surface;
     if (!lnv_native_surface_is_valid(out_surface)) {
         memset(out_surface, 0, sizeof(*out_surface));
-        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID) {
+        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID || window->platform->kind == LNV_PLATFORM_BACKEND_IOS) {
             return lnv_platform_fail_(window->platform, LNV_ERR_BUSY,
                                       "lnv_platform_window_native_surface: window %u surface temporarily unavailable",
                                       (unsigned)window->id);
@@ -1903,6 +1922,19 @@ LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind)
         platform->keep_awake = kind;
     }
     return r;
+}
+
+LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category)
+{
+    static const char fn[] = "lnv_platform_set_audio_session";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (category > LNV_AUDIO_SESSION_RECORD) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown category %u", fn, (unsigned)category);
+    }
+    return platform->be->set_audio_session != NULL ? platform->be->set_audio_session(platform, category) : LNV_OK;
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)

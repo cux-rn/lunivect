@@ -256,14 +256,14 @@ typedef struct LnvW32ReadJob_ {
     char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
 } LnvW32ReadJob_;
 
-typedef struct LnvW32ClipReader_ {
+typedef struct LnvClipReader_ {
     LONG refs;                          /* the platform, and the thread while it runs */
     SRWLOCK lock;                       /* for all of the following */
     LnvPlatform *platform;              /* to wake it; NULL when it is gone */
     const LnvClipConv_ *conv;
     LnvW32ReadJob_ *todo, *done;        /* in order */
     bool running;
-} LnvW32ClipReader_;
+} LnvClipReader_;
 
 static void lnv_win32_clip_job_free_(LnvW32ReadJob_ *job)
 {
@@ -287,15 +287,15 @@ static void lnv_win32_clip_job_add_(LnvW32ReadJob_ **list, LnvW32ReadJob_ *job)
     *list = job;
 }
 
-static void lnv_win32_clip_reader_release_(LnvW32ClipReader_ *rd)
+static void lnv_win32_clip_reader_release_(LnvClipReader_ *rd)
 {
     if (InterlockedDecrement(&rd->refs) != 0) return;
     lnv_win32_clip_jobs_free_(rd->todo);
     lnv_win32_clip_jobs_free_(rd->done);
-    lnv_free(lnv_default_allocator(), rd, sizeof(*rd), LNV_ALIGNOF(LnvW32ClipReader_));
+    lnv_free(lnv_default_allocator(), rd, sizeof(*rd), LNV_ALIGNOF(LnvClipReader_));
 }
 
-static bool lnv_win32_clip_reader_wanted_(LnvW32ClipReader_ *rd)
+static bool lnv_win32_clip_reader_wanted_(LnvClipReader_ *rd)
 {
     bool wanted;
     AcquireSRWLockShared(&rd->lock);
@@ -306,7 +306,7 @@ static bool lnv_win32_clip_reader_wanted_(LnvW32ClipReader_ *rd)
 
 /* `own` is a window of this thread: OpenClipboard(NULL) succeeds although somebody else has it open without a window, and takes it away
  * from there. */
-static void lnv_win32_clip_read_job_(LnvW32ClipReader_ *rd, LnvW32ReadJob_ *job, HWND own)
+static void lnv_win32_clip_read_job_(LnvClipReader_ *rd, LnvW32ReadJob_ *job, HWND own)
 {
     const DWORD begin = GetTickCount();
     const char *why;
@@ -321,7 +321,7 @@ static void lnv_win32_clip_read_job_(LnvW32ClipReader_ *rd, LnvW32ReadJob_ *job,
 
 static DWORD WINAPI lnv_win32_clip_reader_main_(void *user)
 {
-    LnvW32ClipReader_ *rd = (LnvW32ClipReader_ *)user;
+    LnvClipReader_ *rd = (LnvClipReader_ *)user;
     HMODULE module = NULL;
     const HWND own = CreateWindowExW(0u, L"STATIC", L"", 0u, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
     (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -341,18 +341,18 @@ static DWORD WINAPI lnv_win32_clip_reader_main_(void *user)
     ReleaseSRWLockExclusive(&rd->lock);
     if (own != NULL) (void)DestroyWindow(own);
     lnv_win32_clip_reader_release_(rd);
-    if (module != NULL) FreeLibraryAndExitThread(module, 0u);   /* the reference that lnv_win32_clip_read_start_ has taken */
+    if (module != NULL) FreeLibraryAndExitThread(module, 0u);   /* the reference that lnv_clip_aside_start_ has taken */
     return 0u;
 }
 
-LnvResult lnv_win32_clip_read_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read)
+LnvResult lnv_clip_aside_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read)
 {
     const LnvAllocator *a = lnv_default_allocator();       /* the thread uses it at the same time as we do */
-    LnvW32ClipReader_ *rd = reads->reader;
+    LnvClipReader_ *rd = reads->reader;
     LnvW32ReadJob_ *job;
     LnvResult r = LNV_OK;
     if (rd == NULL) {
-        rd = (LnvW32ClipReader_ *)lnv_alloc(a, sizeof(*rd), LNV_ALIGNOF(LnvW32ClipReader_));
+        rd = (LnvClipReader_ *)lnv_alloc(a, sizeof(*rd), LNV_ALIGNOF(LnvClipReader_));
         if (rd == NULL) return LNV_ERR_OUT_OF_MEMORY;
         memset(rd, 0, sizeof(*rd));
         rd->refs = 1;
@@ -392,9 +392,9 @@ LnvResult lnv_win32_clip_read_start_(LnvPlatform *p, LnvClipReads_ *reads, const
     return r;
 }
 
-void lnv_win32_clip_read_forget_(LnvClipReads_ *reads, uint64_t id)
+void lnv_clip_aside_forget_(LnvClipReads_ *reads, uint64_t id)
 {
-    LnvW32ClipReader_ *rd = reads->reader;
+    LnvClipReader_ *rd = reads->reader;
     LnvW32ReadJob_ **at, *job;
     AcquireSRWLockExclusive(&rd->lock);
     for (at = &rd->todo; *at != NULL && (*at)->id != id; at = &(*at)->next) {}
@@ -404,9 +404,9 @@ void lnv_win32_clip_read_forget_(LnvClipReads_ *reads, uint64_t id)
     if (job != NULL) lnv_win32_clip_job_free_(job);
 }
 
-void lnv_win32_clip_reads_take_(LnvPlatform *p, LnvClipReads_ *reads)
+void lnv_clip_aside_take_(LnvPlatform *p, LnvClipReads_ *reads)
 {
-    LnvW32ClipReader_ *rd = reads->reader;
+    LnvClipReader_ *rd = reads->reader;
     LnvW32ReadJob_ *job, *next;
     AcquireSRWLockExclusive(&rd->lock);
     job = rd->done;
@@ -421,9 +421,9 @@ void lnv_win32_clip_reads_take_(LnvPlatform *p, LnvClipReads_ *reads)
     }
 }
 
-void lnv_win32_clip_reads_end_(LnvClipReads_ *reads)
+void lnv_clip_aside_end_(LnvClipReads_ *reads)
 {
-    LnvW32ClipReader_ *rd = reads->reader;
+    LnvClipReader_ *rd = reads->reader;
     LnvW32ReadJob_ *todo;
     reads->reader = NULL;
     AcquireSRWLockExclusive(&rd->lock);

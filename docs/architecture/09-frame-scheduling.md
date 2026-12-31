@@ -34,7 +34,7 @@ loop:
 **关键顺序**：先等交换链、后采样输入。这样输入与画面之间只隔一帧（"just-in-time" 采样），而不是在 Present 阻塞前就读完输入。
 
 **实现（T1-APP-01，RFC-0003，`src/app/app.c`）**：
-- `wait_frame_slot` 是 `lnv_gpu_swapchain_wait`，在 GPU 帧之外调用（D3D11 帧延迟可等待对象、Vulkan `VK_KHR_present_wait`）；之后抽取全部平台事件，再逐个窗口渲染（每窗口一个 GPU 帧）。抽取事件只发生在帧外，因此 Windows 模态循环里的实时调整尺寸回调总能开新帧（§8）。
+- `wait_frame_slot` 是 `lnv_gpu_swapchain_wait`，在 GPU 帧之外调用（D3D11 帧延迟可等待对象、Vulkan `VK_KHR_present_wait`、Metal 每张画布的 `presentedTime`）；iOS 上由屏幕叫，等不到就跳过这一次（KI-2271）；之后抽取全部平台事件，再逐个窗口渲染（每窗口一个 GPU 帧）。抽取事件只发生在帧外，因此 Windows 模态循环里的实时调整尺寸回调总能开新帧（§8）。
 - 没有窗口要渲染时，`lnv_platform_wait_event(-1)` 无超时睡眠；Phase 1 没有定时器与动画系统，"动画"由帧回调返回 `true` 表示（§1 的 ANIMATING）。
 - 预测呈现时间暂用 §4 的第三级来源（帧开始时刻 + 主显示器刷新周期，KI-027）；§10 的统计中 GPU 时间、实际呈现时间、draw call 数等尚未记录。
 
@@ -44,7 +44,7 @@ loop:
 |---|---|---|
 | Windows / DXGI（D3D11/D3D12） | Flip 模型（`DXGI_SWAP_EFFECT_FLIP_DISCARD`）、`FRAME_LATENCY_WAITABLE_OBJECT` + `SetMaximumFrameLatency(1)`；`ALLOW_TEARING` 仅在用户开启"低延迟/VRR"且系统支持时 | 等待对象在 §2 的 `wait_frame_slot` 中使用；Present 使用 `SyncInterval=1`（VSync）或 `0 + ALLOW_TEARING`（VRR/无垂直同步） |
 | Vulkan（Windows/Linux/Android） | `FIFO`（默认，所有实现必须支持）、`MAILBOX`（若支持，用于低延迟+无撕裂）、`IMMEDIATE`（可选）；有 `VK_KHR_present_wait`/`present_id` 时用于等待呈现完成以控制在途帧 | 无 present_wait 时用 fence 限制在途帧为 1–2 |
-| macOS / iOS（Metal） | `CAMetalLayer.maximumDrawableCount = 2/3`；以显示链接（`CADisplayLink`）驱动，使用其目标时间戳作为预测呈现时间 | 主线程驱动；ProMotion 动态刷新率需 `preferredFrameRateRange` |
+| macOS / iOS（Metal） | `CAMetalLayer.maximumDrawableCount = 3`，和几帧在途无关（一张显示着，一张等着显示，一张在画；只有两张时每帧都要多等一个周期），交出去还没显示的不超过两帧（否则每帧都晚一个周期，KI-2271）；以显示链接（`CADisplayLink`）驱动，使用其目标时间戳作为预测呈现时间 | 主线程驱动；ProMotion 动态刷新率需 `preferredFrameRateRange` |
 | Android | `AChoreographer` 帧回调（API 33+ 可获取帧时间线与预期呈现时间）；Vulkan `FIFO`；评估 Android Frame Pacing（Swappy）库 | Surface 销毁时立即停止渲染 |
 
 精确的 API 可用性与最低系统版本在 PoC-2/PoC-7 中逐项核验并写入平台文档，不在此处假设。

@@ -790,7 +790,7 @@ static uint32_t ay_rand_(uint32_t n)
 static struct {
     int parent[AY_NODES];
     uint32_t hidden[AY_NODES];
-    bool named[AY_NODES];
+    bool named[AY_NODES], keys[AY_NODES];   /* it says something; the keys can reach it, and so it is there as well (RFC-0059 §5.2) */
     int focus;               /* -1: nowhere */
 } g_ay_any;
 
@@ -798,7 +798,7 @@ static bool ay_expected_there_(int n)
 {
     int up;
     if (n == 0 || n == g_ay_any.focus) return true;
-    if (g_ay_any.hidden[n] != AY_NONE || !g_ay_any.named[n]) return false;
+    if (g_ay_any.hidden[n] != AY_NONE || (!g_ay_any.named[n] && !g_ay_any.keys[n])) return false;
     for (up = g_ay_any.parent[n]; up >= 0; up = g_ay_any.parent[up]) {
         if (g_ay_any.hidden[up] == AY_ALL) return false;
     }
@@ -853,15 +853,16 @@ static void test_a11y_hidden_any(void)
         for (i = 1; i < AY_NODES; ++i) {
             LnvNode n;
             g_ay_any.parent[i] = (int)ay_rand_((uint32_t)i);
-            g_ay_any.named[i] = ay_rand_(4u) != 0u;
+            g_ay_any.named[i] = ay_rand_(3u) != 0u;
+            g_ay_any.keys[i] = ay_rand_(3u) != 0u;
             n = ay_add_(&f, g_ay_log.box, g_ay_log.ids[g_ay_any.parent[i]], g_ay_any.named[i] ? "n" : NULL);
-            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_FOCUSABLE, true));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_FOCUSABLE, g_ay_any.keys[i]));
         }
         g_ay_any.focus = -1;
         for (step = 0; step < 12; ++step) {
             char want[512], got[512];
             const int n = (int)ay_rand_(AY_NODES);
-            if (ay_rand_(3u) != 0u) {
+            if (ay_rand_(3u) != 0u || (n != 0 && !g_ay_any.keys[n])) {
                 g_ay_any.hidden[n] = ay_rand_(3u);
                 ay_hide_(&f, g_ay_log.ids[n], g_ay_any.hidden[n]);
             } else {
@@ -869,13 +870,6 @@ static void test_a11y_hidden_any(void)
                 LNV_CHECK_OK(lnv_node_focus(f.ui, n == 0 ? none : g_ay_log.ids[n], LNV_FOCUS_PROGRAM));
             }
             if (ay_rand_(2u) != 0u) pk_step(&f);
-            /* A focused node without a name and not hidden counts as nothing, as it always has. */
-            if (g_ay_any.focus > 0 && !g_ay_any.named[g_ay_any.focus]) {
-                int up = g_ay_any.parent[g_ay_any.focus];
-                bool hides = g_ay_any.hidden[g_ay_any.focus] != AY_NONE;
-                for (; up >= 0; up = g_ay_any.parent[up]) hides = hides || g_ay_any.hidden[up] == AY_ALL;
-                if (!hides) continue;
-            }
             if (g_ay_any.focus > 0) {
                 const int was = g_ay_any.focus;
                 g_ay_any.focus = -1;
@@ -888,7 +882,7 @@ static void test_a11y_hidden_any(void)
             if (strcmp(want, got) != 0) {
                 printf("round %d, step %d, focus %d: '%s' instead of '%s'\n", round, step, g_ay_any.focus, got, want);
                 for (i = 0; i < AY_NODES; ++i) {
-                    printf(" %d<%d:%u%s", i, g_ay_any.parent[i], (unsigned)g_ay_any.hidden[i], g_ay_any.named[i] ? "" : "-");
+                    printf(" %d<%d:%u%s", i, g_ay_any.parent[i], (unsigned)g_ay_any.hidden[i], g_ay_any.named[i] ? "" : g_ay_any.keys[i] ? "+" : "-");
                 }
                 printf("\n");
                 LNV_CHECK(false);
@@ -909,7 +903,7 @@ static void test_a11y_hidden_any(void)
                         if (lnv_semantic_id_equal(kids[k], sid)) found = true;
                     }
                     LNV_CHECK(found);
-                } else if (g_ay_any.named[i]) {
+                } else if (g_ay_any.named[i] || g_ay_any.keys[i]) {
                     LNV_CHECK_EQ_U64(up.node.id, 0u);
                 }
             }
@@ -917,7 +911,7 @@ static void test_a11y_hidden_any(void)
             for (i = 1; i < AY_NODES; ++i) {
                 const size_t had = f.ui->sem_events.count;
                 lnv_node_semantics_changed(f.ui, g_ay_log.ids[i], 1u, LNV_SEM_CHANGE_VALUE);
-                if (g_ay_any.named[i] && had < LNV_UI_MAX_SEMANTIC_EVENTS) {
+                if ((g_ay_any.named[i] || g_ay_any.keys[i]) && had < LNV_UI_MAX_SEMANTIC_EVENTS) {
                     LNV_CHECK_EQ_U64(f.ui->sem_events.count > had, ay_expected_there_(i));
                 }
                 f.ui->sem_events.count = had;
@@ -1321,7 +1315,82 @@ static void test_a11y_text_semantics_not_before_init(void)
     pk_close(&f);
 }
 
+/* ==== A value that a screen reader sets ====================================================== */
+
+typedef struct AyTold { uint32_t value, change, commit; char order[16]; } AyTold;
+
+static void ay_told_(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    AyTold *t = (AyTold *)user;
+    const size_t n = strlen(t->order);
+    LNV_UNUSED(ui);
+    if (e->type == LNV_UI_EVENT_VALUE_CHANGED) ++t->value;
+    if (e->type == LNV_UI_EVENT_CHANGE) ++t->change;
+    if (e->type == LNV_UI_EVENT_VALUE_COMMITTED) ++t->commit;
+    if (n + 1u < sizeof(t->order)) t->order[n] = e->type == LNV_UI_EVENT_VALUE_CHANGED ? 'v' : e->type == LNV_UI_EVENT_CHANGE ? 'c' : 'd';
+}
+
+static void ay_expect_told_(AyTold *t, const char *want, int line)
+{
+    if (strcmp(t->order, want) != 0) lnv_test_failf(__FILE__, line, "the application was told \"%s\", not \"%s\"", t->order, want);
+    memset(t, 0, sizeof(*t));
+}
+#define AY_TOLD(t, want) ay_expect_told_((t), (want), __LINE__)
+
+/* The application hears of it as if somebody had used the keys (KI-2266): the sound gets louder, not only the slider longer. */
+static void test_a11y_told_like_the_keys(void)
+{
+    static const LnvUiEventType types[] = {LNV_UI_EVENT_VALUE_CHANGED, LNV_UI_EVENT_CHANGE, LNV_UI_EVENT_VALUE_COMMITTED};
+    static const LnvWidgetClassId classes[] = {LNV_WIDGET_SLIDER, LNV_WIDGET_TEXT_FIELD, LNV_WIDGET_TEXT_AREA, LNV_WIDGET_SPIN_BOX};
+    PkUi f;
+    LnvNode n[4];
+    AyTold told;
+    LnvValue v;
+    LnvSemanticId id;
+    uint32_t i, k;
+    memset(&told, 0, sizeof(told));
+    if (!pk_open(&f, false)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    for (i = 0u; i < LNV_ARRAY_COUNT(classes); ++i) {
+        LNV_CHECK_OK(lnv_node_create(f.ui, classes[i], &n[i]));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n[i]));
+        for (k = 0u; k < LNV_ARRAY_COUNT(types); ++k) LNV_CHECK_OK(lnv_node_on(f.ui, n[i], types[k], 0u, ay_told_, &told, NULL));
+    }
+    pk_step(&f);
+    memset(&told, 0, sizeof(told));
+
+    id = lnv_semantic_id_node(n[0]);                                    /* 0 to 100, and no steps: a tenth of the way */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_INCREMENT, NULL));
+    LNV_CHECK_NEAR(lnv_node_get_float(f.ui, n[0], LNV_PROP_VALUE), 10.0f, 1e-4f);
+    AY_TOLD(&told, "vcd");
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, n[0], LNV_PROP_MAX, 1.0f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, n[0], LNV_PROP_VALUE, 0.5f));
+    memset(&told, 0, sizeof(told));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_DECREMENT, NULL));
+    LNV_CHECK_NEAR(lnv_node_get_float(f.ui, n[0], LNV_PROP_VALUE), 0.4f, 1e-4f);
+    AY_TOLD(&told, "vcd");
+    v = lnv_value_float(1.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "vcd");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_INCREMENT, NULL));   /* it is at the end: nothing has happened */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "");
+
+    v = lnv_value_string("spoken", 6u);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[1]), LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "vc");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[1]), LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[2]), LNV_SEM_ACTION_SET_VALUE, &v));
+    pk_step(&f);
+    AY_TOLD(&told, "vc");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[3]), LNV_SEM_ACTION_INCREMENT, NULL));
+    LNV_CHECK(told.change == 1u && told.commit == 1u);
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
+    {"ui.a11y.told_like_the_keys", test_a11y_told_like_the_keys},
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
     {"ui.a11y.children_in_part", test_a11y_children_in_part},

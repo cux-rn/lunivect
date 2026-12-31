@@ -112,6 +112,8 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0056 §2.2, §6: the UI draws a drawing through the functions that the drawing brings along, so that a program without
     # one is not linked with the code that plays it, and tells the canvas what `currentColor` is in an Image.
     ("ui", "src/render2d/drawing_ops.h"),
+    # Accepted RFC-0025 §3.1.2: lnv_ios_main gives the backend that has UIKit three functions, because Platform does not know App.
+    ("app", "src/platform/ios_internal.h"),
     # Accepted RFC-0026 §8.0: a snapshot reads the tree and what is registered, and changes nothing. Inspect depends on UI already;
     # the headers have only functions that read.
     ("inspect", "src/ui/ui_class_list.h"),
@@ -303,6 +305,7 @@ HEADER_MODULE_OVERRIDES = {
     "folders": "platform",         # RFC-0039 section 8: needs shell32, ole32 and Foundation
     "collate": "platform",         # RFC-0042 section 7: needs CoreFoundation, and Java on Android
     "hotkeys": "platform",         # RFC-0042 section 5: works on an LnvPlatform
+    "platform_ios": "app",         # RFC-0025 section 3.1.2: lnv_ios_main runs an LnvApp
 }
 
 

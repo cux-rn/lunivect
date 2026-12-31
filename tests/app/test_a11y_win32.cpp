@@ -46,6 +46,7 @@
 #endif
 
 #include <windows.h>
+#include <imm.h>
 #include <ole2.h>
 #include <oleauto.h>
 #include <uiautomation.h>
@@ -4024,6 +4025,98 @@ static DWORD WINAPI own_uia_client_thread(LPVOID param)
     return 0;
 }
 
+static void on_box_clicked(LnvUi *, LnvUiEvent *, void *user) { *static_cast<int *>(user) += 1; }
+
+static long child_property(IRawElementProviderFragment *f, PROPERTYID id, wchar_t *text, size_t room)
+{
+    IRawElementProviderSimple *s = nullptr;
+    VARIANT v;
+    long number = 0;
+    VariantInit(&v);
+    text[0] = L'\0';
+    if (f != nullptr && SUCCEEDED(f->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s)))) {
+        if (SUCCEEDED(s->GetPropertyValue(id, &v))) {
+            if (v.vt == VT_I4) number = v.lVal;
+            if (v.vt == VT_BSTR && v.bstrVal != nullptr) (void)wcsncpy_s(text, room, v.bstrVal, _TRUNCATE);
+        }
+        s->Release();
+    }
+    (void)VariantClear(&v);
+    return number;
+}
+
+/* RFC-0059 §5.2, §2.6: what is written in a button is its name, a box that can be clicked is a button, and a text can be a heading. */
+static void test_a11y_names_and_headings(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 240, 160, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode title = {0u}, button = {0u}, words = {0u}, box = {0u};
+    int clicks = 0;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &title) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, title, LNV_PROP_TEXT, "Settings"));
+    LNV_CHECK_OK(lnv_node_set_int(ui, title, LNV_PROP_ACCESSIBLE_HEADING, 2));
+    LNV_CHECK_OK(lnv_node_append(ui, root, title));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &button) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &words) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, words, LNV_PROP_TEXT, "Save"));
+    LNV_CHECK_OK(lnv_node_append(ui, button, words));
+    LNV_CHECK_OK(lnv_node_append(ui, root, button));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_on(ui, box, LNV_UI_EVENT_CLICK, 0u, on_box_clicked, &clicks, nullptr));
+    LNV_CHECK_OK(lnv_node_append(ui, root, box));
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 240.0f;
+    fi.height = 160.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    IRawElementProviderFragmentRoot *root_p = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
+    IRawElementProviderFragment *f[3] = {nullptr, nullptr, nullptr}, *root_f = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
+    LNV_CHECK(SUCCEEDED(root_f->Navigate(NavigateDirection_FirstChild, &f[0])));
+    for (int i = 1; i < 3 && f[i - 1] != nullptr; ++i) LNV_CHECK(SUCCEEDED(f[i - 1]->Navigate(NavigateDirection_NextSibling, &f[i])));
+    LNV_REQUIRE(f[2] != nullptr);
+
+    wchar_t text[64];
+    LNV_CHECK_EQ_INT(child_property(f[0], UIA_HeadingLevelPropertyId, text, 64), HeadingLevel2);
+    LNV_CHECK_EQ_INT(child_property(f[1], UIA_HeadingLevelPropertyId, text, 64), HeadingLevel_None);
+    (void)child_property(f[1], UIA_NamePropertyId, text, 64);
+    LNV_CHECK(wcscmp(text, L"Save") == 0);
+    LNV_CHECK_EQ_INT(child_property(f[2], UIA_ControlTypePropertyId, text, 64), UIA_ButtonControlTypeId);
+    IRawElementProviderSimple *simple = nullptr;
+    IUnknown *pattern = nullptr;
+    IInvokeProvider *invoke = nullptr;
+    LNV_REQUIRE(SUCCEEDED(f[2]->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&simple))));
+    LNV_CHECK(SUCCEEDED(simple->GetPatternProvider(UIA_InvokePatternId, &pattern)));
+    LNV_REQUIRE(pattern != nullptr);
+    LNV_REQUIRE(SUCCEEDED(pattern->QueryInterface(IID_IInvokeProvider, reinterpret_cast<void **>(&invoke))));
+    LNV_CHECK(SUCCEEDED(invoke->Invoke()));
+    LNV_CHECK_EQ_INT(clicks, 1);
+    invoke->Release();
+    pattern->Release();
+    simple->Release();
+    for (IRawElementProviderFragment *one : f) one->Release();
+    root_f->Release();
+    root_p->Release();
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 static void test_a11y_own_widget(void)
 {
     ensure_uia_outer_sta();
@@ -4166,6 +4259,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.date_controls", test_a11y_date_controls},
     {"a11y.win32.color_and_font_controls", test_a11y_color_and_font_controls},
     {"a11y.win32.own_widget", test_a11y_own_widget},
+    {"a11y.win32.names_and_headings", test_a11y_names_and_headings},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 
@@ -4177,6 +4271,9 @@ static const LnvTestSuiteRef g_suites[] = {
 
 int main(int argc, char **argv)
 {
+    /* The input methods that are installed are DLLs of others, which Windows loads into this process as soon as a field has the keys.
+     * One of them writes to memory that it has freed: a hardware breakpoint caught it changing a node of ours, in one run of four (KI-2268). */
+    (void)ImmDisableIME((DWORD)-1);
     return lnv_test_run(g_suites, sizeof(g_suites) / sizeof(g_suites[0]), argc, argv);
 }
 

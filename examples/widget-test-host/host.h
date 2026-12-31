@@ -26,6 +26,8 @@ Host *host_open(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme th
 /* The same with the graphics card, for measuring how long something takes; where there is none it ends the program. The pictures
  * are not the same as those of the software device, and not the same on every machine. */
 Host *host_open_gpu(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme);
+/* No widget is registered: finds out whether a page registers all that it uses, as it has to in a window. */
+Host *host_open_bare(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme);
 /* Ends the program if objects of Lunivect or memory of its allocator have leaked: what a widget takes with lnv_alloc and
  * lnv_context_allocator is counted, too. */
 void host_close(Host *h);

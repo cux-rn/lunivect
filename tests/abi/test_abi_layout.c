@@ -710,6 +710,9 @@ LNV_ABI_FIELD(LnvRender2DStats, glyph_paths, 56u);
 LNV_ABI_FIELD(LnvRender2DStats, filter_passes, 60u);
 LNV_ABI_FIELD(LnvRender2DStats, dropped_commands, 64u);
 LNV_ABI_FIELD(LnvRender2DStats, approximated_gradients, 68u);
+LNV_ABI_FIELD(LnvRender2DStats, layer_textures, 72u);
+LNV_ABI_FIELD(LnvRender2DStats, layer_bytes, 80u);
+LNV_ABI_FIELD(LnvRender2DStats, end_ns, 88u);
 
 /* platform.h */
 LNV_ABI_SIZE_ALIGN(LnvFileDialogFilter, 16u, 8u);

@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "test_backend.h"
+#include "../../src/gpu/metal/metal_queue.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1865,6 +1866,58 @@ static void test_counters_and_names(void)
     LNV_CHECK_EQ_U64(submits, 1);
     scene_destroy(&f, &s);
     fx_destroy(&f);
+}
+
+/* A backend that can only time whole frames: its frames have a time, all scopes are dropped, and it never sees one. */
+static void test_timing_of_frames(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    TestBackend tb;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LnvGpuFrameInfo info;
+    LnvGpuFrameTiming ft;
+    LnvGpuTimingScope scope;
+    LnvGpuCommandBuffer *cmd = NULL;
+    uint32_t k;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    tb_init(&tb, false);
+    tb_disable_timing(&tb);
+    tb.caps.features |= LNV_GPU_FEAT_FRAME_TIMING;       /* says so, and cannot */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev), LNV_ERR_INVALID_ARGUMENT);
+    tb_init(&tb, false);
+    tb.caps.timestamp_queries = true;                    /* who can time scopes can time frames */
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+    LNV_CHECK(lnv_gpu_device_caps(dev, &caps) == LNV_OK && (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    tb_init(&tb, false);
+    tb.caps.timestamp_queries = false;
+    tb.caps.features |= LNV_GPU_FEAT_FRAME_TIMING;
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_set_timing(dev, true));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(dev, &info));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    for (k = 0u; k < 2u * LNV_GPU_MAX_TIMING_SCOPES; ++k) lnv_gpu_cmd_begin_timing(cmd, "deep");
+    for (k = 0u; k < 2u * LNV_GPU_MAX_TIMING_SCOPES; ++k) lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_cmd_error(cmd));
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_PRECONDITION);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_begin_timing(cmd, "outer");
+    lnv_gpu_cmd_begin_timing(cmd, "inner");
+    lnv_gpu_cmd_end_timing(cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    tb_complete(&tb, info.frame);
+    LNV_CHECK_OK(lnv_gpu_frame_timing(dev, info.frame, &ft, &scope, 1u));
+    LNV_CHECK(ft.gpu_ns > 0u && ft.scope_count == 0u && ft.dropped_scopes == 2u);
+    LNV_CHECK(tb.timing_stamps == 0u && tb.timing_bad_calls == 0u && tb.timing_reads == 1u);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    lnv_context_destroy(ctx);
 }
 
 /* RFC-0005: GPU timing common layer — SPI validation, lifecycle, scopes, empty frames, errors,
@@ -4008,6 +4061,66 @@ static void test_common_present_feedback(void)
     fx_destroy(&f);
 }
 
+/* ---- The frames that a Metal layer has not shown yet (KI-2271) --------------------------------- */
+
+static void test_metal_queue(void)
+{
+    const int64_t ms = LNV_NS_PER_MS;
+    LnvMtlQueue_ q;
+    uint64_t a, b, c;
+    memset(&q, 0, sizeof(q));
+
+    /* One on its way leaves room for the next, two do not, and the first of them that is seen makes room. */
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 0), 0);
+    a = lnv_mtl_queue_give_(&q, 1000 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1000 * ms), 0);
+    b = lnv_mtl_queue_give_(&q, 1008 * ms);
+    LNV_CHECK(b == a + 1u);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1010 * ms), 90 * ms);          /* since `a` was given: nothing has moved since */
+    lnv_mtl_queue_gone_(&q, a, true, 1016 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1016 * ms), 0);
+
+    /* The time runs from the last one that left. */
+    c = lnv_mtl_queue_give_(&q, 1017 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1017 * ms), 99 * ms);
+
+    /* Nobody spoke of `b`: when `c` is seen it is not on its way either, and what is said of it later changes nothing. */
+    lnv_mtl_queue_gone_(&q, c, true, 1033 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1033 * ms), 0);
+    a = lnv_mtl_queue_give_(&q, 1034 * ms);
+    (void)lnv_mtl_queue_give_(&q, 1035 * ms);
+    lnv_mtl_queue_gone_(&q, b, false, 1036 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1036 * ms), 98 * ms);
+
+    /* One that was dropped is gone, too. */
+    lnv_mtl_queue_gone_(&q, a, false, 1040 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1040 * ms), 0);
+
+    /* A display that says nothing is asked once, and not for every frame; when it speaks again it counts again. */
+    a = lnv_mtl_queue_give_(&q, 1041 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1139 * ms), 1 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1140 * ms), 0);
+    b = lnv_mtl_queue_give_(&q, 1141 * ms);
+    c = lnv_mtl_queue_give_(&q, 1142 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1142 * ms), 0);
+    lnv_mtl_queue_gone_(&q, a, false, 1143 * ms);                            /* dropped: still nobody who sees anything */
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1143 * ms), 0);
+    lnv_mtl_queue_gone_(&q, b, true, 1150 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1150 * ms), 0);                 /* only `c` */
+    (void)lnv_mtl_queue_give_(&q, 1151 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1151 * ms), 99 * ms);
+    lnv_mtl_queue_gone_(&q, c, true, 1158 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1158 * ms), 0);
+
+    /* After a rest the first frame is not measured from the last one before it. */
+    memset(&q, 0, sizeof(q));
+    a = lnv_mtl_queue_give_(&q, 10 * ms);
+    lnv_mtl_queue_gone_(&q, a, true, 20 * ms);
+    (void)lnv_mtl_queue_give_(&q, 9000 * ms);
+    (void)lnv_mtl_queue_give_(&q, 9001 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 9001 * ms), 99 * ms);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -4024,6 +4137,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.present_feedback", test_common_present_feedback},
     {"gpu.frames.counters", test_counters_and_names},
     {"gpu.frames.timing", test_timing},
+    {"gpu.frames.timing_of_frames", test_timing_of_frames},
     {"gpu.frames.timing_steady_state_no_alloc", test_timing_steady_state_no_allocations},
     {"gpu.common.caps_size_compat", test_rfc0022_caps_size_compat},
     {"gpu.common.format_features_and_swapchain_format", test_rfc0022_format_features_and_swapchain_format},
@@ -4033,5 +4147,6 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.rfc0022_part3_validation", test_rfc0022_part3_validation},
     {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},
     {"gpu.frames.qa_low_audit_regressions", test_qa_low_audit_regressions},
+    {"gpu.frames.metal_queue", test_metal_queue},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

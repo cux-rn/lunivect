@@ -69,7 +69,7 @@ if(LNV_GPU_VULKAN)
     target_link_libraries(lnv_amal PUBLIC lnv_amal_vulkan_glue)
 endif()
 if(LNV_GPU_METAL)
-    target_link_libraries(lnv_amal PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    target_link_libraries(lnv_amal PUBLIC "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics" "-framework Foundation")
 endif()
 lnv_apply_defaults(lnv_amal)
 
@@ -135,6 +135,9 @@ foreach(suite base alloc memory containers text math thread time date fs context
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()
+if(IOS)   # a simulator on a busy machine in the cloud: 103 s and 122 s
+    set_tests_properties(amal.core.files_ops PROPERTIES TIMEOUT 400)
+endif()
 
 add_executable(lnv_amal_gpu_tests
     ${_amal_tests}/gpu/gpu_main.c ${_amal_tests}/gpu/test_backend.c ${_amal_tests}/gpu/test_gpu.c
@@ -162,7 +165,11 @@ endif()
 if(LNV_GPU_METAL)
     target_sources(lnv_amal_gpu_tests PRIVATE ${_amal_tests}/gpu/test_metal.m)
     target_compile_definitions(lnv_amal_gpu_tests PRIVATE LNV_TEST_METAL=1)
-    target_link_libraries(lnv_amal_gpu_tests PRIVATE "-framework AppKit")
+    if(IOS)
+        target_link_libraries(lnv_amal_gpu_tests PRIVATE "-framework UIKit" "-framework CoreGraphics")
+    else()
+        target_link_libraries(lnv_amal_gpu_tests PRIVATE "-framework AppKit")
+    endif()
     list(APPEND _amal_gpu_suites metal)
 endif()
 lnv_apply_defaults(lnv_amal_gpu_tests)
@@ -284,12 +291,27 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
+                "${_amal_full}/backends/lunivect_platform_media_controls_apple.m"
+                "${_amal_full}/backends/lunivect_platform_window_color_apple.m"
                 "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_hotkeys_macos.c")
         endif()
+    endif()
+    if(APPLE AND NOT IOS)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_app_a11y_macos.m")
+    endif()
+    if(IOS)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_ios.m"
+            "${_amal_full}/backends/lunivect_platform_ios_keyboard.m" "${_amal_full}/backends/lunivect_platform_ios_pointer.m"
+            "${_amal_full}/backends/lunivect_platform_ios_system.m" "${_amal_full}/backends/lunivect_platform_ios_clipboard.m"
+            "${_amal_full}/backends/lunivect_platform_ios_files.m" "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
+            "${_amal_full}/backends/lunivect_platform_ios_audio.m" "${_amal_full}/backends/lunivect_audio_session_ios.m"
+            "${_amal_full}/backends/lunivect_platform_media_controls_apple.m" "${_amal_full}/backends/lunivect_app_a11y_ios.m"
+            "${_amal_full}/backends/lunivect_platform_window_color_apple.m")
     endif()
     if(WIN32)
         list(APPEND _amal_full_backends
@@ -319,7 +341,14 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         "${_amal_full}/third_party/lnv_speexdsp_compat/speex"
         "${_amal_full}/third_party/kissfft")
     if(NOT MSVC)
-        set_source_files_properties("${_amal_full_c}" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+        set(_amal_full_flags "-ffp-contract=off")
+        if(IOS)
+            list(APPEND _amal_full_flags "-x" "objective-c")   # miniaudio speaks to AVAudioSession there
+        endif()
+        set_source_files_properties("${_amal_full_c}" PROPERTIES COMPILE_OPTIONS "${_amal_full_flags}")
+    endif()
+    if(IOS)
+        target_compile_definitions(lnv_amal_full PRIVATE LNV_PLATFORM_HAS_IOS=1)
     endif()
     target_link_libraries(lnv_amal_full PUBLIC lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
     if(TARGET SDL3::SDL3-static)
@@ -332,11 +361,16 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     endif()
     if(WIN32)
         target_link_libraries(lnv_amal_full PUBLIC d3d11 dxgi dxguid dwrite comctl32 dwmapi gdi32 ole32 oleaut32 uuid)
+    elseif(IOS)
+        target_link_libraries(lnv_amal_full PUBLIC
+            "-framework UIKit" "-framework AVFoundation" "-framework UniformTypeIdentifiers"
+            "-framework Metal" "-framework QuartzCore" "-framework Foundation"
+            "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     elseif(APPLE)
         target_link_libraries(lnv_amal_full PUBLIC
             "-framework AppKit" "-framework Carbon" "-weak_framework UniformTypeIdentifiers"
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
-            "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
+            "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     else()
         find_package(Threads REQUIRED)
         target_link_libraries(lnv_amal_full PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})
@@ -355,6 +389,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     file(WRITE "${_amal_full_cpp_wrap}.in"
         "// Generated: compiles the `full` amalgamation lunivect.c as C++17.\n#include \"${_amal_full_c}\"\n")
     configure_file("${_amal_full_cpp_wrap}.in" "${_amal_full_cpp_wrap}" COPYONLY)
+    if(IOS)
+        set_source_files_properties("${_amal_full_cpp_wrap}" PROPERTIES COMPILE_OPTIONS "-x;objective-c++")
+    endif()
     add_library(lnv_amal_full_cpp OBJECT "${_amal_full_cpp_wrap}")
     add_dependencies(lnv_amal_full_cpp lnv_amal_full_generate)
     target_include_directories(lnv_amal_full_cpp PRIVATE "${_amal_full}")

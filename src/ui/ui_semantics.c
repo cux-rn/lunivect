@@ -45,6 +45,13 @@ static bool lnv_uisem_bool_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId
     return v.type == LNV_VALUE_BOOL ? v.u.b : def_v;
 }
 
+static uint32_t lnv_uisem_heading_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvValue v;
+    (void)lnv_uiprop_eval_(ui, n, lnv_uireg_prop_by_id_(ui, LNV_PROP_ACCESSIBLE_HEADING), &v);
+    return v.type == LNV_VALUE_INT32 && v.u.i >= 1 && v.u.i <= 6 ? (uint32_t)v.u.i : 0u;
+}
+
 static bool lnv_uisem_enum_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, uint32_t *out_bits)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
@@ -99,6 +106,8 @@ static LnvUiSemStrings_ lnv_uisem_strings_(const LnvUi *ui, const LnvUiNode_ *n,
         s.name = lnv_uisem_str_prop_(ui, n, role == LNV_ROLE_WINDOW || role == LNV_ROLE_DIALOG ? LNV_PROP_TITLE
                                             : role == LNV_ROLE_TAB_PANEL ? LNV_PROP_TAB_VIEW_TITLE : LNV_PROP_TEXT);
     }
+    /* What is asked for in the empty field is better than nothing, and it is still said when there is something in it. */
+    if (s.name == NULL) s.name = lnv_uisem_str_prop_(ui, n, LNV_PROP_PLACEHOLDER);
     return s;
 }
 
@@ -128,6 +137,22 @@ static bool lnv_uisem_asked_(const LnvUi *ui, LnvNode node, const LnvUiSemString
     name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
     if (name != NULL) io->name = name;
     return true;
+}
+
+static bool lnv_uisem_hears_clicks_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    return lnv_uiev_hears_(ui, n, UINT64_C(1) << LNV_UI_EVENT_CLICK, true);
+}
+
+static bool lnv_uisem_is_heard_in_(const LnvUi *ui, LnvNode h);
+
+/* A box is a button for a screen reader if it hears of clicks and has a name, or nothing in it that is heard (RFC-0059 §5.2): the
+ * background of a page often hears of them too, to take the focus from what has it. */
+static bool lnv_uisem_is_clicked_(const LnvUi *ui, const LnvUiNode_ *n, const LnvSemantics *sem)
+{
+    if ((sem->role != LNV_ROLE_GENERIC && sem->role != LNV_ROLE_GROUP) || !lnv_uisem_hears_clicks_(ui, n)) return false;
+    if (sem->name != NULL && sem->name[0] != '\0') return true;
+    return !lnv_uisem_is_heard_in_(ui, n->self_handle) && !lnv_uisem_has_parts_for_app_(ui, n->self_handle);
 }
 
 LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
@@ -193,6 +218,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
     } else if (out->role == LNV_ROLE_TAB_LIST && n->child_count > 0u) {
         out->actions |= LNV_SEM_ACTION_SET_VALUE;
     }
+    if (lnv_uisem_is_clicked_(ui, n, out)) out->actions |= LNV_SEM_ACTION_CLICK;
     if ((out->states & LNV_SEM_STATE_FOCUSABLE) != 0u) out->actions |= LNV_SEM_ACTION_FOCUS;
     if (n->layout.has_arranged) out->actions |= LNV_SEM_ACTION_SCROLL_INTO_VIEW;
 
@@ -282,11 +308,119 @@ static uint32_t lnv_uisem_parts_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t 
     return count;
 }
 
+bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node)
+{
+    const uint32_t count = lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, node), NULL, 0u);
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    return count != 0u;
+}
+
+/* Its items are parts of it, but they are shown in a popup, which does not move or turn with the box. */
+static bool lnv_uisem_is_combo_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *combo = lnv_uireg_class_by_id_(ui, LNV_WIDGET_COMBO_BOX);
+    return combo != NULL && lnv_uireg_class_is_a_(ui, n->class_slot, combo->slot);
+}
+
+bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uisem_class_(ui, n) : NULL;
+    return cls != NULL && (cls->semantic_role == LNV_ROLE_MENU || cls->resolved_cb.semantics != NULL || cls->resolved_cb.semantic_info != NULL);
+}
+
+static bool lnv_uisem_is_shown_(const LnvUiNode_ *n)
+{
+    return n->layout_cache.visibility == 0u && (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u;
+}
+
+/* Nothing is said about `h`, whose semantics are `sem`: it is only around other things. */
+static bool lnv_uisem_is_plain_(const LnvUi *ui, LnvNode h, const LnvSemantics *sem)
+{
+    if (sem->role != LNV_ROLE_GENERIC) return false;
+    if (sem->name != NULL && sem->name[0] != '\0') return false;
+    if (sem->description != NULL && sem->description[0] != '\0') return false;
+    /* A container exposing widget-owned virtual children (e.g. SplitView) is never transparent. */
+    return !lnv_uisem_has_parts_for_app_(ui, h);
+}
+
+/* Whether somebody who cannot see it hears of anything in `h`. A picture without a name is only for show. */
+static bool lnv_uisem_is_heard_in_(const LnvUi *ui, LnvNode h)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, h);
+    LnvNode ch = {0u};
+    if (n != NULL) ch = n->first_child;
+    while (ch.id != 0u) {
+        const LnvNode child = ch;
+        LnvSemantics sem;
+        uint32_t hides;
+        n = lnv_ui_get_node_(ui, child);
+        if (n == NULL) break;
+        ch = n->next_sibling;
+        if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u || !lnv_uisem_is_shown_(n)) continue;
+        hides = lnv_uisem_hides_(ui, n);
+        if (hides == LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE) continue;
+        /* It is heard of itself, or something in it is. Asked first, so that nobody looks through the same nodes again and again. */
+        if (hides == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && lnv_uisem_hears_clicks_(ui, n)) return true;
+        if (hides == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && (n->flags & LNV_UI_NODE_FLAG_FRAME) == 0u && lnv_ui_semantics(ui, child, &sem) == LNV_OK) {
+            const bool named = (sem.name != NULL && sem.name[0] != '\0') || sem.labelled_by.id != 0u;
+            const bool show = sem.role == LNV_ROLE_IMAGE || sem.role == LNV_ROLE_CANVAS || sem.role == LNV_ROLE_TEXT || sem.role == LNV_ROLE_SEPARATOR;
+            const bool group = sem.role == LNV_ROLE_GROUP && !named;      /* a box as well, only that it is drawn */
+            if (show ? named : (sem.states & LNV_SEM_STATE_FOCUSABLE) != 0u || !(group || lnv_uisem_is_plain_(ui, child, &sem))) return true;
+        }
+        if (lnv_uisem_is_heard_in_(ui, child)) return true;
+    }
+    return false;
+}
+
+/* What is written in `top`, or shown there and has a name, one after the other: the name of a row that is made of cells. A control in
+ * it says itself what it is. */
+LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, top);
+    LnvSemantics sem;
+    LnvResult r = LNV_OK;
+    LnvNode ch;
+    if (n == NULL || !lnv_uisem_is_shown_(n) || out->len >= LNV_UI_MAX_ROW_NAME_) return LNV_OK;
+    if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE) return LNV_OK;
+    if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && lnv_ui_semantics(ui, top, &sem) == LNV_OK) {
+        const bool shows = sem.role == LNV_ROLE_TEXT || sem.role == LNV_ROLE_IMAGE || sem.role == LNV_ROLE_CANVAS || sem.role == LNV_ROLE_GRAPH;
+        if (shows && sem.name != NULL && sem.name[0] != '\0') {
+            if (out->len != 0u) r = lnv_strbuf_append_cstr(out, ", ");
+            return r == LNV_OK ? lnv_strbuf_append_cstr(out, sem.name) : r;
+        }
+        if (!shows && sem.role != LNV_ROLE_GENERIC) return LNV_OK;
+    }
+    n = lnv_ui_get_node_(ui, top);
+    ch.id = n != NULL ? n->first_child.id : 0u;
+    while (ch.id != 0u && r == LNV_OK) {
+        r = lnv_uisem_words_in_(ui, ch, out);
+        n = lnv_ui_get_node_(ui, ch);
+        ch.id = n != NULL ? n->next_sibling.id : 0u;
+    }
+    return r;
+}
+
+static void lnv_uisem_say_nameless_(const LnvUi *ui, LnvNode h)
+{
+#if defined(LNV_DEBUG)
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, h);
+    LnvUiClassEntry_ *cls = n != NULL ? *LNV_VEC_AT(&ui->self_mut->classes, LnvUiClassEntry_ *, n->class_slot) : NULL;
+    const char *name = lnv_node_name(ui, h);
+    if (cls == NULL || cls->said_nameless) return;
+    cls->said_nameless = true;
+    LNV_LOG_WARNF(ui->ctx, "ui", "a screen reader cannot say what this '%s' is (\"%s\"): give it an accessibleName, or its class a semantic_role",
+                  cls->name, name != NULL ? name : "");
+#else
+    LNV_UNUSED(ui);
+    LNV_UNUSED(h);
+#endif
+}
+
 static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
 {
     LnvSemantics sem;
     const LnvUiNode_ *n;
-    uint32_t count;
     n = lnv_ui_get_node_(ui, h);
     if (n != NULL && (n->flags & LNV_UI_NODE_FLAG_FRAME) != 0u) return true;
     if (n != NULL) {
@@ -295,13 +429,11 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
         if (hides) return true;
     }
     if (lnv_ui_semantics(ui, h, &sem) != LNV_OK) return true;
-    if (sem.role != LNV_ROLE_GENERIC) return false;
-    if (sem.name != NULL && sem.name[0] != '\0') return false;
-    if (sem.description != NULL && sem.description[0] != '\0') return false;
-    /* A container exposing widget-owned virtual children (e.g. SplitView) is never transparent. */
-    count = lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, h), NULL, 0u);
-    lnv_ui_flush_deferred_destroys_(ui->self_mut);
-    return count == 0u;
+    if (!lnv_uisem_is_plain_(ui, h, &sem)) return false;
+    /* Something that can be used and says nothing: a reader has to stop there all the same. */
+    if ((sem.states & LNV_SEM_STATE_FOCUSABLE) == 0u && (sem.actions & LNV_SEM_ACTION_CLICK) == 0u) return true;
+    lnv_uisem_say_nameless_(ui, h);
+    return false;
 }
 
 static bool lnv_uisem_has_observer_(const LnvUi *ui)
@@ -367,11 +499,6 @@ static void lnv_uisem_collect_one_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiSe
         if (list->ids != NULL) list->ids[list->total] = lnv_semantic_id_node(h);
     }
     list->total++;
-}
-
-static bool lnv_uisem_is_shown_(const LnvUiNode_ *n)
-{
-    return n->layout_cache.visibility == 0u && (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u;
 }
 
 static void lnv_uisem_collect_rec_(const LnvUi *ui, LnvNode parent_h, LnvUiSemList_ *list)
@@ -567,6 +694,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         if (lnv_uisem_enum_prop_(ui, n, LNV_PROP_ACCESSIBLE_LIVE_REGION, &enum_v)) {
             if (enum_v <= LNV_LIVE_ASSERTIVE) tmp.live_region = enum_v;
         }
+        tmp.level = lnv_uisem_heading_(ui, n);
         if (lnv_uisem_enum_prop_(ui, n, LNV_PROP_ORIENTATION, &enum_v)) {
             tmp.flags |= (enum_v == 1u) ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
         }
@@ -625,7 +753,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         }
     }
     tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
-    if (n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
+    if (n->layout.has_arranged && !lnv_uisem_is_combo_(ui, n)) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
     memcpy(out_info, &tmp, copy_sz);
     out_info->size = (uint32_t)copy_sz;
     return LNV_OK;
@@ -734,6 +862,31 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
     return lnv_uisem_nearest_nontransparent_(ui, ui->focused_node);
 }
 
+/* The item of a combo box that is at `at` in the window; `popup` has been hit there. {0}: there is none. */
+static LnvSemanticId lnv_uisem_item_at_(const LnvUi *ui, LnvNode popup, LnvVec2 at)
+{
+    LnvSemanticId none = {{0u}, 0u, 0u};
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        const LnvUiNode_ *box = pe->content.id == popup.id ? lnv_ui_get_node_(ui, pe->anchor) : NULL;
+        const LnvUiClassEntry_ *cls = box != NULL && lnv_uisem_is_combo_(ui, box) && lnv_uisem_is_there_(ui, box) ? lnv_uisem_class_(ui, box) : NULL;
+        LnvWidgetSelf self;
+        LnvRect corner;
+        LnvNode h;
+        uint32_t sub;
+        if (cls == NULL || cls->resolved_cb.semantic_hit_test_sub_id == NULL) continue;
+        h = box->self_handle;
+        corner = lnv_node_window_bounds(ui, h);
+        lnv_ui_self_(ui, box, cls, LNV_UI_CB_(semantic_hit_test_sub_id), &self);
+        ui->self_mut->callback_depth += LNV_UI_ASKING_;
+        sub = cls->resolved_cb.semantic_hit_test_sub_id(&self, lnv_vec2(at.x - corner.x, at.y - corner.y));
+        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+        return sub != 0u ? lnv_semantic_id_virtual(h, sub) : none;
+    }
+    return none;
+}
+
 LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 {
     LnvSemanticId none = {{0u}, 0u, 0u};
@@ -796,6 +949,16 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
             cn = lnv_ui_get_node_(ui, cur);
             if (cn == NULL) break;
         }
+        if ((cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            const LnvSemanticId item = lnv_uisem_item_at_(ui, cur, point_dip);
+            if (item.sub_id != 0u) {
+                ui->self_mut->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                return item;
+            }
+            cn = lnv_ui_get_node_(ui, cur);
+            if (cn == NULL) break;
+        }
         cur = cn->parent;
     }
     ui->self_mut->callback_depth--;
@@ -805,6 +968,29 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 }
 
 /* ==== Semantic Actions (RFC-0011 §11 & RFC-0017 §2.3) ======================================== */
+
+/* What a screen reader has set is told as if it had been done with the keys (KI-2266). `old_v` has to be a copy. */
+static void lnv_uisem_tell_value_(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *old_v, const LnvValue *new_v)
+{
+    const LnvUiNode_ *n;
+    LnvValueChangedEventArgs va;
+    if (old_v->type == new_v->type) {
+        if (new_v->type == LNV_VALUE_FLOAT && fabsf(new_v->u.f - old_v->u.f) <= 1e-6f) return;
+        if (new_v->type == LNV_VALUE_STRING && new_v->u.str.len == old_v->u.str.len &&
+            (new_v->u.str.len == 0u || memcmp(new_v->u.str.ptr, old_v->u.str.ptr, new_v->u.str.len) == 0)) return;
+    }
+    memset(&va, 0, sizeof(va));
+    va.property = prop;
+    va.old_value = *old_v;
+    va.new_value = *new_v;
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
+    if (lnv_ui_get_node_(ui, node) == NULL) return;
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    n = lnv_ui_get_node_(ui, node);
+    if (n != NULL && lnv_uisem_role_(ui, n) == LNV_ROLE_SLIDER) {
+        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+    }
+}
 
 static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg)
 {
@@ -898,7 +1084,6 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
     if (action == LNV_SEM_ACTION_SET_VALUE) {
         const LnvUiPropEntry_ *pe;
         LnvValue old_v, new_v;
-        LnvValueChangedEventArgs va;
         char old_str_stack[256];
         char *old_str_heap = NULL;
         size_t old_str_cap = 0u;
@@ -947,28 +1132,25 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         n = lnv_ui_get_node_(ui, id.node);
         if (n != NULL) {
             (void)lnv_uiprop_eval_(ui, n, pe, &new_v);
-            va.property = pe->id;
-            va.old_value = old_v;
-            va.new_value = new_v;
-            (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
+            lnv_uisem_tell_value_(ui, id.node, pe->id, &old_v, &new_v);
         }
         if (old_str_heap != NULL) lnv_free(alloc, old_str_heap, old_str_cap, 1u);
         return LNV_OK;
     }
     if (action == LNV_SEM_ACTION_INCREMENT || action == LNV_SEM_ACTION_DECREMENT) {
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_VALUE);
-        float cur = 0.0f, step = 1.0f, lo = -INFINITY, hi = INFINITY, next;
+        float cur = 0.0f, step = 0.0f, lo = -INFINITY, hi = INFINITY, next;
         LnvValue old_v, nv;
-        LnvValueChangedEventArgs va;
         if (pe == NULL || pe->type != LNV_VALUE_FLOAT || !lnv_uiprop_is_applicable_(ui, n, pe)) {
             return LNV_ERR_UNSUPPORTED;
         }
         (void)lnv_uiprop_eval_(ui, n, pe, &old_v);
         cur = old_v.u.f;
         (void)lnv_uisem_float_prop_(ui, n, LNV_PROP_STEP, &step);
-        if (!(step > 0.0f)) step = 1.0f;
         (void)lnv_uisem_float_prop_(ui, n, LNV_PROP_MIN, &lo);
         (void)lnv_uisem_float_prop_(ui, n, LNV_PROP_MAX, &hi);
+        /* Without steps a tenth of the way, as the sliders of the systems do it: a hundred swipes are too many. */
+        if (!(step > 0.0f)) step = isfinite(lo) && isfinite(hi) && hi > lo ? (hi - lo) * 0.1f : 1.0f;
         next = (action == LNV_SEM_ACTION_INCREMENT) ? (cur + step) : (cur - step);
         if (isfinite(lo) && next < lo) next = lo;
         if (isfinite(hi) && next > hi) next = hi;
@@ -977,12 +1159,7 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         nv.u.f = next;
         r = lnv_node_set(ui, id.node, LNV_PROP_VALUE, &nv);
         if (r != LNV_OK) return r;
-        if (lnv_ui_get_node_(ui, id.node) != NULL) {
-            va.property = LNV_PROP_VALUE;
-            va.old_value = old_v;
-            va.new_value = nv;
-            (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
-        }
+        if (lnv_ui_get_node_(ui, id.node) != NULL) lnv_uisem_tell_value_(ui, id.node, LNV_PROP_VALUE, &old_v, &nv);
         return LNV_OK;
     }
     return LNV_ERR_UNSUPPORTED;
@@ -1781,6 +1958,14 @@ static LnvNode lnv_uisem_around_(const LnvUi *ui, const LnvUiNode_ *n)
     return around;
 }
 
+/* Whether it can be used is all that a reader knows of a thing without a role: with that it comes or goes (RFC-0059 §5.2). */
+void lnv_uisem_notify_use_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, node) : NULL;
+    const LnvNode around = lnv_uisem_around_(ui, n);
+    if (around.id != 0u && lnv_uisem_role_(ui, n) <= LNV_ROLE_GROUP) lnv_uisem_notify_structure_(ui, around);
+}
+
 void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to)
 {
     int i;
@@ -1926,7 +2111,7 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
     sid = lnv_semantic_id_node(node);
 
     if (prop_id == LNV_PROP_ACCESSIBLE_NAME || prop_id == LNV_PROP_ACCESSIBLE_DESCRIPTION ||
-        prop_id == LNV_PROP_TITLE) {
+        prop_id == LNV_PROP_ACCESSIBLE_HEADING || prop_id == LNV_PROP_TITLE) {
         lnv_uisem_notify_name_(ui, sid);
         return;
     }
@@ -1999,6 +2184,8 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
             const LnvNode owner = lnv_uisem_around_(ui, n);
             if ((n->flags & LNV_UISEM_WINDOW_ROOT_) != 0u) lnv_uisem_push_structure_(ui, node); /* what is in it comes or goes */
             else if (owner.id != 0u) lnv_uisem_notify_structure_(ui, owner);
+        } else if (prop_id == LNV_PROP_FOCUSABLE) {
+            lnv_uisem_notify_use_(ui, node);
         }
         return;
     }

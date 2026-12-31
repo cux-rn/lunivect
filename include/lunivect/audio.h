@@ -209,15 +209,19 @@ typedef uint32_t LnvAudioDisconnectPolicy;
 #define LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT 1u /* game default: reopen default device (BITPERFECT falls back to PAUSE) */
 
 typedef uint32_t LnvAudioEventKind;
-#define LNV_AUDIO_EVENT_DEVICE_SWITCHED     1u
-#define LNV_AUDIO_EVENT_DEVICE_DISCONNECTED 2u
+#define LNV_AUDIO_EVENT_DEVICE_SWITCHED     1u /* another device, or the system gives the sound back; value: LNV_AUDIO_SWITCHED_* */
+#define LNV_AUDIO_EVENT_DEVICE_DISCONNECTED 2u /* what played has been paused */
 #define LNV_AUDIO_EVENT_UNDERRUN            3u
 #define LNV_AUDIO_EVENT_STREAM_ENDED        4u
+
+/* LnvAudioEvent::value of LNV_AUDIO_EVENT_DEVICE_SWITCHED */
+#define LNV_AUDIO_SWITCHED_ONLY    0u /* what played plays, and what was paused stays paused */
+#define LNV_AUDIO_SWITCHED_GOES_ON 1u /* what a call or an alarm had stopped plays again (RFC-0025 §8.5.2): the buttons should show it */
 
 typedef struct LnvAudioEvent {
     LnvAudioEventKind kind;
     LnvAudioStream    stream; /* {0} for output-wide events */
-    uint64_t          value;  /* underrun count or reason code */
+    uint64_t          value;  /* underrun count, reason code, or LNV_AUDIO_SWITCHED_* */
 } LnvAudioEvent;
 
 typedef void (*LnvAudioEventFn)(LnvAudioOutput *output, const LnvAudioEvent *event, void *user);

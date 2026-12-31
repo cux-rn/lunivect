@@ -285,7 +285,11 @@
     "translateX": 233,
     "translateY": 234,
     "rotate": 235,
-    "scale": 236
+    "scale": 236,
+    "autocorrect": 237,
+    "enterKey": 238,
+    "keyboard": 239,
+    "accessibleHeading": 240
   },
   "events": {
     "onChange": 256,

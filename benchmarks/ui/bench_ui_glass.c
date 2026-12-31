@@ -219,7 +219,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "bench-ui-glass: %s\n", lnv_context_last_error(ctx));
         return 1;
     }
-    if (caps.timestamp_queries) (void)lnv_gpu_set_timing(dev, true);
+    if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) (void)lnv_gpu_set_timing(dev, true);
     printf("bench-ui-glass: %s on %s%s, %dx%d, %u frames\n", lnv_gpu_backend_name(caps.backend), caps.device_name,
            caps.software ? " (software)" : "", (int)BG_W, (int)BG_H, (unsigned)frames);
     printf("%-18s %8s %9s %8s %7s\n", "scene", "gpu_ms", "extra_ms", "cpu_ms", "passes");

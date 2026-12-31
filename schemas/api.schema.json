@@ -1068,6 +1068,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_app_set_timer",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_app_set_audio_suspend_hook",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_app_context",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvContext *lnv_app_context(const LnvApp *app);",
@@ -1321,6 +1333,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvAppTimerFn",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAppAudioSuspendFn",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvAppCounters",
           "header": "lunivect/app.h",
           "stability": "stable"
@@ -1416,6 +1438,18 @@
           "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_RTL",
           "header": "lunivect/app.h",
           "value": "0x8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_PREFS_NO_AUTO_FONT_SCALE",
+          "header": "lunivect/app.h",
+          "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_PREFS_NO_AUTO_AUDIO_INTERRUPT",
+          "header": "lunivect/app.h",
+          "value": "0x20u",
           "stability": "experimental"
         },
         {
@@ -2128,6 +2162,18 @@
           "name": "LNV_AUDIO_EVENT_STREAM_ENDED",
           "header": "lunivect/audio.h",
           "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_AUDIO_SWITCHED_ONLY",
+          "header": "lunivect/audio.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_AUDIO_SWITCHED_GOES_ON",
+          "header": "lunivect/audio.h",
+          "value": "1u",
           "stability": "stable"
         },
         {
@@ -4869,6 +4915,26 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvAudioInterruptionPhase",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioInterruptionEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioRouteChangeReason",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioRouteEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvUserEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -6107,6 +6173,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_AUDIO_INTERRUPTION",
+          "header": "lunivect/core/event.h",
+          "value": "0x60Au",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_AUDIO_ROUTE_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x60Bu",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_GPU_DEVICE_LOST",
           "header": "lunivect/core/event.h",
           "value": "0x700u",
@@ -6659,6 +6737,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_FILE_DIALOG_FLAG_OPAQUE_URI",
+          "header": "lunivect/core/event.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_MEM_PRESSURE_MODERATE",
           "header": "lunivect/core/event.h",
           "value": "0u",
@@ -6954,6 +7038,36 @@
         },
         {
           "name": "LNV_MEDIA_REASON_OUTPUT_LOST",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_INTERRUPTION_BEGAN",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_INTERRUPTION_ENDED",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_ROUTE_OTHER",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_ROUTE_NEW_DEVICE_AVAILABLE",
           "header": "lunivect/core/event.h",
           "value": "2u",
           "stability": "experimental"
@@ -11165,6 +11279,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_GPU_FEAT_FRAME_TIMING",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 15)",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_GPU_BUFFER_VERTEX",
           "header": "lunivect/gpu.h",
           "value": "0x01u",
@@ -14504,7 +14624,8 @@
         "lunivect/hotkeys.h",
         "lunivect/media_controls.h",
         "lunivect/platform.h",
-        "lunivect/platform_android.h"
+        "lunivect/platform_android.h",
+        "lunivect/platform_ios.h"
       ],
       "functions": [
         {
@@ -15060,6 +15181,54 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_file_open_uri",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_display_name",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_display_name(LnvPlatform *platform, const char *uri_utf8, LnvStrBuf *out_name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_persist_uri",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvStrBuf *out_token);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_read",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_write",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_seek",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_size",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_size(LnvPlatformFile *file, uint64_t *out_size);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_close",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_tray_create",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc, LnvPlatformTray **out_tray);",
@@ -15246,6 +15415,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_set_audio_session",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_attach_activity",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
@@ -15267,6 +15442,12 @@
           "name": "lnv_platform_android_entry_start",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const void *saved_state, size_t saved_state_size, const LnvAndroidAgdkOps *ops, void (*main_fn)(void *game_activity, const void *saved_state, size_t saved_state_size));",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ios_main",
+          "header": "lunivect/platform_ios.h",
+          "signature": "LNV_API LnvResult lnv_ios_main(int argc, char **argv, LnvIosInitFn init_fn, LnvIosShutdownFn shutdown_fn, void *user);",
           "stability": "experimental"
         }
       ],
@@ -15517,6 +15698,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvPlatformFile",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSeekOrigin",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvPlatformTray",
           "header": "lunivect/platform.h",
           "stability": "experimental"
@@ -15607,8 +15798,23 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvAudioSessionCategory",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvAndroidAgdkOps",
           "header": "lunivect/platform_android.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvIosInitFn",
+          "header": "lunivect/platform_ios.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvIosShutdownFn",
+          "header": "lunivect/platform_ios.h",
           "stability": "experimental"
         }
       ],
@@ -15914,6 +16120,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PLATFORM_BACKEND_IOS",
+          "header": "lunivect/platform.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_THEME_UNKNOWN",
           "header": "lunivect/platform.h",
           "value": "0u",
@@ -15989,6 +16201,12 @@
           "name": "LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN",
           "header": "lunivect/platform.h",
           "value": "0x8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SYS_PREF_FONT_SCALE_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x10u",
           "stability": "experimental"
         },
         {
@@ -16262,6 +16480,48 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PLATFORM_FILE_READ",
+          "header": "lunivect/platform.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_FILE_WRITE",
+          "header": "lunivect/platform.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_FILE_TRUNCATE",
+          "header": "lunivect/platform.h",
+          "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEEK_SET",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEEK_CUR",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEEK_END",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_MAX_URI_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "8192u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_TRAY_ITEM_BUTTON",
           "header": "lunivect/platform.h",
           "value": "0u",
@@ -16485,6 +16745,24 @@
         },
         {
           "name": "LNV_KEEP_AWAKE_SYSTEM",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_SESSION_PLAYBACK",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_SESSION_AMBIENT",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_SESSION_RECORD",
           "header": "lunivect/platform.h",
           "value": "2u",
           "stability": "experimental"
@@ -20485,6 +20763,18 @@
           "name": "lnv_ui_reduced_transparency",
           "header": "lunivect/ui.h",
           "signature": "LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_font_scale",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_font_scale",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API float lnv_ui_font_scale(const LnvUi *ui);",
           "stability": "experimental"
         },
         {
@@ -24969,6 +25259,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_MOVE_UP",
+          "header": "lunivect/ui.h",
+          "value": "26u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_MOVE_DOWN",
+          "header": "lunivect/ui.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_EXPAND",
+          "header": "lunivect/ui.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_COLLAPSE",
+          "header": "lunivect/ui.h",
+          "value": "29u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -27381,6 +27695,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_AUTOCORRECT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "237u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "238u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD",
+          "header": "lunivect/ui_widgets.h",
+          "value": "239u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ACCESSIBLE_HEADING",
+          "header": "lunivect/ui_widgets.h",
+          "value": "240u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -27519,6 +27857,42 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_ENTER_KEY_DEFAULT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_DONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_NEXT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_SEARCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_SEND",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_GO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_FIRST_DAY_OF_WEEK_AUTO",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -27648,6 +28022,42 @@
           "name": "LNV_PROP_H_ALIGN_END",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_TEXT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_EMAIL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_URL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_NUMBER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_DECIMAL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_SEARCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "5u",
           "stability": "stable"
         },
         {

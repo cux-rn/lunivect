@@ -23,13 +23,18 @@ set(LNV_PLATFORM_SOURCES
     collate.c
     raw_input.c
     window_color.c
+    mobile_input.c
+    mobile_text.c
+    platform_file.c
+    mobile_system.c
+    mobile_window.c
     backend_host.c)
 if(WIN32)
     list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c win32_formats.c win32_ole.c clipboard_win32.c clipboard_offer_win32.c drop_in_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
 elseif(ANDROID)
     list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c collate_android.c fs_watch_stub.c)
 elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c backend_ios.m ios_keyboard.m ios_pointer.m ios_system.m ios_clipboard.m ios_files.m ios_audio.m clip_types_apple.m media_controls_apple.m window_color_apple.m)
 elseif(APPLE)
     list(APPEND LNV_PLATFORM_SOURCES fs_watch_macos.c trash_macos.c)
 elseif(UNIX)
@@ -43,7 +48,7 @@ if(TARGET SDL3::SDL3-static)
     if(WIN32)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c hotkeys_win32.c window_material_win32.c window_color_win32.c)
     elseif(APPLE)
-        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m cursor_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m hotkeys_macos.c)
+        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m clip_types_apple.m media_controls_apple.m window_color_apple.m cursor_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m hotkeys_macos.c)
     elseif(UNIX AND NOT ANDROID)
         list(APPEND LNV_PLATFORM_SOURCES dbus_linux_internal.c system_prefs_linux.c media_controls_linux.c x11_hook.c drag_out_x11.c drag_out_wayland.c hotkeys_x11.c)
     endif()
@@ -65,7 +70,9 @@ function(lnv_platform_setup target sdl_link)
     elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         target_link_libraries(${target} PRIVATE "-framework CoreServices" "-framework CoreFoundation" "-framework Foundation" "-lobjc")
     elseif(APPLE)
-        target_link_libraries(${target} PRIVATE "-framework CoreFoundation")
+        target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_IOS=1)
+        target_link_libraries(${target} PRIVATE "-framework AVFoundation" "-framework CoreFoundation" "-framework CoreGraphics" "-framework Foundation" "-framework QuartzCore"
+            "-framework UIKit" "-framework UniformTypeIdentifiers" "-lobjc")
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)
