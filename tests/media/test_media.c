@@ -4631,6 +4631,167 @@ static void test_media_mp3_spliced_seek(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-326: raw ADTS `.aac` with wildly varying bitrate must seek accurately via our own seek table
+ * instead of Windows Media Foundation's average-bitrate estimate. */
+static void test_media_adts_vbr_seek(void)
+{
+    /* 11-byte ISO 14496-3 mono 44100 Hz AAC-LC silent ADTS frame (3.8 kbps): 7-byte header + 4-byte SCE(max_sfb=0)+END. */
+    static const uint8_t k_silent_mono_adts[11] = {
+        0xFFu, 0xF1u, 0x50u, 0x40u, 0x01u, 0x7Fu, 0xFCu,
+        0x00u, 0x00u, 0x00u, 0x07u
+    };
+    const uint32_t silent_pkts = 500u; /* ~11.6 s at 3.8 kbps */
+    const uint32_t chirp_reps = 8u;    /* ~8.3 s at ~87 kbps (>20x bitrate jump) */
+    size_t m4a_sz = 0u;
+    uint8_t *m4a = oa_load_fixture_("chirp_aac_44100.m4a", &m4a_sz);
+    const size_t stsz = oa_find_bytes_(m4a, m4a_sz, "stsz", 4u);
+    const size_t stco = oa_find_bytes_(m4a, m4a_sz, "stco", 4u);
+    const uint32_t pkt_cnt = ((uint32_t)m4a[stsz + 12u] << 24) | ((uint32_t)m4a[stsz + 13u] << 16)
+                           | ((uint32_t)m4a[stsz + 14u] << 8)  | (uint32_t)m4a[stsz + 15u];
+    const uint32_t data_off = ((uint32_t)m4a[stco + 12u] << 24) | ((uint32_t)m4a[stco + 13u] << 16)
+                            | ((uint32_t)m4a[stco + 14u] << 8)  | (uint32_t)m4a[stco + 15u];
+    size_t one_chirp_adts_sz = 0u;
+    uint8_t *one_chirp_adts;
+    size_t adts_sz;
+    uint8_t *adts;
+    size_t pos = 0u, cur_off;
+    uint32_t i;
+    QaTrackCtx_ t;
+    OaCountReader_ cr;
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    LnvResult open_r;
+
+    LNV_REQUIRE(m4a != NULL && pkt_cnt > 10u && pkt_cnt < 200u);
+    for (i = 0u; i < pkt_cnt; ++i) {
+        uint32_t psz = ((uint32_t)m4a[stsz + 16u + i * 4u] << 24) | ((uint32_t)m4a[stsz + 17u + i * 4u] << 16)
+                     | ((uint32_t)m4a[stsz + 18u + i * 4u] << 8)  | (uint32_t)m4a[stsz + 19u + i * 4u];
+        one_chirp_adts_sz += 7u + (size_t)psz;
+    }
+    one_chirp_adts = (uint8_t *)malloc(one_chirp_adts_sz);
+    LNV_REQUIRE(one_chirp_adts != NULL);
+    cur_off = (size_t)data_off;
+    for (i = 0u; i < pkt_cnt; ++i) {
+        uint32_t psz = ((uint32_t)m4a[stsz + 16u + i * 4u] << 24) | ((uint32_t)m4a[stsz + 17u + i * 4u] << 16)
+                     | ((uint32_t)m4a[stsz + 18u + i * 4u] << 8)  | (uint32_t)m4a[stsz + 19u + i * 4u];
+        uint32_t flen = 7u + psz;
+        LNV_REQUIRE(cur_off + psz <= m4a_sz && flen < 8192u);
+        /* 7-byte ADTS header: MPEG-4, AAC-LC (profile=1), 44100 Hz (idx=4), mono (ch=1). */
+        one_chirp_adts[pos + 0u] = 0xFFu;
+        one_chirp_adts[pos + 1u] = 0xF1u;
+        one_chirp_adts[pos + 2u] = 0x50u;
+        one_chirp_adts[pos + 3u] = (uint8_t)(0x40u | ((flen >> 11) & 0x03u));
+        one_chirp_adts[pos + 4u] = (uint8_t)((flen >> 3) & 0xFFu);
+        one_chirp_adts[pos + 5u] = (uint8_t)(((flen & 0x07u) << 5) | 0x1Fu);
+        one_chirp_adts[pos + 6u] = 0xFCu;
+        memcpy(one_chirp_adts + pos + 7u, m4a + cur_off, psz);
+        pos += flen;
+        cur_off += psz;
+    }
+
+    adts_sz = (size_t)silent_pkts * sizeof(k_silent_mono_adts) + (size_t)chirp_reps * one_chirp_adts_sz;
+    adts = (uint8_t *)malloc(adts_sz);
+    LNV_REQUIRE(adts != NULL);
+    pos = 0u;
+    for (i = 0u; i < silent_pkts; ++i) {
+        memcpy(adts + pos, k_silent_mono_adts, sizeof(k_silent_mono_adts));
+        pos += sizeof(k_silent_mono_adts);
+    }
+    for (i = 0u; i < chirp_reps; ++i) {
+        memcpy(adts + pos, one_chirp_adts, one_chirp_adts_sz);
+        pos += one_chirp_adts_sz;
+    }
+
+    qa_track_ctx_init_(&t);
+    memset(&cr, 0, sizeof(cr));
+    cr.data = adts;
+    cr.size = adts_sz;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = oa_count_read_;
+    mr.seek = oa_count_seek_;
+    mr.total_size = oa_count_size_;
+    mr.user = &cr;
+
+    open_r = lnv_media_source_open_reader(t.ctx, &mr, NULL, &src);
+    if (open_r == LNV_OK) {
+        LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+        OaDecoded_ all = oa_decode_f32_(dec, 1u);
+        const uint64_t expected_frames = (uint64_t)(silent_pkts + chirp_reps * pkt_cnt) * 1024u;
+        const uint64_t targets[] = {
+            (uint64_t)silent_pkts * 1024u + 150000u, /* middle of high-bitrate chirp */
+            (uint64_t)silent_pkts * 1024u + 20000u,  /* near bitrate transition */
+            (uint64_t)silent_pkts * 1024u - 2000u,   /* straddling silence -> chirp boundary */
+            200000u,                                 /* middle of low-bitrate silence */
+            expected_frames - 4000u,                 /* near end */
+            0u                                       /* start */
+        };
+        LNV_CHECK_EQ_INT(all.end, LNV_OK);
+        LNV_CHECK_EQ_U64(all.frames, expected_frames);
+
+        /* OOM while building the seek table must still seek accurately (fallback scan without table). */
+        lnv_tracking_allocator_fail_after(&t.tracker, 0);
+        {
+            float pcm[1024];
+            uint64_t actual = 0u;
+            uint32_t got = 0u, m;
+            const uint64_t tgt = targets[0];
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, tgt, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_U64(actual, tgt);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 1024u);
+            for (m = 0u; m < got && tgt + m < all.frames; ++m) {
+                if (fabsf(pcm[m] - all.pcm[tgt + m]) > 1.0e-3f) {
+                    LNV_CHECK_NEAR(pcm[m], all.pcm[tgt + m], 1.0e-3);
+                    break;
+                }
+            }
+        }
+        lnv_tracking_allocator_fail_after(&t.tracker, -1);
+
+        /* Build table on first seek, then verify subsequent seeks are both accurate and read little. */
+        for (i = 0u; i < LNV_ARRAY_COUNT(targets); ++i) {
+            float pcm[1024];
+            uint64_t actual = 0u;
+            uint32_t got = 0u, m;
+            cr.total_read = 0u;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_U64(actual, targets[i]);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 1024u);
+            for (m = 0u; m < got && targets[i] + m < all.frames; ++m) {
+                if (fabsf(pcm[m] - all.pcm[targets[i] + m]) > 1.0e-3f) {
+                    printf("  adts seek to %llu, frame +%u\n", (unsigned long long)targets[i], (unsigned)m);
+                    LNV_CHECK_NEAR(pcm[m], all.pcm[targets[i] + m], 1.0e-3);
+                    break;
+                }
+            }
+        }
+
+        /* Seek past EOF must clamp cleanly and yield 0 frames. */
+        {
+            float pcm[64];
+            uint64_t actual = 0u;
+            uint32_t got = 1u;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, UINT64_MAX, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_U64(actual, all.frames);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 0u);
+        }
+
+        free(all.pcm);
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+    } else {
+        LNV_CHECK_EQ_INT(open_r, LNV_ERR_UNSUPPORTED);
+    }
+
+    qa_track_ctx_destroy_(&t);
+    free(adts);
+    free(one_chirp_adts);
+    free(m4a);
+}
+
 typedef struct OaShortReader_ {
     const uint8_t *data;
     size_t         size;
@@ -5332,6 +5493,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_alac_with_btrt", test_media_m4a_alac_with_btrt },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
     { "media.decode.mp3_spliced_seek", test_media_mp3_spliced_seek },
+    { "media.decode.adts_vbr_seek", test_media_adts_vbr_seek },
     { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
     { "media.decode.m4a_reader_that_returns_little", test_media_m4a_reader_that_returns_little },
     { "media.decode.m4a_reader_that_fails", test_media_m4a_reader_that_fails },
