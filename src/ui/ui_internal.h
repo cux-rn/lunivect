@@ -679,6 +679,8 @@ typedef struct LnvUiAnimSlot_ {
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
     uint32_t next_node_slot;     /* intrusive singly-linked list of active/holding slots per node */
+    uint8_t pending_op;          /* deferred read-only seek/finish/cancel/destroy op (KI-2066) */
+    LnvAnimValue pending_av;     /* saved endpoint/sought value for pending_op */
 } LnvUiAnimSlot_;
 
 /* ==== Posted Task Entry ====================================================================== */
