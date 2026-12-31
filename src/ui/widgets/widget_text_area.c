@@ -3928,6 +3928,21 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     }
 }
 
+bool lnv_wta_select_(LnvUi *ui, LnvNode node, size_t from, size_t to)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextAreaState_ *st;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_AREA || n->widget_state == NULL || lnv_te_is_disabled_(n)) return false;
+    st = (LnvUiTextAreaState_ *)n->widget_state;
+    st->anchor = (uint32_t)lnv_wta_clamp_cp_boundary_(st, from);
+    st->caret = (uint32_t)lnv_wta_clamp_cp_boundary_(st, to);
+    st->has_preferred_x = false;
+    lnv_wta_ensure_caret_visible_(ui, n, st);
+    if (ui->focused_node.id == node.id) lnv_wta_update_ime_for_(ui, node);
+    lnv_wta_sync_events_(ui, node, false, true);
+    return true;
+}
+
 void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);

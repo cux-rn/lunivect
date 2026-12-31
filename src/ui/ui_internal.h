@@ -1333,7 +1333,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 30u
+#define LNV_UI_BUILTIN_STR_COUNT_ 32u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1610,6 +1610,9 @@ uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 #define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
 #define LNV_UI_EDIT_ASK     2u /* a widget of the application with `event` of its own: it is asked before the command runs */
 uint32_t lnv_ui_edit_target_for_app_(const LnvUi *ui, LnvNode node);
+/* Select from byte `from` to `to` in any text that can be selected; SIZE_MAX: its end. In a field that has the focus the keyboard comes
+ * back if somebody has put it away. */
+bool lnv_ui_text_select_for_app_(LnvUi *ui, LnvNode node, size_t from, size_t to);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
@@ -2237,6 +2240,8 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+bool lnv_wtf_select_(LnvUi *ui, LnvNode node, size_t from, size_t to);   /* bytes; no such widget: false */
+bool lnv_wta_select_(LnvUi *ui, LnvNode node, size_t from, size_t to);
 void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node);
 void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 

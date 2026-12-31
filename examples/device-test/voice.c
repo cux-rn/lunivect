@@ -9,6 +9,12 @@
 
 #define SONGS 100u
 
+#if defined(__ANDROID__)
+#  define HOW "先打开读屏：设置 → 无障碍 → TalkBack。左右划是下一个、上一个，点两下是按，在滑杆上按音量键是调大小，两根手指划是滚动。"
+#else
+#  define HOW "先打开读屏：设置 → 辅助功能 → 旁白。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。"
+#endif
+
 static const struct {
     const char *path, *what;
 } k_task[DT_VOICE_COUNT] = {
@@ -24,7 +30,8 @@ void dt_voice_tell(DtPages *p)
     DtVoice *v = &p->voice;
     uint32_t i;
     v->told_on = v->listens != NULL && v->listens();
-    dt_pages_say(p, "hear.on", v->listens == NULL ? "这里不知道旁白开没开。" : v->told_on ? "旁白开着，可以做了。" : "旁白还没有打开，先打开再做。");
+    dt_pages_say(p, "hear.on", v->listens == NULL ? "这里不知道读屏开没开。" : v->told_on ? "读屏开着，可以做了。" : "读屏还没有打开，先打开再做。");
+    dt_pages_say(p, "hear.how", HOW "打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。");
     dt_pages_say(p, "hear.off", v->listens != NULL && !v->told_on ? "1" : "");
     for (i = 0u; i < DT_VOICE_COUNT; ++i) {
         char text[160];
@@ -40,7 +47,7 @@ static void dt_voice_done(DtPages *p, uint32_t i)
     if (v->done[i] || (deaf && v->tried[i])) return;
     v->tried[i] = true;
     v->done[i] = !deaf;                                        /* who looks instead of listening has not tried what this is for */
-    dt_report_line(p->report, "旁白：%s：%s", k_task[i].what, deaf ? "做了，可是旁白没有开，不算" : v->listens != NULL ? "做到了（旁白开着）" : "做到了（不知道旁白开没开）");
+    dt_report_line(p->report, "读屏：%s：%s", k_task[i].what, deaf ? "做了，可是读屏没有开，不算" : v->listens != NULL ? "做到了（读屏开着）" : "做到了（不知道读屏开没开）");
     dt_voice_tell(p);
 }
 

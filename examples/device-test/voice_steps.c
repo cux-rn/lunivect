@@ -28,7 +28,7 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
     switch (step) {
     case 0u:
         if (r->hear(w, DT_HEAR_ALL, NULL, &places, &nameless) != LNV_OK) {
-            dt_report_line(p->report, "自检：这个系统上还没有读屏");
+            dt_report_line(p->report, "自检：程序自己问不到读屏，要从外面查");
             s.done = true;
             break;
         }
@@ -48,34 +48,43 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         expect(v->tried[DT_VOICE_SONG], "读屏在列表里翻到第 30 行，选中它");
         s.shot = "voice";
         break;
-    case 2u:
+    case 2u:                                                                /* two pictures of the two fields, for who listens to both (KI-2294) */
+        expect(r->plain(w) == LNV_OK, "旁边有一个系统的框");
+        s.wait_ms = 1200u;                                                  /* the keyboard */
+        s.shot = "field_system";
+        break;
+    case 3u:
         expect(r->hear(w, DT_HEAR_EDITED, "名字", NULL, NULL) == LNV_ERR_PRECONDITION, "没有在打字时，框是一个普通的元素");
         expect(lnv_node_focus(p->ui, v->name, LNV_FOCUS_POINTER) == LNV_OK, "框得到焦点");
         break;
-    case 3u:
+    case 4u:
         edited = r->hear(w, DT_HEAR_EDITED, "名字", NULL, NULL);
         if (!dt_step_wait(&s, edited == LNV_OK, waited_ms, DT_STEP_PATIENCE_MS)) break;                     /* the keyboard comes */
         expect(edited == LNV_OK, "在打字时，读屏拿到的是系统在编辑的那一个");
+        s.shot = "field_ours";
+        break;
+    case 5u:
+        r->plain_end();
         expect(r->type(DT_TYPE_INSERT, "hello", lnv_vec2(0.0f, 0.0f)) == LNV_OK, "打字");
         break;
-    case 4u:
+    case 6u:
         if (!dt_step_wait(&s, v->tried[DT_VOICE_NAME], waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(v->tried[DT_VOICE_NAME], "打的字到了");
         (void)lnv_node_focus(p->ui, none, LNV_FOCUS_PROGRAM);
         break;
-    case 5u:
+    case 7u:
         edited = r->hear(w, DT_HEAR_EDITED, "名字", NULL, NULL);
         if (!dt_step_wait(&s, edited == LNV_ERR_PRECONDITION, waited_ms, DT_STEP_PATIENCE_MS)) break;       /* it goes */
         expect(edited == LNV_ERR_PRECONDITION, "打完以后又是普通的元素");
         expect(r->hear(w, DT_HEAR_PRESS, "打开对话框", NULL, NULL) == LNV_OK, "读屏按按钮");
         break;
-    case 6u:
+    case 8u:
         places = places_now(r, w, &nameless);
         if (!dt_step_wait(&s, places >= 2u && places <= 4u, waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(places >= 2u && places <= 4u && nameless == 0u, "对话框开着时只念得到它里面的");
         expect(r->hear(w, DT_HEAR_BACK, NULL, NULL, NULL) == LNV_OK, "两根手指画 Z");
         break;
-    case 7u:
+    case 9u:
         places = places_now(r, w, &nameless);
         if (!dt_step_wait(&s, v->tried[DT_VOICE_DIALOG] && places >= 15u, waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(v->tried[DT_VOICE_DIALOG], "对话框关了");

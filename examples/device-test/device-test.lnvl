@@ -272,7 +272,7 @@
               visibility = bind "if(hear.off == '', 'collapsed', 'visible')"; };
             { Text; text = bind "hear.on"; width = "fill"; textWrap = "word"; fontWeight = 600; visibility = bind "if(hear.off == '', 'visible', 'collapsed')"; };
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
-              text = "先打开读屏：苹果是设置 → 辅助功能 → 旁白，安卓是设置 → 无障碍 → TalkBack。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。"; };
+              text = bind "hear.how"; };
             { Text; text = bind "hear.t0"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
             { Switch; id = "lamp"; accessibleName = "灯"; onChange = "onLamp"; };
             { Text; text = bind "hear.t1"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
@@ -325,7 +325,7 @@
         { Button; id = "tab4"; width = "fill"; padding = { 0, 10 }; text = "系统"; onClick = "onPage"; variant = bind "if(ui.page == 4, 'primary', 'ghost')"; };
         { Button; id = "tab5"; width = "fill"; padding = { 0, 10 }; text = "声音"; onClick = "onPage"; variant = bind "if(ui.page == 5, 'primary', 'ghost')"; };
         { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "颜色"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
-        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "旁白"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
+        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "读屏"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
         { Button; id = "tab8"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 8, 'primary', 'ghost')"; };
         { Button; id = "tab9"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 9, 'primary', 'ghost')"; };
     };

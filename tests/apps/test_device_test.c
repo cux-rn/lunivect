@@ -1206,7 +1206,7 @@ static void test_voice_off(void)
     g_listening = false;
     dt_voice_set(&f.pages, maybe_listens);
     fix_frame(&f);
-    LNV_CHECK(says(&f, "hear.on", "旁白还没有打开，先打开再做。") && says(&f, "hear.off", "1"));
+    LNV_CHECK(says(&f, "hear.on", "读屏还没有打开，先打开再做。") && says(&f, "hear.off", "1"));
     for (i = 0u; i < 2u; ++i) do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
     do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
     LNV_CHECK(!f.pages.voice.done[DT_VOICE_LAMP]);
@@ -1216,16 +1216,16 @@ static void test_voice_off(void)
     g_listening = true;                                                      /* with the button at the side */
     LNV_CHECK(says(&f, "hear.off", "1"));
     dt_voice_look(&f.pages);
-    LNV_CHECK(says(&f, "hear.on", "旁白开着，可以做了。") && says(&f, "hear.off", ""));
+    LNV_CHECK(says(&f, "hear.on", "读屏开着，可以做了。") && says(&f, "hear.off", ""));
     do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
     do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
     LNV_CHECK(f.pages.voice.done[DT_VOICE_LAMP]);
     LNV_CHECK(says(&f, "hear.t0", "1. 把“灯”打开：做到了"));
     text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
-    at = strstr(text, "旁白：把“灯”打开：做了，可是旁白没有开，不算");
+    at = strstr(text, "读屏：把“灯”打开：做了，可是读屏没有开，不算");
     LNV_REQUIRE(at != NULL);
     LNV_CHECK(strstr(strstr(at, "不算") + 1, "不算") == NULL);               /* one line, however often it is done */
-    LNV_CHECK(strstr(text, "旁白：把“灯”打开：做到了（旁白开着）") != NULL);
+    LNV_CHECK(strstr(text, "读屏：把“灯”打开：做到了（读屏开着）") != NULL);
     g_listening = false;
     dt_pages_open(&f.pages, DT_PAGE_DEVICE);                                 /* nobody looks at the page */
     dt_voice_look(&f.pages);
@@ -1266,7 +1266,7 @@ static void test_voice(void)
     for (i = 0u; i < 60u; ++i) fix_frame(&f);
     LNV_CHECK(f.pages.voice.done[DT_VOICE_DIALOG]);
     text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
-    LNV_CHECK(strstr(text, "旁白：把“灯”打开：做到了（旁白开着）") != NULL && strstr(text, "Secret") == NULL && strstr(text, "Hello") == NULL);
+    LNV_CHECK(strstr(text, "读屏：把“灯”打开：做到了（读屏开着）") != NULL && strstr(text, "Secret") == NULL && strstr(text, "Hello") == NULL);
     LNV_CHECK_OK(lnv_store_get(f.pages.store, "hear.t4", &shown));
     LNV_CHECK(shown.type == LNV_VALUE_STRING && shown.u.str.len > 9u && memcmp(shown.u.str.ptr + shown.u.str.len - 9u, "做到了", 9u) == 0);
     fix_end(&f);
@@ -1277,7 +1277,8 @@ static struct {
     Fix *f;
     LnvA11yTree_ tree;
     LnvStrBuf text;
-    uint32_t wrong;
+    uint32_t wrong, shots;
+    uint32_t plain;                                            /* 1: the field of the system is there; 2: it has been */
 } g_reads;
 
 static uint32_t read_named(const char *name, uint32_t *places, uint32_t *nameless)
@@ -1333,6 +1334,19 @@ static LnvResult reads_type(DtTypeWhat what, const char *text, LnvVec2 at)
     return LNV_OK;
 }
 
+static LnvResult reads_plain(const LnvPlatformWindow *window)
+{
+    LNV_UNUSED(window);
+    LNV_CHECK_EQ_U64(g_reads.plain, 0u);
+    g_reads.plain = 1u;
+    return LNV_OK;
+}
+static void reads_plain_end(void)
+{
+    LNV_CHECK_EQ_U64(g_reads.plain, 1u);
+    g_reads.plain = 2u;
+}
+
 static void reads_expect(bool good, const char *what)
 {
     if (good) return;
@@ -1343,7 +1357,7 @@ static void reads_expect(bool good, const char *what)
 /* The steps of --self-test for that page: in a simulator it takes an hour to see that one is wrong. */
 static void test_voice_steps(void)
 {
-    static const DtReader reader = {reads_hear, reads_type};
+    static const DtReader reader = {reads_hear, reads_type, reads_plain, reads_plain_end};
     Fix f;
     uint32_t step = 0u, waited = 0u, turns;
     bool done = false;
@@ -1366,8 +1380,11 @@ static void test_voice_steps(void)
         waited = s.stay ? waited + s.wait_ms : 0u;
         step += s.stay ? 0u : 1u;
         done = s.done;
+        if (s.shot != NULL) g_reads.shots += 1u;
+        if (s.shot != NULL && strncmp(s.shot, "field", 5u) == 0) LNV_CHECK_EQ_U64(g_reads.plain, 1u);       /* both are in the picture */
     }
-    LNV_CHECK(done && step == 9u && g_reads.wrong == 0u);
+    LNV_CHECK(done && step == 11u && g_reads.wrong == 0u);
+    LNV_CHECK(g_reads.plain == 2u && g_reads.shots == 3u);
     LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
     lnv_a11y_tree_destroy_(&g_reads.tree);
     lnv_strbuf_destroy(&g_reads.text);

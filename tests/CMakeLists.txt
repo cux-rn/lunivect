@@ -1334,6 +1334,8 @@ if(TARGET Lunivect::UI)
         ui/test_ui_rules.c
         ui/test_ui_a11y.c
         ui/test_ui_reader.c
+        ui/test_ui_shot.c
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_shot.c"
         "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"
         "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c"
         ui/test_ui_scroll.c
@@ -1450,6 +1452,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.a11y PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.reader COMMAND lnv_ui_tests ui.reader.)
     set_tests_properties(ui.reader PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.shot COMMAND lnv_ui_tests ui.shot.)
+    set_tests_properties(ui.shot PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
     add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.doc_tabs. ui.widgets.basic. ui.widgets.controls.
              ui.widgets.extended. ui.edge_fade.)

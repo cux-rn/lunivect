@@ -6,7 +6,7 @@
  * class of the window: while somebody types, SDL gives the keys to a view of its own, and the system would ask only that one.
  * SPDX-License-Identifier: MIT
  */
-#include "a11y_apple.h"
+#include "a11y_bridge.h"
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -34,10 +34,10 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 /* A place where the reader stops. The system may keep it for longer than what it stands for lives: then `bridge` is NULL. */
 @interface LnvAxElement_ : NSAccessibilityElement {
 @public
-    LnvA11yApple_ *_bridge;
+    LnvA11yBridge_ *_bridge;
     uint32_t _number;
     uint32_t _holder;                  /* the number of the list that it is in; 0 = none */
-    uint32_t _read;                    /* when: LnvA11yApple_.when */
+    uint32_t _read;                    /* when: LnvA11yBridge_.when */
     NSString *_name, *_text, *_help;
     NSRect _box;                       /* in the UI */
     uint32_t _can, _states;            /* LNV_SEM_ACTION_*, LNV_SEM_STATE_* */
@@ -53,7 +53,7 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 /* A list, a table or a tree: the reader goes into it and out of it again. */
 @interface LnvAxGroup_ : NSAccessibilityElement {
 @public
-    LnvA11yApple_ *_bridge;
+    LnvA11yBridge_ *_bridge;
     uint32_t _number;
     bool _tree;
     NSRect _box;                       /* in the UI */
@@ -66,7 +66,7 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 @interface LnvAxView_ : NSView
 @end
 
-struct LnvA11yApple_ {
+struct LnvA11yBridge_ {
     const LnvAllocator *allocator;
     LnvUi *ui;
     NSView *view;                      /* where the UI is drawn; not retained */
@@ -105,7 +105,7 @@ static void am_set_(NSString **where, NSString *s)
     *where = [s copy];
 }
 
-static void am_kick_(LnvA11yApple_ *b)
+static void am_kick_(LnvA11yBridge_ *b)
 {
     b->when += 1u;
     if (b->host.kick != NULL) b->host.kick(b->host.user);
@@ -116,7 +116,7 @@ static void am_kick_(LnvA11yApple_ *b)
 /* Read it again, once in a frame. While the UI is being updated, and when what it was is gone: what was read last. */
 static void am_read_(LnvAxElement_ *e)
 {
-    LnvA11yApple_ *b = e->_bridge;
+    LnvA11yBridge_ *b = e->_bridge;
     LnvSemanticInfo info = lnv_semantic_info_init();
     LnvSemanticId id;
     LnvStrBuf text;
@@ -154,7 +154,7 @@ static void am_read_(LnvAxElement_ *e)
 /* The handlers of the application run inside of it: after it the window may be gone, and the bridge with it. */
 static BOOL am_do_(LnvAxElement_ *e, uint32_t action, const LnvValue *arg)
 {
-    LnvA11yApple_ *b = e->_bridge;
+    LnvA11yBridge_ *b = e->_bridge;
     if (b == NULL || b->held) return NO;
     am_read_(e);
     if ((e->_can & action) == 0u || (e->_states & LNV_SEM_STATE_DISABLED) != 0u) return NO;
@@ -205,7 +205,7 @@ static NSAccessibilityRole am_role_(const LnvAxElement_ *e)
 }
 
 /* From the corner of the UI to the screen, whose corner is at the bottom. */
-static NSRect am_on_screen_(const LnvA11yApple_ *b, NSRect r)
+static NSRect am_on_screen_(const LnvA11yBridge_ *b, NSRect r)
 {
     NSView *v = b != NULL ? b->view : nil;
     if (v == nil || v.window == nil) return NSZeroRect;
@@ -213,7 +213,7 @@ static NSRect am_on_screen_(const LnvA11yApple_ *b, NSRect r)
     return [v.window convertRectToScreen:[v convertRect:r toView:nil]];
 }
 
-static LnvVec2 am_in_ui_(const LnvA11yApple_ *b, NSPoint at)
+static LnvVec2 am_in_ui_(const LnvA11yBridge_ *b, NSPoint at)
 {
     NSView *v = b->view;
     at = [v convertPoint:[v.window convertPointFromScreen:at] fromView:nil];
@@ -257,7 +257,7 @@ static NSRange am_within_(NSRange r, NSUInteger length)
 /* The line as it is seen that `byte` is in; false: there is none. */
 static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, uint32_t *out_till)
 {
-    const LnvA11yApple_ *b = e->_bridge;
+    const LnvA11yBridge_ *b = e->_bridge;
     return b != NULL && !b->held &&
            lnv_ui_semantic_text_unit_range(b->ui, lnv_a11y_id_(&b->tree.ids, e->_number), 0u, byte, out_from, out_till) == LNV_OK;
 }
@@ -273,7 +273,7 @@ static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, 
 - (BOOL)isAccessibilityElement { return _bridge != NULL; }
 - (id)accessibilityParent
 {
-    LnvA11yApple_ *b = _bridge;
+    LnvA11yBridge_ *b = _bridge;
     void **at = b != NULL && _holder != 0u ? lnv_a11y_object_(&b->tree.ids, _holder) : NULL;
     if (b == NULL) return nil;
     if (at != NULL && *at != NULL && [(id)*at isKindOfClass:[LnvAxGroup_ class]]) return (id)*at;
@@ -429,7 +429,7 @@ static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, 
 }
 - (NSRect)accessibilityFrameForRange:(NSRange)range
 {
-    LnvA11yApple_ *b = _bridge;
+    LnvA11yBridge_ *b = _bridge;
     LnvRect lines[64], all;
     uint32_t n = 0u, i;
     am_read_(self);
@@ -445,7 +445,7 @@ static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, 
 }
 - (NSRange)accessibilityRangeForPosition:(NSPoint)at
 {
-    LnvA11yApple_ *b = _bridge;
+    LnvA11yBridge_ *b = _bridge;
     uint32_t byte = 0u;
     NSUInteger first;
     am_read_(self);
@@ -518,7 +518,7 @@ static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, 
 - (NSArray *)accessibilitySelectedRows { return _tree ? self.accessibilitySelectedChildren : nil; }
 - (NSRect)accessibilityFrame
 {
-    LnvA11yApple_ *b = _bridge;
+    LnvA11yBridge_ *b = _bridge;
     if (b == NULL) return NSZeroRect;
     if (!b->held) {                                                          /* else where it was last */
         LnvSemanticInfo info = lnv_semantic_info_init();
@@ -551,7 +551,7 @@ static void am_drop_(void *object, void *user)
 }
 
 /* Where the object of a number is kept, if it is one of these: a list with a name that has nothing in it is read itself. */
-static void **am_kept_(LnvA11yApple_ *b, uint32_t number, Class kind)
+static void **am_kept_(LnvA11yBridge_ *b, uint32_t number, Class kind)
 {
     void **at = lnv_a11y_object_(&b->tree.ids, number);
     if (at != NULL && *at != NULL && ![(id)*at isKindOfClass:kind]) {
@@ -561,7 +561,7 @@ static void **am_kept_(LnvA11yApple_ *b, uint32_t number, Class kind)
     return at;
 }
 
-static LnvAxElement_ *am_element_(LnvA11yApple_ *b, uint32_t number)
+static LnvAxElement_ *am_element_(LnvA11yBridge_ *b, uint32_t number)
 {
     void **at = am_kept_(b, number, [LnvAxElement_ class]);
     if (at == NULL) return nil;
@@ -576,7 +576,7 @@ static LnvAxElement_ *am_element_(LnvA11yApple_ *b, uint32_t number)
     return (LnvAxElement_ *)*at;
 }
 
-static LnvAxGroup_ *am_group_(LnvA11yApple_ *b, LnvSemanticId holder)
+static LnvAxGroup_ *am_group_(LnvA11yBridge_ *b, LnvSemanticId holder)
 {
     const uint32_t number = lnv_a11y_number_(&b->tree.ids, holder);
     void **at = am_kept_(b, number, [LnvAxGroup_ class]);
@@ -604,7 +604,7 @@ static LnvAxGroup_ *am_group_(LnvA11yApple_ *b, LnvSemanticId holder)
  * is told about when it changes; what nobody listens to costs a message. */
 static void am_observe_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
 {
-    LnvA11yApple_ *b = (LnvA11yApple_ *)user;
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)user;
     uint32_t i;
     lnv_a11y_observe_(ui, events, count, &b->tree);
     for (i = 0u; i < count; ++i) {
@@ -618,7 +618,7 @@ static void am_observe_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t coun
     }
 }
 
-static NSArray *am_elements_(LnvA11yApple_ *b)
+static NSArray *am_elements_(LnvA11yBridge_ *b)
 {
     NSMutableArray *all;
     const LnvA11yStop_ *stops;
@@ -660,7 +660,7 @@ static NSArray *am_elements_(LnvA11yApple_ *b)
 }
 
 /* What has the keys; nil: nothing that the reader stops at. */
-static LnvAxElement_ *am_focus_(LnvA11yApple_ *b)
+static LnvAxElement_ *am_focus_(LnvA11yBridge_ *b)
 {
     uint32_t number;
     (void)am_elements_(b);
@@ -669,7 +669,7 @@ static LnvAxElement_ *am_focus_(LnvA11yApple_ *b)
     return lnv_a11y_is_stop_(&b->tree, number) ? am_element_(b, number) : nil;
 }
 
-static id am_hit_(LnvA11yApple_ *b, NSPoint at)
+static id am_hit_(LnvA11yBridge_ *b, NSPoint at)
 {
     uint32_t number;
     (void)am_elements_(b);
@@ -683,7 +683,7 @@ static id am_hit_(LnvA11yApple_ *b, NSPoint at)
 static char g_am_bridge_, g_am_ours_;
 
 /* Of a view or of a window. */
-static LnvA11yApple_ *am_of_(id of) { return (LnvA11yApple_ *)[(NSValue *)objc_getAssociatedObject(of, &g_am_bridge_) pointerValue]; }
+static LnvA11yBridge_ *am_of_(id of) { return (LnvA11yBridge_ *)[(NSValue *)objc_getAssociatedObject(of, &g_am_bridge_) pointerValue]; }
 
 static bool am_says_itself_(Class c, SEL s) { return class_getInstanceMethod(c, s) != class_getInstanceMethod(class_getSuperclass(c), s); }
 
@@ -699,7 +699,7 @@ static void am_add_focus_(Class c)
     const SEL focus = @selector(accessibilityFocusedUIElement);
     am_add_(c, focus, ^id(id of) {
         struct objc_super s = {of, up};
-        LnvA11yApple_ *b = am_of_(of);
+        LnvA11yBridge_ *b = am_of_(of);
         id on = b != NULL ? am_focus_(b) : nil;
         return on != nil ? on : ((id (*)(struct objc_super *, SEL)) objc_msgSendSuper)(&s, focus);
     });
@@ -719,12 +719,12 @@ static bool am_teach_(Class c, bool window)
     if (window) return true;
     am_add_(c, children, ^NSArray *(NSView *v) {
         struct objc_super s = {v, up};
-        LnvA11yApple_ *b = am_of_(v);
+        LnvA11yBridge_ *b = am_of_(v);
         return b != NULL ? am_elements_(b) : ((NSArray * (*)(struct objc_super *, SEL)) objc_msgSendSuper)(&s, children);
     });
     am_add_(c, hit, ^id(NSView *v, NSPoint at) {
         struct objc_super s = {v, up};
-        LnvA11yApple_ *b = am_of_(v);
+        LnvA11yBridge_ *b = am_of_(v);
         id on = b != NULL ? am_hit_(b, at) : nil;
         return on != nil ? on : ((id (*)(struct objc_super *, SEL, NSPoint)) objc_msgSendSuper)(&s, hit, at);
     });
@@ -734,16 +734,16 @@ static bool am_teach_(Class c, bool window)
 @implementation LnvAxView_
 - (NSView *)hitTest:(NSPoint)at { LNV_UNUSED(at); return nil; }
 - (BOOL)isAccessibilityElement { return NO; }
-- (NSArray *)accessibilityChildren { LnvA11yApple_ *b = am_of_(self); return b != NULL ? am_elements_(b) : nil; }
-- (id)accessibilityFocusedUIElement { LnvA11yApple_ *b = am_of_(self); return b != NULL ? am_focus_(b) : nil; }
-- (id)accessibilityHitTest:(NSPoint)at { LnvA11yApple_ *b = am_of_(self); return b != NULL ? am_hit_(b, at) : nil; }
+- (NSArray *)accessibilityChildren { LnvA11yBridge_ *b = am_of_(self); return b != NULL ? am_elements_(b) : nil; }
+- (id)accessibilityFocusedUIElement { LnvA11yBridge_ *b = am_of_(self); return b != NULL ? am_focus_(b) : nil; }
+- (id)accessibilityHitTest:(NSPoint)at { LnvA11yBridge_ *b = am_of_(self); return b != NULL ? am_hit_(b, at) : nil; }
 @end
 
 /* ==== The window ============================================================================== */
 
-LnvA11yApple_ *lnv_a11y_apple_create_(LnvUi *ui, const LnvAllocator *allocator, void *view, const LnvA11yHost_ *host)
+LnvA11yBridge_ *lnv_a11y_bridge_create_(LnvUi *ui, const LnvAllocator *allocator, void *view, const LnvA11yHost_ *host)
 {
-    LnvA11yApple_ *b = (LnvA11yApple_ *)lnv_alloc(allocator, sizeof(*b), LNV_ALIGNOF(LnvA11yApple_));
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)lnv_alloc(allocator, sizeof(*b), LNV_ALIGNOF(LnvA11yBridge_));
     if (b == NULL) return NULL;
     memset(b, 0, sizeof(*b));
     b->allocator = allocator;
@@ -772,7 +772,7 @@ LnvA11yApple_ *lnv_a11y_apple_create_(LnvUi *ui, const LnvAllocator *allocator, 
     return b;
 }
 
-static void am_end_(LnvA11yApple_ *b)
+static void am_end_(LnvA11yBridge_ *b)
 {
     if (!b->asked) return;
     (void)lnv_ui_set_semantic_observer(b->ui, NULL, NULL);
@@ -782,7 +782,7 @@ static void am_end_(LnvA11yApple_ *b)
     b->asked = false;
 }
 
-void lnv_a11y_apple_destroy_(LnvA11yApple_ *b)
+void lnv_a11y_bridge_destroy_(LnvA11yBridge_ *b)
 {
     if (b == NULL) return;
     @autoreleasepool {
@@ -793,16 +793,16 @@ void lnv_a11y_apple_destroy_(LnvA11yApple_ *b)
         [b->asked_view release];
         am_end_(b);
     }
-    lnv_free(b->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvA11yApple_));
+    lnv_free(b->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvA11yBridge_));
 }
 
-void lnv_a11y_apple_hold_(LnvA11yApple_ *b)
+void lnv_a11y_bridge_hold_(LnvA11yBridge_ *b)
 {
     if (b != NULL) b->held = true;
 }
 
 /* What has become of the things that the system knows. */
-static void am_tell_(LnvA11yApple_ *b, int64_t now_ns)
+static void am_tell_(LnvA11yBridge_ *b, int64_t now_ns)
 {
     uint32_t i;
     for (i = 0u; i < b->changed.count; ++i) {
@@ -830,13 +830,14 @@ static void am_tell_(LnvA11yApple_ *b, int64_t now_ns)
     b->changed.count = 0u;
 }
 
-void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
+void lnv_a11y_bridge_update_(LnvA11yBridge_ *b, int64_t now_ns, float scale)
 {
     LnvA11yNews_ news;
     LnvAxElement_ *on;
     NSWindow *window;
     const char *text;
     bool now = false, any;
+    LNV_UNUSED(scale);
     if (b == NULL) return;
     b->held = false;
     if (!b->asked) return;
@@ -867,7 +868,7 @@ void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
     }
 }
 
-void lnv_a11y_apple_rest_(LnvA11yApple_ *b)
+void lnv_a11y_bridge_rest_(LnvA11yBridge_ *b)
 {
     if (b == NULL || b->held || [NSWorkspace sharedWorkspace].voiceOverEnabled || [NSWorkspace sharedWorkspace].switchControlEnabled) return;
     am_end_(b);

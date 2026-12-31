@@ -1894,6 +1894,41 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     }
 }
 
+bool lnv_wtf_select_(LnvUi *ui, LnvNode node, size_t from, size_t to)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextFieldState_ *st;
+    LnvWidgetSelf self;
+    const char *text;
+    size_t len = 0u;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_FIELD || n->widget_state == NULL || lnv_te_is_disabled_(n)) return false;
+    st = (LnvUiTextFieldState_ *)n->widget_state;
+    text = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &len);
+    if (from > len) from = len;
+    if (to > len) to = len;
+    while (from != 0u && from < len && ((uint8_t)text[from] & 0xC0u) == 0x80u) --from;
+    while (to != 0u && to < len && ((uint8_t)text[to] & 0xC0u) == 0x80u) --to;
+    st->anchor = from;
+    st->caret = to;
+    st->caret_visible = true;
+    self.ui = ui;
+    self.node = node;
+    self.state = st;
+    lnv_uisem_notify_text_sel_(ui, node);
+    if (ui->focused_node.id == node.id) lnv_wtf_update_ime_rect_(&self);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+    return true;
+}
+
+bool lnv_ui_text_select_for_app_(LnvUi *ui, LnvNode node, size_t from, size_t to)
+{
+    LnvTextRange range;
+    if (lnv_wtf_select_(ui, node, from, to) || lnv_wta_select_(ui, node, from, to)) return true;
+    range.start_byte = from < UINT32_MAX ? (uint32_t)from : UINT32_MAX;
+    range.end_byte = to < UINT32_MAX ? (uint32_t)to : UINT32_MAX;
+    return lnv_ui_text_set_selection(ui, node, range) == LNV_OK;
+}
+
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);

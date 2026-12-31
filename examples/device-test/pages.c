@@ -20,7 +20,7 @@ static const unsigned char dt_layout[] = {
 #include "device-test.lnvl.inc" /* the bytes of the file: embed.cmake */
 };
 
-static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "颜色", "旁白", "前后台", "导出"};
+static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "颜色", "读屏", "前后台", "导出"};
 
 /* One for each finger. */
 static const LnvColor8 k_color[DT_FINGERS] = {{229u, 72u, 77u, 255u},  {0u, 114u, 245u, 255u}, {46u, 158u, 91u, 255u}, {245u, 145u, 0u, 255u},
@@ -65,6 +65,7 @@ static LnvResult speak_chinese(LnvUi *ui)
         {LNV_UI_STR_SELECT_ALL, "全选"},    {LNV_UI_STR_MOVE_UP, "上移"},   {LNV_UI_STR_MOVE_DOWN, "下移"},
         {LNV_UI_STR_EXPAND, "展开"},        {LNV_UI_STR_COLLAPSE, "收起"},  {LNV_UI_STR_TAB_POSITION, "第 {0} 个，共 {1} 个"},
         {LNV_UI_STR_TOAST_DISMISS, "关闭"}, {LNV_UI_STR_COMBO_EMPTY, "没有内容"},
+        {LNV_UI_STR_LINK, "链接"},          {LNV_UI_STR_TAB, "标签页"},
     };
     return lnv_ui_set_string_overrides(ui, words, (uint32_t)LNV_ARRAY_COUNT(words));
 }

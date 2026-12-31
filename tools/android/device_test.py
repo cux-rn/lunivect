@@ -8,11 +8,15 @@ a page can be photographed and when it wants to be sent away; after that it is c
 lunivect-test.txt are in the folder, and crash.txt if it has crashed. The exit status is 0 if the program has come to its end and nothing was
 wrong. Whether the pictures look right, somebody has to see. They show the whole screen, with the status bar: they are not for others.
 
+At the end somebody with a screen reader goes through it (Reader.java in the program): what TalkBack would find on each page, and what comes of
+what it does there, is in heard.txt and reader.txt. TalkBack itself stays off, and how it sounds nobody has heard then.
+
 --root: some devices ask their user before they install something from a computer; with root they do not. The file goes to
 /data/local/tmp and is installed from there.
 --alone: no pictures, and the program waits for nobody.
 --remove: uninstall it at the end.
 --page: one page of the program alone, while something is being changed there.
+--reader: only the part with the screen reader.
 
 ANDROID_SERIAL says which device if there are several. The screen is turned on for this and off again afterwards; a device that is locked with
 a code stays as it is. Nothing is changed in the settings.
@@ -46,6 +50,33 @@ FOLDER = f"/sdcard/Android/data/{BUNDLE}/files"
 REPORT = f"{FOLDER}/lunivect-test.txt"
 STAGED = "/data/local/tmp/lunivect-device-test.apk"
 SILENCE_SECONDS = 5         # then somebody looks whether the program is still there
+READER_SECONDS = 300
+
+# Some of what is on the pages, and as what a service has to find it: page and name, class and what is said of it.
+HEARD = {("设备", "这台设备"): ("TextView", "标题"), ("设备", "导出"): ("Button", "能点"), ("打字", "中文"): ("EditText", "能点 能写"),
+         ("打字", "密码"): ("EditText", "能点 能写 密码"), ("声音", "放音乐"): ("Button", "能点"), ("声音", "短片"): ("ImageView", ""),
+         ("颜色", "广色域和 HDR"): ("Switch", "能点"), ("读屏", "灯"): ("Switch", "能点"), ("读屏", "亮度"): ("SeekBar", ""),
+         ("读屏", "名字"): ("EditText", "能点 能写"), ("导出", "导出结果"): ("Button", "能点")}
+
+
+def reader_said(text):
+    """What Reader.java has written: the places where a reader stops, and what is wrong with them."""
+    heard = re.findall(r"^INSTRUMENTATION_STATUS: heard=(.*)$", text, re.M)
+    checks = re.findall(r"^INSTRUMENTATION_STATUS: check=(good|bad): (.*)$", text, re.M)
+    wrong = [f"screen reader: {what}" for how, what in checks if how == "bad"]
+    if not checks or not re.search(r"^INSTRUMENTATION_CODE: 0\s*$", text, re.M):
+        wrong.append("the screen reader has not come to its end")
+    places = {}
+    for line in heard:
+        page, kind, name, _, marks, _ = (line.split("|") + [""] * 6)[:6]
+        places.setdefault((page, name), (kind, marks.split()))
+    for place, (kind, marks) in HEARD.items():
+        found = places.get(place)
+        if found is None:
+            wrong.append(f"screen reader: nothing is called {place[1]} on {place[0]}")
+        elif found[0] != kind or not set(marks.split()) <= set(found[1]):
+            wrong.append(f"screen reader: {place[1]} on {place[0]} is {found[0]} {' '.join(found[1])}, not {kind} {marks}")
+    return heard, wrong
 
 
 # What the program says that its window has, and what the system calls that (ADATASPACE_...).
@@ -121,6 +152,28 @@ class Device:
             file.write(text)
         return True
 
+    def read(self, to):
+        """Somebody with a screen reader goes through it. What they say goes into the file `to`, and is returned."""
+        self.shell("am", "force-stop", BUNDLE)
+        with open(to, "wb") as file:
+            reader = subprocess.Popen([self.adb, "shell", f"am instrument -w -r {BUNDLE}/.Reader"], stdin=subprocess.DEVNULL, stdout=file,
+                                      stderr=subprocess.STDOUT)
+            try:
+                for _ in range(40):                         # some systems do not let a program open its window by itself
+                    with open(to, "rb") as so_far:
+                        if b"ready=yes" in so_far.read():
+                            break
+                    time.sleep(0.25)
+                self.start()
+                reader.wait(READER_SECONDS)
+            except subprocess.TimeoutExpired:
+                print(f"the screen reader is not through in {READER_SECONDS} seconds", flush=True)
+            finally:
+                reader.kill()
+                reader.wait()
+        with open(to, encoding="utf-8", errors="replace") as file:
+            return file.read()
+
     def picture(self, to):
         data = self.run("exec-out", "screencap", "-p")
         at = data.find(b"\x89PNG")                          # some devices say something about their displays before it
@@ -152,30 +205,17 @@ def listen(lines, runs, heard, longest=ios.LONGEST_SECONDS, silence=SILENCE_SECO
             return
 
 
-def main(argv):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--apk", help="without it, the one that is installed")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--root", action="store_true")
-    parser.add_argument("--alone", action="store_true")
-    parser.add_argument("--remove", action="store_true")
-    parser.add_argument("--page", choices=["draw", "touch", "typing", "system", "sound", "color", "voice", "life"], help="that one alone")
-    args = parser.parse_args(argv)
-    device = Device(find_adb())
-    os.makedirs(args.out, exist_ok=True)
-    if args.apk:
-        said = device.install(args.apk, args.root)
-        if "Success" not in said:
-            print(f"device_test.py: not installed: {said[-300:]}", file=sys.stderr)
-            return 1
-    elif not device.installed():
-        print(f"device_test.py: {BUNDLE} is not on the device: --apk", file=sys.stderr)
-        return 1
-    device.shell("rm", "-rf", FOLDER)                       # the report of another time, and its answers
-    device.shell("input", "keyevent", "KEYCODE_WAKEUP")
-    device.shell("wm", "dismiss-keyguard")
-    device.run("logcat", "-c")
+def read_through(device, out):
+    """What is wrong with what a screen reader finds."""
+    heard, wrong = reader_said(device.read(os.path.join(out, "reader.txt")))
+    with open(os.path.join(out, "heard.txt"), "w", encoding="utf-8", newline="\n") as file:
+        file.write("".join(line + "\n" for line in heard))
+    print(f"a screen reader stops at {len(heard)} places", flush=True)
+    return wrong
 
+
+def go_through(device, args):
+    """The program goes through its pages by itself. What was wrong."""
     said = []
     report = os.path.join(args.out, "lunivect-test.txt")
     log = subprocess.Popen([device.adb, "logcat", "-v", "raw", "-s", f"{TAG}:V"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -248,6 +288,35 @@ def main(argv):
             problems += ios.open_again(lambda: device.start(fresh=True), lambda: times(ios.times_seen))
             device.picture(os.path.join(args.out, "again.png"))
             device.report(report)
+            problems += read_through(device, args.out)
+    return problems
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--apk", help="without it, the one that is installed")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--root", action="store_true")
+    parser.add_argument("--alone", action="store_true")
+    parser.add_argument("--remove", action="store_true")
+    parser.add_argument("--page", choices=["draw", "touch", "typing", "system", "sound", "color", "voice", "life"], help="that one alone")
+    parser.add_argument("--reader", action="store_true")
+    args = parser.parse_args(argv)
+    device = Device(find_adb())
+    os.makedirs(args.out, exist_ok=True)
+    if args.apk:
+        said = device.install(args.apk, args.root)
+        if "Success" not in said:
+            print(f"device_test.py: not installed: {said[-300:]}", file=sys.stderr)
+            return 1
+    elif not device.installed():
+        print(f"device_test.py: {BUNDLE} is not on the device: --apk", file=sys.stderr)
+        return 1
+    device.shell("rm", "-rf", FOLDER)                       # the report of another time, and its answers
+    device.shell("input", "keyevent", "KEYCODE_WAKEUP")
+    device.shell("wm", "dismiss-keyguard")
+    device.run("logcat", "-c")
+    problems = read_through(device, args.out) if args.reader else go_through(device, args)
     device.shell("am", "force-stop", BUNDLE)
     if args.remove:
         device.shell(*(["su", "-c", f"pm uninstall {BUNDLE}"] if args.root else ["pm", "uninstall", BUNDLE]))

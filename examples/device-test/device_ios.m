@@ -404,6 +404,7 @@ LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
     g_plain.autocorrectionType = UITextAutocorrectionTypeNo;
     g_plain.spellCheckingType = UITextSpellCheckingTypeNo;
     g_plain.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    g_plain.accessibilityLabel = @"系统的框";
     [view addSubview:g_plain];
     if ([g_plain becomeFirstResponder]) return LNV_OK;
     dt_device_plain_end();

@@ -4,6 +4,10 @@
     <!-- The sound goes on behind a locked screen. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Somebody with a screen reader, for tools/android/device_test.py: it only runs when a computer asks for it. -->
+    <instrumentation
+        android:name=".Reader"
+        android:targetPackage="org.lunivect.devicetest" />
     <application
         android:label="Lunivect Test"
         android:allowBackup="false"

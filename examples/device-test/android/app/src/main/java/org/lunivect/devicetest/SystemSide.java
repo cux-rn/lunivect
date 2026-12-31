@@ -1,5 +1,6 @@
 package org.lunivect.devicetest;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -22,6 +23,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -120,6 +122,7 @@ final class SystemSide {
             return now != null ? say(OK, now) : say(NOT_FOUND);
         });
         case "typed": return wait(this::typed);
+        case "listens": return say(((AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE)).isTouchExplorationEnabled() ? OK : NOT_FOUND);
         case "plain": return wait(() -> plainBegin());
         case "plain-set": return soon(() -> plainSet(text));
         case "plain-end": return soon(this::plainEnd);

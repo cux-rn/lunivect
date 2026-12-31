@@ -24,6 +24,8 @@ void dt_voice_look(DtPages *p);                /* now and then: it may have been
 typedef struct DtReader {
     LnvResult (*hear)(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless);
     LnvResult (*type)(DtTypeWhat what, const char *text, LnvVec2 at);
+    LnvResult (*plain)(const LnvPlatformWindow *window);       /* a field of the system's comes, and is typed in */
+    void (*plain_end)(void);
 } DtReader;
 /* For --self-test, voice_steps.c: one step after the other, as VoiceOver would do them. Not within an update of the UI: VoiceOver never asks
  * there, and gets no answer. */

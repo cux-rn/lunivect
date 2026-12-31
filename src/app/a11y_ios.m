@@ -4,7 +4,7 @@
  * What there is, in which order and what has become of it is in a11y_tree.c; here that gets the names UIKit has for it.
  * SPDX-License-Identifier: MIT
  */
-#include "a11y_apple.h"
+#include "a11y_bridge.h"
 
 #if defined(LNV_PLATFORM_IOS)
 
@@ -22,9 +22,9 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 /* A place where the reader stops. The system may keep it for longer than what it stands for lives: then `bridge` is NULL. */
 @interface LnvA11yElement_ : UIAccessibilityElement {
 @public
-    LnvA11yApple_ *_bridge;
+    LnvA11yBridge_ *_bridge;
     uint32_t _number;
-    uint32_t _read;                    /* when: LnvA11yApple_.when */
+    uint32_t _read;                    /* when: LnvA11yBridge_.when */
     NSString *_name, *_text, *_help;
     CGRect _box;                       /* in the view */
     uint32_t _can, _states;            /* LNV_SEM_ACTION_*, LNV_SEM_STATE_* */
@@ -36,7 +36,7 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 /* A list, a table or a tree: it is not read itself, but the reader says where it begins and ends. */
 @interface LnvA11yGroup_ : UIAccessibilityElement {
 @public
-    LnvA11yApple_ *_bridge;
+    LnvA11yBridge_ *_bridge;
     uint32_t _number;
     UIAccessibilityContainerType _sort;
     CGRect _box;                       /* in the view */
@@ -44,7 +44,7 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 }
 @end
 
-struct LnvA11yApple_ {
+struct LnvA11yBridge_ {
     const LnvAllocator *allocator;
     LnvUi *ui;
     UIView *view;                      /* not retained */
@@ -57,6 +57,7 @@ struct LnvA11yApple_ {
     uint32_t given_pass;               /* LnvA11yTree_.pass it is from */
     UIView *editing;                   /* what UIKit edits the text in, while it is in `given`; not retained */
     uint32_t edited;                   /* the field that it stands for */
+    UITextField *like;                 /* what a field of the system says that it is; nil: nobody has asked */
 };
 
 static void ai_post_(UIAccessibilityNotifications what, id with) { UIAccessibilityPostNotification(what, with); }
@@ -80,7 +81,7 @@ static NSString *ai_of_(const LnvUi *ui, uint32_t place, uint32_t places)
     return [s stringByReplacingOccurrencesOfString:@"{1}" withString:[NSString stringWithFormat:@"%u", (unsigned)places]];
 }
 
-static void ai_kick_(LnvA11yApple_ *b)
+static void ai_kick_(LnvA11yBridge_ *b)
 {
     b->when += 1u;
     if (b->host.kick != NULL) b->host.kick(b->host.user);
@@ -88,7 +89,15 @@ static void ai_kick_(LnvA11yApple_ *b)
 
 /* ==== One of them ============================================================================= */
 
-static UIAccessibilityTraits ai_traits_(const LnvA11yNode_ *n)
+/* "Text field", and that it can be typed in after two taps: UIKit has no name for that trait. A field of its own knows it, and only while there
+ * is a reader, so it is asked each time. */
+static UIAccessibilityTraits ai_field_(LnvA11yBridge_ *b)
+{
+    if (b->like == nil) b->like = [[UITextField alloc] initWithFrame:CGRectZero];
+    return b->like.accessibilityTraits;
+}
+
+static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n)
 {
     UIAccessibilityTraits t = UIAccessibilityTraitNone;
     bool on = (n->states & (LNV_SEM_STATE_SELECTED | LNV_SEM_STATE_CHECKED)) != 0u;
@@ -108,6 +117,7 @@ static UIAccessibilityTraits ai_traits_(const LnvA11yNode_ *n)
     case LNV_ROLE_LINK: t = UIAccessibilityTraitLink; break;
     case LNV_ROLE_IMAGE: case LNV_ROLE_CANVAS: case LNV_ROLE_GRAPH: t = UIAccessibilityTraitImage; break;
     case LNV_ROLE_TEXT: t = UIAccessibilityTraitStaticText; break;
+    case LNV_ROLE_TEXT_FIELD: case LNV_ROLE_TEXT_AREA: t = ai_field_(b); break;
     default: break;
     }
     if (n->level != 0u && n->role != LNV_ROLE_TREE_ITEM) t |= UIAccessibilityTraitHeader;
@@ -136,7 +146,7 @@ static void ai_set_(NSString **where, NSString *s)
 /* Read it again, once in a frame. While the UI is being updated, and when what it was is gone: what was read last. */
 static void ai_read_(LnvA11yElement_ *e)
 {
-    LnvA11yApple_ *b = e->_bridge;
+    LnvA11yBridge_ *b = e->_bridge;
     LnvStrBuf text;
     LnvA11yNode_ n;
     if (b == NULL || b->held || e->_read == b->when) return;
@@ -146,7 +156,7 @@ static void ai_read_(LnvA11yElement_ *e)
         e->_role = n.role;
         e->_can = n.actions;
         e->_states = n.states;
-        e->_kind = ai_traits_(&n);
+        e->_kind = ai_traits_(b, &n);
         e->_box = CGRectMake(n.bounds.x, n.bounds.y, n.bounds.w, n.bounds.h);
         ai_set_(&e->_name, ai_string_(n.name));
         ai_set_(&e->_text, ai_value_(b->ui, &n));
@@ -158,7 +168,7 @@ static void ai_read_(LnvA11yElement_ *e)
 /* The handlers of the application run inside of it: after it the window may be gone, and the bridge with it. */
 static bool ai_do_(LnvA11yElement_ *e, uint32_t action)
 {
-    LnvA11yApple_ *b = e->_bridge;
+    LnvA11yBridge_ *b = e->_bridge;
     if (b == NULL || b->held) return false;
     ai_read_(e);
     if ((e->_can & action) == 0u || (e->_states & LNV_SEM_STATE_DISABLED) != 0u) return false;
@@ -169,7 +179,7 @@ static bool ai_do_(LnvA11yElement_ *e, uint32_t action)
 }
 
 /* Up and down are the way of the scroll bar, left and right the way of the fingers: to the left is further on. */
-static bool ai_scroll_(LnvA11yApple_ *b, uint32_t number, UIAccessibilityScrollDirection way)
+static bool ai_scroll_(LnvA11yBridge_ *b, uint32_t number, UIAccessibilityScrollDirection way)
 {
     uint32_t page = 0u, pages = 0u;
     bool done = false;
@@ -265,7 +275,7 @@ static bool ai_scroll_(LnvA11yApple_ *b, uint32_t number, UIAccessibilityScrollD
 
 - (void)accessibilityElementDidBecomeFocused
 {
-    LnvA11yApple_ *b = _bridge;
+    LnvA11yBridge_ *b = _bridge;
     if (b == NULL || b->held) return;
     lnv_a11y_reached_(&b->tree, _number);
     ai_kick_(b);
@@ -316,7 +326,7 @@ static void ai_drop_(void *object, void *user)
 
 /* Where the object of a number is kept, if it is one of these. A list with a name that has nothing in it is read itself, and then it gets its
  * first row, or the other way round: that takes another kind of object. */
-static void **ai_kept_(LnvA11yApple_ *b, uint32_t number, Class kind)
+static void **ai_kept_(LnvA11yBridge_ *b, uint32_t number, Class kind)
 {
     void **at = lnv_a11y_object_(&b->tree.ids, number);
     if (at != NULL && *at != NULL && ![(id)*at isKindOfClass:kind]) {
@@ -326,7 +336,7 @@ static void **ai_kept_(LnvA11yApple_ *b, uint32_t number, Class kind)
     return at;
 }
 
-static LnvA11yElement_ *ai_element_(LnvA11yApple_ *b, uint32_t number)
+static LnvA11yElement_ *ai_element_(LnvA11yBridge_ *b, uint32_t number)
 {
     void **at = ai_kept_(b, number, [LnvA11yElement_ class]);
     if (at == NULL) return nil;
@@ -341,7 +351,7 @@ static LnvA11yElement_ *ai_element_(LnvA11yApple_ *b, uint32_t number)
     return (LnvA11yElement_ *)*at;
 }
 
-static LnvA11yGroup_ *ai_group_(LnvA11yApple_ *b, LnvSemanticId holder)
+static LnvA11yGroup_ *ai_group_(LnvA11yBridge_ *b, LnvSemanticId holder)
 {
     const uint32_t number = lnv_a11y_number_(&b->tree.ids, holder);
     void **at = ai_kept_(b, number, [LnvA11yGroup_ class]);
@@ -366,14 +376,14 @@ static LnvA11yGroup_ *ai_group_(LnvA11yApple_ *b, LnvSemanticId holder)
 }
 
 /* The field that is edited: UIKit reads it letter by letter and says what is deleted, but only in the view that it edits the text in. */
-static UIView *ai_edited_(LnvA11yApple_ *b, uint32_t *out_number)
+static UIView *ai_edited_(LnvA11yBridge_ *b, uint32_t *out_number)
 {
     UIView *v = g_ai_typing_();
     *out_number = v != nil ? lnv_a11y_edited_(&b->tree) : 0u;
     return *out_number != 0u ? v : nil;
 }
 
-static void ai_edit_(LnvA11yApple_ *b, UIView *v, LnvA11yElement_ *of)
+static void ai_edit_(LnvA11yBridge_ *b, UIView *v, LnvA11yElement_ *of)
 {
     if (b->editing != nil && b->editing != v) {
         b->editing.isAccessibilityElement = NO;
@@ -389,7 +399,7 @@ static void ai_edit_(LnvA11yApple_ *b, UIView *v, LnvA11yElement_ *of)
     v.accessibilityFrame = of.accessibilityFrame;
 }
 
-static NSArray *ai_elements_(LnvA11yApple_ *b)
+static NSArray *ai_elements_(LnvA11yBridge_ *b)
 {
     NSMutableArray *all;
     const LnvA11yStop_ *stops;
@@ -438,7 +448,7 @@ static NSArray *ai_elements_(LnvA11yApple_ *b)
     return b->given;
 }
 
-static id ai_seen_(LnvA11yApple_ *b, uint32_t number)
+static id ai_seen_(LnvA11yBridge_ *b, uint32_t number)
 {
     uint32_t edited_number = 0u;
     UIView *edited = number != 0u ? ai_edited_(b, &edited_number) : nil;
@@ -448,13 +458,13 @@ static id ai_seen_(LnvA11yApple_ *b, uint32_t number)
 
 static void *ai_ask_(void *user)
 {
-    LnvA11yApple_ *b = (LnvA11yApple_ *)user;
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)user;
     return [[ai_elements_(b) retain] autorelease];
 }
 
 static void *ai_hit_(void *user, float x, float y)
 {
-    LnvA11yApple_ *b = (LnvA11yApple_ *)user;
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)user;
     if (b->held) return NULL;
     (void)ai_elements_(b);
     return b->asked ? ai_seen_(b, lnv_a11y_at_(&b->tree, lnv_vec2(x, y))) : nil;
@@ -462,14 +472,14 @@ static void *ai_hit_(void *user, float x, float y)
 
 static bool ai_escape_(void *user)
 {
-    LnvA11yApple_ *b = (LnvA11yApple_ *)user;
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)user;
     return b->host.back != NULL && b->host.back(b->host.user);
 }
 
 /* The keyboard has come or gone between two updates: another object stands for the field, and the cursor of the reader has to follow. */
 static void ai_editing_(void *user)
 {
-    LnvA11yApple_ *b = (LnvA11yApple_ *)user;
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)user;
     uint32_t number = 0u;
     if (!b->asked || b->held) return;
     if (ai_edited_(b, &number) == b->editing && number == b->edited) return;
@@ -481,10 +491,10 @@ static void ai_editing_(void *user)
 
 /* ==== The window ============================================================================== */
 
-LnvA11yApple_ *lnv_a11y_apple_create_(LnvUi *ui, const LnvAllocator *allocator, void *view, const LnvA11yHost_ *host)
+LnvA11yBridge_ *lnv_a11y_bridge_create_(LnvUi *ui, const LnvAllocator *allocator, void *view, const LnvA11yHost_ *host)
 {
     LnvIosReader_ r;
-    LnvA11yApple_ *b = (LnvA11yApple_ *)lnv_alloc(allocator, sizeof(*b), LNV_ALIGNOF(LnvA11yApple_));
+    LnvA11yBridge_ *b = (LnvA11yBridge_ *)lnv_alloc(allocator, sizeof(*b), LNV_ALIGNOF(LnvA11yBridge_));
     if (b == NULL) return NULL;
     memset(b, 0, sizeof(*b));
     b->allocator = allocator;
@@ -501,7 +511,7 @@ LnvA11yApple_ *lnv_a11y_apple_create_(LnvUi *ui, const LnvAllocator *allocator, 
     return b;
 }
 
-static void ai_end_(LnvA11yApple_ *b)
+static void ai_end_(LnvA11yBridge_ *b)
 {
     if (!b->asked) return;
     (void)lnv_ui_set_semantic_observer(b->ui, NULL, NULL);
@@ -512,25 +522,27 @@ static void ai_end_(LnvA11yApple_ *b)
     b->asked = false;
 }
 
-void lnv_a11y_apple_destroy_(LnvA11yApple_ *b)
+void lnv_a11y_bridge_destroy_(LnvA11yBridge_ *b)
 {
     if (b == NULL) return;
     lnv_ios_set_reader_(NULL);
     ai_end_(b);
-    lnv_free(b->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvA11yApple_));
+    [b->like release];
+    lnv_free(b->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvA11yBridge_));
 }
 
-void lnv_a11y_apple_hold_(LnvA11yApple_ *b)
+void lnv_a11y_bridge_hold_(LnvA11yBridge_ *b)
 {
     if (b != NULL) b->held = true;
 }
 
-void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
+void lnv_a11y_bridge_update_(LnvA11yBridge_ *b, int64_t now_ns, float scale)
 {
     LnvA11yNews_ news;
     const char *text;
     uint32_t edited;
     bool now = false, any;
+    LNV_UNUSED(scale);
     if (b == NULL) return;
     b->held = false;
     if (!b->asked) return;
@@ -552,7 +564,7 @@ void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
     }
 }
 
-void lnv_a11y_apple_rest_(LnvA11yApple_ *b)
+void lnv_a11y_bridge_rest_(LnvA11yBridge_ *b)
 {
     if (b == NULL || b->held || UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) return;
     ai_end_(b);

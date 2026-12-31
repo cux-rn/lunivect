@@ -121,6 +121,10 @@ ALLOWED_INTERNAL_INCLUDES = {
     ("audio", "src/core/android_java.h"),
     # Accepted RFC-0025 §3.1.2: lnv_ios_main gives the backend that has UIKit three functions, because Platform does not know App.
     ("app", "src/platform/ios_internal.h"),
+    # Accepted RFC-0059 §3: the bridge to TalkBack is in App, which knows the UI; the activity whose window it is, and the way into Java, are
+    # those of Platform and Core.
+    ("app", "src/platform/android_parts.h"),
+    ("app", "src/core/android_java.h"),
     # Accepted RFC-0026 §8.0: a snapshot reads the tree and what is registered, and changes nothing. Inspect depends on UI already;
     # the headers have only functions that read.
     ("inspect", "src/ui/ui_class_list.h"),

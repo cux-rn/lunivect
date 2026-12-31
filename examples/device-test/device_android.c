@@ -320,7 +320,18 @@ bool dt_device_later(void (*fn)(void *user), void *user)
     return false;
 }
 
-bool dt_device_listens(void) { return false; }
+/* Asked in every frame, and it changes when somebody goes to the settings. */
+bool dt_device_listens(void)
+{
+    static int64_t again_ns;
+    static bool on;
+    const int64_t now = lnv_time_now_ns();
+    if (now >= again_ns) {
+        on = dt_ask("listens", "", NULL, 0u, NULL) == LNV_OK;
+        again_ns = now + 500000000LL;
+    }
+    return on;
+}
 
 LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless)
 {

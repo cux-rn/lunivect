@@ -3629,6 +3629,13 @@ Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no o
 What can be done with a row or a thing that opens, where the system has no words of its own for it (RFC-0059 §5.3)
 
 ```c
+#define LNV_UI_STR_LINK          30u /* "Link" */
+#define LNV_UI_STR_TAB           31u /* "Tab"        — one of several pages; not the key */
+```
+
+What something is, where the system does not say it itself (Android; RFC-0059 §5.3)
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u

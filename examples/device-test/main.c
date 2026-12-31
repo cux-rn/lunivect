@@ -653,7 +653,7 @@ static bool dt_color_on(void)
 /* The page for those who listen. False: it is through. */
 static bool dt_voice_on(void)
 {
-    static const DtReader reader = {dt_device_hear, dt_device_type};
+    static const DtReader reader = {dt_device_hear, dt_device_type, dt_device_plain_begin, dt_device_plain_end};
     static DtSystemStep now;
     static uint32_t step, waited;
     if (now.shot != NULL && !dt_shot(now.shot)) return true;

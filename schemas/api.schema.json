@@ -25343,6 +25343,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_LINK",
+          "header": "lunivect/ui.h",
+          "value": "30u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_TAB",
+          "header": "lunivect/ui.h",
+          "value": "31u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",

@@ -2694,6 +2694,9 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_MOVE_DOWN     27u /* "Move down"  — one place towards the last row */
 #define LNV_UI_STR_EXPAND        28u /* "Expand" */
 #define LNV_UI_STR_COLLAPSE      29u /* "Collapse" */
+/* What something is, where the system does not say it itself (Android; RFC-0059 §5.3) */
+#define LNV_UI_STR_LINK          30u /* "Link" */
+#define LNV_UI_STR_TAB           31u /* "Tab"        — one of several pages; not the key */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

@@ -14,7 +14,7 @@
 #include "lunivect/app.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
-#include "a11y_apple.h"
+#include "a11y_bridge.h"
 #include "app_internal.h"
 #include "drag_image.h"
 #include "window_color.h"
@@ -90,7 +90,7 @@ LNV_EXTERN_C_END
 #define LNV_APP_SKIP_NS (500 * LNV_NS_PER_MS)           /* a frame is left out to empty the queue at most this often... */
 #define LNV_APP_SKIP_MOST_NS (16 * LNV_NS_PER_SEC)      /* ...and in the end this often if that does not help */
 
-#if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX) || defined(__ANDROID__)
 #  define LNV_APP_HAS_READER_ 1
 #endif
 
@@ -103,7 +103,7 @@ struct LnvWindow {
     LnvUi *ui;                   /* NULL unless LnvWindowDesc::ui (floating aux borrows owner_window->ui) */
     LnvA11yWin32Bridge *a11y;    /* Windows UIA bridge (RFC-0017 §4); NULL when inactive */
 #if defined(LNV_APP_HAS_READER_)
-    LnvA11yApple_ *reader;       /* VoiceOver (RFC-0059); NULL with LNV_PLATFORM_WINDOW_NO_A11Y */
+    LnvA11yBridge_ *reader;       /* VoiceOver, TalkBack (RFC-0059); NULL with LNV_PLATFORM_WINDOW_NO_A11Y */
 #endif
     LnvCommand cmd_minimize;
     LnvCommand cmd_maximize;
@@ -2029,7 +2029,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
 #if defined(LNV_APP_HAS_READER_)
     if (ev->type == LNV_EVENT_DID_ENTER_BACKGROUND || ev->type == LNV_EVENT_LOW_MEMORY) {
         LnvWindow *it;
-        for (it = app->windows; it != NULL; it = it->next) lnv_a11y_apple_rest_(it->reader);
+        for (it = app->windows; it != NULL; it = it->next) lnv_a11y_bridge_rest_(it->reader);
     }
 #endif
     if (w != NULL) {
@@ -2497,12 +2497,12 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     app->depth++;
     lnv_app_menu_bridge_bind_new_bars_(app, owner);   /* or a new MenuBar would be empty for a frame */
 #if defined(LNV_APP_HAS_READER_)
-    lnv_a11y_apple_hold_(owner->reader);
+    lnv_a11y_bridge_hold_(owner->reader);
 #endif
     r = lnv_ui_begin_frame(owner->ui, &ufi);
     if (r == LNV_OK) r = lnv_ui_update(owner->ui);
 #if defined(LNV_APP_HAS_READER_)
-    lnv_a11y_apple_update_(owner->reader, ufi.time_ns);
+    lnv_a11y_bridge_update_(owner->reader, ufi.time_ns, scale);
 #endif
     app->depth--;
     if (r != LNV_OK) {
@@ -2781,7 +2781,7 @@ static void lnv_window_free_(LnvWindow *w)
         w->a11y = NULL;
     }
 #if defined(LNV_APP_HAS_READER_)
-    lnv_a11y_apple_destroy_(w->reader);
+    lnv_a11y_bridge_destroy_(w->reader);
     w->reader = NULL;
 #endif
     if (w->has_hit_test && w->pw != NULL) {
@@ -3814,11 +3814,15 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
         }
 #endif
 #if defined(LNV_APP_HAS_READER_)
-        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u && sd.surface.window != NULL &&
-            (sd.surface.kind == LNV_NATIVE_SURFACE_UIKIT || sd.surface.kind == LNV_NATIVE_SURFACE_COCOA)) {
+        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u) {
             const LnvA11yHost_ host = {w, lnv_app_reader_kick_, lnv_app_reader_back_};
-            w->reader = lnv_a11y_apple_create_(w->ui, app->allocator, sd.surface.window, &host);
-            if (w->reader == NULL) LNV_LOG_WARNF(app->ctx, "app", "no memory: a screen reader finds nothing in window %u", (unsigned)w->id);
+#  if defined(__ANDROID__)
+            void *view = app->platform;                    /* the view may not be there yet; Java finds it */
+#  else
+            void *view = sd.surface.kind == LNV_NATIVE_SURFACE_UIKIT || sd.surface.kind == LNV_NATIVE_SURFACE_COCOA ? sd.surface.window : NULL;
+#  endif
+            if (view != NULL) w->reader = lnv_a11y_bridge_create_(w->ui, app->allocator, view, &host);
+            if (view != NULL && w->reader == NULL) LNV_LOG_WARNF(app->ctx, "app", "a screen reader finds nothing in window %u", (unsigned)w->id);
         }
 #endif
     }

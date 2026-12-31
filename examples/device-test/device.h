@@ -117,7 +117,7 @@ void dt_device_plain_end(void);
  * not on this system, and `fn` is not called. */
 bool dt_device_later(void (*fn)(void *user), void *user);
 
-/* Is VoiceOver on? */
+/* Is there somebody with a screen reader: VoiceOver, or TalkBack? */
 bool dt_device_listens(void);
 /* What VoiceOver would do in the window, to what is called `name`. LNV_ERR_NOT_FOUND: nothing it can come to is; LNV_ERR_PRECONDITION: it
  * is there, but that cannot be done with it; LNV_ERR_UNSUPPORTED: not on this system. */

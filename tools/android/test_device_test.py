@@ -51,6 +51,40 @@ class Fake(device_test.Device):
         return self.answers.get(args[0], b"")
 
 
+class ScreenReader(unittest.TestCase):
+    ALL = "".join(f"INSTRUMENTATION_STATUS: heard={page}|{kind}|{name}||{marks}|[0,0][1,1]\nINSTRUMENTATION_STATUS_CODE: 0\n"
+                  for (page, name), (kind, marks) in device_test.HEARD.items())
+    END = "INSTRUMENTATION_STATUS: check=good: one\nINSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_CODE: 0\n"
+
+    def test_all_is_well(self):
+        heard, wrong = device_test.reader_said(self.ALL + self.END)
+        self.assertEqual((len(heard), wrong), (len(device_test.HEARD), []))
+
+    def test_what_is_wrong_is_said(self):
+        _, wrong = device_test.reader_said(self.ALL + "INSTRUMENTATION_STATUS: check=bad: two\n" + self.END)
+        self.assertEqual(wrong, ["screen reader: two"])
+
+    def test_it_has_to_come_to_its_end(self):
+        for text in ("", self.ALL + self.END.replace("INSTRUMENTATION_CODE: 0", ""), self.ALL + "INSTRUMENTATION_FAILED: x\n"):
+            self.assertIn("the screen reader has not come to its end", device_test.reader_said(text)[1])
+
+    def test_a_field_is_a_field(self):
+        _, wrong = device_test.reader_said(self.ALL.replace("EditText|密码", "TextView|密码") + self.END)
+        self.assertEqual(len(wrong), 1)
+        self.assertIn("密码", wrong[0])
+        _, wrong = device_test.reader_said(self.ALL.replace("能点 能写 密码", "能点 能写") + self.END)
+        self.assertEqual(len(wrong), 1)
+        self.assertEqual(len(device_test.reader_said(self.ALL.replace("|灯|", "|灯灯|") + self.END)[1]), 1)
+
+    def test_names_are_those_of_the_program(self):
+        java = read("android", "app", "src", "main", "java", "org", "lunivect", "devicetest", "Reader.java")
+        pages = re.findall(r'"([^"]+)"', re.search(r"PAGES = \{(.*?)\};", java).group(1))
+        tabs = re.findall(r'id = "tab\d+";.*?text = "([^"]+)"', read("device-test.lnvl"))
+        self.assertEqual(pages, tabs)
+        self.assertLessEqual({page for page, _ in device_test.HEARD}, set(pages))
+        self.assertIn('android:name=".Reader"', read("android", "app", "src", "main", "AndroidManifest.xml"))
+
+
 def layer(name, space, more=""):
     return f"  Layer [7] {name}#7\n    bounds={{0}}\n\n      composition type=DEVICE (2)\n      isOpaque=true dataspace={space} hdr types=0{more} x=1\n"
 
