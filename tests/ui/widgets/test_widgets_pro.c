@@ -22183,6 +22183,227 @@ static void test_pro_table_padding_aligns_header_rows_and_cells(void)
     }
 }
 
+/* KI-343: PropertyGrid hover tooltip in LTR & RTL must render text pixels inside the pill and avoid the scrollbar. */
+typedef struct PgTipRtlSrc_ {
+    LnvPropertySource base;
+} PgTipRtlSrc_;
+
+static uint32_t pg_tip_rtl_count_(const LnvPropertySource *s)
+{
+    LNV_UNUSED(s);
+    return 18u;
+}
+
+static LnvResult pg_tip_rtl_get_entry_(const LnvPropertySource *s, uint32_t i, LnvPropertyEntry *out)
+{
+    LNV_UNUSED(s);
+    *out = lnv_property_entry_default();
+    out->id = i + 1u;
+    out->name_utf8 = (i == 0u) ? "longPropName" : "";
+    out->display_name_utf8 = (i == 0u) ? "longPropName" : "";
+    out->type = LNV_VALUE_STRING;
+    return LNV_OK;
+}
+
+static LnvResult pg_tip_rtl_get_val_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    LNV_UNUSED(s);
+    LNV_UNUSED(id);
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_STRING;
+    out->u.str.ptr = "";
+    out->u.str.len = 0u;
+    return LNV_OK;
+}
+
+static const LnvPropertySourceVtbl g_pg_tip_rtl_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl), pg_tip_rtl_count_, pg_tip_rtl_get_entry_, pg_tip_rtl_get_val_, NULL
+};
+
+static void test_pro_property_grid_hover_tip_rtl_pixels(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_size = 0u;
+    LnvFontSource fsrc;
+    LnvFontCollectionDesc fcd;
+    int dir_i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gdd.backend = LNV_GPU_BACKEND_AUTO;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+        gdd.flags = 0u;
+        if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+    LNV_REQUIRE(ttf != NULL && ttf_size > 0u);
+    memset(&fsrc, 0, sizeof(fsrc));
+    memset(&fcd, 0, sizeof(fcd));
+    fsrc.data = ttf;
+    fsrc.data_size = ttf_size;
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &fsrc;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+
+    for (dir_i = 0; dir_i < 2; ++dir_i) {
+        const uint32_t PW = 360u, PH = 160u, PITCH = ((PW * 4u + 255u) & ~255u);
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvTheme *th = NULL;
+        LnvNode root, pg;
+        PgTipRtlSrc_ src;
+        LnvEvent ev;
+        LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+        LnvGpuTexture rt = {0u};
+        LnvGpuBufferDesc bd = lnv_gpu_buffer_desc_default();
+        LnvGpuBuffer rb = {0u};
+        LnvRender2DTarget tgt;
+        LnvCanvas *canvas = NULL;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        uint8_t *buf = (uint8_t *)malloc((size_t)PITCH * PH);
+        int32_t hrow = -1;
+        bool name_trunc = false;
+        uint32_t x, y, green_px = 0u, green_in_sb = 0u, red_in_pill = 0u;
+        uint32_t min_x = PW, max_x = 0u, min_y = PH, max_y = 0u;
+        int64_t ts = 16 * LNV_NS_PER_MS;
+
+        LNV_REQUIRE(buf != NULL);
+        ud.render2d = r2d;
+        ud.text = te;
+        ud.fonts = fc;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+        {
+            LnvThemeToken toks[2];
+            LnvThemeDesc thd = lnv_theme_desc_default();
+            toks[0].name = "color.surface.menu";
+            toks[0].value = ps_color_val_(lnv_color8(40u, 210u, 60u, 255u));
+            toks[1].name = "color.text";
+            toks[1].value = ps_color_val_(lnv_color8(220u, 20u, 20u, 255u));
+            thd.base = ui->theme;
+            thd.tokens = toks;
+            thd.token_count = 2u;
+            LNV_REQUIRE(lnv_theme_create(ctx, &thd, &th) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+        }
+
+        root = lnv_ui_root(ui);
+        LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, dir_i == 0 ? 1u : 2u));
+        LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_WIDTH, lnv_length_dp((float)PW)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_HEIGHT, lnv_length_dp((float)PH)));
+        LNV_CHECK_OK(lnv_node_set_float(ui, pg, LNV_PROP_ROW_HEIGHT, 24.0f));
+        LNV_CHECK_OK(lnv_node_set_float(ui, pg, LNV_PROP_NAME_COLUMN_RATIO, 0.22f));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, pg, LNV_PROP_SHOW_DESCRIPTIONS, false));
+        LNV_CHECK_OK(lnv_node_set_color(ui, pg, LNV_PROP_FOREGROUND, lnv_color8(220u, 20u, 20u, 255u)));
+        memset(&src, 0, sizeof(src));
+        src.base.vtbl = &g_pg_tip_rtl_vtbl_;
+        LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, &src.base));
+        LNV_REQUIRE(lnv_node_append(ui, root, pg) == LNV_OK);
+        pro_step_frame_(ui, (float)PW, (float)PH, ts);
+
+        /* Row 0 is the default "General" group header (y=0..24); row 1 is entry 0 (y=24..48). */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.x = (dir_i == 0) ? 20.0f : 310.0f;
+        ev.u.pointer.y = 36.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        pro_step_frame_(ui, (float)PW, (float)PH, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(ui, pg, &hrow, &name_trunc, NULL, NULL));
+        LNV_CHECK_EQ_INT(hrow, 1);
+        LNV_CHECK(name_trunc);
+
+        td.width = PW; td.height = PH;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
+        bd.byte_size = (uint64_t)PITCH * PH;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
+        memset(&tgt, 0, sizeof(tgt));
+        tgt.size = (uint32_t)sizeof(tgt);
+        tgt.texture = rt;
+        tgt.content_scale = 1.0f;
+        tgt.load = LNV_GPU_LOAD_CLEAR;
+        tgt.clear_color = lnv_color8(255u, 255u, 255u, 255u);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+        LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+        memset(&reg, 0, sizeof(reg)); reg.width = PW; reg.height = PH;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, PITCH);
+        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0u, buf, (size_t)PITCH * PH));
+
+        /* Locate the green tooltip pill below row 1 (y >= 49), verify it clears the right 8px scrollbar strip,
+           and verify red text pixels appear inside the pill in both LTR and RTL. */
+        for (y = 49u; y < PH; ++y) {
+            for (x = 0u; x < PW; ++x) {
+                const uint8_t *p = buf + (size_t)y * PITCH + (size_t)x * 4u;
+                if (p[1] > 160u && (int)p[1] - (int)p[0] > 70 && (int)p[1] - (int)p[2] > 70) {
+                    green_px++;
+                    if (x < min_x) min_x = x;
+                    if (x > max_x) max_x = x;
+                    if (y < min_y) min_y = y;
+                    if (y > max_y) max_y = y;
+                    if (x >= PW - 8u) green_in_sb++;
+                }
+            }
+        }
+        LNV_CHECK(green_px >= 200u);
+        LNV_CHECK_EQ_U64(green_in_sb, 0u);
+        LNV_CHECK(min_x < max_x && min_y < max_y);
+        if (min_x < max_x && min_y < max_y) {
+            for (y = min_y; y <= max_y; ++y) {
+                for (x = min_x; x <= max_x; ++x) {
+                    const uint8_t *p = buf + (size_t)y * PITCH + (size_t)x * 4u;
+                    if (p[0] > 130u && (int)p[0] - (int)p[2] > 40) red_in_pill++;
+                }
+            }
+        }
+        LNV_CHECK(red_in_pill >= 20u);
+
+        free(buf);
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, rt);
+        LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, NULL));
+        lnv_theme_release(th);
+        lnv_ui_destroy(ui);
+    }
+
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -22363,5 +22584,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.list_view_set_selection_many_disjoint", test_pro_list_view_set_selection_many_disjoint},
     {"ui.pro.table_ctrl_focus_survives_model_move", test_pro_table_ctrl_focus_survives_model_move},
     {"ui.pro.table_padding_aligns_header_rows_and_cells", test_pro_table_padding_aligns_header_rows_and_cells},
+    {"ui.pro.property_grid_hover_tip_rtl_pixels", test_pro_property_grid_hover_tip_rtl_pixels},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
