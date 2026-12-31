@@ -9,15 +9,12 @@
  */
 #include "lunivect/core/files.h"
 #include "os.h"
+#define LNV_OS_PATH_NT_
 #include "os_path.h"
 
 #include <string.h>
 
 #if defined(LNV_PLATFORM_WINDOWS)
-#  include <winternl.h>
-typedef NTSTATUS (NTAPI *FilesNtCreateFn_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *, LARGE_INTEGER *, ULONG, ULONG,
-                                           ULONG, ULONG, void *, ULONG);
-typedef ULONG (NTAPI *FilesNtErrorFn_)(NTSTATUS);
 #  define FILES_LEVEL_BYTES_ 16384u         /* for names; one of them has at most 510 bytes */
 #else
 #  include <dirent.h>
@@ -50,8 +47,8 @@ typedef struct FilesTree_ {
     uint32_t passes[LNV_FS_MAX_TREE_DEPTH];
     bool changed[LNV_FS_MAX_TREE_DEPTH];    /* something in this folder went away since its last pass began */
 #if defined(LNV_PLATFORM_WINDOWS)
-    FilesNtCreateFn_ create;
-    FilesNtErrorFn_ to_error;
+    LnvOsNtCreateFn_ create;
+    LnvOsNtErrorFn_ to_error;
     FilesLevel_ *levels[LNV_FS_MAX_TREE_DEPTH];     /* allocated when they are needed first */
 #else
     FilesLevel_ levels[LNV_FS_MAX_TREE_DEPTH];
@@ -219,13 +216,11 @@ static LnvResult files_tree_begin_(FilesTree_ *t, const char *path)
     wchar_t os[LNV_OS_PATH_CHARS_];
     FILE_ATTRIBUTE_TAG_INFO tag;
     LnvFileInfo info = lnv_file_info_default();
-    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
     HANDLE h;
     uint32_t error;
     LnvResult r = lnv_os_path_(path, os);
     if (r != LNV_OK) return r;
-    t->create = (FilesNtCreateFn_)(void *)GetProcAddress(nt, "NtCreateFile");
-    t->to_error = (FilesNtErrorFn_)(void *)GetProcAddress(nt, "RtlNtStatusToDosError");
+    LNV_OS_LOAD_NT_(&t->create, &t->to_error);
     h = CreateFileW(os, DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) {

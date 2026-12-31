@@ -6,16 +6,12 @@
 #include "lunivect/core/text.h"
 #include "lunivect/core/time.h"
 #include "os.h"
+#define LNV_OS_PATH_NT_
 #include "os_path.h"
 
 #include <string.h>
 
-#if defined(LNV_PLATFORM_WINDOWS)
-#  include <winternl.h>
-typedef NTSTATUS (NTAPI *LnvFsNtCreateFn_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *,
-                                           LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
-typedef ULONG (NTAPI *LnvFsNtErrorFn_)(NTSTATUS);
-#else
+#if !defined(LNV_PLATFORM_WINDOWS)
 #  include <sys/mman.h>
 #  if defined(LNV_PLATFORM_LINUX)
 #    include <sys/syscall.h>
@@ -395,7 +391,7 @@ static LnvResult lnv_fs_check_exact_handles_(HANDLE root_h, HANDLE h, const WCHA
  * Non-surrogate reparse points (OneDrive cloud placeholders, WOF compressed files; KI-008) are
  * reopened without FILE_OPEN_REPARSE_POINT and FileIdInfo-verified against the initial handle.
  */
-static LnvResult lnv_fs_dir_open_win_(LnvFsNtCreateFn_ nt_create, LnvFsNtErrorFn_ nt_error,
+static LnvResult lnv_fs_dir_open_win_(LnvOsNtCreateFn_ nt_create, LnvOsNtErrorFn_ nt_error,
                                       const char *root, const char *rel, size_t rel_len, LnvFile **out_file)
 {
     WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u];
@@ -891,8 +887,8 @@ typedef struct LnvDirFileSystemImpl_ {
     char root_[LNV_PATH_MAX_BYTES];
     size_t root_len_;
 #if defined(LNV_PLATFORM_WINDOWS)
-    LnvFsNtCreateFn_ nt_create_;
-    LnvFsNtErrorFn_ nt_error_;
+    LnvOsNtCreateFn_ nt_create_;
+    LnvOsNtErrorFn_ nt_error_;
 #endif
 } LnvDirFileSystemImpl_;
 
@@ -944,11 +940,7 @@ LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *
     impl->iface.unmap = lnv_fs_native_unmap_;
     impl->iface.seek = lnv_fs_native_seek_;
 #if defined(LNV_PLATFORM_WINDOWS)
-    {
-        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-        impl->nt_create_ = nt != NULL ? (LnvFsNtCreateFn_)(void *)GetProcAddress(nt, "NtCreateFile") : NULL;
-        impl->nt_error_ = nt != NULL ? (LnvFsNtErrorFn_)(void *)GetProcAddress(nt, "RtlNtStatusToDosError") : NULL;
-    }
+    LNV_OS_LOAD_NT_(&impl->nt_create_, &impl->nt_error_);
 #endif
     *out_fs = &impl->iface;
     return LNV_OK;
