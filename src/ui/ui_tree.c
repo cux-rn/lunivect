@@ -1254,7 +1254,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         ui->tree_dirty |= LNV_UI_DIRTY_RENDER; /* who hears of an error does not draw, so there has to be another frame */
         bound = LNV_ERR_OUT_OF_MEMORY;
     }
-    if (r == LNV_OK && ui->split_resized.id != 0u) lnv_w_split_view_flush_resize_(ui);
+    if (r == LNV_OK && ui->has_split_resized) lnv_w_split_view_flush_resize_(ui);
 
     /* 6. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
     if (r == LNV_OK && ui->style_gc_needed) {

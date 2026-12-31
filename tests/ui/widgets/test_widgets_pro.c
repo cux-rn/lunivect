@@ -22911,6 +22911,72 @@ static void test_pro_property_grid_sem_value_text_persists_across_rows(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct Ki321ResizeLog_ {
+    uint32_t count;
+    float before;
+    float after;
+    LnvNode destroy_other;
+} Ki321ResizeLog_;
+
+static void ki321_on_resize_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    Ki321ResizeLog_ *l = (Ki321ResizeLog_ *)user;
+    const LnvSplitResizeEventArgs *a = (const LnvSplitResizeEventArgs *)ev->args;
+    l->count++;
+    if (a != NULL) {
+        l->before = a->before_size;
+        l->after = a->after_size;
+    }
+    if (l->destroy_other.id != 0u) {
+        lnv_node_destroy(ui, l->destroy_other);
+        l->destroy_other.id = 0u;
+    }
+}
+
+/* KI-321: double-clicking splitters on two SplitViews in the same frame must emit onResize for both. */
+static void test_pro_split_view_two_dblclicks_same_frame(void)
+{
+    SrFx_ s;
+    LnvNode sv1, sv2, a0 = {0}, a1 = {0}, b0 = {0}, b1 = {0};
+    Ki321ResizeLog_ l1, l2;
+    memset(&l1, 0, sizeof(l1));
+    memset(&l2, 0, sizeof(l2));
+
+    LNV_REQUIRE(sr_open_(&s, false));
+    LNV_CHECK_OK(lnv_ui_register_widget_split_view(s.f.ui));
+    sv1 = sr_add_(&s, s.abs, LNV_WIDGET_SPLIT_VIEW, 0.0f, 0.0f, 408.0f, 120.0f);
+    sv2 = sr_add_(&s, s.abs, LNV_WIDGET_SPLIT_VIEW, 0.0f, 140.0f, 408.0f, 120.0f);
+    LNV_CHECK_OK(lnv_node_set_float(s.f.ui, sv1, LNV_PROP_SPLITTER_THICKNESS, 8.0f));
+    LNV_CHECK_OK(lnv_node_set_float(s.f.ui, sv2, LNV_PROP_SPLITTER_THICKNESS, 8.0f));
+
+    LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_PANEL, &a0));
+    LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_PANEL, &a1));
+    LNV_CHECK_OK(lnv_node_set_length(s.f.ui, a0, LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_append(s.f.ui, sv1, a0));
+    LNV_CHECK_OK(lnv_node_append(s.f.ui, sv1, a1));
+
+    LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_PANEL, &b0));
+    LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_PANEL, &b1));
+    LNV_CHECK_OK(lnv_node_set_length(s.f.ui, b0, LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_append(s.f.ui, sv2, b0));
+    LNV_CHECK_OK(lnv_node_append(s.f.ui, sv2, b1));
+
+    LNV_CHECK_OK(lnv_node_on(s.f.ui, sv1, LNV_UI_EVENT_RESIZE, 0u, ki321_on_resize_, &l1, NULL));
+    LNV_CHECK_OK(lnv_node_on(s.f.ui, sv2, LNV_UI_EVENT_RESIZE, 0u, ki321_on_resize_, &l2, NULL));
+    sr_frame_(&s);
+
+    /* Double-click both splitters before updating layout in the same frame. */
+    sr_click_(&s, 104.0f, 50.0f, 2u);
+    sr_click_(&s, 124.0f, 190.0f, 2u);
+    sr_frame_(&s);
+
+    LNV_CHECK_EQ_U64(l1.count, 1u);
+    LNV_CHECK_EQ_U64(l2.count, 1u);
+    LNV_CHECK_NEAR(l1.before, 200.0f, 0.5f);
+    LNV_CHECK_NEAR(l2.before, 200.0f, 0.5f);
+    sr_close_(&s);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -23096,5 +23162,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_clamps_scroll_on_arrange", test_pro_text_area_clamps_scroll_on_arrange},
     {"ui.pro.text_area_widest_shrinks_and_100k_perf", test_pro_text_area_widest_shrinks_and_100k_perf},
     {"ui.pro.property_grid_sem_value_text_persists_across_rows", test_pro_property_grid_sem_value_text_persists_across_rows},
+    {"ui.pro.split_view_two_dblclicks_same_frame", test_pro_split_view_two_dblclicks_same_frame},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

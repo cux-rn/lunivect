@@ -518,28 +518,44 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
  * be sent from within it: handlers may change or destroy nodes. */
 void lnv_w_split_view_flush_resize_(LnvUi *ui)
 {
-    LnvNode split_node = ui->split_resized;
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, split_node);
-    LnvUiSplitViewState_ *st;
-    const LnvUiNode_ *bn;
-    const LnvUiNode_ *an;
-    LnvSplitResizeEventArgs args;
-    bool vertical;
-    ui->split_resized.id = 0u;
-    if (n == NULL || n->widget_id != LNV_WIDGET_SPLIT_VIEW || n->widget_state == NULL) return;
-    st = (LnvUiSplitViewState_ *)n->widget_state;
-    if (!st->pending_dblclick_resize) return;
-    st->pending_dblclick_resize = false;
-    vertical = lnv_wsv_is_vertical_(ui, n);
-    bn = lnv_ui_get_node_(ui, st->pending_dblclick_before);
-    an = lnv_ui_get_node_(ui, st->pending_dblclick_after);
-    if (bn == NULL || an == NULL) return;
-    args.splitter_index = st->pending_dblclick_splitter;
-    args.before_size = vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
-    args.after_size = vertical ? an->layout.bounds.h : an->layout.bounds.w;
-    if (args.before_size == st->pending_dblclick_size) return; /* the panes were like this already */
-    (void)lnv_uiev_dispatch_ext_(ui, split_node, LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE, &args);
-    lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(split_node, args.splitter_index + 1u));
+    const size_t mark = ui->widget_node_scratch.count;
+    size_t end, i;
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    ui->has_split_resized = false;
+    while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+        const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
+        const LnvUiSplitViewState_ *st;
+        if ((n->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_INIT_FAILED)) != 0u) continue;
+        st = (const LnvUiSplitViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_SPLIT_VIEW);
+        if (st != NULL && st->pending_dblclick_resize) {
+            (void)lnv_vec_push(&ui->widget_node_scratch, &n->self_handle);
+        }
+    }
+    end = ui->widget_node_scratch.count;
+    for (i = mark; i < end; ++i) {
+        LnvNode split_node = *LNV_VEC_AT(&ui->widget_node_scratch, LnvNode, i);
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, split_node);
+        LnvUiSplitViewState_ *st = n != NULL ? (LnvUiSplitViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_SPLIT_VIEW) : NULL;
+        const LnvUiNode_ *bn;
+        const LnvUiNode_ *an;
+        LnvSplitResizeEventArgs args;
+        bool vertical;
+        if (st == NULL || !st->pending_dblclick_resize) continue;
+        st->pending_dblclick_resize = false;
+        vertical = lnv_wsv_is_vertical_(ui, n);
+        bn = lnv_ui_get_node_(ui, st->pending_dblclick_before);
+        an = lnv_ui_get_node_(ui, st->pending_dblclick_after);
+        if (bn == NULL || an == NULL) continue;
+        args.splitter_index = st->pending_dblclick_splitter;
+        args.before_size = vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
+        args.after_size = vertical ? an->layout.bounds.h : an->layout.bounds.w;
+        if (args.before_size == st->pending_dblclick_size) continue; /* the panes were like this already */
+        (void)lnv_uiev_dispatch_ext_(ui, split_node, LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE, &args);
+        lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(split_node, args.splitter_index + 1u));
+    }
+    ui->widget_node_scratch.count = mark;
 }
 
 /* Locate splitter index between visible non-collapsed (or collapsed-collapsible) panes at local point `pt`. */
@@ -824,7 +840,7 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 st->pending_dblclick_size = lnv_wsv_is_vertical_(ui, n) ? bn->layout.bounds.h : bn->layout.bounds.w;
                 st->pending_dblclick_before = geom.before;
                 st->pending_dblclick_after = geom.after;
-                ui->split_resized = self->node;
+                ui->has_split_resized = true;
                 event->handled = true;
                 return true;
             }

@@ -1307,7 +1307,7 @@ struct LnvUi {
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
     LnvVec sticky_nodes;         /* LnvUiStickyEntry_ (nodes with sticky != none, RFC-0050) */
-    LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
+    bool has_split_resized;      /* at least one SplitView owes a RESIZE event after the next layout (KI-321) */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
     /* Named declarative event handler table (RFC-0015 §5.2) */
