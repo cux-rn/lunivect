@@ -3569,6 +3569,7 @@ static void test_media_video_visible(void)
 {
     const int32_t none[4] = {0, 0, 0, 0}, all[4] = {0, 0, 640, 360}, odd[4] = {5, 3, 645, 363};
     const int32_t outside[4] = {0, 0, 641, 360}, before[4] = {-2, 0, 638, 360}, turned[4] = {640, 0, 0, 360};
+    const int32_t beside[4] = {8, 0, 648, 360}, below[4] = {0, 16, 640, 376};
     LnvMediaVisible_ v;
     LNV_CHECK(lnv_media_visible_(640u, 368u, all, 0u, 0u, &v));
     LNV_CHECK(v.x == 0u && v.y == 0u && v.width == 640u && v.height == 360u);
@@ -3578,7 +3579,10 @@ static void test_media_video_visible(void)
     LNV_CHECK(lnv_media_visible_(640u, 368u, NULL, 640u, 360u, &v) && v.height == 360u);
     LNV_CHECK(lnv_media_visible_(640u, 368u, outside, 640u, 360u, &v) && v.width == 640u && v.height == 360u);
     LNV_CHECK(lnv_media_visible_(640u, 368u, before, 640u, 360u, &v) && v.x == 0u && v.width == 640u);
-    LNV_CHECK(lnv_media_visible_(640u, 368u, turned, 640u, 360u, &v) && v.width == 640u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, turned, 640u, 360u, &v) && v.x == 0u && v.width == 640u);
+    /* As large as the picture, and yet not in it: nothing is read beside the memory. */
+    LNV_CHECK(lnv_media_visible_(640u, 368u, beside, 640u, 360u, &v) && v.x == 0u && v.width == 640u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, below, 640u, 360u, &v) && v.y == 0u && v.height == 360u);
     LNV_CHECK(lnv_media_visible_(640u, 368u, NULL, 0u, 0u, &v) && v.height == 368u);
     LNV_CHECK(!lnv_media_visible_(0u, 368u, all, 640u, 360u, &v) && v.width == 0u && v.height == 0u);
     LNV_CHECK(!lnv_media_visible_(0xffffffffu, 368u, NULL, 0u, 0u, &v));

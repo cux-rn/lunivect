@@ -1485,6 +1485,17 @@ static void test_context_failv_and_dir_fs_create(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* On Android a real Java is needed: the device test uses it there. Elsewhere it says that there is none, and looks at nothing it is given. */
+static void test_context_android_java(void)
+{
+#if !defined(__ANDROID__)
+    int not_java = 0;
+    LNV_CHECK_EQ_INT(lnv_android_set_java(&not_java, &not_java), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(not_java, 0);
+#endif
+    LNV_CHECK_EQ_INT(lnv_android_set_java(NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+}
+
 LNV_TEST_SUITE(context) = {
     {"context.lifecycle", test_context_lifecycle},
     {"context.native_surface", test_native_surface},
@@ -1495,5 +1506,6 @@ LNV_TEST_SUITE(context) = {
     {"context.next_id", test_context_next_id},
     {"context.rfc0021_host_interface_versioning", test_rfc0021_host_interface_versioning},
     {"context.failv_and_dir_fs_create", test_context_failv_and_dir_fs_create},
+    {"context.android_java", test_context_android_java},
 };
 LNV_TEST_SUITE_COUNT(context);
