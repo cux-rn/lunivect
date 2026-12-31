@@ -388,6 +388,28 @@ static void inst_move_all_live_ui_nodes_(LnvUi *ui, const LnvLayoutInstNode_ *in
     }
 }
 
+/* Reverse-order UI sibling sync: skips already-positioned nodes to avoid spurious dirty/motion resets. */
+static void inst_sync_ui_order_rev_(LnvUi *ui, const LnvLayoutInstNode_ *in,
+                                    LnvNode parent_ui, LnvNode *io_before_ui)
+{
+    const LnvLayoutInstNode_ *c;
+    if (in == NULL || parent_ui.id == 0u) return;
+    if (in->kind == LNV_LAYOUT_INST_KIND_WIDGET) {
+        if (in->ui_node.id != 0u) {
+            if (in->ui_node.id != io_before_ui->id &&
+                (lnv_node_parent(ui, in->ui_node).id != parent_ui.id ||
+                 lnv_node_next_sibling(ui, in->ui_node).id != io_before_ui->id)) {
+                (void)lnv_node_insert_before(ui, parent_ui, in->ui_node, *io_before_ui);
+            }
+            *io_before_ui = in->ui_node;
+        }
+        return;
+    }
+    for (c = in->last_child; c != NULL; c = c->prev_sibling) {
+        inst_sync_ui_order_rev_(ui, c, parent_ui, io_before_ui);
+    }
+}
+
 static void inst_detach_ui_nodes_(LnvUi *ui, const LnvLayoutInstNode_ *in, LnvNode parent_ui)
 {
     const LnvLayoutInstNode_ *c;
@@ -3988,6 +4010,46 @@ typedef struct RepeatRowPlan_ {
     bool                reused;
 } RepeatRowPlan_;
 
+static LnvResult repeat_read_count_(LnvLayoutInstance *inst, const char *items_path, uint32_t *out_count)
+{
+    char count_path[LNVL_BIND_MAX_PATH_BYTES + 8u];
+    LnvValue cv;
+    LnvResult r;
+    int sn_cnt;
+    *out_count = 0u;
+    if (inst->model == NULL || inst->model->vtbl == NULL || inst->model->vtbl->get == NULL) return LNV_OK;
+    sn_cnt = snprintf(count_path, sizeof(count_path), "%s.count", items_path);
+    if (sn_cnt < 0 || (size_t)sn_cnt > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_cnt >= sizeof(count_path)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    memset(&cv, 0, sizeof(cv));
+    r = inst->model->vtbl->get(inst->model, count_path, &cv);
+    if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+    if (r == LNV_ERR_OUT_OF_MEMORY) return r; /* not an empty list: what is there stays */
+    if (r == LNV_OK) {
+        if (cv.type == LNV_VALUE_INT32) {
+            if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
+                lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                              "Repeat items count %d exceeds %u; truncating (use ListView for large lists)",
+                              (int)cv.u.i, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
+                *out_count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
+            } else if (cv.u.i > 0) {
+                *out_count = (uint32_t)cv.u.i;
+            }
+        } else if (cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) {
+            if (cv.u.f > (float)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
+                lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                              "Repeat items count %.0f exceeds %u; truncating (use ListView for large lists)",
+                              (double)cv.u.f, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
+                *out_count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
+            } else if (cv.u.f >= 1.0f) {
+                *out_count = (uint32_t)cv.u.f;
+            }
+        }
+    }
+    return LNV_OK;
+}
+
 static LnvResult repeat_sync_at_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep,
                                  LnvNode parent_ui, LnvNode end_before_ui, uint32_t base_depth,
                                  LnvLayoutPatchStats *stats)
@@ -3995,7 +4057,6 @@ static LnvResult repeat_sync_at_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *re
     const LnvlSemaNode *sn = &rep->source_doc->sema->nodes[rep->sema_node_idx];
     char items_path[LNVL_BIND_MAX_PATH_BYTES + 16u];
     const char *key_field = (sn->repeat_key_str != 0u) ? rt_doc_str_(rep->source_doc, sn->repeat_key_str) : NULL;
-    char count_path[LNVL_BIND_MAX_PATH_BYTES + 8u];
     uint32_t count = 0u;
     uint32_t i;
     bool parent_is_single = (parent_ui.id != 0u &&
@@ -4010,39 +4071,8 @@ static LnvResult repeat_sync_at_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *re
     if (sn->first_child_idx == UINT32_MAX) return LNV_OK;
     r = repeat_resolve_items_path_(rep->source_doc, sn, rep->repeat_prefix, items_path, sizeof(items_path));
     if (r != LNV_OK) return r;
-    if (inst->model != NULL && inst->model->vtbl != NULL && inst->model->vtbl->get != NULL) {
-        LnvValue cv;
-        int sn_cnt = snprintf(count_path, sizeof(count_path), "%s.count", items_path);
-        if (sn_cnt < 0 || (size_t)sn_cnt > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_cnt >= sizeof(count_path)) {
-            return LNV_ERR_LIMIT_EXCEEDED;
-        }
-        memset(&cv, 0, sizeof(cv));
-        r = inst->model->vtbl->get(inst->model, count_path, &cv);
-        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
-        if (r == LNV_ERR_OUT_OF_MEMORY) return r; /* not an empty list: what is there stays */
-        if (r == LNV_OK) {
-            if (cv.type == LNV_VALUE_INT32) {
-                if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
-                    lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
-                                  "Repeat items count %d exceeds %u; truncating (use ListView for large lists)",
-                                  (int)cv.u.i, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
-                    count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
-                } else if (cv.u.i > 0) {
-                    count = (uint32_t)cv.u.i;
-                }
-            } else if (cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) {
-                if (cv.u.f > (float)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
-                    lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
-                                  "Repeat items count %.0f exceeds %u; truncating (use ListView for large lists)",
-                                  (double)cv.u.f, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
-                    count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
-                } else if (cv.u.f >= 1.0f) {
-                    count = (uint32_t)cv.u.f;
-                }
-            }
-        }
-        r = LNV_OK;
-    }
+    r = repeat_read_count_(inst, items_path, &count);
+    if (r != LNV_OK) return r;
 
     if (count == 0u) {
         while (rep->first_child != NULL) {
@@ -4810,6 +4840,232 @@ static LnvResult inst_patch_child_cb_(void *user, const LnvLayoutDoc *doc, uint3
     return LNV_OK;
 }
 
+static LnvResult inst_patch_repeat_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *old_in,
+                                         const LnvLayoutDoc *new_doc, uint32_t new_sema_idx,
+                                         LnvNode parent_ui, LnvNode before_ui, const InstScope_ *scope,
+                                         LnvLayoutPatchStats *stats)
+{
+    const LnvlSemaNode *new_sn = &new_doc->sema->nodes[new_sema_idx];
+    const char *new_key = (new_sn->repeat_key_str != 0u) ? rt_doc_str_(new_doc, new_sn->repeat_key_str) : NULL;
+    char items_path[LNVL_BIND_MAX_PATH_BYTES + 16u];
+    uint32_t count = 0u, old_cnt = 0u, i = 0u;
+    bool parent_is_single = (parent_ui.id != 0u &&
+                             inst_widget_is_single_child_(inst, lnv_node_widget(inst->ui, parent_ui)));
+    bool old_detached = false;
+    LnvLayoutBindSlot_ *old_binds = old_in->first_bind;
+    LnvLayoutBindSlot_ *new_binds = NULL;
+    LnvLayoutBindSlot_ *new_slot = NULL;
+    LnvLayoutInstNode_ **old_order = NULL;
+    RepeatRowPlan_ *plan = NULL;
+    LnvLayoutInstNode_ *oc_it;
+    LnvResult r;
+
+    if (new_sn->first_child_idx == UINT32_MAX || new_sn->first_child_idx >= new_doc->sema->node_count ||
+        new_sn->repeat_items_bcod >= new_doc->sema->bcod_count) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    r = repeat_resolve_items_path_(new_doc, new_sn, scope->repeat_prefix, items_path, sizeof(items_path));
+    if (r != LNV_OK) return r;
+    r = repeat_read_count_(inst, items_path, &count);
+    if (r != LNV_OK) return r;
+
+    /* Prepare new Repeat subscription before mutating old_in so early failure leaves old_in intact. */
+    old_in->first_bind = NULL;
+    r = bind_slot_alloc_(inst, old_in, &new_slot);
+    if (r == LNV_OK) {
+        new_slot->kind = LNV_LAYOUT_BIND_KIND_REPEAT;
+        new_slot->doc = new_doc;
+        new_slot->bcod_or_val_idx = new_sn->repeat_items_bcod;
+        r = bind_slot_sub_model_(inst, new_slot, scope->repeat_prefix, scope->frame);
+    }
+    if (r != LNV_OK) {
+        inst_node_clear_bindings_(inst, old_in, false);
+        old_in->first_bind = old_binds;
+        return r;
+    }
+    new_binds = old_in->first_bind;
+    old_in->first_bind = old_binds;
+
+    if (count == 0u) {
+        while (old_in->first_child != NULL) {
+            LnvLayoutInstNode_ *c = old_in->first_child;
+            inst_unlink_child_(c);
+            inst_node_destroy_(inst, c, true);
+            if (stats != NULL) stats->nodes_destroyed++;
+        }
+        inst_node_clear_bindings_(inst, old_in, false);
+        old_in->first_bind = new_binds;
+        old_in->source_doc = new_doc;
+        old_in->sema_node_idx = new_sema_idx;
+        inst_node_save_scope_(old_in, scope);
+        old_in->rebind_pending = false;
+        return LNV_OK;
+    }
+
+    for (oc_it = old_in->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_cnt++;
+    if (old_cnt > 0u) {
+        uint32_t oi = 0u;
+        old_order = (LnvLayoutInstNode_ **)lnv_alloc_array(inst->alloc, old_cnt, sizeof(*old_order),
+                                                           LNV_ALIGNOF(LnvLayoutInstNode_ *));
+        if (old_order == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto fail_early; }
+        for (oc_it = old_in->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_order[oi++] = oc_it;
+    }
+
+    plan = (RepeatRowPlan_ *)lnv_alloc_array(inst->alloc, count, sizeof(*plan), LNV_ALIGNOF(RepeatRowPlan_));
+    if (plan == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto fail_early; }
+    memset(plan, 0, (size_t)count * sizeof(*plan));
+
+    for (i = 0u; i < count; ++i) {
+        char item_prefix[LNVL_BIND_MAX_PATH_BYTES + 16u];
+        char key_buf[160];
+        LnvLayoutInstNode_ *found = NULL;
+        LnvLayoutInstNode_ *c;
+        InstScope_ row_sc;
+        int sn_pref = snprintf(item_prefix, sizeof(item_prefix), "%s[%u]", items_path, (unsigned)i);
+        if (sn_pref < 0 || (size_t)sn_pref > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_pref >= sizeof(item_prefix)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto undo;
+        }
+        r = repeat_fetch_item_key_(inst, item_prefix, new_key, i, key_buf);
+        if (r != LNV_OK) goto undo;
+
+        /* Only match items with an explicit resolved key (never fallback "idx:"). */
+        if (strncmp(key_buf, "key:", 4u) == 0) {
+            for (c = old_in->first_child; c != NULL; c = c->next_sibling) {
+                if (c->stable_key != NULL && strcmp(c->stable_key, key_buf) == 0) {
+                    found = c;
+                    break;
+                }
+            }
+        }
+        if (found != NULL) {
+            LnvLayoutInstNode_ *orig_found = found;
+            char *row_pref;
+            if (orig_found->owned_repeat_prefix != NULL &&
+                strcmp(orig_found->owned_repeat_prefix, item_prefix) == 0) {
+                /* Detach ownership during inst_patch_node_ so a template-change rebuild destroying
+                 * orig_found never frees the prefix borrowed by row_sc. */
+                row_pref = orig_found->owned_repeat_prefix;
+                orig_found->owned_repeat_prefix = NULL;
+            } else {
+                char *old_pref = orig_found->owned_repeat_prefix;
+                row_pref = rt_strdup_(inst->alloc, item_prefix, (size_t)sn_pref);
+                if (row_pref == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto undo; }
+                inst_rewrite_row_prefix_(orig_found, old_pref, row_pref, (int32_t)i);
+                orig_found->owned_repeat_prefix = NULL;
+                rt_strfree_(inst->alloc, old_pref);
+            }
+            inst_unlink_child_(found);
+            memset(&row_sc, 0, sizeof(row_sc));
+            row_sc.repeat_prefix = row_pref;
+            row_sc.repeat_index = (int32_t)i;
+            row_sc.frame = scope->frame;
+            row_sc.depth = scope->depth + 1u;
+            r = inst_patch_node_(inst, &found, new_doc, new_sn->first_child_idx, parent_ui, before_ui,
+                                 &row_sc, key_buf, stats);
+            if (r != LNV_OK) {
+                orig_found->owned_repeat_prefix = row_pref;
+                goto undo;
+            }
+            found->owned_repeat_prefix = row_pref;
+            if (found != orig_found && old_order != NULL) {
+                uint32_t oi;
+                for (oi = 0u; oi < old_cnt; ++oi) {
+                    if (old_order[oi] == orig_found) {
+                        old_order[oi] = found;
+                        break;
+                    }
+                }
+            }
+            plan[i].node = found;
+            plan[i].reused = true;
+        } else {
+            char *row_pref;
+            if (parent_is_single && !old_detached && old_cnt > 0u) {
+                uint32_t j;
+                for (j = 0u; j < old_cnt; ++j) inst_detach_ui_nodes_(inst->ui, old_order[j], parent_ui);
+                old_detached = true;
+            }
+            row_pref = rt_strdup_(inst->alloc, item_prefix, (size_t)sn_pref);
+            if (row_pref == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto undo; }
+            memset(&row_sc, 0, sizeof(row_sc));
+            row_sc.repeat_prefix = row_pref;
+            row_sc.repeat_index = (int32_t)i;
+            row_sc.frame = scope->frame;
+            row_sc.depth = scope->depth + 1u;
+            r = inst_build_node_(inst, new_doc, new_sn->first_child_idx, parent_ui, before_ui,
+                                 &row_sc, key_buf, false, &plan[i].node, stats);
+            if (r != LNV_OK) {
+                rt_strfree_(inst->alloc, row_pref);
+                goto undo;
+            }
+            plan[i].node->owned_repeat_prefix = row_pref;
+            plan[i].reused = false;
+        }
+    }
+
+    if (old_detached) {
+        uint32_t live_ui = 0u, j;
+        for (j = 0u; j < count; ++j) live_ui += inst_count_live_ui_nodes_(plan[j].node);
+        if (live_ui > 1u) {
+            r = LNV_ERR_INVALID_ARGUMENT;
+            goto undo;
+        }
+    }
+
+    while (old_in->first_child != NULL) {
+        LnvLayoutInstNode_ *c = old_in->first_child;
+        inst_unlink_child_(c);
+        inst_node_destroy_(inst, c, true);
+        if (stats != NULL) stats->nodes_destroyed++;
+    }
+    for (i = 0u; i < count; ++i) {
+        inst_link_child_(old_in, plan[i].node, NULL);
+    }
+    {
+        LnvNode cursor = before_ui;
+        for (i = count; i > 0u; --i) {
+            inst_sync_ui_order_rev_(inst->ui, plan[i - 1u].node, parent_ui, &cursor);
+        }
+    }
+
+    inst_node_clear_bindings_(inst, old_in, false);
+    old_in->first_bind = new_binds;
+    old_in->source_doc = new_doc;
+    old_in->sema_node_idx = new_sema_idx;
+    inst_node_save_scope_(old_in, scope);
+    old_in->rebind_pending = false;
+    r = LNV_OK;
+    goto done;
+
+undo:
+    while (i-- > 0u) {
+        if (plan[i].node != NULL && !plan[i].reused) inst_node_destroy_(inst, plan[i].node, true);
+    }
+    while (old_in->first_child != NULL) inst_unlink_child_(old_in->first_child);
+    for (i = 0u; i < old_cnt; ++i) {
+        inst_unlink_child_(old_order[i]);
+        inst_link_child_(old_in, old_order[i], NULL);
+        if (old_detached) inst_move_all_live_ui_nodes_(inst->ui, old_order[i], parent_ui, before_ui);
+    }
+fail_early:
+    {
+        LnvLayoutBindSlot_ *cur_binds = old_in->first_bind;
+        old_in->first_bind = new_binds;
+        inst_node_clear_bindings_(inst, old_in, false);
+        old_in->first_bind = cur_binds;
+    }
+done:
+    if (plan != NULL) {
+        lnv_free(inst->alloc, plan, (size_t)count * sizeof(*plan), LNV_ALIGNOF(RepeatRowPlan_));
+    }
+    if (old_order != NULL) {
+        lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
+                 LNV_ALIGNOF(LnvLayoutInstNode_ *));
+    }
+    return r;
+}
+
 static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **slot_ptr,
                                   const LnvLayoutDoc *new_doc, uint32_t new_sema_idx,
                                   LnvNode parent_ui, LnvNode before_ui, const InstScope_ *scope,
@@ -4875,6 +5131,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
             if (attrs_committed) {
                 old_in->source_doc = new_doc;
                 old_in->sema_node_idx = target_idx;
+                inst_node_save_scope_(old_in, &eff_scope);
                 inst_node_clear_bindings_(inst, old_in, true); /* they read the old document */
             }
             if (r != LNV_OK) goto patch_fail;
@@ -4907,9 +5164,12 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
             /* Re-link matched/created children in exact new order and sync ALL UI sibling nodes (44-D). */
             {
                 uint32_t j;
+                LnvNode cursor = rt_null_node_();
                 for (j = 0u; j < pctx.k; ++j) {
                     inst_link_child_(old_in, new_order[j], NULL);
-                    inst_move_all_live_ui_nodes_(inst->ui, new_order[j], old_in->ui_node, rt_null_node_());
+                }
+                for (j = pctx.k; j > 0u; --j) {
+                    inst_sync_ui_order_rev_(inst->ui, new_order[j - 1u], old_in->ui_node, &cursor);
                 }
             }
             /* Every node in the subtree now uses new_frames; free all previous frames. */
@@ -4945,6 +5205,17 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
                          LNV_ALIGNOF(LnvLayoutInstNode_ *));
             }
             return r;
+        }
+    }
+
+    /* Patch keyed Repeat in place by key, preserving row widgets/focus/text (KI-1103). */
+    if (old_in != NULL && old_in->kind == LNV_LAYOUT_INST_KIND_REPEAT && !new_sn->has_when &&
+        new_sn->kind == LNVL_SNODE_REPEAT) {
+        const LnvlSemaNode *old_sn = &old_in->source_doc->sema->nodes[old_in->sema_node_idx];
+        const char *old_key = (old_sn->repeat_key_str != 0u) ? rt_doc_str_(old_in->source_doc, old_sn->repeat_key_str) : NULL;
+        const char *new_key = (new_sn->repeat_key_str != 0u) ? rt_doc_str_(new_doc, new_sn->repeat_key_str) : NULL;
+        if (old_key != NULL && old_key[0] != '\0' && new_key != NULL && new_key[0] != '\0') {
+            return inst_patch_repeat_node_(inst, old_in, new_doc, new_sema_idx, parent_ui, before_ui, scope, stats);
         }
     }
 
