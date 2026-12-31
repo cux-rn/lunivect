@@ -2206,15 +2206,78 @@ static bool r2d_stroke_in_segs(R2dSeg_ *const s[2], const double q[2], double pa
     return a >= -pad && a < 0.95 * s[0]->len && b >= -pad && b < 0.95 * s[1]->len;
 }
 
+static double r2d_stroke_out_off_(double off, double half_px)
+{
+    if (off > 2.0 * half_px) return 2.0 * half_px;
+    if (off < 0.0) return 0.0;
+    return off;
+}
+
+/* Intersects segment edge (n0, d0, h0) with bevel/cap edge (n1, d1, h1) around geometric corner `g`.
+ * Preserves exact pre-KI-2235 intersections when both stay within `max_aa` of `g`; otherwise bounds
+ * the outer AA vertices near `g` and bridges them with one triangle (KI-2235). */
+static bool r2d_stroke_corner_(R2dStroke_ *k, const double c[2], const double g[2], float cov,
+                               const double n0[2], const double d0[2], double h0,
+                               const double n1[2], const double d1[2], double h1,
+                               const R2dSeg_ *len_seg, double max_aa,
+                               double at_in[2], double at_out[2],
+                               LnvR2dTessVert_ *out_in, LnvR2dTessVert_ *out_out)
+{
+    double q_in[2], q_out[2];
+    bool has_in = r2d_stroke_cross(n0, d0[R2D_LINE_IN], n1, d1[R2D_LINE_IN], q_in);
+    bool has_out = r2d_stroke_cross(n0, d0[R2D_LINE_OUT], n1, d1[R2D_LINE_OUT], q_out);
+    bool far_in = has_in && hypot(q_in[0] - g[0], q_in[1] - g[1]) > max_aa;
+    bool far_out = has_out && hypot(q_out[0] - g[0], q_out[1] - g[1]) > max_aa;
+
+    if (!far_in && !far_out) {
+        if (has_in && (len_seg == NULL || fabs(r2d_dot2(q_in, len_seg->t)) < 0.95 * len_seg->len + 1.0)) {
+            memcpy(at_in, q_in, sizeof(q_in));
+        }
+        if (has_out && (len_seg == NULL || fabs(r2d_dot2(q_out, len_seg->t)) < 0.95 * len_seg->len + 1.0)) {
+            memcpy(at_out, q_out, sizeof(q_out));
+        }
+        *out_in = r2d_stroke_vert(k, c, at_in, cov);
+        *out_out = r2d_stroke_vert(k, c, at_out, 0.0f);
+        return true;
+    }
+    {
+        double off0 = r2d_stroke_out_off_(d0[R2D_LINE_OUT] - h0, k->half_px);
+        double off1 = r2d_stroke_out_off_(d1[R2D_LINE_OUT] - h1, k->half_px);
+        double edge1_out[2];
+        LnvR2dTessVert_ seg_out;
+        if (has_in && !far_in && (len_seg == NULL || fabs(r2d_dot2(q_in, len_seg->t)) < 0.95 * len_seg->len + 1.0)) {
+            memcpy(at_in, q_in, sizeof(q_in));
+        } else if (far_in && len_seg == NULL) {
+            double sc = max_aa / hypot(q_in[0] - g[0], q_in[1] - g[1]);
+            at_in[0] = g[0] + (q_in[0] - g[0]) * sc;
+            at_in[1] = g[1] + (q_in[1] - g[1]) * sc;
+        }
+        if (len_seg == NULL) {
+            at_out[0] = g[0] + off0 * n0[0];
+            at_out[1] = g[1] + off0 * n0[1];
+        }
+        edge1_out[0] = g[0] + off1 * n1[0];
+        edge1_out[1] = g[1] + off1 * n1[1];
+        *out_in = r2d_stroke_vert(k, c, at_in, cov);
+        *out_out = r2d_stroke_vert(k, c, edge1_out, 0.0f);
+        seg_out = r2d_stroke_vert(k, c, at_out, 0.0f);
+        return k->half_px <= 0.0 || r2d_stroke_tri(k, *out_in, seg_out, *out_out);
+    }
+}
+
 /* Moves the corners between s[0] and s[1] on one side to where their lines meet; `limited`: only if neither of the two is too short
- * for that. Clamps outer AA fringe intersections to <= 2 * half_px (1 px) from the geometric outline corner, and prevents inner-bend
- * intersections from shooting past the corner under anisotropic scaling (KI-2235). */
+ * for that. Scales the allowed outer AA corner offset by the DIP miter ratio so uniform scales match pre-KI-2235 bit-for-bit,
+ * while clamping extreme anisotropic scale overshoot (KI-2235). */
 static bool r2d_stroke_meet(R2dStroke_ *k, R2dSeg_ *const s[2], int side, bool limited, bool *out_met)
 {
     double sign = side == 0 ? 1.0 : -1.0, n[2][2], g[2], q_in[2], q_out[2];
-    double max_aa = 2.8 * k->half_px + 1e-6;
+    double dot = r2d_dot2(s[0]->dt, s[1]->dt);
+    double m = sqrt(2.0 / fmax(1.0 + dot, 1e-12));
+    double max_aa;
     bool has_g, ok_in, ok_out;
     int i;
+    if (m > fmax(k->miter_limit, 1.0)) m = fmax(k->miter_limit, 1.0);
+    max_aa = 2.8 * k->half_px * m + 1e-6;
     *out_met = false;
     for (i = 0; i < 2; ++i) {
         n[i][0] = sign * s[i]->n[0];
@@ -2232,16 +2295,10 @@ static bool r2d_stroke_meet(R2dStroke_ *k, R2dSeg_ *const s[2], int side, bool l
         if (r2d_stroke_cross(n[0], s[0]->dist[R2D_LINE_OUT], n[1], s[1]->dist[R2D_LINE_OUT], q_out) &&
             r2d_stroke_in_segs(s, q_out, max_aa)) {
             for (i = 0; i < 2; ++i) memcpy(s[i]->at[1 - i][side][R2D_LINE_OUT], q_out, sizeof(q_out));
-        } else {
-            for (i = 0; i < 2; ++i) {
-                double out_off = s[i]->dist[R2D_LINE_OUT] - s[i]->dist[R2D_LINE_IN];
-                s[i]->at[1 - i][side][R2D_LINE_OUT][0] = q_in[0] + out_off * n[i][0];
-                s[i]->at[1 - i][side][R2D_LINE_OUT][1] = q_in[1] + out_off * n[i][1];
-            }
         }
         return true;
     }
-    /* Outer side of a MITER join: IN may lie inside the acute wedge, but OUT must not shoot > 1 px past g. */
+    /* Outer side of a MITER join: scale-matched limit preserves uniform miters while clamping anisotropic overshoot. */
     ok_in = r2d_stroke_cross(n[0], s[0]->dist[R2D_LINE_IN], n[1], s[1]->dist[R2D_LINE_IN], q_in) &&
             hypot(q_in[0] - g[0], q_in[1] - g[1]) <= fmin(s[0]->len, s[1]->len) + max_aa;
     ok_out = ok_in &&
@@ -2259,7 +2316,7 @@ static bool r2d_stroke_meet(R2dStroke_ *k, R2dSeg_ *const s[2], int side, bool l
         const double *pin = ok_in ? q_in : g;
         double pout[2][2];
         for (i = 0; i < 2; ++i) {
-            double out_off = s[i]->dist[R2D_LINE_OUT] - s[i]->h;
+            double out_off = r2d_stroke_out_off_(s[i]->dist[R2D_LINE_OUT] - s[i]->h, k->half_px);
             pout[i][0] = g[0] + out_off * n[i][0];
             pout[i][1] = g[1] + out_off * n[i][1];
             memcpy(s[i]->at[1 - i][side][R2D_LINE_IN], pin, sizeof(g));
@@ -2316,7 +2373,8 @@ static bool r2d_stroke_join(R2dStroke_ *k, R2dSeg_ *s0, R2dSeg_ *s1)
         if (cut) return true; /* they end in the same line, through the middle */
     } else { /* BEVEL, or beyond the miter limit: an edge between the corners of the outline */
         double b[2][2], edge[2], n[2], dist[2], h_bev;
-        double max_aa = 2.8 * k->half_px + 1e-6;
+        double cos_half = sqrt(fmax(0.5 * (1.0 + dot), 1e-12));
+        double max_aa = fmin(4.0, 2.8 * k->half_px / cos_half) + 1e-6;
         for (i = 0; i < 2; ++i) r2d_stroke_map(k, -sign * s[i]->dt[1] * k->hw, sign * s[i]->dt[0] * k->hw, b[i]);
         edge[0] = b[1][0] - b[0][0];
         edge[1] = b[1][1] - b[0][1];
@@ -2324,35 +2382,14 @@ static bool r2d_stroke_join(R2dStroke_ *k, R2dSeg_ *s0, R2dSeg_ *s1)
         h_bev = r2d_dot2(b[0], n);
         r2d_stroke_lines(k, h_bev, dist);
         for (i = 0; i < 2; ++i) {
-            double side[2], q_in[2], q_out[2];
-            bool ok_in, ok_out;
+            double side[2];
             side[0] = sign * s[i]->n[0];
             side[1] = sign * s[i]->n[1];
-            ok_in = r2d_stroke_cross(side, s[i]->dist[R2D_LINE_IN], n, dist[R2D_LINE_IN], q_in) &&
-                    hypot(q_in[0] - b[i][0], q_in[1] - b[i][1]) <= max_aa &&
-                    fabs(r2d_dot2(q_in, s[i]->t)) < 0.95 * s[i]->len + 1.0;
-            ok_out = ok_in &&
-                     r2d_stroke_cross(side, s[i]->dist[R2D_LINE_OUT], n, dist[R2D_LINE_OUT], q_out) &&
-                     hypot(q_out[0] - b[i][0], q_out[1] - b[i][1]) <= max_aa;
-            if (ok_in && ok_out) {
-                memcpy(s[i]->at[1 - i][outer][R2D_LINE_IN], q_in, sizeof(q_in));
-                memcpy(s[i]->at[1 - i][outer][R2D_LINE_OUT], q_out, sizeof(q_out));
-                v[i][R2D_LINE_IN] = r2d_stroke_vert(k, c, q_in, s[i]->cov);
-                v[i][R2D_LINE_OUT] = r2d_stroke_vert(k, c, q_out, 0.0f);
-            } else {
-                /* Keep bevel AA vertices within 1 px of the geometric bevel corner b[i] (KI-2235). */
-                double out_off = dist[R2D_LINE_OUT] - h_bev;
-                double bev_out[2];
-                LnvR2dTessVert_ seg_out;
-                if (ok_in) memcpy(s[i]->at[1 - i][outer][R2D_LINE_IN], q_in, sizeof(q_in));
-                if (out_off > 2.0 * k->half_px) out_off = 2.0 * k->half_px;
-                if (out_off < 0.0) out_off = 0.0;
-                bev_out[0] = b[i][0] + out_off * n[0];
-                bev_out[1] = b[i][1] + out_off * n[1];
-                v[i][R2D_LINE_IN] = r2d_stroke_vert(k, c, s[i]->at[1 - i][outer][R2D_LINE_IN], s[i]->cov);
-                v[i][R2D_LINE_OUT] = r2d_stroke_vert(k, c, bev_out, 0.0f);
-                seg_out = r2d_stroke_vert(k, c, s[i]->at[1 - i][outer][R2D_LINE_OUT], 0.0f);
-                if (k->half_px > 0.0 && !r2d_stroke_tri(k, v[i][R2D_LINE_IN], seg_out, v[i][R2D_LINE_OUT])) return false;
+            if (!r2d_stroke_corner_(k, c, b[i], s[i]->cov, side, s[i]->dist, s[i]->h, n, dist, h_bev,
+                                    s[i], max_aa, s[i]->at[1 - i][outer][R2D_LINE_IN],
+                                    s[i]->at[1 - i][outer][R2D_LINE_OUT],
+                                    &v[i][R2D_LINE_IN], &v[i][R2D_LINE_OUT])) {
+                return false;
             }
         }
         if (!r2d_stroke_tri(k, mid, v[0][R2D_LINE_IN], v[1][R2D_LINE_IN]) ||
@@ -2375,7 +2412,7 @@ static bool r2d_stroke_cap(R2dStroke_ *k, R2dSeg_ *s, int end, LnvStrokeCap cap,
     double sign = end == 1 ? 1.0 : -1.0;
     double dx = sign * s->dt[0], dy = sign * s->dt[1];
     double over[2], over_hw[2], out[2], n[2], dist[2], reach, extent;
-    double max_aa = 2.8 * k->half_px + 1e-6;
+    double max_aa = 3.2 * k->half_px + 1e-6;
     LnvR2dTessVert_ v[2][2];
     int side;
 
@@ -2394,54 +2431,16 @@ static bool r2d_stroke_cap(R2dStroke_ *k, R2dSeg_ *s, int end, LnvStrokeCap cap,
     dist[R2D_LINE_IN] = reach - fmin(k->half_px, extent);
     dist[R2D_LINE_OUT] = dist[R2D_LINE_IN] + 2.0 * k->half_px;
     for (side = 0; side < 2; ++side) {
-        double edge[2], b_cap[2], q_in[2], q_out[2];
+        double edge[2], b_cap[2];
         double ssign = side == 0 ? 1.0 : -1.0;
-        bool ok_in, ok_out;
         edge[0] = ssign * s->n[0];
         edge[1] = ssign * s->n[1];
         b_cap[0] = ssign * over_hw[0] + (cap == LNV_STROKE_CAP_SQUARE ? out[0] : 0.0);
         b_cap[1] = ssign * over_hw[1] + (cap == LNV_STROKE_CAP_SQUARE ? out[1] : 0.0);
-        ok_in = r2d_stroke_cross(edge, s->dist[R2D_LINE_IN], n, dist[R2D_LINE_IN], q_in) &&
-                hypot(q_in[0] - b_cap[0], q_in[1] - b_cap[1]) <= max_aa;
-        ok_out = ok_in &&
-                 r2d_stroke_cross(edge, s->dist[R2D_LINE_OUT], n, dist[R2D_LINE_OUT], q_out) &&
-                 hypot(q_out[0] - b_cap[0], q_out[1] - b_cap[1]) <= max_aa;
-        if (ok_in && ok_out) {
-            memcpy(s->at[end][side][R2D_LINE_IN], q_in, sizeof(q_in));
-            memcpy(s->at[end][side][R2D_LINE_OUT], q_out, sizeof(q_out));
-            v[side][R2D_LINE_IN] = r2d_stroke_vert(k, s->p[end], q_in, s->cov);
-            v[side][R2D_LINE_OUT] = r2d_stroke_vert(k, s->p[end], q_out, 0.0f);
-        } else {
-            /* Keep sheared/anisotropic cap AA corners within 1 px of the geometric cap corner b_cap (KI-2235). */
-            double in_off = s->dist[R2D_LINE_IN] - s->h;
-            double out_off = s->dist[R2D_LINE_OUT] - s->h;
-            double cap_out_off = dist[R2D_LINE_OUT] - reach;
-            double cap_out[2];
-            LnvR2dTessVert_ seg_out;
-            if (cap_out_off > 2.0 * k->half_px) cap_out_off = 2.0 * k->half_px;
-            if (cap_out_off < 0.0) cap_out_off = 0.0;
-            if (ok_in) {
-                memcpy(s->at[end][side][R2D_LINE_IN], q_in, sizeof(q_in));
-            } else {
-                double d_in = r2d_stroke_cross(edge, s->dist[R2D_LINE_IN], n, dist[R2D_LINE_IN], q_in)
-                            ? hypot(q_in[0] - b_cap[0], q_in[1] - b_cap[1]) : 0.0;
-                if (d_in > max_aa) {
-                    double sc = max_aa / d_in;
-                    s->at[end][side][R2D_LINE_IN][0] = b_cap[0] + (q_in[0] - b_cap[0]) * sc;
-                    s->at[end][side][R2D_LINE_IN][1] = b_cap[1] + (q_in[1] - b_cap[1]) * sc;
-                } else {
-                    s->at[end][side][R2D_LINE_IN][0] = b_cap[0] + in_off * edge[0];
-                    s->at[end][side][R2D_LINE_IN][1] = b_cap[1] + in_off * edge[1];
-                }
-            }
-            s->at[end][side][R2D_LINE_OUT][0] = b_cap[0] + out_off * edge[0];
-            s->at[end][side][R2D_LINE_OUT][1] = b_cap[1] + out_off * edge[1];
-            cap_out[0] = b_cap[0] + cap_out_off * n[0];
-            cap_out[1] = b_cap[1] + cap_out_off * n[1];
-            v[side][R2D_LINE_IN] = r2d_stroke_vert(k, s->p[end], s->at[end][side][R2D_LINE_IN], s->cov);
-            v[side][R2D_LINE_OUT] = r2d_stroke_vert(k, s->p[end], cap_out, 0.0f);
-            seg_out = r2d_stroke_vert(k, s->p[end], s->at[end][side][R2D_LINE_OUT], 0.0f);
-            if (k->half_px > 0.0 && !r2d_stroke_tri(k, v[side][R2D_LINE_IN], seg_out, v[side][R2D_LINE_OUT])) return false;
+        if (!r2d_stroke_corner_(k, s->p[end], b_cap, s->cov, edge, s->dist, s->h, n, dist, reach,
+                                NULL, max_aa, s->at[end][side][R2D_LINE_IN], s->at[end][side][R2D_LINE_OUT],
+                                &v[side][R2D_LINE_IN], &v[side][R2D_LINE_OUT])) {
+            return false;
         }
     }
     return r2d_stroke_fringe(k, v[0][R2D_LINE_IN], v[1][R2D_LINE_IN], v[1][R2D_LINE_OUT], v[0][R2D_LINE_OUT]);
