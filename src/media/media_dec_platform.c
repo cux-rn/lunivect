@@ -1133,7 +1133,8 @@ static uint32_t win_mf_read_alac_frame_len_(LnvMediaReader_ *r, int64_t stbl_pay
     return 4096u;
 }
 
-/* Load the audio track's `stts` table once when it contains timestamp gaps (delta != decoded packet frames).
+/* Load the audio track's `stts` table once when it contains timestamp gaps (delta != decoded packet frames). The last
+ * packet of nearly every file is shorter than the others; nothing begins behind it, so that is none.
  * Normal contiguous M4A files keep stts_runs == NULL with zero memory overhead. */
 static void win_mf_load_stts_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
 {
@@ -1143,6 +1144,7 @@ static void win_mf_load_stts_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
     uint8_t t[4], sh[8];
     uint32_t boxes = 0u, n, i, timescale, out_sr, pkt_cap;
     bool is_aac, has_gap = false;
+    uint8_t part[64][8];
     size_t bytes;
     WinMfSttsRun_ *runs;
     uint64_t cur_dts = 0u, cur_frame = 0u;
@@ -1186,10 +1188,11 @@ static void win_mf_load_stts_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
     if (runs == NULL) return;
 
     for (i = 0u; i < n; ++i) {
-        uint8_t eb[8];
+        const uint8_t *eb = part[i % 64u];
         uint32_t cnt, delta, pf;
         uint64_t df = 0u, span_dts, span_frames;
-        if (!lnv_mr_read_exact_at_(r, pay + 8 + (int64_t)i * 8, eb, 8u)) {
+        if (i % 64u == 0u &&
+            !lnv_mr_read_exact_at_(r, pay + 8 + (int64_t)i * 8, part[0], (size_t)(n - i < 64u ? n - i : 64u) * 8u)) {
             lnv_free(dec->alloc, runs, bytes, LNV_ALIGNOF(WinMfSttsRun_));
             return;
         }
@@ -1201,7 +1204,7 @@ static void win_mf_load_stts_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
         } else {
             pf = (df > 0u && df <= (uint64_t)pkt_cap) ? (uint32_t)df : pkt_cap;
         }
-        if (cnt > 0u && (df != (uint64_t)pf || delta == 0u)) has_gap = true;
+        if ((df != (uint64_t)pf || delta == 0u) && cnt > (i + 1u == n ? 1u : 0u)) has_gap = true;
         runs[i].start_dts = cur_dts;
         runs[i].start_frame = cur_frame;
         runs[i].count = cnt;
@@ -1269,8 +1272,8 @@ static void win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
     int64_t shift = 0;
     int64_t shift_ticks = 0;
     uint32_t k;
-    win_mf_load_stts_(dec, imp);
     if (imp->shift_known) return;
+    win_mf_load_stts_(dec, imp); /* the shift is measured with it, so no later than that */
     win_mf_close_reader_(imp);
     /* The start of the file may be out of reach while the target is not: then go on without, and try again next time. */
     if (win_mf_open_reader_(dec, imp) != LNV_OK) return;

@@ -1026,7 +1026,9 @@ size_t lnv_w_parse_mnemonic_(const char *src, size_t src_len, char *dst, size_t 
         size_t next_i;
         uint32_t cp;
         size_t cp_len;
-        if (src[i] == '&') {
+        /* No letter behind it, so it marks none: "Save & Exit" stays as it is. */
+        const bool plain_amp = src[i] == '&' && (i + 1u >= src_len || (unsigned char)src[i + 1u] <= 0x20u);
+        if (src[i] == '&' && !plain_amp) {
             info.has_amp = true;
             if (i + 1u < src_len && src[i + 1u] == '&') {
                 if (info.first_cp == 0u) info.first_cp = (uint32_t)'&';
@@ -1042,7 +1044,7 @@ size_t lnv_w_parse_mnemonic_(const char *src, size_t src_len, char *dst, size_t 
                 next_is_mnem = false;
                 continue;
             }
-            /* Single '&' marks a mnemonic prefix: drop '&' and capture the following codepoint if any. */
+            /* Single '&' marks a mnemonic prefix: drop '&' and capture the codepoint behind it. */
             if (info.mnemonic == 0u) next_is_mnem = true;
             i++;
             continue;
@@ -1119,6 +1121,24 @@ void lnv_w_draw_mnemonic_underline_(const LnvUi *ui, LnvNode node, LnvCanvas *ca
     scale = lnv_ui_effective_content_scale_(ui, node);
     p_mnem = lnv_paint_solid(color);
     lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(ux, origin.y + tc->measured_h - 1.0f, uw, 1.0f, scale), &p_mnem);
+}
+
+size_t lnv_w_escape_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+{
+    size_t i = 0u, out = 0u;
+    if (dst == NULL || dst_cap == 0u) return 0u;
+    while (src != NULL && i < src_len) {
+        size_t next_i = i, len;
+        (void)lnv_utf8_decode(src, src_len, &next_i);
+        len = next_i > i ? next_i - i : 1u;
+        if (out + len + (src[i] == '&' ? 1u : 0u) >= dst_cap) break;
+        if (src[i] == '&') dst[out++] = '&';
+        memcpy(dst + out, src + i, len);
+        out += len;
+        i += len;
+    }
+    dst[out] = '\0';
+    return out;
 }
 
 size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)

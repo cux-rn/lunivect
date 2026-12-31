@@ -1626,6 +1626,8 @@ LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, 
 /**
  * Scroll `scroll_view` to `offset` (clamped to valid scroll bounds, RFC-0011 §5.3).
  * When `animate` is true (and reduced motion is off), smoothly animates `scrollOffset` on the UI clock.
+ * While the content has changed and is not laid out yet, the bounds are not known: then `scrollOffset` keeps its value
+ * until the next layout, which clamps `offset` to the new bounds and goes there. A scroll by the user before that wins.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Updates `scrollOffset` property or starts an animation owned by `ui`.
  * @thread owner-thread
@@ -2643,7 +2645,7 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_TOOLBAR_MORE   30u /* "More toolbar items"   — ToolBar overflow button accessible name */
 #define LNV_UI_STR_PALETTE_PROMPT 31u /* "Type a command..."    — CommandPalette search input placeholder */
 #define LNV_UI_STR_PALETTE_EMPTY  32u /* "No matching commands" — CommandPalette empty state text & live announcement */
-#define LNV_UI_STR_PALETTE_COUNT  33u /* "{0} results"          — CommandPalette live announcement of result count */
+#define LNV_UI_STR_PALETTE_COUNT  33u /* "Results: {0}"         — CommandPalette live announcement of result count */
 #define LNV_UI_STR_PALETTE_SEARCH 34u /* "Searching..."         — CommandPalette async provider searching status */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u

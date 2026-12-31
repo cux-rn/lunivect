@@ -325,6 +325,42 @@ static uint8_t *tmed_make_mp3_lame_(uint32_t audio_frames, uint32_t delay_12bit,
     return b;
 }
 
+typedef struct OaShortReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    size_t         most; /* bytes for one call */
+    size_t         fail_at; /* if not 0: a call that begins here or behind it fails */
+    bool           failed;
+} OaShortReader_;
+
+static int64_t oa_short_read_(void *user, void *out_buf, size_t bytes)
+{
+    OaShortReader_ *r = (OaShortReader_ *)user;
+    size_t left = r->size - r->pos;
+    if (r->fail_at != 0u && r->pos >= r->fail_at) {
+        r->failed = true;
+        return -1;
+    }
+    if (bytes > left) bytes = left;
+    if (bytes > r->most) bytes = r->most;
+    if (r->fail_at != 0u && bytes > r->fail_at - r->pos) bytes = r->fail_at - r->pos;
+    memcpy(out_buf, r->data + r->pos, bytes);
+    r->pos += bytes;
+    return (int64_t)bytes;
+}
+
+static int64_t oa_short_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    OaShortReader_ *r = (OaShortReader_ *)user;
+    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)r->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)r->size : 0);
+    if (to < 0 || to > (int64_t)r->size) return -1;
+    r->pos = (size_t)to;
+    return to;
+}
+
+static int64_t oa_short_size_(void *user) { return (int64_t)((OaShortReader_ *)user)->size; }
+
 #if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
 typedef struct DynBuf_ {
     uint8_t *data;
@@ -2849,6 +2885,92 @@ static void test_media_opus_same_serial_chain(void)
     lnv_context_destroy(ctx);
 }
 
+/* One page for every packet of 20 ms. */
+static uint8_t *tmed_make_ogg_opus_pages_(uint32_t serial, uint32_t packets, size_t *out_size)
+{
+    static const uint8_t k_silence[3] = { 0xFCu, 0xFFu, 0xFEu };
+    DynBuf_ db = { NULL, 0u, 0u };
+    uint8_t head[19], tags[16];
+    ogg_stream_state os;
+    ogg_packet op;
+    uint32_t p;
+    memset(head, 0, sizeof(head));
+    memcpy(head, "OpusHead", 8);
+    head[8] = 1u;
+    head[9] = 2u;
+    tmed_put_u16le_(head + 10, 312u);
+    tmed_put_u32le_(head + 12, 48000u);
+    memset(tags, 0, sizeof(tags));
+    memcpy(tags, "OpusTags", 8);
+    LNV_CHECK_EQ_INT(ogg_stream_init(&os, (int)serial), 0);
+    for (p = 0u; p < packets + 2u; ++p) {
+        memset(&op, 0, sizeof(op));
+        op.packet = p == 0u ? head : (p == 1u ? tags : (uint8_t *)k_silence);
+        op.bytes = p == 0u ? 19 : (p == 1u ? 16 : 3);
+        op.b_o_s = p == 0u;
+        op.e_o_s = p == packets + 1u;
+        op.granulepos = p < 2u ? 0 : (ogg_int64_t)(p - 1u) * 960;
+        op.packetno = (ogg_int64_t)p;
+        ogg_stream_packetin(&os, &op);
+        db_flush_ogg_(&db, &os, true);
+    }
+    ogg_stream_clear(&os);
+    *out_size = db.len;
+    return db.data;
+}
+
+static void tmed_opus_info_(LnvContext *ctx, const uint8_t *data, size_t size, size_t fail_at, uint64_t want_frames, bool want_chain)
+{
+    OaShortReader_ sr = {0};
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioTrackInfo ti;
+    sr.data = data;
+    sr.size = size;
+    sr.most = SIZE_MAX;
+    sr.fail_at = fail_at;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = oa_short_read_;
+    mr.seek = oa_short_seek_;
+    mr.total_size = oa_short_size_;
+    mr.user = &sr;
+    LNV_CHECK_EQ_INT(lnv_media_source_open_reader(ctx, &mr, NULL, &src), LNV_OK);
+    if (src == NULL) return;
+    LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+    LNV_CHECK(ti.is_chained_ogg == want_chain);
+    LNV_CHECK_EQ_U64(ti.total_frames, want_frames);
+    LNV_CHECK(fail_at == 0u || sr.failed);
+    lnv_media_source_destroy(src);
+}
+
+/* A long file is not read to its end to find out how long it is: its last page tells. And when the file cannot be read in
+ * the middle, the length is unknown, not the part that was seen. */
+static void test_media_opus_length_of_long_files(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    size_t one = 0u, few = 0u;
+    uint8_t *a = tmed_make_ogg_opus_pages_(0x5001u, 6000u, &one);
+    uint8_t *b = tmed_make_ogg_opus_pages_(0x5001u, 300u, &few);
+    uint8_t *both = (uint8_t *)malloc(one * 2u);
+    LNV_REQUIRE(a != NULL && b != NULL && both != NULL && one > 131072u);
+
+    tmed_opus_info_(ctx, a, one, 0u, 6000u * 960u - 312u, false);
+    memcpy(both, a, one);
+    memcpy(both + one, b, few);
+    tmed_opus_info_(ctx, both, one + few, 0u, 0u, true); /* begins anew behind what is walked, within the last 64 KiB */
+    memcpy(both, b, few);
+    memcpy(both + few, a, one);
+    tmed_opus_info_(ctx, both, few + one, 0u, 0u, true); /* begins anew in what is walked */
+    tmed_opus_info_(ctx, b, few, 0u, 300u * 960u - 312u, false);
+    tmed_opus_info_(ctx, b, few, few / 2u, 0u, false);
+
+    free(both);
+    free(b);
+    free(a);
+    lnv_context_destroy(ctx);
+}
+
 /* A recorded radio stream is a chain of Opus streams. All of them must be heard, each with the pre-skip and
    gain of its own header, and a position in such a file cannot be looked up. */
 static void test_media_chained_opus_plays_every_link(void)
@@ -4920,42 +5042,6 @@ static void test_media_adts_vbr_seek(void)
     free(m4a);
 }
 
-typedef struct OaShortReader_ {
-    const uint8_t *data;
-    size_t         size;
-    size_t         pos;
-    size_t         most; /* bytes for one call */
-    size_t         fail_at; /* if not 0: a call that begins here or behind it fails */
-    bool           failed;
-} OaShortReader_;
-
-static int64_t oa_short_read_(void *user, void *out_buf, size_t bytes)
-{
-    OaShortReader_ *r = (OaShortReader_ *)user;
-    size_t left = r->size - r->pos;
-    if (r->fail_at != 0u && r->pos >= r->fail_at) {
-        r->failed = true;
-        return -1;
-    }
-    if (bytes > left) bytes = left;
-    if (bytes > r->most) bytes = r->most;
-    if (r->fail_at != 0u && bytes > r->fail_at - r->pos) bytes = r->fail_at - r->pos;
-    memcpy(out_buf, r->data + r->pos, bytes);
-    r->pos += bytes;
-    return (int64_t)bytes;
-}
-
-static int64_t oa_short_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
-{
-    OaShortReader_ *r = (OaShortReader_ *)user;
-    int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)r->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)r->size : 0);
-    if (to < 0 || to > (int64_t)r->size) return -1;
-    r->pos = (size_t)to;
-    return to;
-}
-
-static int64_t oa_short_size_(void *user) { return (int64_t)((OaShortReader_ *)user)->size; }
-
 static OaDecoded_ oa_decode_reader_(LnvContext *ctx, OaShortReader_ *sr, bool seekable, uint32_t ch)
 {
     LnvMediaReader mr;
@@ -5638,6 +5724,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.chained_opus_plays_every_link", test_media_chained_opus_plays_every_link },
     { "media.decode.opus_long_trim_and_same_serial", test_media_opus_long_trim_and_same_serial },
     { "media.decode.opus_same_serial_chain", test_media_opus_same_serial_chain },
+    { "media.decode.opus_length_of_long_files", test_media_opus_length_of_long_files },
 #endif
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },

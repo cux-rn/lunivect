@@ -1607,7 +1607,9 @@ static void lnv_wtb_open_col_menu_(LnvUi *ui, LnvNode table_view, LnvUiTableView
                                 ? st->columns[i].title_copy
                                 : "Column";
         bool can_toggle = st->columns[i].desc.hidden || (vis_cnt > 1u);
-        (void)snprintf(label, sizeof(label), "%s %s", st->columns[i].desc.hidden ? "[ ]" : "[x]", title);
+        size_t at = (size_t)snprintf(label, sizeof(label), "%s ", st->columns[i].desc.hidden ? "[ ]" : "[x]");
+        if (use_menu) (void)lnv_w_escape_mnemonic_(title, strlen(title), label + at, sizeof(label) - at);
+        else (void)snprintf(label + at, sizeof(label) - at, "%s", title);
         if (lnv_node_create(ui, wid, &item) != LNV_OK) {
             lnv_free(ui->alloc, ctxs, (size_t)st->col_count * sizeof(LnvWtbColMenuCtx_), LNV_ALIGNOF(LnvWtbColMenuCtx_));
             lnv_node_destroy(ui, root);
