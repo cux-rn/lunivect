@@ -2802,6 +2802,53 @@ static void test_media_opus_long_trim_and_same_serial(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-327: `cat a.opus a.opus` repeats the same serial number across both short (<64 KiB) and
+ * long (>64 KiB per link) files; probe must recognize the second OpusHead BOS page as chained
+ * (total_frames == 0, is_chained_ogg == true, seek returns UNSUPPORTED) while decoding both links. */
+static void test_media_opus_same_serial_chain(void)
+{
+    static const uint32_t k_pkts[2] = { 50u, 1000u }; /* short (~12 KiB) and long (>64 KiB per link) */
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t c;
+
+    for (c = 0u; c < 2u; ++c) {
+        const uint32_t packets = k_pkts[c];
+        const uint64_t n = (uint64_t)packets * 960u - 312u - 100u;
+        size_t sz = 0u;
+        uint8_t *one = tmed_make_ogg_opus_(0x4001u, 312u, 0, packets, 100u, NULL, &sz);
+        uint8_t *both = (uint8_t *)malloc(sz * 2u);
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        LnvMediaAudioDecoder *dec = NULL;
+
+        LNV_REQUIRE(one != NULL && both != NULL);
+        if (c == 1u) LNV_CHECK(sz > 65536u);
+        memcpy(both, one, sz);
+        memcpy(both + sz, one, sz);
+
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, both, sz * 2u, NULL, &src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+        LNV_CHECK(ti.is_chained_ogg);
+        LNV_CHECK(!ti.is_seekable);
+        LNV_CHECK_EQ_U64(ti.total_frames, 0u);
+        LNV_CHECK_EQ_INT(ti.duration_ns, 0);
+
+        LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, n + 1000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_UNSUPPORTED);
+        if (c == 0u) {
+            OaDecoded_ d = oa_decode_f32_(dec, 2u);
+            LNV_CHECK_EQ_INT(d.end, LNV_OK);
+            LNV_CHECK_EQ_U64(d.frames, 2u * n);
+            free(d.pcm);
+        }
+        lnv_media_audio_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        free(both);
+        free(one);
+    }
+    lnv_context_destroy(ctx);
+}
+
 /* A recorded radio stream is a chain of Opus streams. All of them must be heard, each with the pre-skip and
    gain of its own header, and a position in such a file cannot be looked up. */
 static void test_media_chained_opus_plays_every_link(void)
@@ -5508,6 +5555,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.long_ogg_vorbis_duration_smoke", test_media_long_ogg_vorbis_duration_smoke },
     { "media.decode.chained_opus_plays_every_link", test_media_chained_opus_plays_every_link },
     { "media.decode.opus_long_trim_and_same_serial", test_media_opus_long_trim_and_same_serial },
+    { "media.decode.opus_same_serial_chain", test_media_opus_same_serial_chain },
 #endif
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
