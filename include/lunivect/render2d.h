@@ -322,6 +322,14 @@ typedef struct LnvFilterMorphology {
 } LnvFilterMorphology;
 
 /**
+ * What draws LNV_FILTER_COLOR_LUT, LNV_FILTER_OUTLINE or LNV_FILTER_BLOOM: `code` of their parameters. lnv_filter_color_lut(),
+ * lnv_filter_outline() and lnv_filter_bloom() fill it in, and only a program that uses one of them contains its shaders. Static data that is
+ * written by hand names lnv_filter_color_lut_code, lnv_filter_outline_code or lnv_filter_bloom_code. Without it, or with that of another
+ * filter, the filter is refused with LNV_ERR_INVALID_ARGUMENT. Never call it. @stability experimental
+ */
+typedef const void *(*LnvFilterCode)(void);
+
+/**
  * How LNV_FILTER_COLOR_LUT reads its texture. A cube is N slices side by side; red grows to the right within a
  * slice, green downwards, blue from slice to slice (the order of .cube files). @stability experimental
  */
@@ -340,6 +348,7 @@ typedef struct LnvFilterLut {
                                             * borrowed as in lnv_canvas_draw_texture */
     LnvFilterLutMode mode;
     float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
+    LnvFilterCode code;                    /* lnv_filter_color_lut_code */
 } LnvFilterLut;
 
 /* ---- .cube LUT parser (RFC-0029 §3.2.3, T6-FX-03b; @stability experimental) ------------------ */
@@ -431,6 +440,7 @@ typedef struct LnvFilterOutline {
                                             * also under an uneven scale (its mean counts) */
     LnvColor8 color;
     uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
+    LnvFilterCode code;                    /* lnv_filter_outline_code */
 } LnvFilterOutline;
 
 /** Parameters of LNV_FILTER_FADE. If both points are equal, `to_opacity` applies everywhere. @stability experimental */
@@ -478,6 +488,7 @@ typedef struct LnvFilterBloom {
     float soft_knee;                       /* 0..1, clamped: how gradually the light sets in around the threshold */
     LnvColor8 tint;                        /* multiplies the light; white = the colours of the image */
     uint32_t flags;                        /* LNV_FILTER_BLOOM_ONLY */
+    LnvFilterCode code;                    /* lnv_filter_bloom_code */
 } LnvFilterBloom;
 
 /**
@@ -585,6 +596,19 @@ LNV_INLINE LnvFilterOp lnv_filter_blur(float sigma)
  */
 LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);
 
+/**
+ * What LNV_FILTER_COLOR_LUT, LNV_FILTER_OUTLINE and LNV_FILTER_BLOOM are drawn with; see LnvFilterCode.
+ * @thread any-thread
+ * @ownership Returns static data of the library.
+ * @return Never NULL.
+ * @stability experimental
+ */
+LNV_API const void *lnv_filter_color_lut_code(void);
+/** As lnv_filter_color_lut_code(). @thread any-thread @ownership Returns static data. @return Never NULL. @stability experimental */
+LNV_API const void *lnv_filter_outline_code(void);
+/** As lnv_filter_color_lut_code(). @thread any-thread @ownership Returns static data. @return Never NULL. @stability experimental */
+LNV_API const void *lnv_filter_bloom_code(void);
+
 /** Drop shadow without spread; use a zero offset for an outer glow. @stability experimental */
 LNV_INLINE LnvFilterOp lnv_filter_drop_shadow(LnvVec2 offset, float sigma, LnvColor8 color)
 {
@@ -672,6 +696,7 @@ LNV_INLINE LnvFilterOp lnv_filter_color_lut(LnvGpuTexture texture, LnvFilterLutM
     f.u.lut.texture = texture;
     f.u.lut.mode = mode;
     f.u.lut.amount = 1.0f;
+    f.u.lut.code = lnv_filter_color_lut_code;
     return f;
 }
 
@@ -684,6 +709,7 @@ LNV_INLINE LnvFilterOp lnv_filter_outline(float width, LnvColor8 color)
     f.u.outline.inner = 0.0f;
     f.u.outline.color = color;
     f.u.outline.flags = 0u;
+    f.u.outline.code = lnv_filter_outline_code;
     return f;
 }
 
@@ -722,6 +748,7 @@ LNV_INLINE LnvFilterOp lnv_filter_bloom(float radius, float intensity)
     f.u.bloom.soft_knee = 0.5f;
     f.u.bloom.tint = lnv_color8(255u, 255u, 255u, 255u);
     f.u.bloom.flags = 0u;
+    f.u.bloom.code = lnv_filter_bloom_code;
     return f;
 }
 

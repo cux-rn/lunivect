@@ -231,6 +231,7 @@ typedef struct LnvR2dFilterStep_ {
 
 /* LNV_FILTER_CUSTOM in pixels of the target. `radius_x`, `radius_y` of the step are the outset, `sigma_x`, `sigma_y` the blur. */
 struct LnvR2dCustomHooks_;     /* filter_internal.h */
+typedef struct LnvR2dFilterPart_ LnvR2dFilterPart_;   /* there as well: what an LnvFilterCode returns */
 typedef struct LnvR2dFilterCustom_ {
     const struct LnvR2dCustomHooks_ *hooks;
     const LnvFilterEffect *effect;
@@ -672,6 +673,7 @@ struct LnvRender2D {
     struct LnvR2dOutput_ *output;       /* output.c: created on first use */
     void (*output_destroy)(LnvRender2D *r);
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
+    const LnvR2dFilterPart_ *filter_lut, *filter_outline, *filter_bloom;   /* of the first such filter that is drawn */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
     LnvR2dEffectRec_ *effects; /* of LNV_FILTER_CUSTOM; as many as the program has, they are static data */

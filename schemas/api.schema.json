@@ -16886,6 +16886,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_filter_color_lut_code",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API const void *lnv_filter_color_lut_code(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_filter_outline_code",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API const void *lnv_filter_outline_code(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_filter_bloom_code",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API const void *lnv_filter_bloom_code(void);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_push_clip_path",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);",
@@ -17466,6 +17484,11 @@
         },
         {
           "name": "LnvFilterMorphology",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterCode",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },

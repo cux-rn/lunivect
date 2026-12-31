@@ -733,6 +733,7 @@ typedef struct LnvFilterLut {
     LnvGpuTexture texture;                 /* 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture */
     LnvFilterLutMode mode;
     float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
+    LnvFilterCode code;                    /* lnv_filter_color_lut_code; 2026-12-31, below */
 } LnvFilterLut;
 
 #define LNV_FILTER_OUTLINE_ONLY 0x1u       /* draw the line without the image */
@@ -740,6 +741,7 @@ typedef struct LnvFilterOutline {
     float outer, inner;                    /* width outside and inside the edge in DIP, >= 0 */
     LnvColor8 color;
     uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
+    LnvFilterCode code;                    /* lnv_filter_outline_code */
 } LnvFilterOutline;
 
 typedef struct LnvFilterFade {
@@ -758,6 +760,20 @@ typedef struct LnvFilterNoise {
 LNV_INLINE LnvFilterOp lnv_filter_duotone(LnvColor8 dark, LnvColor8 light);   /* a colour matrix */
 LNV_INLINE LnvFilterOp lnv_filter_color_lut(LnvGpuTexture texture, LnvFilterLutMode mode);
 ```
+
+**用到才带（2026-12-31，`docs/decisions/2026-12-31-widget-groups.md`）**：查找表、轮廓、辉光的着色器和画它们的代码各在自己的源文件里，只有用到的程序才带。做法是参数末尾的 `code`：
+
+```c
+typedef const void *(*LnvFilterCode)(void);
+LNV_API const void *lnv_filter_color_lut_code(void);
+LNV_API const void *lnv_filter_outline_code(void);
+LNV_API const void *lnv_filter_bloom_code(void);
+```
+
+- `lnv_filter_color_lut()`、`lnv_filter_outline()`、`lnv_filter_bloom()` 会填好它，照旧用就行。自己逐个填字段的，和 `metagen` 生成的静态表，写上函数名；函数的地址在 C 里是常量，用 DLL 时也是。
+- 没有填，或者填了别的滤镜的，返回 `LNV_ERR_INVALID_ARGUMENT`，错误信息说是哪个函数没有用。
+- 界面比较两个滤镜是不是一样时不看 `code`：同一个函数在库里和在用 DLL 的程序里地址不同。
+- 布局的运行时能读到任何滤镜，所以用布局文件的程序三样都带。形态和噪点没有拆：前者带 `spread` 的阴影也用，后者内置主题的毛玻璃在用。
 
 ### 3.2.3 `T6-FX-03b` `.cube` 调色表解析器：精确 C API（Claude 审定，2026-12-22）
 
@@ -879,6 +895,7 @@ typedef struct LnvFilterBloom {
     float soft_knee;                       /* 0..1, clamped: how gradually the light sets in around the threshold */
     LnvColor8 tint;                        /* multiplies the light; white = the colours of the image */
     uint32_t flags;                        /* LNV_FILTER_BLOOM_ONLY */
+    LnvFilterCode code;                    /* lnv_filter_bloom_code; see 3.2.2 */
 } LnvFilterBloom;
 
 LNV_INLINE LnvFilterOp lnv_filter_bloom(float radius, float intensity);   /* threshold 0, soft_knee 0.5, white */

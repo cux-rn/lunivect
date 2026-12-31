@@ -38,7 +38,10 @@ set(LNV_RENDER2D_SOURCES
     effects/zoom_blur.c
     fill.c
     filter.c
+    filter_bloom.c
     filter_custom.c
+    filter_lut.c
+    filter_outline.c
     fx.c
     kept.c
     mesh.c

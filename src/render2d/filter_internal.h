@@ -1,6 +1,7 @@
 /*
- * Lunivect Render2D - what filter.c and filter_custom.c share. Filters of the application are in a file of their own, reached through
- * LnvFilterCustom::internal, so that a program without them does not contain their code (RFC-0052 §3).
+ * Lunivect Render2D - what filter.c, filter_custom.c, filter_lut.c, filter_outline.c and filter_bloom.c share. What few programs use is in
+ * a file of its own, reached through LnvFilterCustom::internal (RFC-0052 §3) or LnvFilterCode, so that a program without it does not contain
+ * its code.
  * SPDX-License-Identifier: MIT
  */
 #ifndef LUNIVECT_RENDER2D_FILTER_INTERNAL_H
@@ -145,6 +146,16 @@ struct LnvR2dCustomHooks_ {
                          bool *out_used);
     LnvR2dFilterImage_ (*draw)(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s, LnvR2dBox_ out);
     LnvResult (*pipeline)(LnvRender2D *r, const LnvFilterEffect *e, LnvGpuFormat fmt, LnvGpuPipeline *out);
+#endif
+};
+
+/* ---- LnvFilterCode: filters that few programs use ------------------------------------------------- */
+
+struct LnvR2dFilterPart_ {
+    LnvFilterKind kind;
+#if LNV_RENDER2D_HAS_FILTERS
+    bool (*shader)(LnvR2dFilterShader_ which, LnvGpuShaderFormat format, LnvGpuShaderDesc *out);
+    LnvR2dFilterImage_ (*draw)(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s, LnvR2dBox_ out);
 #endif
 };
 

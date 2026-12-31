@@ -44,6 +44,10 @@ RENDER2D_PARTS = {
     "particle homes from pixels": r"\b_?lnv_particle_homes_from_pixels\b",
     "particle homes from text": r"\b_?lnv_particle_homes_from_text\b",
     "ready-made effects": r"\b_?lnv_(?:effect_[a-z_]+|filter_effect_fx_[a-z_]+)\b",
+    # Filters of LnvFilterOp whose shaders are in a file of their own (LnvFilterCode).
+    "look-up tables": r"\b_?lnv_filter_color_lut_code\b",
+    "outlines of layers": r"\b_?lnv_filter_outline_code\b",
+    "bloom": r"\b_?lnv_filter_bloom_code\b",
     "bent layers": r"\b_?lnv_canvas_push_warp_layer\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",

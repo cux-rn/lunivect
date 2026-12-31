@@ -18,6 +18,16 @@
 #  include "shaders/generated/render2d_glass.h"
 #endif
 
+/* Whether `code` belongs to a filter of this kind. */
+static bool r2d_flt_has_code(LnvFilterCode code, LnvFilterKind kind, const char **out_why)
+{
+    if (code != NULL && ((const LnvR2dFilterPart_ *)code())->kind == kind) return true;
+    *out_why = kind == LNV_FILTER_COLOR_LUT ? "not made with lnv_filter_color_lut()"
+                                            : (kind == LNV_FILTER_OUTLINE ? "not made with lnv_filter_outline()"
+                                                                          : "not made with lnv_filter_bloom()");
+    return false;
+}
+
 LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
                                 const char **out_why)
 {
@@ -57,6 +67,7 @@ LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t
             if (ok) {
                 LnvGpuTextureDesc td;
                 LnvResult res;
+                if (!r2d_flt_has_code(op->u.lut.code, op->kind, out_why)) return LNV_ERR_INVALID_ARGUMENT;
                 if (op->u.lut.texture.id == 0u) {
                     *out_why = "null look-up texture";
                     return LNV_ERR_INVALID_ARGUMENT;
@@ -85,6 +96,7 @@ LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t
         case LNV_FILTER_OUTLINE:
             ok = ok && isfinite(op->u.outline.outer) && op->u.outline.outer >= 0.0f && isfinite(op->u.outline.inner) &&
                  op->u.outline.inner >= 0.0f && (op->u.outline.flags & ~LNV_FILTER_OUTLINE_ONLY) == 0u;
+            if (ok && !r2d_flt_has_code(op->u.outline.code, op->kind, out_why)) return LNV_ERR_INVALID_ARGUMENT;
             break;
         case LNV_FILTER_FADE:
             ok = ok && isfinite(op->u.fade.from.x) && isfinite(op->u.fade.from.y) && isfinite(op->u.fade.to.x) &&
@@ -98,6 +110,7 @@ LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t
             ok = ok && isfinite(op->u.bloom.radius) && op->u.bloom.radius >= 0.0f && isfinite(op->u.bloom.intensity) &&
                  op->u.bloom.intensity >= 0.0f && isfinite(op->u.bloom.threshold) && isfinite(op->u.bloom.soft_knee) &&
                  (op->u.bloom.flags & ~LNV_FILTER_BLOOM_ONLY) == 0u;
+            if (ok && !r2d_flt_has_code(op->u.bloom.code, op->kind, out_why)) return LNV_ERR_INVALID_ARGUMENT;
             break;
         case LNV_FILTER_CUSTOM: {
             const struct LnvR2dCustomHooks_ *hooks = (const struct LnvR2dCustomHooks_ *)op->u.custom.internal;
@@ -282,7 +295,7 @@ static void r2d_flt_resolve_bloom(const LnvFilterBloom *b, const LnvMat3 *m, flo
 }
 
 /* Fill `s` from `op`; false = the step changes nothing and is dropped. */
-static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, const LnvMat3 *phys, bool linear,
+static bool r2d_flt_resolve_step(LnvRender2D *r, const LnvFilterOp *op, const LnvMat3 *phys, bool linear,
                                  LnvR2dFilterStep_ *s)
 {
     float scale = sqrtf(fabsf(phys->m[0] * phys->m[4] - phys->m[3] * phys->m[1]));   /* of lengths, on average */
@@ -318,6 +331,7 @@ static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, co
     case LNV_FILTER_COLOR_LUT: {
         LnvGpuTextureDesc td;
         if (lnv_gpu_texture_desc(r->device, op->u.lut.texture, &td) != LNV_OK) return false;   /* checked before */
+        r->filter_lut = (const LnvR2dFilterPart_ *)op->u.lut.code();
         s->mode = op->u.lut.mode;
         s->p.lut.tex_id = op->u.lut.texture.id;
         s->p.lut.tex_w = td.width;
@@ -326,6 +340,7 @@ static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, co
         return s->p.lut.amount > 0.0f;
     }
     case LNV_FILTER_OUTLINE:
+        r->filter_outline = (const LnvR2dFilterPart_ *)op->u.outline.code();
         r2d_flt_stored_color(op->u.outline.color, linear, 1.0f, s->color);
         s->mode = op->u.outline.flags;
         s->p.outline.outer = r2d_flt_clamp(op->u.outline.outer * scale, 0.0f, LNV_FILTER_MAX_RADIUS_PX);
@@ -343,6 +358,7 @@ static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, co
         s->p.noise.seed = op->u.noise.seed;
         return s->p.noise.amount > 0.0f;
     case LNV_FILTER_BLOOM:
+        r->filter_bloom = (const LnvR2dFilterPart_ *)op->u.bloom.code();
         r2d_flt_resolve_bloom(&op->u.bloom, phys, scale, linear, s);
         return s->p.bloom.levels > 0u || s->mode != 0u;
     case LNV_FILTER_CUSTOM:
@@ -350,6 +366,12 @@ static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, co
     default:
         return false;
     }
+}
+
+/* Set by r2d_flt_resolve_step(). */
+static const LnvR2dFilterPart_ *r2d_flt_part_of(const LnvRender2D *r, LnvFilterKind kind)
+{
+    return kind == LNV_FILTER_COLOR_LUT ? r->filter_lut : (kind == LNV_FILTER_OUTLINE ? r->filter_outline : r->filter_bloom);
 }
 
 /* The area a step can cover when its input covers `in`. */
@@ -831,169 +853,6 @@ static LnvR2dFilterImage_ r2d_flt_shadow(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
     return next;
 }
 
-/* Sides of `image` truncated by max_texture_2d within `radius` pixels of `out` (KI-304). */
-static void r2d_flt_outline_clamp_sides(const LnvRender2D *r, const LnvR2dFilterStep_ *s, LnvR2dBox_ img,
-                                        LnvR2dBox_ out, int32_t radius, float clamp[4])
-{
-    int32_t max_dim = (int32_t)r->caps.max_texture_2d;
-    int32_t iw = img.x1 - img.x0;
-    int32_t ih = img.y1 - img.y0;
-    clamp[0] = (iw >= max_dim && img.x0 > s->extent.x0 && img.x0 > out.x0 - radius) ? 1.0f : 0.0f;
-    clamp[1] = (iw >= max_dim && img.x1 < s->extent.x1 && img.x1 < out.x1 + radius) ? 1.0f : 0.0f;
-    clamp[2] = (ih >= max_dim && img.y0 > s->extent.y0 && img.y0 > out.y0 - radius) ? 1.0f : 0.0f;
-    clamp[3] = (ih >= max_dim && img.y1 < s->extent.y1 && img.y1 < out.y1 + radius) ? 1.0f : 0.0f;
-}
-
-/* For every pixel of `out` and of the rows a second pass looks at: the nearest shape (or, inverted, the
- * nearest surroundings) in its row. Distances and coverages, not colours, so always four 8-bit components. */
-static LnvR2dFilterImage_ r2d_flt_edge(LnvR2dFilterBuilder_ *b, const LnvR2dFilterImage_ *image, LnvR2dBox_ out,
-                                       int32_t radius, bool inverted, const float clamp_sides[4])
-{
-    LnvR2dFilterRows_ rows;
-    LnvR2dFilterImage_ res;
-    LnvGpuFormat color_format = b->color_format;
-    memset(&rows, 0, sizeof(rows));
-    rows.v[0][0] = 1.0f / (float)image->tex_w;
-    rows.v[0][2] = (float)radius;
-    rows.v[0][3] = inverted ? 1.0f : 0.0f;
-    if (clamp_sides != NULL) memcpy(rows.v[1], clamp_sides, sizeof(rows.v[1]));
-    b->color_format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    res = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_EDGE, r2d_flt_box_grow(out, 0, radius), 1, 1, false, image, NULL, 0.0f, 0.0f, &rows);
-    b->color_format = color_format;
-    return res;
-}
-
-/* Add (or, for `only`, replace the image by) the line on one side of the edge that `edge` describes. */
-static LnvR2dFilterImage_ r2d_flt_outline_side(LnvR2dFilterBuilder_ *b, const LnvR2dFilterImage_ *image,
-                                               const LnvR2dFilterImage_ *edge, const LnvR2dFilterStep_ *s, LnvR2dBox_ out,
-                                               float width, bool inner, float mode, const float clamp_sides[4])
-{
-    LnvR2dFilterRows_ rows;
-    memset(&rows, 0, sizeof(rows));
-    memcpy(rows.v[0], s->color, sizeof(rows.v[0]));
-    rows.v[1][0] = b->result == LNV_OK ? 1.0f / (float)edge->tex_h : 0.0f;
-    rows.v[1][1] = ceilf(width);
-    rows.v[1][2] = width;
-    rows.v[1][3] = inner ? 1.0f : 0.0f;
-    rows.v[2][0] = mode;
-    if (clamp_sides != NULL) memcpy(rows.v[3], clamp_sides, sizeof(rows.v[3]));
-    return lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_OUTLINE, out, 1, 1, false, image, edge, 0.0f, 0.0f, &rows);
-}
-
-static LnvR2dFilterImage_ r2d_flt_outline(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s,
-                                          LnvR2dBox_ out)
-{
-    float outer = s->p.outline.outer, inner = s->p.outline.inner;
-    bool only = s->mode != 0u, has_outer = outer > 0.0f || inner <= 0.0f;
-    LnvR2dFilterImage_ cur = image, edge_out, edge_in, next;
-    memset(&edge_out, 0, sizeof(edge_out));
-    /* Both edges come from the image's own shape, also when the inner line has replaced the image. */
-    if (has_outer) edge_out = r2d_flt_edge(b, &image, out, (int32_t)ceilf(outer), false, NULL);
-    if (inner > 0.0f) {
-        int32_t inner_r = (int32_t)ceilf(inner);
-        float clamp_sides[4];
-        r2d_flt_outline_clamp_sides(b->r, s, image.box, out, inner_r + 1, clamp_sides);
-        edge_in = r2d_flt_edge(b, &image, out, inner_r, true, clamp_sides);
-        /* With both sides and no image, the outer pass fills everything the inner line leaves uncovered inside. */
-        next = r2d_flt_outline_side(b, &image, &edge_in, s, out, inner, true, !only ? 0.0f : (has_outer ? 2.0f : 1.0f), clamp_sides);
-        cur = next;
-    }
-    if (has_outer) {
-        next = r2d_flt_outline_side(b, &cur, &edge_out, s, out, outer, false, only ? 1.0f : 0.0f, NULL);
-        cur = next;
-    }
-    return cur;
-}
-
-/* The cells of the next finer grid that a cell of `b` is enlarged into, by a tent that reaches two cells. */
-static LnvR2dBox_ r2d_flt_bloom_spread(LnvR2dBox_ b)
-{
-    b = r2d_flt_box_grow(b, 2, 2);
-    b.x0 *= 2;
-    b.y0 *= 2;
-    b.x1 *= 2;
-    b.y1 *= 2;
-    return b;
-}
-
-/* What is both asked for and lit; if that is nothing, one cell stands for it (it reads as empty). */
-static LnvR2dBox_ r2d_flt_bloom_cells(LnvR2dBox_ asked, LnvR2dBox_ lit)
-{
-    asked = r2d_flt_box_intersect(asked, lit);
-    if (asked.x1 <= asked.x0) asked.x1 = asked.x0 + 1;
-    if (asked.y1 <= asked.y0) asked.y1 = asked.y0 + 1;
-    return asked;
-}
-
-static LnvR2dFilterImage_ r2d_flt_bloom(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
-{
-    const LnvGpuFormatFeatures half = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_FILTERABLE | LNV_GPU_FORMAT_FEATURE_SAMPLED;
-    const uint32_t n = s->p.bloom.levels;
-    const float grid_x = -(float)s->p.bloom.grid_x, grid_y = -(float)s->p.bloom.grid_y;   /* from pixels to the grid */
-    const LnvGpuFormat color_format = b->color_format;
-    const LnvR2dBox_ clip = b->clip;
-    LnvR2dBox_ lit[LNV_R2D_BLOOM_LEVELS + 1u], asked[LNV_R2D_BLOOM_LEVELS + 1u], need[LNV_R2D_BLOOM_LEVELS + 1u], up;
-    LnvR2dFilterImage_ level[LNV_R2D_BLOOM_LEVELS + 1u], light, next;
-    LnvR2dFilterRows_ rows;
-    float weight = s->p.bloom.top;   /* of the levels whose mean `light` is */
-    uint32_t k;
-
-    /* The light lives in half floats if the device can: it is mostly dim, and `intensity` multiplies every rounding.
-     * In 8 bits it fits as well, since a mean of colours is never more than 1; linear light is stored sRGB-encoded
-     * then, like in the target itself, or there would be hardly any steps where it is dark. */
-    b->color_format = lnv_r2d_is_linear_(&b->r->canvas, color_format) ? LNV_GPU_FORMAT_RGBA8_UNORM_SRGB : LNV_GPU_FORMAT_RGBA8_UNORM;
-    if (!b->r->bloom_8bit && (lnv_gpu_device_format_features(b->r->device, LNV_GPU_FORMAT_RGBA16_FLOAT) & half) == half) {
-        b->color_format = LNV_GPU_FORMAT_RGBA16_FLOAT;
-    }
-    b->clip = r2d_flt_box_shift(clip, grid_x, grid_y);
-    level[0] = image;
-    level[0].box = r2d_flt_box_shift(image.box, grid_x, grid_y);
-    lit[0] = level[0].box;                                /* cells that can hold light */
-    asked[0] = r2d_flt_box_shift(out, grid_x, grid_y);    /* cells that are enlarged */
-    for (k = 1u; k <= n; ++k) {
-        lit[k] = r2d_flt_box_grow(r2d_flt_box_reduce(lit[k - 1u], 2, 2), 1, 1);
-        asked[k] = r2d_flt_box_grow(r2d_flt_box_reduce(asked[k - 1u], 2, 2), 2, 2);
-    }
-    for (k = n; k >= 1u; --k) {                                     /* and those that the next level is made of */
-        need[k] = asked[k];
-        if (k < n) {
-            up = need[k + 1u];
-            up.x0 = 2 * up.x0 - 2;
-            up.y0 = 2 * up.y0 - 2;
-            up.x1 = 2 * up.x1 + 2;
-            up.y1 = 2 * up.y1 + 2;
-            need[k] = r2d_flt_box_union(need[k], up);
-        }
-    }
-    memset(&rows, 0, sizeof(rows));
-    rows.v[0][0] = s->p.bloom.threshold;
-    rows.v[0][1] = s->p.bloom.knee;
-    rows.v[0][2] = lnv_r2d_is_linear_(&b->r->canvas, color_format) ? 1.0f : 0.0f;
-    rows.v[0][3] = 1.0f;
-    for (k = 1u; k <= n; ++k) {
-        level[k] = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_BLOOM, r2d_flt_bloom_cells(need[k], lit[k]), 1 << k, 1 << k, false,
-                                &level[k - 1u], NULL, 0.0f, 0.0f, &rows);
-        rows.v[0][3] = 0.0f;
-    }
-    light = n > 0u ? level[n] : image;
-    rows.v[1][0] = 1.0f;         /* from here on the shader enlarges */
-    for (k = n; k > 1u; --k) {   /* the mean of the levels from k - 1 on */
-        rows.v[0][0] = rows.v[0][1] = rows.v[0][2] = weight / (1.0f + weight);
-        rows.v[0][3] = 1.0f / (1.0f + weight);
-        weight += 1.0f;
-        lit[k - 1u] = r2d_flt_box_union(lit[k - 1u], r2d_flt_bloom_spread(lit[k]));
-        next = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_BLOOM, r2d_flt_bloom_cells(asked[k - 1u], lit[k - 1u]), 1 << (k - 1u), 1 << (k - 1u),
-                            false, &level[k - 1u], &light, 0.0f, 0.0f, &rows);
-        light = next;
-    }
-    b->color_format = color_format;
-    b->clip = clip;
-    for (k = 0u; k < 3u; ++k) rows.v[0][k] = n == 1u ? s->color[k] * s->p.bloom.top : (n > 0u ? s->color[k] : 0.0f);
-    rows.v[0][3] = s->mode != 0u ? 0.0f : 1.0f;
-    next = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_BLOOM, out, 1, 1, false, &image, &light, grid_x, grid_y, &rows);
-    return next;
-}
-
 /* Fill `rows` for a step that computes each pixel from the same pixel of the image. */
 static LnvR2dFilterShader_ r2d_flt_pixel_rows(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, bool linear, LnvR2dFilterRows_ *rows)
 {
@@ -1089,10 +948,8 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
             next = r2d_flt_morph(&b, cur, s, out, false);
             break;
         case LNV_FILTER_OUTLINE:
-            next = r2d_flt_outline(&b, cur, s, out);
-            break;
         case LNV_FILTER_BLOOM:
-            next = r2d_flt_bloom(&b, cur, s, out);
+            next = r2d_flt_part_of(r, s->kind)->draw(&b, cur, s, out);
             break;
         case LNV_FILTER_CUSTOM:
             next = s->p.custom->hooks->draw(&b, cur, s, out);
@@ -1248,12 +1105,11 @@ static LnvResult r2d_flt_pipeline(LnvRender2D *r, LnvR2dFilterShader_ which, Lnv
         case LNV_R2D_FILTER_PS_SHADOW: found = lnv_shader_render2d_filter_ps_filter_shadow(sf, &sd); break;
         case LNV_R2D_FILTER_PS_MATRIX: found = lnv_shader_render2d_filter_ps_filter_matrix(sf, &sd); break;
         case LNV_R2D_FILTER_PS_TILE: found = lnv_shader_render2d_filter_ps_filter_tile(sf, &sd); break;
-        case LNV_R2D_FILTER_PS_LUT: found = lnv_shader_render2d_filter_ps_filter_lut(sf, &sd); break;
+        case LNV_R2D_FILTER_PS_LUT: found = r->filter_lut->shader(which, sf, &sd); break;
         case LNV_R2D_FILTER_PS_FADE: found = lnv_shader_render2d_filter_ps_filter_fade(sf, &sd); break;
         case LNV_R2D_FILTER_PS_NOISE: found = lnv_shader_render2d_filter_ps_filter_noise(sf, &sd); break;
-        case LNV_R2D_FILTER_PS_EDGE: found = lnv_shader_render2d_filter_ps_filter_edge(sf, &sd); break;
-        case LNV_R2D_FILTER_PS_BLOOM: found = lnv_shader_render2d_filter_ps_filter_bloom(sf, &sd); break;
-        default: found = lnv_shader_render2d_filter_ps_filter_outline(sf, &sd); break;
+        case LNV_R2D_FILTER_PS_BLOOM: found = r->filter_bloom->shader(which, sf, &sd); break;
+        default: found = r->filter_outline->shader(which, sf, &sd); break;
         }
         res = r2d_flt_shader(r, found, &sd, &r->filter_ps[which]);
         if (res != LNV_OK) return res;

@@ -2207,6 +2207,20 @@ static void ft_draw_empty(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+typedef struct FtTold {
+    LnvContext *ctx;
+    const LnvCanvasLayer *layer;
+    char text[256];              /* what lnv_canvas_push_layer said */
+} FtTold;
+
+static void ft_draw_told(LnvCanvas *c, void *user)
+{
+    FtTold *t = (FtTold *)user;
+    lnv_canvas_push_layer(c, t->layer);
+    (void)snprintf(t->text, sizeof(t->text), "%s", lnv_context_last_error(t->ctx));
+    lnv_canvas_pop(c);
+}
+
 static void run_filter_validation(LnvGpuBackend backend)
 {
     FtFx f;
@@ -2258,6 +2272,23 @@ static void run_filter_validation(LnvGpuBackend backend)
     FT_BAD(ops[0] = lnv_filter_color_lut(dot, LNV_FILTER_LUT_CURVES));
     FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_CURVES));   /* two rows */
     FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_GRADIENT));
+    /* Written by hand and without what draws it, or with that of another filter (LnvFilterCode). */
+#define FT_NO_CODE(stmt, by)                                                                                       \
+    do {                                                                                                           \
+        FtTold told;                                                                                               \
+        told.ctx = f.ctx;                                                                                          \
+        told.layer = &l;                                                                                           \
+        stmt;                                                                                                      \
+        LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, ft_draw_told, &told), LNV_ERR_INVALID_ARGUMENT);               \
+        LNV_CHECK(strstr(told.text, "filter 0") != NULL && strstr(told.text, "not made with lnv_filter_" by "()") != NULL); \
+    } while (0)
+    FT_NO_CODE(ops[0] = lnv_filter_color_lut(row, LNV_FILTER_LUT_CURVES); ops[0].u.lut.code = NULL, "color_lut");
+    FT_NO_CODE(ops[0] = lnv_filter_color_lut(row, LNV_FILTER_LUT_CURVES); ops[0].u.lut.code = lnv_filter_bloom_code, "color_lut");
+    FT_NO_CODE(ops[0] = lnv_filter_outline(2.0f, ft_bg); ops[0].u.outline.code = NULL, "outline");
+    FT_NO_CODE(ops[0] = lnv_filter_outline(2.0f, ft_bg); ops[0].u.outline.code = lnv_filter_color_lut_code, "outline");
+    FT_NO_CODE(ops[0] = lnv_filter_bloom(4.0f, 1.0f); ops[0].u.bloom.code = NULL, "bloom");
+    FT_NO_CODE(ops[0] = lnv_filter_bloom(4.0f, 1.0f); ops[0].u.bloom.code = lnv_filter_outline_code, "bloom");
+#undef FT_NO_CODE
     lnv_gpu_texture_destroy(f.dev, dot);
     for (i = 0u; i < 4u; ++i) {
         /* sRGB would be decoded on the way in, integers cannot be interpolated, and 66 is one more than a cube may have. */
