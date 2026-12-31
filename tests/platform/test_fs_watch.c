@@ -3679,6 +3679,29 @@ static void test_win32_is_link_unknown(void)
 }
 #endif
 
+/* [KI-388] A mid-listing error (FindNextFileW / readdir) must report OVERFLOW instead of looking like end-of-dir. */
+static void test_list_read_error(void)
+{
+    TfswEnv_ e;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:dir", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:dir/a", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:dir/b", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_clear_(&e.r[0]);
+
+#if defined(_WIN32)
+    lnv_atomic_store_u32(&e.w->test.fail_list_err, (uint32_t)ERROR_IO_DEVICE, LNV_ORDER_RELEASE);
+#else
+    lnv_atomic_store_u32(&e.w->test.fail_list_err, (uint32_t)EIO, LNV_ORDER_RELEASE);
+#endif
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:dir", "dir"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+    LNV_CHECK(e.r[0].app.overflows > 0);
+    tfsw_close_(&e);
+}
+
 LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.queue_merging", test_queue_merging},
     {"platform.fswatch.queue_ignore_hidden", test_queue_ignore_hidden},
@@ -3717,6 +3740,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.poll_does_not_wait_for_disk", test_poll_does_not_wait_for_disk},
     {"platform.fswatch.queue_overflow", test_queue_overflow},
     {"platform.fswatch.system_overflow", test_system_overflow},
+    {"platform.fswatch.list_read_error", test_list_read_error},
     {"platform.fswatch.concurrent_destroy", test_concurrent_destroy},
     {"platform.fswatch.out_of_memory", test_out_of_memory},
 #if !defined(_WIN32)

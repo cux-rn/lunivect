@@ -485,10 +485,11 @@ static bool lnv_fsw_win_is_link_entry_(const WIN32_FIND_DATAW *fd)
     return (fd->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && IsReparseTagNameSurrogate(fd->dwReserved0);
 }
 
-/* Reads names until the buffer is full. False at the end of the directory. */
-static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd, LnvFswWinFound_ *f)
+/* Reads names until the buffer is full. False at the end of the directory or on error (*out_err != 0, KI-388). */
+static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd, LnvFswWinFound_ *f, DWORD *out_err)
 {
     f->used = 0u;
+    *out_err = 0u;
     for (;;) {
         const WCHAR *n = fd->cFileName;
         size_t len = 0u, room = LNV_FSW_WIN_NAMES_BYTES_ - f->used;
@@ -511,7 +512,18 @@ static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd
                 f->used += len + 2u;
             }
         }
-        if (!FindNextFileW(h, fd)) return false;
+        if (lnv_atomic_load_u32(&w->test.fail_list_err, LNV_ORDER_ACQUIRE) != 0u) {
+            const DWORD inj = lnv_atomic_exchange_u32(&w->test.fail_list_err, 0u, LNV_ORDER_ACQ_REL);
+            if (inj != 0u) {
+                *out_err = inj;
+                return false;
+            }
+        }
+        if (!FindNextFileW(h, fd)) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_NO_MORE_FILES) *out_err = err;
+            return false;
+        }
     }
 }
 
@@ -546,7 +558,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     WIN32_FIND_DATAW fd;
     HANDLE h = INVALID_HANDLE_VALUE;
     LnvFswWinFound_ found;
-    DWORD attrs;
+    DWORD attrs, list_err = 0u;
     bool more = false, opened = false, is_dir, link_unknown = false;
     bool list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
 
@@ -576,7 +588,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
             lnv_free(w->alloc, full, alloc, LNV_ALIGNOF(WCHAR));
         }
         opened = h != INVALID_HANDLE_VALUE;
-        if (opened) more = lnv_fsw_win_find_some_(w, h, &fd, &found);
+        if (opened) more = lnv_fsw_win_find_some_(w, h, &fd, &found, &list_err);
         if (opened && !more) {
             /* The folders above it cannot be renamed while it is open, so do not wait for the lock with it. */
             (void)FindClose(h);
@@ -648,9 +660,14 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
                                          (what & LNV_FSW_WIN_FOUND_LINK_) != 0u,
                                          path, dir_len + 1u + len, NULL, 0u, now_ns);
             }
+            if (list_err != 0u) {
+                lnv_fsw_mark_overflow_locked_(w, r->id);
+                lnv_fsw_win_todo_clear_(r, r->todo_count);
+                break;
+            }
             if (!more || r->closing || w->stopping || root == NULL || root->overflow_pending) break;
             lnv_mutex_unlock(&w->mu);
-            more = lnv_fsw_win_find_some_(w, h, &fd, &found);
+            more = lnv_fsw_win_find_some_(w, h, &fd, &found, &list_err);
             lnv_mutex_lock(&w->mu);
         }
     }

@@ -240,11 +240,41 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
         if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
         dir = opendir(full);
         if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
-        while (dir != NULL && (ent = readdir(dir)) != NULL) {
-            const size_t name_len = strlen(ent->d_name);
-            size_t child_len = len + 1u + name_len;
+        if (dir == NULL) {
+            const int err = errno;
+            if (err != ENOENT && err != ENOTDIR) {
+                lnv_fsw_mac_overflow_(mr);
+                if (pending != NULL) lnv_free(a, pending, cap, 1u);
+                return;
+            }
+        }
+        while (dir != NULL) {
+            size_t name_len;
+            size_t child_len;
             struct stat sb;
             bool is_dir;
+            if (lnv_atomic_load_u32(&mr->w->test.fail_list_err, LNV_ORDER_ACQUIRE) != 0u) {
+                const uint32_t inj = lnv_atomic_exchange_u32(&mr->w->test.fail_list_err, 0u, LNV_ORDER_ACQ_REL);
+                if (inj != 0u) {
+                    lnv_fsw_mac_overflow_(mr);
+                    closedir(dir);
+                    if (pending != NULL) lnv_free(a, pending, cap, 1u);
+                    return;
+                }
+            }
+            errno = 0;
+            ent = readdir(dir);
+            if (ent == NULL) {
+                if (errno != 0) {
+                    lnv_fsw_mac_overflow_(mr);
+                    closedir(dir);
+                    if (pending != NULL) lnv_free(a, pending, cap, 1u);
+                    return;
+                }
+                break;
+            }
+            name_len = strlen(ent->d_name);
+            child_len = len + 1u + name_len;
             if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
             if (skip_hidden && ent->d_name[0] == '.') continue;
             if (!lnv_utf8_validate(ent->d_name, name_len, NULL) || child_len > LNV_FSW_MAX_PATH_BYTES_) {

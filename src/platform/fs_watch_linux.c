@@ -87,6 +87,7 @@ typedef struct LnvFswLinRoot_ {
     uint32_t round;                      /* counts how often the queue was seen empty */
     uint32_t opened;                     /* round in which a directory was listed last */
     uint32_t reads;                      /* reads since then */
+    uint32_t list_errors;                /* mid-listing readdir errors reported as OVERFLOW; bounded (KI-388) */
     bool readable;                       /* there may be more to read */
     bool skipped;                        /* there are directories without a watch that are not on the list */
     bool rebuilding;                     /* OVERFLOW follows when everything is watched again */
@@ -484,17 +485,32 @@ static bool lnv_fsw_lin_relock_(LnvFsWatch *w, bool shared, const LnvFswLinRoot_
     return !w->stopping && root != NULL && root->be_root == lr;
 }
 
+#define LNV_FSW_LIN_MAX_LIST_ERRORS_ 8u
+
 /* Reads names into `names`: 1 for a directory or 0, then the name with a zero. `full` is the directory, with room
- * for a name. Returns false at the end of the directory. */
-static bool lnv_fsw_lin_read_names_(LnvFsWatch *w, DIR *dir, char *full, uint8_t *names, size_t *out_used)
+ * for a name. Returns false at the end of the directory or on readdir error (*out_err != 0, KI-388). */
+static bool lnv_fsw_lin_read_names_(LnvFsWatch *w, DIR *dir, char *full, uint8_t *names, size_t *out_used,
+                                    int *out_err)
 {
     size_t used = 0u;
+    *out_err = 0;
     while (LNV_FSW_LIN_BUF_BYTES_ - used >= sizeof(((struct dirent *)0)->d_name) + 2u) {
-        const struct dirent *ent = readdir(dir);
+        const struct dirent *ent;
         size_t name_len;
         bool is_dir;
+        if (lnv_atomic_load_u32(&w->test.fail_list_err, LNV_ORDER_ACQUIRE) != 0u) {
+            const uint32_t inj = lnv_atomic_exchange_u32(&w->test.fail_list_err, 0u, LNV_ORDER_ACQ_REL);
+            if (inj != 0u) {
+                *out_used = used;
+                *out_err = (int)inj;
+                return false;
+            }
+        }
+        errno = 0;
+        ent = readdir(dir);
         if (ent == NULL) {
             *out_used = used;
+            *out_err = errno;
             return false;
         }
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
@@ -558,7 +574,7 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
     const bool empty = d->child == NULL;
     LnvFswLinDir_ *known;
     DIR *dir = NULL;
-    int wd, err = 0;
+    int wd, err = 0, read_err = 0;
     bool more = false;
 
     if (!lnv_fsw_lin_full_path_(lr, d, full) || !lnv_fsw_lin_rel_path_(d, rel, &rel_len)) return LNV_ERR_ACCESS_DENIED;
@@ -571,7 +587,7 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
         if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
         dir = opendir(full);
         err = dir == NULL ? errno : 0;
-        if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used);
+        if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used, &read_err);
         if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
     }
     if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {
@@ -641,9 +657,16 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
                 return LNV_ERR_OUT_OF_MEMORY;
             }
         }
+        if (read_err != 0) {
+            if (lr->list_errors < LNV_FSW_LIN_MAX_LIST_ERRORS_) {
+                lr->list_errors++;
+                if (!lr->rebuilding) lnv_fsw_mark_overflow_locked_(w, id);
+            }
+            break;
+        }
         if (!more) break;
         lnv_fsw_lin_unlock_(w, shared);
-        more = lnv_fsw_lin_read_names_(w, dir, full, names, &used);
+        more = lnv_fsw_lin_read_names_(w, dir, full, names, &used, &read_err);
         if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {
             closedir(dir);
             return LNV_ERR_CANCELLED;
