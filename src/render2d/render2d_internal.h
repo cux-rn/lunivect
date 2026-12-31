@@ -621,6 +621,12 @@ typedef struct LnvR2dSeen_ {
 } LnvR2dSeen_;
 #define LNV_R2D_SEEN_COUNT 32u
 
+typedef struct LnvR2dIdleTrack_ {
+    uint32_t idle_frames;
+    size_t frame_peak;
+    size_t idle_peak;
+} LnvR2dIdleTrack_;
+
 struct LnvRender2D {
     LnvGpuDevice *device;
     LnvContext *ctx;
@@ -742,13 +748,9 @@ struct LnvRender2D {
 
     LnvRender2DStats last_stats;
 
-    /* KI-2233: consecutive low-usage pass counters for shrinking oversized reusable CPU buffers. */
-    uint32_t path_vert_idle_frames;
-    uint32_t path_vert_idle_peak;
-    uint32_t item_idle_frames;
-    uint32_t item_idle_peak;
-    uint32_t arena_idle_frames;
-    size_t arena_idle_peak;
+    /* KI-2233: per-GPU-frame low-usage tracking for shrinking oversized reusable CPU buffers. */
+    uint64_t reclaim_frame;
+    LnvR2dIdleTrack_ path_vert_idle, item_idle, arena_idle;
 };
 
 /* Pure-CPU path tessellation output (allocated in arena; testable & fuzzable without GPU). */

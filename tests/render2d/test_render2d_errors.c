@@ -1413,19 +1413,52 @@ static void run_errors_dense_path(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(e.seen, LNV_OK);
     }
 
-    /* 3. KI-2233: oversized reusable buffers shrink after consecutive idle frames. */
+    /* 3. KI-2233: oversized reusable buffers shrink after consecutive idle GPU frames, NOT after
+     *    many small canvases within a single frame that also draws a big canvas. */
 #if defined(LNV_TEST_RENDER2D_INTERNAL)
     {
         uint32_t peak_verts, after_verts;
         size_t peak_arena, after_arena;
-        int fi;
+        LnvR2dPathVertex_ *saved_verts;
+        int fi, ci;
         e.which = 1;
         er_frame(&f, &e);
         LNV_CHECK_EQ_INT(e.ended, LNV_OK);
         peak_verts = f.r2d->path_vert_capacity;
         peak_arena = lnv_arena_reserved(&f.r2d->frame_arena);
+        saved_verts = f.r2d->path_verts;
         LNV_CHECK(peak_verts > 65536u);
         LNV_CHECK(peak_arena > 4u * 1024u * 1024u);
+
+        /* 5 frames, each with 80 small canvases followed by 1 big canvas: buffers must not shrink or reallocate. */
+        for (fi = 0; fi < 5; ++fi) {
+            LnvRender2DTarget t;
+            memset(&t, 0, sizeof(t));
+            t.size = (uint32_t)sizeof(t);
+            t.texture = f.rt;
+            t.load = LNV_GPU_LOAD_CLEAR;
+            t.clear_color = er_white;
+            t.content_scale = 1.0f;
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            for (ci = 0; ci < 80; ++ci) {
+                LnvCanvas *c = NULL;
+                LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+                er_draw_simple_rect(c, NULL);
+                LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            }
+            LNV_CHECK(f.r2d->path_verts == saved_verts && f.r2d->path_vert_capacity == peak_verts);
+            LNV_CHECK(lnv_arena_reserved(&f.r2d->frame_arena) == peak_arena);
+            {
+                LnvCanvas *c = NULL;
+                LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+                er_draw_spikes(c, 1);
+                LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            }
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_CHECK(f.r2d->path_verts == saved_verts && f.r2d->path_vert_capacity == peak_verts);
+            LNV_CHECK(lnv_arena_reserved(&f.r2d->frame_arena) == peak_arena);
+        }
+
         for (fi = 0; fi < 75; ++fi) {
             LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_simple_rect, NULL));
         }

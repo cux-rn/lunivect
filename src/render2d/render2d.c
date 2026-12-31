@@ -642,84 +642,77 @@ static uint32_t r2d_next_pow2_u32(uint32_t v, uint32_t floor_cap)
     return c < v ? v : c;
 }
 
+/* Updates per-GPU-frame high-water mark and returns a shrink target (> 0) after R2D_BUF_SHRINK_FRAMES
+ * consecutive GPU frames whose peak single-pass usage stayed <= cap / 4 (KI-2233). */
+static size_t r2d_idle_check(LnvR2dIdleTrack_ *tr, size_t used, size_t cap, size_t threshold,
+                             size_t floor_cap, bool new_frame, bool had_frame)
+{
+    size_t want = 0u;
+    if (used > tr->frame_peak) tr->frame_peak = used;
+    if (!new_frame) return 0u;
+    if (had_frame && cap > threshold && tr->frame_peak <= cap / 4u) {
+        if (tr->frame_peak > tr->idle_peak) tr->idle_peak = tr->frame_peak;
+        if (++tr->idle_frames >= R2D_BUF_SHRINK_FRAMES) {
+            want = tr->idle_peak * 2u;
+            if (want < floor_cap) want = floor_cap;
+            tr->idle_frames = 0u;
+            tr->idle_peak = 0u;
+        }
+    } else {
+        tr->idle_frames = 0u;
+        tr->idle_peak = 0u;
+    }
+    tr->frame_peak = 0u;
+    return want;
+}
+
+static void r2d_reclaim_array(const LnvAllocator *alloc, LnvR2dIdleTrack_ *tr, void **buf,
+                              uint32_t *cap, uint32_t used, uint32_t base_cap, size_t elem_size,
+                              size_t elem_align, bool new_frame, bool had_frame)
+{
+    size_t want_sz = r2d_idle_check(tr, (size_t)used, (size_t)(*cap), (size_t)base_cap, (size_t)base_cap,
+                                    new_frame, had_frame);
+    if (want_sz > 0u) {
+        uint32_t want = r2d_next_pow2_u32(want_sz > UINT32_MAX ? UINT32_MAX : (uint32_t)want_sz, base_cap);
+        if (want < *cap) {
+            void *shrunk = lnv_realloc(alloc, *buf, (size_t)(*cap) * elem_size, (size_t)want * elem_size, elem_align);
+            if (shrunk != NULL) {
+                *buf = shrunk;
+                *cap = want;
+            }
+        }
+    }
+}
+
 static void r2d_reclaim_idle_buffers(LnvRender2D *r)
 {
-    size_t arena_res = lnv_arena_reserved(&r->frame_arena);
-    size_t arena_used = lnv_arena_used(&r->frame_arena);
+    uint64_t cur_frame = lnv_gpu_current_frame(r->device);
+    bool new_frame = (cur_frame != r->reclaim_frame);
+    bool had_frame = (r->reclaim_frame != 0u);
+    void *buf;
+    size_t arena_want;
 
-    if (r->path_vert_capacity > R2D_PATH_VERT_BASE_CAP) {
-        if (r->path_vert_count <= r->path_vert_capacity / 4u) {
-            if (r->path_vert_count > r->path_vert_idle_peak) r->path_vert_idle_peak = r->path_vert_count;
-            if (++r->path_vert_idle_frames >= R2D_BUF_SHRINK_FRAMES) {
-                uint32_t want = r2d_next_pow2_u32(r->path_vert_idle_peak * 2u, R2D_PATH_VERT_BASE_CAP);
-                if (want < r->path_vert_capacity) {
-                    LnvR2dPathVertex_ *shrunk = (LnvR2dPathVertex_ *)lnv_realloc(
-                        r->alloc, r->path_verts, (size_t)r->path_vert_capacity * sizeof(LnvR2dPathVertex_),
-                        (size_t)want * sizeof(LnvR2dPathVertex_), LNV_R2D_ALIGNOF(LnvR2dPathVertex_));
-                    if (shrunk != NULL) {
-                        r->path_verts = shrunk;
-                        r->path_vert_capacity = want;
-                    }
-                }
-                r->path_vert_idle_frames = 0u;
-                r->path_vert_idle_peak = 0u;
-            }
-        } else {
-            r->path_vert_idle_frames = 0u;
-            r->path_vert_idle_peak = 0u;
-        }
-    } else {
-        r->path_vert_idle_frames = 0u;
-        r->path_vert_idle_peak = 0u;
+    buf = r->path_verts;
+    r2d_reclaim_array(r->alloc, &r->path_vert_idle, &buf, &r->path_vert_capacity, r->path_vert_count,
+                      R2D_PATH_VERT_BASE_CAP, sizeof(LnvR2dPathVertex_), LNV_R2D_ALIGNOF(LnvR2dPathVertex_),
+                      new_frame, had_frame);
+    r->path_verts = (LnvR2dPathVertex_ *)buf;
+
+    buf = r->items;
+    r2d_reclaim_array(r->alloc, &r->item_idle, &buf, &r->item_capacity, r->item_count,
+                      R2D_ITEM_BASE_CAP, sizeof(LnvR2dDrawItem_), LNV_R2D_ALIGNOF(LnvR2dDrawItem_),
+                      new_frame, had_frame);
+    r->items = (LnvR2dDrawItem_ *)buf;
+
+    arena_want = r2d_idle_check(&r->arena_idle, lnv_arena_used(&r->frame_arena), lnv_arena_reserved(&r->frame_arena),
+                                R2D_ARENA_SHRINK_THRESHOLD, 65536u, new_frame, had_frame);
+    if (arena_want > 0u) {
+        if (arena_want > R2D_ARENA_SHRINK_THRESHOLD) arena_want = R2D_ARENA_SHRINK_THRESHOLD;
+        lnv_arena_destroy(&r->frame_arena);
+        lnv_arena_init(&r->frame_arena, r->alloc, arena_want, 0u);
     }
 
-    if (r->item_capacity > R2D_ITEM_BASE_CAP) {
-        if (r->item_count <= r->item_capacity / 4u) {
-            if (r->item_count > r->item_idle_peak) r->item_idle_peak = r->item_count;
-            if (++r->item_idle_frames >= R2D_BUF_SHRINK_FRAMES) {
-                uint32_t want = r2d_next_pow2_u32(r->item_idle_peak * 2u, R2D_ITEM_BASE_CAP);
-                if (want < r->item_capacity) {
-                    LnvR2dDrawItem_ *shrunk = (LnvR2dDrawItem_ *)lnv_realloc(
-                        r->alloc, r->items, (size_t)r->item_capacity * sizeof(LnvR2dDrawItem_),
-                        (size_t)want * sizeof(LnvR2dDrawItem_), LNV_R2D_ALIGNOF(LnvR2dDrawItem_));
-                    if (shrunk != NULL) {
-                        r->items = shrunk;
-                        r->item_capacity = want;
-                    }
-                }
-                r->item_idle_frames = 0u;
-                r->item_idle_peak = 0u;
-            }
-        } else {
-            r->item_idle_frames = 0u;
-            r->item_idle_peak = 0u;
-        }
-    } else {
-        r->item_idle_frames = 0u;
-        r->item_idle_peak = 0u;
-    }
-
-    if (arena_res > R2D_ARENA_SHRINK_THRESHOLD) {
-        if (arena_used <= arena_res / 4u) {
-            if (arena_used > r->arena_idle_peak) r->arena_idle_peak = arena_used;
-            if (++r->arena_idle_frames >= R2D_BUF_SHRINK_FRAMES) {
-                size_t want = 65536u;
-                if (r->arena_idle_peak > 32768u && r->arena_idle_peak <= R2D_ARENA_SHRINK_THRESHOLD / 2u) {
-                    want = r->arena_idle_peak * 2u;
-                }
-                lnv_arena_destroy(&r->frame_arena);
-                lnv_arena_init(&r->frame_arena, r->alloc, want, 0u);
-                r->arena_idle_frames = 0u;
-                r->arena_idle_peak = 0u;
-            }
-        } else {
-            r->arena_idle_frames = 0u;
-            r->arena_idle_peak = 0u;
-        }
-    } else {
-        r->arena_idle_frames = 0u;
-        r->arena_idle_peak = 0u;
-    }
+    if (new_frame) r->reclaim_frame = cur_frame;
 }
 
 /* ---- Size-bucketed offscreen layer texture pool & pass graph (T2-R2D-02, RFC-0007 §6) -------- */
