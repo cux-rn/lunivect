@@ -46,6 +46,14 @@ class Said(unittest.TestCase):
             self.assertEqual(device_test.parse(f"DEVICE-TEST shot {name}"), ("shot", name))
         for what in re.findall(r'dt_say\("([^"]+)"', text):
             self.assertIsNotNone(device_test.parse(f"DEVICE-TEST {what} name"), what)
+        folder, seen = os.path.dirname(PROGRAM), set()
+        for name in sorted(os.listdir(folder)):             # the steps of the other pages say it to main.c
+            if name.endswith(".c"):
+                with open(os.path.join(folder, name), encoding="utf-8") as source:
+                    seen |= set(re.findall(r'\bshot = "([^"]+)"', source.read()))
+        self.assertGreater(len(seen), 3)
+        for name in seen:                                   # the program waits for ever for an answer to one that nobody understands
+            self.assertEqual(device_test.parse(f"DEVICE-TEST shot {name}"), ("shot", name))
 
     def test_away_begins_when_the_program_is_gone(self):
         with open(REPORT, encoding="utf-8") as source:

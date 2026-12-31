@@ -51,7 +51,7 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
     case 2u:                                                                /* two pictures of the two fields, for who listens to both (KI-2294) */
         expect(r->plain(w) == LNV_OK, "旁边有一个系统的框");
         s.wait_ms = 1200u;                                                  /* the keyboard */
-        s.shot = "field_system";
+        s.shot = "plain";
         break;
     case 3u:
         expect(r->hear(w, DT_HEAR_EDITED, "名字", NULL, NULL) == LNV_ERR_PRECONDITION, "没有在打字时，框是一个普通的元素");
@@ -61,7 +61,7 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         edited = r->hear(w, DT_HEAR_EDITED, "名字", NULL, NULL);
         if (!dt_step_wait(&s, edited == LNV_OK, waited_ms, DT_STEP_PATIENCE_MS)) break;                     /* the keyboard comes */
         expect(edited == LNV_OK, "在打字时，读屏拿到的是系统在编辑的那一个");
-        s.shot = "field_ours";
+        s.shot = "edited";
         break;
     case 5u:
         r->plain_end();

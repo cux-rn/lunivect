@@ -1381,7 +1381,7 @@ static void test_voice_steps(void)
         step += s.stay ? 0u : 1u;
         done = s.done;
         if (s.shot != NULL) g_reads.shots += 1u;
-        if (s.shot != NULL && strncmp(s.shot, "field", 5u) == 0) LNV_CHECK_EQ_U64(g_reads.plain, 1u);       /* both are in the picture */
+        if (s.shot != NULL && (strcmp(s.shot, "plain") == 0 || strcmp(s.shot, "edited") == 0)) LNV_CHECK_EQ_U64(g_reads.plain, 1u);       /* both are in the picture */
     }
     LNV_CHECK(done && step == 11u && g_reads.wrong == 0u);
     LNV_CHECK(g_reads.plain == 2u && g_reads.shots == 3u);
