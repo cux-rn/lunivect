@@ -5,6 +5,7 @@
  */
 #include "files_fixture.h"
 #include "bench_arguments.h"
+#include "frame_pace.h"
 #include "golden.h"
 #include "lnv_test.h"
 #include "color.h"
@@ -25,19 +26,25 @@
 
 /* ==== The file =============================================================================== */
 
-/* The report is open while it is read, which lnv_fs_read_all does not do on Windows. */
+/* The report is open while it is read, which lnv_fs_read_all does not do on Windows: a copy is. */
 static char *read_text(const char *path, size_t *out_len)
 {
     static char text[DT_REPORT_MAX_BYTES];
-    FILE *f = fopen(path, "rb");
+    LnvStrBuf copy;
+    void *data = NULL;
     size_t len = 0u;
-    if (f != NULL) {
-        len = fread(text, 1u, sizeof(text) - 1u, f);
-        (void)fclose(f);
-    } else {
+    lnv_strbuf_init(&copy, lnv_default_allocator());
+    if (lnv_strbuf_appendf(&copy, "%s.read", path) != LNV_OK || lnv_fs_copy_file(path, lnv_strbuf_cstr(&copy), NULL) != LNV_OK ||
+        lnv_fs_read_all(lnv_native_file_system(), lnv_strbuf_cstr(&copy), lnv_default_allocator(), sizeof(text) - 1u, &data, &len) != LNV_OK) {
         lnv_test_failf(__FILE__, __LINE__, "%s cannot be read", path);
+        len = 0u;
+    } else if (len != 0u) {
+        memcpy(text, data, len);
     }
     text[len] = '\0';
+    if (data != NULL) lnv_free(lnv_default_allocator(), data, len + 1u, 1u);
+    (void)lnv_fs_remove(lnv_strbuf_cstr(&copy));
+    lnv_strbuf_destroy(&copy);
     *out_len = len;
     return text;                 /* good until the next call */
 }
@@ -1355,6 +1362,30 @@ static void test_color_proof(void)
 #endif
 
 /* What it measures instead of showing its pages: a line in Info.plist, which nobody corrects on the device. */
+/* Pictures that come `step_ms` apart, and now and then a little sooner or later. */
+static uint32_t missed_of(double step_ms, double jitter_ms, uint32_t n, double refresh_ms)
+{
+    static int64_t at[1024];
+    uint32_t i;
+    for (i = 0u; i < n && i < LNV_ARRAY_COUNT(at); ++i) at[i] = (int64_t)((1000.0 + (double)i * step_ms + (i % 3u == 1u ? jitter_ms : 0.0)) * 1e6);
+    return bench_missed(at, n, refresh_ms);
+}
+
+/* What bench-frame-parts and the page for drawing say of a display that got no new picture. */
+static void test_missed(void)
+{
+    int64_t at[5] = {0, 16666667, 50000000, 66666667, 83333333};
+    LNV_CHECK_EQ_U64(missed_of(1000.0 / 60.0, 0.0, 480u, 1000.0 / 60.0), 0u);
+    LNV_CHECK_EQ_U64(missed_of(1000.0 / 60.0, 3.0, 480u, 1000.0 / 60.0), 0u);          /* handed over late, seen in time */
+    LNV_CHECK_EQ_U64(missed_of(18.7, 0.0, 427u, 1000.0 / 60.0), 52u);                  /* 2 ms too late, every time: 53.5 a second */
+    LNV_CHECK_EQ_U64(missed_of(1000.0 / 60.0, 0.0, 480u, 1000.0 / 120.0), 479u);       /* every other one */
+    LNV_CHECK_EQ_U64(bench_missed(at, 5u, 1000.0 / 60.0), 1u);
+    LNV_CHECK_EQ_U64(missed_of(8.0, 0.0, 480u, 1000.0 / 60.0), 0u);                    /* more than it can show */
+    LNV_CHECK_EQ_U64(bench_missed(at, 5u, 0.0), 0u);
+    LNV_CHECK_EQ_U64(bench_missed(at, 1u, 10.0), 0u);
+    LNV_CHECK_EQ_U64(bench_missed(at, 0u, 10.0), 0u);
+}
+
 static void test_measure(void)
 {
     static const char *const k_wrong[] = {"--scene", "--seconds", "--seconds 0.4", "--seconds 21", "--seconds nan", "--seconds 8s", "--heat 601",
@@ -1388,6 +1419,7 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.asked", test_asked},
     {"device_test.long", test_long},
     {"device_test.measure", test_measure},
+    {"device_test.missed", test_missed},
     {"device_test.frames", test_frames},
     {"device_test.fingers", test_fingers},
     {"device_test.fits", test_fits},

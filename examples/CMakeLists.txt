@@ -249,7 +249,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         add_executable(lnv_device_test_tests "${_lnv_tests}/apps/test_device_test.c" device-test/voice_steps.c device-test/color_steps.c "${_lnv_tests}/golden/golden.c"
             "${_lnv_tests}/unit/files_fixture.c" "${_lnv_tests}/unit/lnv_test_runner.c"
             "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"      # in App, but not on a desktop
-            "${PROJECT_SOURCE_DIR}/benchmarks/app/bench_arguments.c")
+            "${PROJECT_SOURCE_DIR}/benchmarks/app/bench_arguments.c" "${PROJECT_SOURCE_DIR}/benchmarks/app/frame_pace.c")
         target_include_directories(lnv_device_test_tests PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks/app" "${_lnv_tests}/unit" "${_lnv_tests}/golden" "${PROJECT_SOURCE_DIR}/src/app")
         target_link_libraries(lnv_device_test_tests PRIVATE lunivect_device_test)
         target_compile_definitions(lnv_device_test_tests PRIVATE _CRT_SECURE_NO_WARNINGS

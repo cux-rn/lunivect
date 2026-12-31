@@ -21,6 +21,7 @@
 #include "frame_window.h"
 #include "lunivect/app.h"
 #include "lunivect/core.h"
+#include "lunivect/core/files.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
 #include "lunivect/text.h"
@@ -164,18 +165,23 @@ static void fp_report(const char *scene, uint32_t n, uint32_t stall_ms)
     if (stalls != 0u) printf("  stall of %u ms, %u times: no new picture for up to %.1f ms\n", (unsigned)stall_ms, (unsigned)stalls, worst);
 }
 
-static bool fp_csv(const char *path, const char *scene, uint32_t n, bool append)
+/* The rows of all scenes up to this one; the file is written again after each. */
+static LnvStrBuf fp_csv_text;
+static bool fp_csv(const char *path, const char *scene, uint32_t n)
 {
-    FILE *f = fopen(path, append ? "ab" : "wb");
+    LnvStrBuf *all = &fp_csv_text;
     uint32_t i;
-    if (f == NULL) return false;
-    if (!append) fprintf(f, "scene,frame,ui_ms,record_ms,translate_ms,submit_ms,gpu_ms,gap_ms,targets,layer_mb,stalled\n");
-    for (i = 0u; i < n; ++i) {
-        const FpRow *r = &fp_rows[i];
-        fprintf(f, "%s,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%.3f,%u\n", scene, (unsigned)i, r->ui, r->record, r->translate, r->submit, r->gpu, r->gap,
-                (unsigned)r->passes, r->layer_mb, r->stalled ? 1u : 0u);
+    LnvResult r = LNV_OK;
+    if (lnv_strbuf_view(all).len == 0u) {
+        r = lnv_strbuf_append_cstr(all, "scene,frame,ui_ms,record_ms,translate_ms,submit_ms,gpu_ms,gap_ms,targets,layer_mb,stalled\n");
     }
-    return fclose(f) == 0;
+    for (i = 0u; i < n && r == LNV_OK; ++i) {
+        const FpRow *row = &fp_rows[i];
+        r = lnv_strbuf_appendf(all, "%s,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%.3f,%u\n", scene, (unsigned)i, row->ui, row->record, row->translate,
+                               row->submit, row->gpu, row->gap, (unsigned)row->passes, row->layer_mb, row->stalled ? 1u : 0u);
+    }
+    if (r == LNV_OK) r = lnv_fs_write_all(path, lnv_strbuf_cstr(all), lnv_strbuf_view(all).len, LNV_FS_REPLACE);
+    return r == LNV_OK;
 }
 
 /* What the last frame looks like, to see that it is what is meant to be measured. */
@@ -311,7 +317,7 @@ static void fp_offscreen(Fp *fp, const FpOpts *opt, const FpScene *s, bool appen
         if (measured) fp_times_of_gpu(fp->dev, f - (uint32_t)FP_WARMUP, &next);
     }
     if (fp_result == LNV_OK) fp_report(s->name, frames, opt->stall_ms);
-    if (fp_result == LNV_OK && opt->csv != NULL && !fp_csv(opt->csv, s->name, frames, append)) (void)fp_ok(LNV_ERR_IO, "the CSV file");
+    if (fp_result == LNV_OK && opt->csv != NULL && !fp_csv(opt->csv, s->name, frames)) (void)fp_ok(LNV_ERR_IO, "the CSV file");
     if (fp_result == LNV_OK && opt->picture != NULL && !fp_picture(fp, opt, rt)) (void)fp_ok(LNV_ERR_IO, "the picture");
     lnv_ui_destroy(fp->ui);
     fp_scene_destroy(fp);
@@ -427,6 +433,7 @@ int main(int argc, char **argv)
     opt.scale = 1.5f;
     opt.seconds = 6.0;
     if (!fp_args(argc, argv, &opt)) return fp_usage();
+    lnv_strbuf_init(&fp_csv_text, lnv_default_allocator());
     for (i = 0u; fp_scene(i) != NULL && fp_result == LNV_OK; ++i) {
         const FpScene *s = fp_scene(i);
         LnvContext *ctx = NULL;
@@ -444,6 +451,7 @@ int main(int argc, char **argv)
         free(fp.gallery);
         if (opt.window) break;          /* it has shown all of them */
     }
+    lnv_strbuf_destroy(&fp_csv_text);
     if (ran == 0u) return fp_usage();
     return fp_result == LNV_OK ? 0 : 1;
 }

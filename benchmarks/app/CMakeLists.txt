@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 if(TARGET Lunivect::App AND TARGET Lunivect::Ext::Viewport3D)
-    add_library(lunivect_frame_bench STATIC EXCLUDE_FROM_ALL bench_arguments.c bench_session.c frame_scenes.c frame_window.c ../render2d/bench_render2d_filters.c)
+    add_library(lunivect_frame_bench STATIC EXCLUDE_FROM_ALL bench_arguments.c bench_session.c frame_pace.c frame_scenes.c frame_window.c ../render2d/bench_render2d_filters.c)
     target_include_directories(lunivect_frame_bench PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../render2d")
     target_compile_definitions(lunivect_frame_bench PRIVATE BENCH_FILTERS_LIBRARY=1)
     target_link_libraries(lunivect_frame_bench PUBLIC Lunivect::Ext::Viewport3D Lunivect::App Lunivect::UI Lunivect::Render2D Lunivect::Text)

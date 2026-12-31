@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "frame_window.h"
+#include "frame_pace.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -82,17 +83,6 @@ static int64_t fw_when_shown(const LnvFrameStats *s)
     return k->frame == s->frame_number ? k->at_ns : 0;
 }
 
-/* Frames that the display had room for and did not get, going by `at`: the time of each picture. */
-static uint32_t fw_missed(const int64_t *at, uint32_t n, double refresh_ms)
-{
-    uint32_t i, missed = 0u;
-    for (i = 1u; i < n && refresh_ms > 0.0; ++i) {
-        const double steps = floor((double)(at[i] - at[i - 1u]) * 1e-6 / refresh_ms + 0.5);
-        if (steps > 1.0) missed += (uint32_t)steps - 1u;
-    }
-    return missed;
-}
-
 static double fw_refresh_ms(const FwRun *run)
 {
     LnvDisplayInfo d;
@@ -150,7 +140,7 @@ static void fw_pace(const FwRun *run, const char *what, uint32_t n)
         return;
     }
     fw_say(run, "%s: %u frames, %.1f a second, a refresh is %.2f ms, %u missed (%s)", what, (unsigned)n,
-           (double)(shown - 1u) * 1e9 / (double)(at[shown - 1u] - at[0]), refresh, (unsigned)fw_missed(at, shown, refresh),
+           (double)(shown - 1u) * 1e9 / (double)(at[shown - 1u] - at[0]), refresh, (unsigned)bench_missed(at, shown, refresh),
            display ? "by the times of the display" : "by the times of handing over: the display says none");
     for (i = 1u; i < shown; ++i) fw_v[i - 1u] = (double)(at[i] - at[i - 1u]) * 1e-6;
     fw_part(run, "picture to picture", shown - 1u, "ms");

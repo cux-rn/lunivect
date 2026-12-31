@@ -17,6 +17,10 @@
 #if defined(LNV_PLATFORM_POSIX)
 #    include <fcntl.h>
 #    include <unistd.h>
+#else
+#    include <fcntl.h>
+#    include <io.h>
+#    include <sys/stat.h>
 #endif
 
 #define DT_RUN_BEGINS "==== 第 "
@@ -33,7 +37,10 @@ static FILE *dt_open_append(const char *path)
     f = fdopen(fd, "ab");
     if (f == NULL) close(fd);
 #else
-    f = fopen(path, "ab");
+    const int fd = _open(path, _O_WRONLY | _O_APPEND | _O_CREAT | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+    if (fd < 0) return NULL;
+    f = _fdopen(fd, "ab");
+    if (f == NULL) (void)_close(fd);
 #endif
     /* Without a buffer each fwrite is one write(): the line is the system's before the next thing happens, and stays when we crash. */
     if (f != NULL) (void)setvbuf(f, NULL, _IONBF, 0u);
