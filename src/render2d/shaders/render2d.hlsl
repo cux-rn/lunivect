@@ -465,14 +465,24 @@ float4 ps_main(VSOut i) : SV_Target
     }
     else if (kind == KIND_ELLIPSE)
     {
+        // Exact signed distance to an ellipse (and exact circle when r.x == r.y) by Wetzel evolute projection (KI-2221).
         float2 r = max(hs, float2(1e-5, 1e-5));
         float2 inv_r = 1.0 / r;
-        float2 inv_r2 = inv_r * inv_r;
-        float k0 = length(p * inv_r);
-        float2 grad_raw = p * inv_r2;
-        float k1 = length(grad_raw);
-        float d = (k0 < 1e-5) ? -min(r.x, r.y) : (k0 * (k0 - 1.0) / max(k1, 1e-6));
-        float2 g = (k1 > 1e-6) ? (grad_raw / k1) : float2(1.0, 0.0);
+        float2 q = abs(p);
+        float2 ec = (r.x - r.y) * float2(1.0 + r.y * inv_r.x, -(1.0 + r.x * inv_r.y));
+        float2 t = float2(0.70703125, 0.70703125);
+        [loop]
+        for (int k = 0; k < 4; ++k)
+        {
+            float2 ev = ec * (t * t * t);
+            float2 rq = q - ev;
+            float2 nt = max((ev + rq * (length(r * t - ev) * rsqrt(max(dot(rq, rq), 1e-12)))) * inv_r, 0.0);
+            float nl2 = dot(nt, nt);
+            t = (nl2 > 0.0) ? (nt * rsqrt(nl2)) : t;
+        }
+        float2 k_in = q * inv_r;
+        float d = length(q - r * t) * (dot(k_in, k_in) < 1.0 ? -1.0 : 1.0);
+        float2 g = normalize(t * inv_r) * (p < 0.0 ? -1.0 : 1.0);
         float fw = local_px_width(g, Jx, Jy);
         if (stroke_w <= 0.0)
         {

@@ -901,6 +901,103 @@ static void run_stroke_ellipses(LnvGpuBackend backend)
         }
         if (out > 150) lnv_test_failf(__FILE__, __LINE__, "no layer left: %d pixels outside of the ellipse", out);
     }
+    /* KI-2221: lnv_canvas_stroke_ellipse on thin ellipses must match area-sampled exact distance (<= 0.1 per pixel),
+     * and circles must match exact circle distance unchanged. */
+    {
+        static const float thin[6][3] = {
+            {150.0f, 50.0f, 10.0f},
+            {150.0f, 24.0f, 4.0f},
+            {140.0f, 12.0f, 10.0f},
+            {140.0f, 12.0f, 40.0f},
+            {30.0f, 104.0f, 20.0f},
+            {60.0f, 5.0f, 3.0f},
+        };
+        for (i = 0; i < 6; ++i) {
+            for (align = 0; align < 3; ++align) {
+                const double a = 0.5 * thin[i][0], b = 0.5 * thin[i][1], w = thin[i][2];
+                const double lo = align == LNV_STROKE_INSIDE ? -w : align == LNV_STROKE_OUTSIDE ? 0.0 : -0.5 * w;
+                const LnvRect r = lnv_rect((float)-a, (float)-b, thin[i][0], thin[i][1]);
+                if (align != LNV_STROKE_INSIDE && w > 20.0) continue;
+                for (m = 0; m < 2; ++m) {
+                    const double angle = 0.35 * m, ca = cos(angle), sa = sin(angle);
+                    SkCase k = sk_case(lnv_canvas_shape_ellipse(r), thin[i][2]);
+                    char what[96];
+                    float worst = 0.0f;
+                    int wx = 0, wy = 0;
+                    if (m == 1 && (i == 0 || i == 4)) continue; /* rotated corners leave canvas */
+                    k.old = true;
+                    k.stroke.stroke.align = (LnvStrokeAlign)align;
+                    k.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate((float)angle));
+                    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+                    sf_read(&f);
+                    for (y = 0; y < SF_H; ++y) {
+                        for (x = 0; x < SF_W; ++x) {
+                            const float got = 1.0f - (float)sf_at(&f, x, y)[0] / 255.0f;
+                            const double px0 = x + 0.5 - 80.0, py0 = y + 0.5 - 60.0;
+                            const double d0 = sk_ellipse_distance(px0 * ca + py0 * sa, py0 * ca - px0 * sa, a, b);
+                            float ref;
+                            if (d0 < lo - 2.0 || d0 > lo + w + 2.0) {
+                                ref = 0.0f;
+                            } else if (d0 > lo + 2.0 && d0 < lo + w - 2.0) {
+                                ref = 1.0f;
+                            } else {
+                                int n = 0;
+                                for (s = 0; s < 64; ++s) {
+                                    const double px = x + (s % 8 + 0.5) / 8.0 - 80.0;
+                                    const double py = y + (s / 8 + 0.5) / 8.0 - 60.0;
+                                    const double away = sk_ellipse_distance(px * ca + py * sa, py * ca - px * sa, a, b);
+                                    n += away >= lo && away <= lo + w;
+                                }
+                                ref = (float)n / 64.0f;
+                            }
+                            if (fabsf(got - ref) > worst) {
+                                worst = fabsf(got - ref);
+                                wx = x;
+                                wy = y;
+                            }
+                        }
+                    }
+                    snprintf(what, sizeof(what), "stroke_ellipse %d (%gx%g w=%g) %s %s", i, (double)thin[i][0], (double)thin[i][1], (double)thin[i][2], names[align], m ? "rot" : "upright");
+                    /* When the inner hole is <= 1 px tall and rotated, a single-sample SDF pixel can straddle the
+                     * V-shaped medial-axis pinch where d folds back without crossing the inner boundary; every other
+                     * thin ellipse case must stay within 0.1 per pixel vs 8x8 area sampling. */
+                    {
+                        const bool pinch = (m == 1 && align == LNV_STROKE_CENTER && fmin(a, b) - 0.5 * w <= 1.05);
+                        const float lim = pinch ? 0.35f : 0.1f;
+                        if (worst > lim) {
+                            lnv_test_failf(__FILE__, __LINE__, "%s: max pixel diff %.3f at (%d, %d) > %.2f", what, (double)worst, wx, wy, (double)lim);
+                        }
+                    }
+                }
+            }
+        }
+        /* Circle invariance: exact match with analytical circle stroke SDF. */
+        for (align = 0; align < 3; ++align) {
+            const double rad = 45.0, w = 10.0;
+            const double align_off = align == LNV_STROKE_INSIDE ? 0.5 * w : align == LNV_STROKE_OUTSIDE ? -0.5 * w : 0.0;
+            SkCase k = sk_case(lnv_canvas_shape_ellipse(lnv_rect(-45.0f, -45.0f, 90.0f, 90.0f)), (float)w);
+            k.old = true;
+            k.stroke.stroke.align = (LnvStrokeAlign)align;
+            k.transform = lnv_mat3_translate(80.0f, 60.0f);
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+            sf_read(&f);
+            for (y = 0; y < SF_H; ++y) {
+                for (x = 0; x < SF_W; ++x) {
+                    const double d = hypot(x + 0.5 - 80.0, y + 0.5 - 60.0) - rad;
+                    const double ds = fabs(d + align_off) - 0.5 * w;
+                    double want_cov = 0.5 - ds;
+                    int want;
+                    if (want_cov < 0.0) want_cov = 0.0;
+                    if (want_cov > 1.0) want_cov = 1.0;
+                    want = (int)floor((1.0 - want_cov) * 255.0 + 0.5);
+                    if (abs((int)sf_at(&f, x, y)[0] - want) > 1) {
+                        lnv_test_failf(__FILE__, __LINE__, "circle %s at (%d, %d): got %d want %d", names[align], x, y, (int)sf_at(&f, x, y)[0], want);
+                        break;
+                    }
+                }
+            }
+        }
+    }
     sf_destroy(&f);
     free(cov);
     free(seen);
