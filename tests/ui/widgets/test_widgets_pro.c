@@ -22977,6 +22977,305 @@ static void test_pro_split_view_two_dblclicks_same_frame(void)
     sr_close_(&s);
 }
 
+typedef struct Ki2095Model_ {
+    LnvListModel base;
+    LnvListModelVtbl vtbl;
+    uint64_t keys[32];
+    uint32_t count;
+    LnvListModelChangedFn changed;
+    void *changed_user;
+    int bind_action;    /* 0=none, 1=insert0, 2=reset_shift, 3=remove0, 4=move0to5 */
+    int unbind_action;  /* 0=none, 1=reset_shift */
+    uint32_t activate_calls;
+    uint32_t last_activate_index;
+    uint64_t last_activate_key;
+} Ki2095Model_;
+
+static uint32_t ki2095_count_(const LnvListModel *m) { return ((const Ki2095Model_ *)m)->count; }
+static uint64_t ki2095_key_(const LnvListModel *m, uint32_t i)
+{
+    const Ki2095Model_ *km = (const Ki2095Model_ *)m;
+    return i < km->count ? km->keys[i] : 0u;
+}
+static LnvResult ki2095_sub_(LnvListModel *m, LnvListModelChangedFn cb, void *user, uint64_t *tok)
+{
+    Ki2095Model_ *km = (Ki2095Model_ *)m;
+    km->changed = cb;
+    km->changed_user = user;
+    if (tok != NULL) *tok = 1u;
+    return LNV_OK;
+}
+static void ki2095_unsub_(LnvListModel *m, uint64_t tok)
+{
+    LNV_UNUSED(tok);
+    ((Ki2095Model_ *)m)->changed = NULL;
+}
+static void ki2095_fire_action_(Ki2095Model_ *km, int act)
+{
+    LnvListChange ch;
+    uint32_t i;
+    if (act == 0 || km->changed == NULL) return;
+    memset(&ch, 0, sizeof(ch));
+    if (act == 1 && km->count < 32u) {
+        for (i = km->count; i > 0u; --i) km->keys[i] = km->keys[i - 1u];
+        km->keys[0] = 9000u + km->count;
+        km->count++;
+        ch.kind = LNV_LIST_CHANGE_INSERT;
+        ch.index = 0u;
+        ch.count = 1u;
+        km->changed(km->changed_user, &ch);
+    } else if (act == 2) {
+        for (i = 0u; i < km->count; ++i) km->keys[i] = 5000u + i;
+        ch.kind = LNV_LIST_CHANGE_RESET;
+        km->changed(km->changed_user, &ch);
+    } else if (act == 3 && km->count > 1u) {
+        for (i = 0u; i + 1u < km->count; ++i) km->keys[i] = km->keys[i + 1u];
+        km->count--;
+        ch.kind = LNV_LIST_CHANGE_REMOVE;
+        ch.index = 0u;
+        ch.count = 1u;
+        km->changed(km->changed_user, &ch);
+    } else if (act == 4 && km->count > 6u) {
+        uint64_t k0 = km->keys[0];
+        for (i = 0u; i < 5u; ++i) km->keys[i] = km->keys[i + 1u];
+        km->keys[5] = k0;
+        ch.kind = LNV_LIST_CHANGE_MOVE;
+        ch.index = 0u;
+        ch.count = 1u;
+        ch.to_index = 5u;
+        km->changed(km->changed_user, &ch);
+    }
+}
+static LnvResult ki2095_create_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out)
+{
+    LNV_UNUSED(vt);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_PANEL, out);
+}
+static void ki2095_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t idx, void *user)
+{
+    Ki2095Model_ *km = (Ki2095Model_ *)user;
+    int act = km->bind_action;
+    LNV_UNUSED(m);
+    (void)lnv_node_set_length(ui, item, LNV_PROP_HEIGHT, lnv_length_dp(24.0f));
+    if (act != 0 && idx == 0u) {
+        km->bind_action = 0;
+        ki2095_fire_action_(km, act);
+    }
+}
+static void ki2095_unbind_(LnvUi *ui, LnvNode item, void *user)
+{
+    Ki2095Model_ *km = (Ki2095Model_ *)user;
+    int act = km->unbind_action;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(item);
+    if (act != 0) {
+        km->unbind_action = 0;
+        ki2095_fire_action_(km, act);
+    }
+}
+static void ki2095_on_activate_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    Ki2095Model_ *km = (Ki2095Model_ *)user;
+    const LnvListItemEventArgs *a = (const LnvListItemEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    km->activate_calls++;
+    if (a != NULL) {
+        km->last_activate_index = a->index;
+        km->last_activate_key = a->key;
+    }
+}
+static LnvNode ki2095_row_node_(LnvUi *ui, LnvNode lv, uint32_t child_idx)
+{
+    LnvNode c = lnv_node_first_child(ui, lv);
+    uint32_t i = 0u;
+    while (c.id != 0u && i < child_idx) {
+        c = lnv_node_next_sibling(ui, c);
+        i++;
+    }
+    return c;
+}
+
+/* KI-2095: ListView must catch up queued model changes (up to 4 rounds) before double-click, a11y select/deselect,
+ * lnv_list_view_set_selection, and cascading unbind_item resets during pointer-down. */
+static void test_pro_list_view_catch_up_on_dblclick_a11y_set_sel(void)
+{
+    /* 1. Double-click after bind_item queues INSERT(0,1) -> activates index 5 (not 4); after RESET -> does not activate. */
+    {
+        ProFx_ f;
+        Ki2095Model_ km;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        LnvNode lv = {0}, r4;
+        LnvRect rb;
+        uint32_t i;
+        int64_t ts = 1000000LL;
+        LNV_REQUIRE(pro_fx_init_(&f));
+        memset(&km, 0, sizeof(km));
+        km.vtbl.size = (uint32_t)sizeof(km.vtbl);
+        km.vtbl.count = ki2095_count_;
+        km.vtbl.item_key = ki2095_key_;
+        km.vtbl.subscribe = ki2095_sub_;
+        km.vtbl.unsubscribe = ki2095_unsub_;
+        km.base.vtbl = &km.vtbl;
+        km.count = 10u;
+        for (i = 0u; i < km.count; ++i) km.keys[i] = 100u + i;
+        del.create_item = ki2095_create_;
+        del.bind_item = ki2095_bind_;
+        del.unbind_item = ki2095_unbind_;
+        del.user = &km;
+
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, lv, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_MULTIPLE));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &km.base));
+        LNV_CHECK_OK(lnv_node_on(f.ui, lv, LNV_UI_EVENT_ITEM_ACTIVATE, 0u, ki2095_on_activate_, &km, NULL));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, lv));
+        pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+
+        /* Trigger bind_item on row 0 during layout, which queues INSERT(0,1) while in_sync_or_flush == true. */
+        {
+            LnvListChange ch;
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_UPDATE;
+            ch.index = 0u;
+            ch.count = 1u;
+            km.bind_action = 1; /* INSERT(0,1) inside bind_item during flush/sync */
+            km.changed(km.changed_user, &ch);
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+        /* Now INSERT(0,1) is queued in st->pending[]; row 4's node is now index 5 (key 104). */
+        r4 = ki2095_row_node_(f.ui, lv, 4u);
+        LNV_REQUIRE(r4.id != 0u);
+        rb = lnv_node_window_bounds(f.ui, r4);
+        {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_DOWN;
+            ev.timestamp_ns = ts += 10 * LNV_NS_PER_MS;
+            ev.u.pointer.x = rb.x + 10.0f;
+            ev.u.pointer.y = rb.y + 10.0f;
+            ev.u.pointer.button = LNV_BUTTON_LEFT;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            ev.type = LNV_EVENT_POINTER_UP;
+            ev.timestamp_ns = ts += 10 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            /* Queue another INSERT(0,1) before the second click's DOUBLE_CLICK fires on release! */
+            {
+                LnvListChange ch;
+                memset(&ch, 0, sizeof(ch));
+                ch.kind = LNV_LIST_CHANGE_UPDATE;
+                ch.index = 0u;
+                ch.count = 1u;
+                km.bind_action = 1;
+                km.changed(km.changed_user, &ch);
+                /* Put the queued INSERT(0,1) via flush_models without running a second sync. */
+                pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 10 * LNV_NS_PER_MS);
+            }
+            ev.type = LNV_EVENT_POINTER_DOWN;
+            ev.timestamp_ns = ts += 10 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            /* Queue RESET before the second click's release (or directly dispatch DOUBLE_CLICK with pending INSERT). */
+            ev.type = LNV_EVENT_POINTER_UP;
+            ev.timestamp_ns = ts += 10 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 10 * LNV_NS_PER_MS);
+        }
+        /* Direct DOUBLE_CLICK event while INSERT(0,1) is queued (from bind_item). */
+        {
+            LnvListChange ch;
+            LnvUiEvent uev;
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_UPDATE;
+            ch.index = 0u;
+            ch.count = 1u;
+            km.bind_action = 1;
+            km.changed(km.changed_user, &ch);
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            r4 = ki2095_row_node_(f.ui, lv, 4u);
+            LNV_REQUIRE(r4.id != 0u);
+            km.activate_calls = 0u;
+            memset(&uev, 0, sizeof(uev));
+            uev.type = LNV_UI_EVENT_DOUBLE_CLICK;
+            uev.target = r4;
+            uev.current = lv;
+            (void)lnv_uiev_dispatch_ext_(f.ui, r4, LNV_UI_EVENT_DOUBLE_CLICK, LNV_ROUTING_BUBBLE, NULL);
+            LNV_CHECK_EQ_U64(km.activate_calls, 1u);
+            LNV_CHECK_EQ_U64(km.last_activate_index, 5u);
+        }
+
+        /* 2. A11y DESELECT while RESET is queued must not corrupt remaining selection. */
+        {
+            uint32_t sel2[2] = {5u, 7u};
+            LnvListChange ch;
+            LnvNode r5;
+            LnvResult ar;
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_list_view_set_selection(f.ui, lv, sel2, 2u));
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            r5 = ki2095_row_node_(f.ui, lv, 5u);
+            LNV_REQUIRE(r5.id != 0u);
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_UPDATE;
+            ch.index = 0u;
+            ch.count = 1u;
+            km.bind_action = 2; /* queues RESET during sync/flush */
+            km.changed(km.changed_user, &ch);
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            ar = lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(r5), LNV_SEM_ACTION_DESELECT, NULL);
+            LNV_CHECK(ar != LNV_OK);
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_count(f.ui, lv), 0u);
+        }
+
+        /* 3. lnv_list_view_set_selection while INSERT(0,1) is queued must select the exact new index, not shift it +1. */
+        {
+            LnvListChange ch;
+            uint32_t want = 5u, got = 999u;
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_UPDATE;
+            ch.index = 0u;
+            ch.count = 1u;
+            km.bind_action = 1; /* queues INSERT(0,1) */
+            km.changed(km.changed_user, &ch);
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_list_view_set_selection(f.ui, lv, &want, 1u));
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_count(f.ui, lv), 1u);
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(f.ui, lv, &got, 1u), 1u);
+            LNV_CHECK_EQ_U64(got, 5u);
+        }
+
+        /* 4. Cascading unbind_item firing RESET during synchronous catch-up (a11y SELECT / set_selection)
+         * must flush both the queued REMOVE(0,1) and the cascading RESET within the 4-round catch-up. */
+        {
+            LnvListChange ch;
+            LnvNode r3;
+            LnvResult ar;
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_list_view_clear_selection(f.ui, lv));
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_UPDATE;
+            ch.index = 0u;
+            ch.count = 1u;
+            km.bind_action = 3;   /* queues REMOVE(0,1) during sync/flush */
+            km.changed(km.changed_user, &ch);
+            pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+            r3 = ki2095_row_node_(f.ui, lv, 3u);
+            LNV_REQUIRE(r3.id != 0u);
+            km.unbind_action = 2; /* flush round 1 recycles row 0 -> unbind_item queues cascading RESET -> round 2 flushes it */
+            ar = lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(r3), LNV_SEM_ACTION_SELECT, NULL);
+            LNV_CHECK(ar != LNV_OK);
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_count(f.ui, lv), 0u);
+        }
+
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, NULL));
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -23163,5 +23462,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_widest_shrinks_and_100k_perf", test_pro_text_area_widest_shrinks_and_100k_perf},
     {"ui.pro.property_grid_sem_value_text_persists_across_rows", test_pro_property_grid_sem_value_text_persists_across_rows},
     {"ui.pro.split_view_two_dblclicks_same_frame", test_pro_split_view_two_dblclicks_same_frame},
+    {"ui.pro.list_view_catch_up_on_dblclick_a11y_set_sel", test_pro_list_view_catch_up_on_dblclick_a11y_set_sel},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

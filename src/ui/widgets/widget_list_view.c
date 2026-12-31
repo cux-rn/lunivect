@@ -1792,6 +1792,22 @@ void lnv_w_list_view_flush_models_(LnvUi *ui)
     }
 }
 
+/* Apply queued model changes for this list up to 4 rounds so cascading mutations from callbacks
+ * (such as unbind_item firing RESET) settle before acting on row indices (KI-2095). */
+static LnvUiNode_ *lnv_wlv_catch_up_node_(LnvUi *ui, LnvNode list_view)
+{
+    uint32_t tries;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, list_view);
+    for (tries = 0u; tries < 4u && n != NULL; ++tries) {
+        const LnvUiListViewState_ *st =
+            (const LnvUiListViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_LIST_VIEW);
+        if (st == NULL || st->in_sync_or_flush || !lnv_wlv_model_is_ahead_(st)) break;
+        lnv_wlv_flush_one_(ui, list_view);
+        n = lnv_ui_get_node_(ui, list_view);
+    }
+    return n;
+}
+
 void lnv_w_list_view_catch_up_(LnvUi *ui)
 {
     bool behind = true;
@@ -2581,11 +2597,12 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     /* The user means the rows in view, which a model that has changed since the list was brought up to date has under other numbers.
      * That is taken in first; a row that was in view before a RESET is none any more. */
     if ((event->type == LNV_UI_EVENT_POINTER_DOWN || event->type == LNV_UI_EVENT_KEY_DOWN ||
+         event->type == LNV_UI_EVENT_DOUBLE_CLICK ||
          (event->type == LNV_UI_EVENT_POINTER_UP && st->single_on_release)) &&
         lnv_wlv_model_is_ahead_(st) && !st->in_sync_or_flush) {
-        lnv_wlv_flush_one_(ui, self->node);
-        n = lnv_ui_get_node_(ui, self->node);
+        n = lnv_wlv_catch_up_node_(ui, self->node);
         if (n == NULL) return false;
+        st = (LnvUiListViewState_ *)n->widget_state;
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
@@ -2922,9 +2939,13 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
     size_t i;
     (void)arg;
 
-    /* The row keeps its node, and what is moved has to have its number in the model. */
-    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) lnv_w_list_view_catch_up_(ui);
-    ln = lnv_ui_get_node_(ui, lv_node);
+    /* The row keeps its node, and what is moved or selected has to have its current number in the model (KI-2095). */
+    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
+        lnv_w_list_view_catch_up_(ui);
+        ln = lnv_ui_get_node_(ui, lv_node);
+    } else {
+        ln = lnv_wlv_catch_up_node_(ui, lv_node);
+    }
     if (ln == NULL) return LNV_ERR_STALE_HANDLE;
     st = (LnvUiListViewState_ *)lnv_ui_builtin_state_(ui, ln, LNV_WIDGET_LIST_VIEW);
     if (st == NULL) return LNV_ERR_UNSUPPORTED;
@@ -3336,6 +3357,12 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_selection", &n, &st);
     if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_wlv_model_is_ahead_(st) && !st->in_sync_or_flush) {
+        n = lnv_wlv_catch_up_node_(ui, list_view);
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
+        st = (LnvUiListViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_LIST_VIEW);
+        if (st == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    }
     if (count > 0u && indices == NULL) return LNV_ERR_INVALID_ARGUMENT;
 
     mode = lnv_wlv_sel_mode_(ui, n);
