@@ -971,6 +971,22 @@ _DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·�
 _HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\]|\[)")  # "]] [[" is between two attributes
 
 
+def check_macro_names(root, errors):
+    """One name for two macros of two source files under src/: in the single file they are one after the other. The compiler says so, but
+    only the one of the system that has both."""
+    seen = {}
+    for path in sorted((root / "src").rglob("*.c")) if (root / "src").is_dir() else ():
+        text = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+        undefined = set(re.findall(r"^[ \t]*#[ \t]*undef[ \t]+(\w+)", text, re.M))
+        for match in re.finditer(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:.*\\\n)*.*)$", text, re.M):
+            if match.group(1) not in undefined:
+                value = " ".join(match.group(2).replace("\\\n", " ").split())
+                seen.setdefault(match.group(1), {}).setdefault(path.relative_to(root).as_posix(), set()).add(value)
+    for name, files in seen.items():
+        if len({tuple(sorted(values)) for values in files.values()}) > 1:
+            errors.append(f"{', '.join(files)}: {name} is a macro in each of them, and not the same: the single-file version has both")
+
+
 def check_hlsl_components(rel_str, text, errors):
     """The GLES driver of an Adreno 650 reads 0 when a component of a uniform is picked by a variable (KI-2254)."""
     code = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
@@ -1173,6 +1189,7 @@ def run_checks(root, allow_missing_configs=False):
     check_event_routes(root, errors)
     check_property_types(root, errors)
     check_sized_structs(root, errors)
+    check_macro_names(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-static const uint32_t lnv_vk_picture_plane_vs_[150] = {
+static const uint32_t lnv_shader_picture_plane_vs_main_spirv[150] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x0000001cu, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x0007000fu, 0x00000000u, 0x00000001u, 0x6d5f7376u, 0x006e6961u, 0x00000002u,
     0x00000003u, 0x00030003u, 0x00000005u, 0x00000258u, 0x00040005u, 0x00000001u, 0x6d5f7376u, 0x006e6961u,
@@ -27,7 +27,7 @@ static const uint32_t lnv_vk_picture_plane_vs_[150] = {
     0x00000009u, 0x0003003eu, 0x00000003u, 0x0000001bu, 0x000100fdu, 0x00010038u,
 };
 
-static const uint32_t lnv_vk_picture_plane_fs_[370] = {
+static const uint32_t lnv_shader_picture_plane_fs_main_spirv[370] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x00000037u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x0007000fu, 0x00000004u, 0x00000001u, 0x6d5f7366u, 0x006e6961u, 0x00000002u,
     0x00000003u, 0x00030010u, 0x00000001u, 0x00000007u, 0x00030003u, 0x00000005u, 0x00000258u, 0x00060005u,

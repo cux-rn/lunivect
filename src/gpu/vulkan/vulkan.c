@@ -4897,12 +4897,12 @@ static LnvResult lnv_vk_picture_pipeline_(LnvVk_ *d, LnvVkPictureKind_ *kind, Ln
     LNV_VK_ZERO(stages);
     LNV_VK_ZERO(mc);
     mc.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    mc.codeSize = sizeof(lnv_vk_picture_plane_vs_);
-    mc.pCode = lnv_vk_picture_plane_vs_;
+    mc.codeSize = sizeof(lnv_shader_picture_plane_vs_main_spirv);
+    mc.pCode = lnv_shader_picture_plane_vs_main_spirv;
     vr = d->dt.vkCreateShaderModule(d->device, &mc, NULL, &stages[0].module);
     if (vr == VK_SUCCESS) {
-        mc.codeSize = sizeof(lnv_vk_picture_plane_fs_);
-        mc.pCode = lnv_vk_picture_plane_fs_;
+        mc.codeSize = sizeof(lnv_shader_picture_plane_fs_main_spirv);
+        mc.pCode = lnv_shader_picture_plane_fs_main_spirv;
         vr = d->dt.vkCreateShaderModule(d->device, &mc, NULL, &stages[1].module);
     }
     if (vr == VK_SUCCESS) {

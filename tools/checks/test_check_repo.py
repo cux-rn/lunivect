@@ -850,6 +850,16 @@ class CheckRepoTest(unittest.TestCase):
         self.t.write("src/core/use.c", use % ("", "    if (d) "))
         self.assertFlags("src/core/use.c:4: caps goes to lnv_caps_get with whatever was in its `size`")
 
+    def test_macros_of_two_files(self):
+        one, two = "src/core/one.c", "src/core/two.c"
+        self.t.write(one, SPDX + "#define LNV_ONE_ 1u  /* a */\n#if defined(_WIN32)\n#  define LNV_SAME_(a) \\\n    (a)\n#endif\n")
+        self.t.write(two, SPDX + "#define LNV_ONE_ 1u\n#define LNV_SAME_(a) (a)\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write(two, SPDX + "#if defined(__APPLE__)\n#  define LNV_ONE_(what) f_##what\n#endif\n")
+        self.assertFlags("src/core/one.c, src/core/two.c: LNV_ONE_ is a macro in each of them, and not the same")
+        self.t.write(two, SPDX + "#define LNV_ONE_ 2u\n#undef LNV_ONE_\n")
+        self.assertEqual(self.t.errors(), [])
+
     def test_property_without_a_type(self):
         mods = json.loads(json.dumps(MODULES))
         mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}

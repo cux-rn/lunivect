@@ -41,7 +41,7 @@ def main():
              "#ifndef LUNIVECT_SHADER_PICTURE_PLANE_H", "#define LUNIVECT_SHADER_PICTURE_PLANE_H", "", "#include <stdint.h>", ""]
     with tempfile.TemporaryDirectory() as work:
         for entry, stage in (("vs_main", "vertex"), ("fs_main", "fragment")):
-            lines += words(f"lnv_vk_picture_plane_{entry[:2]}_", shaderc.compile_dxc(tools.dxc, SOURCE, entry, stage, work))
+            lines += words(f"lnv_shader_picture_plane_{entry}_spirv", shaderc.compile_dxc(tools.dxc, SOURCE, entry, stage, work))
     lines += ["#endif /* LUNIVECT_SHADER_PICTURE_PLANE_H */", ""]
     out.mkdir(parents=True, exist_ok=True)
     (out / "picture_plane.h").write_text("\n".join(lines), encoding="utf-8", newline="\n")
