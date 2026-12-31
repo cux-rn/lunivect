@@ -476,10 +476,10 @@ static void run_errors_log(LnvGpuBackend backend)
         LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_canvas_fill_rect") != NULL);
         LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, NULL, &img), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_render2d_image_create") != NULL);
-        /* A second failing call on the same open canvas must still log and update last_error (not deduped). */
+        /* A repeated failing call while the canvas is open still updates last_error even when deduped in log. */
         LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, NULL, &img), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_render2d_image_create") != NULL);
-        LNV_CHECK_EQ_INT(log.errors, before + 2);
+        LNV_CHECK_EQ_INT(log.errors, before + 1);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
         LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));

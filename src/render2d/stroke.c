@@ -683,6 +683,66 @@ static bool r2d_stk_frame_mem(R2dStk_ *k, uint64_t pieces, LnvGpuTransient *out)
     return true;
 }
 
+/* Return true if the stroke shape may have non-adjacent overlapping segments, acute corners/short segments
+ * with dashes or trim, tiny dash gaps at bevel/round corners, or non-center alignment (KI-2220). Simple
+ * obtuse non-overlapping strokes stay on the fast 1-row StyleTable path without extra GPU batch flushes. */
+static bool r2d_stk_needs_table(const R2dStk_ *k, const R2dStkContour_ *list, uint32_t n, uint32_t pieces,
+                                double half_w)
+{
+    const LnvCanvasStroke *cs = k->stroke;
+    bool has_breaks = cs->dash_count > 0u || !k->whole;
+    uint32_t i;
+    if (pieces <= 1u) return false;
+    if (n > 1u || cs->stroke.align != LNV_STROKE_CENTER) return true;
+    if (cs->dash_count > 0u &&
+        (cs->stroke.join == LNV_STROKE_JOIN_BEVEL || cs->stroke.join == LNV_STROKE_JOIN_ROUND)) {
+        uint32_t di;
+        for (di = 1u; di < cs->dash_count; di += 2u) {
+            if ((double)cs->dashes[di] < 2.0 * half_w) return true;
+        }
+        if ((cs->dash_count & 1u) != 0u) {
+            for (di = 0u; di < cs->dash_count; di += 2u) {
+                if ((double)cs->dashes[di] < 2.0 * half_w) return true;
+            }
+        }
+    }
+    {
+        const R2dStkContour_ *q = &list[0];
+        double prev_d[2] = {0.0, 0.0};
+        uint32_t m = q->pieces;
+        if (q->closed) (void)r2d_stk_dir(q, m - 1u, prev_d);
+        for (i = 0u; i < m; ++i) {
+            double d[2], len = r2d_stk_dir(q, i, d);
+            if (has_breaks && len < 4.0 * half_w) return true;
+            if ((q->closed || i > 0u) && prev_d[0] * d[0] + prev_d[1] * d[1] < 0.0) return true;
+            prev_d[0] = d[0];
+            prev_d[1] = d[1];
+        }
+        if (m >= 4u || (m == 3u && !q->closed)) {
+            double pad = 2.0 * half_w + 2.0;
+            uint32_t a, b;
+            for (a = 0u; a < m; ++a) {
+                const double *a0 = q->pts[a], *a1 = q->pts[(a + 1u) % q->count];
+                double ax0 = fmin(a0[0], a1[0]) - pad, ax1 = fmax(a0[0], a1[0]) + pad;
+                double ay0 = fmin(a0[1], a1[1]) - pad, ay1 = fmax(a0[1], a1[1]) + pad;
+                for (b = a + 2u; b < m; ++b) {
+                    const double *b0, *b1;
+                    double bx0, bx1, by0, by1;
+                    if (q->closed && a == 0u && b + 1u == m) continue;
+                    b0 = q->pts[b];
+                    b1 = q->pts[(b + 1u) % q->count];
+                    bx0 = fmin(b0[0], b1[0]);
+                    bx1 = fmax(b0[0], b1[0]);
+                    by0 = fmin(b0[1], b1[1]);
+                    by1 = fmax(b0[1], b1[1]);
+                    if (ax1 >= bx0 && bx1 >= ax0 && ay1 >= by0 && by1 >= ay0) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 /* `key`: NULL if it is not worth keeping. */
 static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR2dShapeKey_ *key)
 {
@@ -755,7 +815,8 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR
         uint32_t style_total = k->style.rows + k->style.stop_rows;
         if (own == NULL && pieces <= R2D_STK_TABLE_MAX_PIECES &&
             style_total + 2u + (uint32_t)pieces * 3u <= LNV_R2D_FX_TABLE_ROWS &&
-            isfinite(det) && fabs(det) > 1e-12 * scale2) {
+            isfinite(det) && fabs(det) > 1e-12 * scale2 &&
+            r2d_stk_needs_table(k, list, n, (uint32_t)pieces, half_w)) {
             uint32_t ec = 2u + (uint32_t)pieces * 3u;
             extra_rows = (float (*)[4])lnv_arena_alloc(&r->frame_arena, (size_t)ec * sizeof(*extra_rows), 16u);
             dip_boxes = (float (*)[4])lnv_arena_alloc(&r->frame_arena, (size_t)pieces * sizeof(*dip_boxes), 16u);
