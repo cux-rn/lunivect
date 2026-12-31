@@ -2952,7 +2952,7 @@ bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_no
 LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
                                                const LnvValue *arg)
 {
-    const LnvUiNode_ *ln;
+    LnvUiNode_ *ln;
     LnvUiListViewState_ *st;
     uint32_t row_idx = LNV_LIST_NO_INDEX;
     uint32_t sel_mode;

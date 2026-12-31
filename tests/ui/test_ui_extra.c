@@ -4667,7 +4667,7 @@ typedef struct Ki398OomModel_ {
     void *fn_user;
 } Ki398OomModel_;
 
-static LnvResult ki398_model_get_(const LnvModel *m, const char *path, LnvValue *out)
+static LnvResult ki398_model_get_(LnvModel *m, const char *path, LnvValue *out)
 {
     const Ki398OomModel_ *om = (const Ki398OomModel_ *)m;
     (void)path;
