@@ -889,8 +889,8 @@ LNV_INLINE LnvBindingDesc lnv_binding_desc_default(void)
 /* ==== Popup / Overlay Types (RFC-0011 §10) =================================================== */
 
 typedef uint32_t LnvPopupPlacement;
-#define LNV_POPUP_BELOW 0u            /* begins at the leading edge of the anchor: from right to left at its right edge */
-#define LNV_POPUP_ABOVE 1u
+#define LNV_POPUP_BELOW 0u            /* below anchor, aligned to its leading edge (left in LTR, right in RTL) */
+#define LNV_POPUP_ABOVE 1u            /* above anchor, aligned to its leading edge (left in LTR, right in RTL) */
 #define LNV_POPUP_START 2u            /* left in LTR */
 #define LNV_POPUP_END 3u
 #define LNV_POPUP_CENTER 4u           /* centered in the viewport (dialogs) */

@@ -802,8 +802,8 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
         int32_t button = lnv_wmb_button_of_(st, top);
         LnvRect r_btn = (button == LNV_WMB_MORE) ? st->more_rect : st->tops[button].rect;
         LnvVec2 offset;
-        /* The popup starts at the bottom left corner of the bar; its offset is the leading edge of the button. */
-        offset.x = (n->layout_cache.direction == 2u) ? r_btn.x + r_btn.w : r_btn.x;
+        /* Align dropdown with the button's leading edge (left in LTR, right in RTL; KI-374). */
+        offset.x = lnv_uipop_leading_(n, r_btn);
         offset.y = fminf(0.0f, r_btn.y + r_btn.h - n->layout.bounds.h);
         /* Before opening: the bar must not take the loss of the focus for the user leaving it. */
         st->open_menu = menu;
