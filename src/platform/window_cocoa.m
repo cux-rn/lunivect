@@ -139,6 +139,30 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
     }
 }
 
+/* ==== the ground of a window, and its border (KI-301) ============================================ */
+
+void lnv_cocoa_layer_ground_(void *layer, LnvColor8 color)
+{
+    @autoreleasepool {
+        CAMetalLayer *l = (CAMetalLayer *)layer;
+        NSColor *c = color.a == 0u ? NSColor.blackColor
+                                   : [NSColor colorWithSRGBRed:color.r / 255.0 green:color.g / 255.0 blue:color.b / 255.0 alpha:1.0];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        l.backgroundColor = c.CGColor;
+        l.contentsGravity = kCAGravityTopLeft;
+        [CATransaction commit];
+    }
+}
+
+bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on)
+{
+    const bool pulled = ((NSWindow *)nswindow).inLiveResize;
+    if (pulled != *on) ((CAMetalLayer *)layer).presentsWithTransaction = pulled;
+    *on = pulled;
+    return pulled;
+}
+
 /* ==== a window without the keyboard (RFC-0030 section 4.3) ======================================= */
 
 @interface LnvCocoaPanel_ : NSPanel {
@@ -215,13 +239,20 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
     if (self.trackingAreas.count != 0u) return;
     [self addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect options:o owner:self userInfo:nil] autorelease]];
 }
+/* SDL looks where the mouse is whenever it moves, and takes only such an event. Without the one at the end it would stay over the window. */
+- (void)crossed:(NSEvent *)e
+{
+    NSEvent *m = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:e.locationInWindow modifierFlags:e.modifierFlags timestamp:e.timestamp
+                                windowNumber:e.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0.0f];
+    if (m != nil) [self.nextResponder mouseMoved:m];
+}
 - (void)mouseEntered:(NSEvent *)e
 {
-    [self.nextResponder mouseMoved:e];
+    [self crossed:e];
 }
 - (void)mouseExited:(NSEvent *)e
 {
-    [self.nextResponder mouseMoved:e];
+    [self crossed:e];
 }
 - (void)resetCursorRects
 {

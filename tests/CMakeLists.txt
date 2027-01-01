@@ -765,9 +765,15 @@ if(TARGET Lunivect::Platform)
             # The other program that the drags go to and come from.
             add_executable(lnv_mac_other platform/mac_other.m)
             target_link_libraries(lnv_mac_other PRIVATE "-framework AppKit" "-framework Foundation")
-            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_window_cocoa.m conformance/platform/test_drag_cocoa.m)
-            target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_COCOA=1 LNV_TEST_MAC_OTHER="$<TARGET_FILE:lnv_mac_other>")
-            add_dependencies(lnv_platform_tests lnv_mac_other)
+            # A program that the Finder opens files with.
+            add_executable(lnv_mac_opener MACOSX_BUNDLE platform/mac_opener.c)
+            set_target_properties(lnv_mac_opener PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER org.lunivect.test.opener)
+            target_link_libraries(lnv_mac_opener PRIVATE Lunivect::Platform)
+            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_window_cocoa.m conformance/platform/test_drag_cocoa.m
+                conformance/platform/test_open_cocoa.m)
+            target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_COCOA=1 LNV_TEST_MAC_OTHER="$<TARGET_FILE:lnv_mac_other>"
+                LNV_TEST_MAC_OPENER="$<TARGET_BUNDLE_DIR:lnv_mac_opener>")
+            add_dependencies(lnv_platform_tests lnv_mac_other lnv_mac_opener)
             target_link_libraries(lnv_platform_tests PRIVATE "-framework AppKit" "-framework QuartzCore")
         endif()
     endif()

@@ -36,6 +36,13 @@ void lnv_cocoa_ground_keep_(const LnvCocoaGround_ *g, bool click_through);
 /* For a window that is not seen through as well. */
 void lnv_cocoa_click_through_(void *nswindow, bool enabled);
 
+/* The CAMetalLayer of a window. Where nothing has been drawn it shows `color`; a == 0 is black, as SDL has it. A picture of another size
+ * stays at the left and the top, and is not stretched. */
+void lnv_cocoa_layer_ground_(void *layer, LnvColor8 color);
+/* In the events of SDL. True while the user pulls at the border of the window; what is drawn then goes to the screen together with the border
+ * (presentsWithTransaction). `on` is whether that is so now. */
+bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on);
+
 /* A window that comes to the front without its program and without the keyboard (LNV_PLATFORM_WINDOW_NO_ACTIVATE), for
  * SDL_PROP_WINDOW_CREATE_COCOA_WINDOW_POINTER. In the middle of the first screen, not shown. The size is in points. NULL: no memory.
  * SDL neither closes nor releases it. */

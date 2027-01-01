@@ -61,6 +61,8 @@ typedef struct LnvSdlWindow_ {
     LnvCocoaGround_ ground;            /* of a window that is seen through (RFC-0030, RFC-0054) */
     void *panel;                       /* the same window as nswindow, if Platform has made it: NO_ACTIVATE */
     bool panel_after_parent;           /* as destroy_owned_after_parent */
+    bool pulled;                       /* the user pulls at the border: lnv_cocoa_layer_pulled_ */
+    bool pulled_drawn;                 /* and there has been a frame for where it is now */
 #endif
 #if defined(_WIN32)
     HWND hwnd;
@@ -112,6 +114,8 @@ typedef struct LnvSdl_ {
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
     IOPMAssertionID keep_awake_id;
     bool has_keep_awake_id;
+    char **opened;                     /* what the Finder has asked for, until the next lnv_sdl_opened_send_ */
+    uint32_t opened_count, opened_cap;
 #endif
     bool ss_disabled;
     int64_t last_precise_wheel_ns;     /* see lnv_platform_measure_wheel_ */
@@ -550,6 +554,57 @@ static void lnv_sdl_check_system_prefs_changed_(LnvPlatform *p)
     lnv_system_prefs_emit_if_changed_(p, &s->last_sys_prefs, &s->has_last_sys_prefs, &cur);
 }
 
+#if defined(__APPLE__)
+/* The Finder asks for one file after the other. For the application, what the user has chosen is one event. */
+static void lnv_sdl_opened_(LnvPlatform *p, const char *path)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    if (s->opened_count == s->opened_cap) {
+        const uint32_t cap = s->opened_cap != 0u ? s->opened_cap * 2u : 8u;
+        char **more = (char **)SDL_realloc(s->opened, cap * sizeof(*more));
+        if (more == NULL) goto lost;
+        s->opened = more;
+        s->opened_cap = cap;
+    }
+    s->opened[s->opened_count] = SDL_strdup(path);
+    if (s->opened[s->opened_count] == NULL) goto lost;
+    s->opened_count += 1u;
+    return;
+lost:
+    lnv_log(p->ctx, LNV_LOG_ERROR, "platform", "out of memory: a file that was to be opened is lost");
+}
+
+static void lnv_sdl_opened_forget_(LnvSdl_ *s)
+{
+    while (s->opened_count != 0u) SDL_free(s->opened[--s->opened_count]);
+    SDL_free(s->opened);
+    s->opened = NULL;
+    s->opened_cap = 0u;
+}
+
+static void lnv_sdl_opened_send_(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    const size_t n = s->opened_count;
+    const char **strings;
+    LnvEvent ev;
+    size_t i;
+    if (n == 0u) return;
+    strings = (const char **)SDL_malloc((n + 2u) * sizeof(*strings));
+    if (strings == NULL) return;                 /* again with the next events */
+    strings[0] = "";                             /* there is no folder to start from, and no token */
+    strings[1] = "";
+    for (i = 0; i < n; ++i) strings[i + 2u] = s->opened[i];
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_OPEN_FILES;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.open_files.count = (uint32_t)n;
+    (void)lnv_platform_queue_event_(p, &ev, strings, (uint32_t)n + 2u);
+    SDL_free((void *)strings);
+    lnv_sdl_opened_forget_(s);
+}
+#endif
+
 static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
 {
     LnvSdl_ *s = lnv_sdl_(p);
@@ -787,6 +842,12 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     case SDL_EVENT_DROP_POSITION:
     case SDL_EVENT_DROP_COMPLETE: {
         float f;
+#if defined(__APPLE__)
+        if (e->drop.windowID == 0) {             /* the Finder opens it with this program: no drag, and there need not be a window */
+            if (e->type == SDL_EVENT_DROP_FILE && e->drop.data != NULL) lnv_sdl_opened_(p, e->drop.data);
+            return;
+        }
+#endif
         w = lnv_sdl_window_by_sdl_id_(p, e->drop.windowID);
         if (w == NULL) return;
         f = lnv_sdl_coords_per_dip_(lnv_sdl_win_(w)->win);
@@ -822,7 +883,22 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
 static bool SDLCALL lnv_sdl_watch_(void *userdata, SDL_Event *e)
 {
     LnvPlatform *p = (LnvPlatform *)userdata;
-    if (e->type == SDL_EVENT_WINDOW_EXPOSED && e->window.data1 == 1 && p->live_fn != NULL && !p->in_live) {
+    bool live = e->type == SDL_EVENT_WINDOW_EXPOSED && e->window.data1 == 1;
+#if defined(__APPLE__)
+    /* Before the system shows the new border it tells the window: what is drawn now is seen together with it. Between two such steps SDL's
+     * timer asks for frames, and would only draw the same again. */
+    if ((live || e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) && p->live_fn != NULL && !p->in_live) {
+        LnvPlatformWindow *w = lnv_sdl_window_by_sdl_id_(p, e->window.windowID);
+        LnvSdlWindow_ *sw = w != NULL ? lnv_sdl_win_(w) : NULL;
+        if (sw != NULL && w->surface.layer != NULL) {
+            const bool pulled = lnv_cocoa_layer_pulled_(sw->nswindow, w->surface.layer, &sw->pulled);
+            const bool drawn = sw->pulled_drawn;
+            sw->pulled_drawn = pulled && !live;
+            live = live ? !(pulled && drawn) : pulled;
+        }
+    }
+#endif
+    if (live && p->live_fn != NULL && !p->in_live) {
         LnvPlatformWindow *w = lnv_sdl_window_by_sdl_id_(p, e->window.windowID);
         SDL_Event q;
         if (w != NULL) {
@@ -859,6 +935,7 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     s->app_menu_state = NULL;
     lnv_cocoa_system_prefs_destroy_(p, s->sys_prefs_state);
     s->sys_prefs_state = NULL;
+    lnv_sdl_opened_forget_(s);
 #elif defined(__linux__) && !defined(__ANDROID__)
     {
         const char *drv = SDL_GetCurrentVideoDriver();
@@ -955,10 +1032,13 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
     {
         LnvPlatformWindow *w;
         for (w = p->windows; w != NULL; w = w->next) {
-            const LnvSdlWindow_ *sw = lnv_sdl_win_(w);
-            if (sw != NULL && sw->win != NULL) lnv_cocoa_ground_keep_(&sw->ground, w->click_through);
+            LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+            if (sw == NULL || sw->win == NULL) continue;
+            lnv_cocoa_ground_keep_(&sw->ground, w->click_through);
+            if (sw->pulled) (void)lnv_cocoa_layer_pulled_(sw->nswindow, w->surface.layer, &sw->pulled);      /* let go */
         }
     }
+    lnv_sdl_opened_send_(p);
     lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
     lnv_cocoa_drag_pump_(p, s->drag_state);
     if (p->clip_offer_look != NULL) p->clip_offer_look(p);
@@ -1677,6 +1757,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         w->surface.window = sw->metal_view;
         w->surface.layer = metal_layer;
     }
+    if (!want_transparent) lnv_cocoa_layer_ground_(w->surface.layer, desc->background);
     if (want_transparent && sw->nswindow != NULL) {
         lnv_cocoa_ground_init_(&sw->ground, sw->nswindow,
                                sw->custom_chrome                                         ? LNV_COCOA_FRAME_OWN_
@@ -2768,6 +2849,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_click_through = cocoa;
         out->window_opacity = cocoa;
         out->window_no_activate = cocoa;
+        out->window_background = cocoa;
         out->window_materials = cocoa ? LNV_COCOA_MATERIALS_ : 0u;
         out->window_display_color = true;
     }
@@ -2834,6 +2916,13 @@ static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_set_background: unsupported on this SDL3 video driver");
     }
+    return LNV_OK;
+#elif defined(__APPLE__)
+    const LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (!lnv_sdl_is_cocoa_driver_() || w->surface.layer == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_background: unsupported on this SDL3 video driver");
+    }
+    if (sw->ground.nswindow == NULL) lnv_cocoa_layer_ground_(w->surface.layer, color);
     return LNV_OK;
 #else
     LNV_UNUSED(w);

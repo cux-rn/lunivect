@@ -10,6 +10,7 @@
 #include "lunivect/gpu.h"
 #include "lunivect/platform.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,7 +25,7 @@ typedef struct CocoaFx {
     LnvGpuDevice *dev;
     NSWindow *below;             /* blue on the left, white on the right */
     uint32_t pressed;            /* in windows of Lunivect */
-    uint32_t moved, keys, gained, lost, closes;
+    uint32_t moved, left, keys, gained, lost, closes;
     char text[32];
 } CocoaFx;
 
@@ -72,6 +73,7 @@ static void fx_run(CocoaFx *f, int ms)
             if (!lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e)) continue;
             f->pressed += e.type == LNV_EVENT_POINTER_DOWN;
             f->moved += e.type == LNV_EVENT_POINTER_MOVE;
+            f->left += e.type == LNV_EVENT_WINDOW_POINTER_LEAVE;
             f->keys += e.type == LNV_EVENT_KEY_DOWN;
             f->gained += e.type == LNV_EVENT_WINDOW_FOCUS_GAINED;
             f->lost += e.type == LNV_EVENT_WINDOW_FOCUS_LOST;
@@ -521,7 +523,7 @@ static void fx_forget(CocoaFx *f, Other *o)
 {
     o->len = 0u;
     o->said[0] = '\0';
-    f->pressed = f->moved = f->keys = f->gained = f->lost = f->closes = 0u;
+    f->pressed = f->moved = f->left = f->keys = f->gained = f->lost = f->closes = 0u;
     f->text[0] = '\0';
 }
 
@@ -529,6 +531,178 @@ static void fx_forget(CocoaFx *f, Other *o)
 static NSInteger fx_top_at(double x, double y)
 {
     return [NSWindow windowNumberAtPoint:NSMakePoint(x, y) belowWindowWithWindowNumber:0];
+}
+
+/* ==== The ground of a window, and its border (KI-301) ============================================== */
+
+typedef struct Pull {
+    CocoaFx *f;
+    LnvPlatformWindow *w;
+    LnvGpuSwapchain *sc;
+    uint32_t frames;
+    double x, y;                 /* the corner at the right and the bottom */
+    NSRect around;
+    int pictures, sizes, late;   /* how many, of how many different widths, and with how many something not drawn was to be seen */
+    int worst;                   /* points of it */
+    atomic_bool done;
+} Pull;
+
+static void pull_draw(Pull *u)
+{
+    LnvGpuTexture back = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+    int32_t pw = 0, ph = 0;
+    lnv_platform_window_pixel_size(u->w, &pw, &ph);
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(u->sc, 2 * LNV_NS_PER_SEC));
+    LNV_CHECK_OK(lnv_gpu_swapchain_resize(u->sc, (uint32_t)pw, (uint32_t)ph));
+    LNV_REQUIRE(lnv_gpu_begin_frame(u->f->dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_swapchain_acquire(u->sc, &back) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(u->f->dev, &cmd) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = back;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_STORE;
+    att.clear[1] = 0.5f;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(u->f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(u->sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(u->f->dev));
+    u->frames += 1u;
+}
+
+static void pull_live(void *user, LnvPlatform *p, uint32_t window)
+{
+    Pull *u = (Pull *)user;
+    (void)p;
+    if (window == lnv_platform_window_id(u->w)) pull_draw(u);
+}
+
+/* Counts in one line of the screen what is drawn (green) and what is the ground (magenta). */
+static void pull_look(Pull *u, int *out_drawn, int *out_ground)
+{
+    static unsigned char px[4096 * 4];
+    const NSRect line = NSMakeRect(u->around.origin.x, u->y + 60.0, u->around.size.width, 1.0);
+    const size_t n = (size_t)line.size.width;
+    CGImageRef img = mac_look(line);
+    CGColorSpaceRef cs;
+    CGContextRef c;
+    size_t i;
+    *out_drawn = *out_ground = 0;
+    if (img == NULL || n > 4096u) return;
+    cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    c = CGBitmapContextCreate(px, n, 1, 8, n * 4u, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(c, CGRectMake(0, 0, (CGFloat)n, 1), img);
+    for (i = 0; i < n; ++i) {
+        const unsigned char *q = px + i * 4u;
+        *out_drawn += q[1] > q[0] + 60 && q[1] > q[2] + 60;
+        *out_ground += q[0] > q[1] + 90 && q[2] > q[1] + 90;
+    }
+    CGContextRelease(c);
+    CGColorSpaceRelease(cs);
+    CGImageRelease(img);
+}
+
+static void *pull_hand(void *user)
+{
+    Pull *u = (Pull *)user;
+    int i, last = -1;
+    mac_mouse(kCGEventMouseMoved, u->x, u->y);
+    usleep(200000);
+    mac_mouse(kCGEventLeftMouseDown, u->x, u->y);
+    usleep(50000);
+    for (i = 1; i <= 80; ++i) {
+        const double far = (i <= 40 ? i : 80 - i) * 5.0;
+        int drawn, ground;
+        mac_mouse(kCGEventLeftMouseDragged, u->x + far, u->y - far / 4.0);
+        usleep(4000);
+        @autoreleasepool { pull_look(u, &drawn, &ground); }
+        u->pictures += 1;
+        u->sizes += drawn + ground != last;
+        u->late += ground != 0;
+        if (ground > u->worst) u->worst = ground;
+        last = drawn + ground;
+    }
+    mac_mouse(kCGEventLeftMouseUp, u->x, u->y);
+    atomic_store(&u->done, true);
+    return NULL;
+}
+
+static void test_cocoa_ground(void)
+{
+    CocoaFx f;
+    Pull u = {0};
+    NSWindow *ns;
+    pthread_t hand;
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvNativeSurface s;
+    LNV_REQUIRE(fx_init(&f));
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK(cx.window_background);
+    [f.below setFrame:NSMakeRect(100, 60, 760, 560) display:YES];
+    d.title = "Ground";
+    d.width = 300;
+    d.height = 200;
+    d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    d.background = lnv_color8(255u, 0u, 255u, 255u);
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &u.w) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_native_surface(u.w, &s) == LNV_OK);
+    ns = ((NSView *)s.window).window;
+    [ns setFrameOrigin:NSMakePoint(200, 300)];
+    [ns orderFrontRegardless];
+    fx_run(&f, 300);
+    if (mac_may_look()) {
+        /* Before there is a picture, another colour, and none. */
+        LNV_CHECK(near_(fx_see(&f, ns, 150, -60), 255, 0, 255, 8));
+        LNV_CHECK_OK(lnv_platform_window_set_background(u.w, lnv_color8(0u, 0u, 200u, 255u)));
+        fx_run(&f, 200);
+        LNV_CHECK(near_(fx_see(&f, ns, 150, -60), 0, 0, 200, 8));
+        LNV_CHECK_OK(lnv_platform_window_set_background(u.w, lnv_color8(0u, 0u, 0u, 0u)));
+        fx_run(&f, 200);
+        LNV_CHECK(near_(fx_see(&f, ns, 150, -60), 0, 0, 0, 8));
+        LNV_CHECK_OK(lnv_platform_window_set_background(u.w, d.background));
+        /* A larger window, and no new picture: the old one stays as it is, at the left and the top. */
+        u.sc = fx_swapchain(&f, u.w, LNV_GPU_ALPHA_OPAQUE);
+        LNV_REQUIRE(u.sc != NULL);
+        fx_fill(&f, u.sc, 0.0f, 0.5f, 0.0f, 1.0f);
+        LNV_CHECK(near_(fx_see(&f, ns, 295, -5), 0, 188, 0, 80));
+        LNV_CHECK_OK(lnv_platform_window_set_size(u.w, 400, 260));
+        fx_run(&f, 300);
+        LNV_CHECK(near_(fx_see(&f, ns, 290, -70), 0, 188, 0, 80));
+        LNV_CHECK(near_(fx_see(&f, ns, 310, -70), 255, 0, 255, 8));
+        LNV_CHECK(near_(fx_see(&f, ns, 290, -50), 255, 0, 255, 8));
+        fx_keep(&f, @"ground");
+    } else {
+        printf("  skip: the screen cannot be looked at\n");
+    }
+    if (on_("LNV_TEST_MOUSE") && mac_may_look() && u.sc != NULL) {
+        u.f = &f;
+        pull_draw(&u);
+        fx_run(&f, 300);
+        LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, pull_live, &u));
+        u.x = NSMaxX(ns.frame) - 2.0;
+        u.y = NSMinY(ns.frame) + 2.0;
+        u.around = f.below.frame;
+        u.frames = 0u;
+        LNV_CHECK(pthread_create(&hand, NULL, pull_hand, &u) == 0);
+        while (!atomic_load(&u.done)) fx_run(&f, 20);
+        (void)pthread_join(hand, NULL);
+        fx_run(&f, 200);
+        printf("  pulled: %d pictures of %d widths, %u frames; the ground was to be seen in %d, at most %d points\n", u.pictures, u.sizes, u.frames, u.late, u.worst);
+        LNV_CHECK(u.sizes >= 10);
+        LNV_CHECK_EQ_INT(u.late, 0);
+        LNV_CHECK(!((CAMetalLayer *)s.layer).presentsWithTransaction);
+        LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, NULL, NULL));
+    }
+    lnv_gpu_swapchain_destroy(u.sc);
+    lnv_platform_window_destroy(u.w);
+    fx_done(&f);
 }
 
 static LnvPlatformWindow *fx_quiet(CocoaFx *f, LnvPlatformWindowFlags flags, LnvPlatformWindow *parent, NSWindow **ns)
@@ -561,7 +735,7 @@ static void test_cocoa_no_activate(void)
     static Other o;
     static const char *const k_other[] = {"keys", "plain", NULL};
     CocoaFx f;
-    LnvPlatformCapsEx cx;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     size_t i;
     LNV_REQUIRE(fx_init(&f));
     LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
@@ -603,6 +777,9 @@ static void test_cocoa_no_activate(void)
         mac_mouse(kCGEventMouseMoved, x + 20, y);
         fx_run(&f, 100);
         LNV_CHECK(f.moved > 0u);
+        mac_mouse(kCGEventMouseMoved, x, NSMinY(ns.frame) - 60.0);
+        fx_run(&f, 200);
+        LNV_CHECK(f.left == 1u);
         fx_click(&f, x, y);
         fx_click(&f, x + 10, y);
         LNV_CHECK_EQ_U64(f.pressed, 2u);
@@ -758,6 +935,7 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.material", test_cocoa_material},
     {"conformance.platform.cocoa.fullscreen", test_cocoa_fullscreen},
     {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
+    {"conformance.platform.cocoa.ground", test_cocoa_ground},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},
 };

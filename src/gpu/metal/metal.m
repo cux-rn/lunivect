@@ -2644,13 +2644,17 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
             }];
         }
 #endif
-        if (s->with_layer) {
+        if (s->with_layer || s->layer.presentsWithTransaction) {
             [cb commit];
             [cb waitUntilScheduled];           /* not until it is drawn */
             [s->drawable present];
-            s->layer.presentsWithTransaction = NO;
-            [CATransaction flush];             /* now, and not when somebody comes to the run loop: swapchain_wait may be before that */
-            s->with_layer = false;
+            /* Whoever else has set it wants the picture together with what they do to the window: Platform, while the user pulls at the
+             * border. Their transaction ends by itself. */
+            if (s->with_layer) {
+                s->layer.presentsWithTransaction = NO;
+                [CATransaction flush];         /* now, and not when somebody comes to the run loop: swapchain_wait may be before that */
+                s->with_layer = false;
+            }
         } else {
             [cb presentDrawable:s->drawable];
             [cb commit];
