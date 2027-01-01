@@ -793,8 +793,7 @@ static void test_rv430_b2_rtl_labels_visible(void)
     uint32_t x, y, diff_px = 0u;
 
     LNV_REQUIRE(wb4_env_init_(&e));
-    gd.backend = LNV_GPU_BACKEND_D3D11;
-    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    gd = ui_test_gpu_desc();
     if (lnv_gpu_device_create(e.ctx, &gd, &dev) != LNV_OK) {
         wb4_env_destroy_(&e);
         return;
@@ -2025,8 +2024,7 @@ static void test_rv430_b12_visual_elements(void)
     uint32_t x, y, bar_px = 0u, icon_px = 0u, sc_px = 0u, hl_px = 0u, det_px = 0u;
 
     LNV_REQUIRE(wb4_env_init_(&e));
-    gd.backend = LNV_GPU_BACKEND_D3D11;
-    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    gd = ui_test_gpu_desc();
     if (lnv_gpu_device_create(e.ctx, &gd, &dev) != LNV_OK) {
         wb4_env_destroy_(&e);
         return;

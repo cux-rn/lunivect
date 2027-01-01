@@ -12,6 +12,7 @@
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
 #include "lnv_test.h"
+#include "ui_gpu.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -2155,7 +2156,7 @@ static void test_doc_tabs_dock_space_panel_icon_and_narrow_hide(void)
         dt_fx_fini_(&f);
     }
 
-    /* 2. D3D11 software render pixel verification: LTR icon, unregistered blank+reserved, narrow hide, RTL icon. */
+    /* 2. What is drawn: LTR icon, unregistered blank+reserved, narrow hide, RTL icon. */
     {
         LnvContext *ctx = NULL;
         LnvTextEngine *te = NULL;
@@ -2183,8 +2184,7 @@ static void test_doc_tabs_dock_space_panel_icon_and_narrow_hide(void)
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
 
         LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
             lnv_context_destroy(ctx);
             return;
