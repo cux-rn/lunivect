@@ -18,6 +18,7 @@ LNV_DECLARE_SUITE(a11y_ios)
 #endif
 #if defined(LNV_TEST_APP_MACOS)
 LNV_DECLARE_SUITE(a11y_macos)
+LNV_DECLARE_SUITE(app_drag_macos)
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -34,6 +35,7 @@ static const LnvTestSuiteRef g_suites[] = {
 #endif
 #if defined(LNV_TEST_APP_MACOS)
     LNV_SUITE_REF(a11y_macos),
+    LNV_SUITE_REF(app_drag_macos),
 #endif
 };
 

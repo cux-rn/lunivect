@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <math.h>
+#include <unistd.h>
 
 typedef struct MacPixel { int r, g, b, a; } MacPixel;
 
@@ -60,6 +61,36 @@ static inline void mac_mouse(CGEventType type, double x, double y)
     if (type != kCGEventMouseMoved) CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
+}
+
+/* A drag. It runs on a thread of its own (mac_hand): while something is dragged, the main one belongs to the system. */
+typedef struct MacPath {
+    double x0, y0, x1, y1;
+    int hold_ms;                 /* over the target, before the button is released */
+    bool esc;                    /* pressed then */
+} MacPath;
+
+static inline void *mac_hand(void *path)
+{
+    const MacPath *m = (const MacPath *)path;
+    int i;
+    mac_mouse(kCGEventMouseMoved, m->x0, m->y0);
+    usleep(100000);
+    mac_mouse(kCGEventLeftMouseDown, m->x0, m->y0);
+    usleep(50000);
+    for (i = 1; i <= 30; ++i) {
+        mac_mouse(kCGEventLeftMouseDragged, m->x0 + (m->x1 - m->x0) * i / 30.0, m->y0 + (m->y1 - m->y0) * i / 30.0);
+        usleep(12000);
+    }
+    usleep((useconds_t)m->hold_ms * 1000u);
+    for (i = 0; m->esc && i < 2; ++i) {
+        CGEventRef e = CGEventCreateKeyboardEvent(NULL, 53, i == 0);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+        usleep(i == 0 ? 50000u : 900000u);       /* the picture flies back first */
+    }
+    mac_mouse(kCGEventLeftMouseUp, m->x1, m->y1);
+    return NULL;
 }
 
 #endif

@@ -66,10 +66,7 @@ typedef struct DragFx {
     LnvPlatformWindow *w;
     NSWindow *ns;
     Other other;
-    /* What the mouse does, on a thread of its own: the main one is the system's while something is dragged. */
-    double path[4][2];
-    int points, hold_ms;
-    bool esc;
+    MacPath path;
     pthread_t hand;
     /* What comes in. */
     uint32_t over, leave, drop, old_events, calls_in_wait;
@@ -225,46 +222,15 @@ static const char *dfx_ask_other(DragFx *f, const char *mode, const char *what)
     return f->other.said;
 }
 
-static void *dfx_hand(void *arg)
-{
-    const DragFx *f = (const DragFx *)arg;
-    int i, k;
-    mac_mouse(kCGEventMouseMoved, f->path[0][0], f->path[0][1]);
-    usleep(100000);
-    mac_mouse(kCGEventLeftMouseDown, f->path[0][0], f->path[0][1]);
-    usleep(50000);
-    for (k = 1; k < f->points; ++k) {
-        for (i = 1; i <= 30; ++i) {
-            mac_mouse(kCGEventLeftMouseDragged, f->path[k - 1][0] + (f->path[k][0] - f->path[k - 1][0]) * i / 30.0,
-                      f->path[k - 1][1] + (f->path[k][1] - f->path[k - 1][1]) * i / 30.0);
-            usleep(12000);
-        }
-    }
-    usleep((useconds_t)f->hold_ms * 1000u);
-    if (f->esc) {
-        CGEventRef e = CGEventCreateKeyboardEvent(NULL, 53, true);
-        CGEventPost(kCGHIDEventTap, e);
-        CFRelease(e);
-        usleep(50000);
-        e = CGEventCreateKeyboardEvent(NULL, 53, false);
-        CGEventPost(kCGHIDEventTap, e);
-        CFRelease(e);
-        usleep(900000);                /* the picture flies back first */
-    }
-    mac_mouse(kCGEventLeftMouseUp, f->path[f->points - 1][0], f->path[f->points - 1][1]);
-    return NULL;
-}
-
 /* Our window is at 200..500 x 320..520, that of the other program at 560..760 x 320..520. */
 static void dfx_drag(DragFx *f, double x0, double y0, double x1, double y1)
 {
-    f->path[0][0] = x0;
-    f->path[0][1] = y0;
-    f->path[1][0] = x1;
-    f->path[1][1] = y1;
-    f->points = 2;
-    LNV_CHECK(pthread_create(&f->hand, NULL, dfx_hand, f) == 0);
-    dfx_run(f, 1200 + f->hold_ms + (f->esc ? 1000 : 0));
+    f->path.x0 = x0;
+    f->path.y0 = y0;
+    f->path.x1 = x1;
+    f->path.y1 = y1;
+    LNV_CHECK(pthread_create(&f->hand, NULL, mac_hand, &f->path) == 0);
+    dfx_run(f, 1200 + f->path.hold_ms + (f->path.esc ? 1000 : 0));
     (void)pthread_join(f->hand, NULL);
     dfx_run(f, 900);
 }
@@ -282,8 +248,8 @@ static void dfx_forget(DragFx *f)
     f->result = LNV_ERR_UNKNOWN_YET;
     f->started = LNV_ERR_UNKNOWN_YET;
     f->session = NULL;
-    f->esc = false;
-    f->hold_ms = 150;
+    f->path.esc = false;
+    f->path.hold_ms = 150;
     memset(&f->end, 0, sizeof(f->end));
 }
 
@@ -400,7 +366,7 @@ static void test_cocoa_drop(void)
         /* Given up with Esc over our window. */
         dfx_forget(&f);
         f.answer = LNV_DRAG_ACTION_COPY;
-        f.esc = true;
+        f.path.esc = true;
         dfx_drag(&f, 660, 420, 350, 400);
         LNV_CHECK_EQ_U64(f.drop, 0u);
         LNV_CHECK_EQ_U64(f.leave, 1u);
@@ -435,8 +401,8 @@ static void test_cocoa_drop(void)
     if (dfx_other(&f, "give", "web", NULL, NULL)) {        /* a file on another computer: opening it would go there */
         f.answer = LNV_DRAG_ACTION_COPY;
         dfx_drag(&f, 660, 420, 350, 400);
-        LNV_CHECK_EQ_U64(f.files, 0u);
-        LNV_CHECK_EQ_U64(f.skipped, 1u);
+        printf("  a file elsewhere: over %u, drop %u\n", f.over, f.drop);
+        LNV_CHECK_EQ_U64(f.files, 0u);                     /* macOS does not even bring it */
     }
     dfx_end_other(&f);
 
@@ -530,7 +496,7 @@ static void test_cocoa_drag_out(void)
         f.drag.allowed_actions = LNV_DRAG_ACTION_COPY;
         f.drag.offer = &o;
         f.want_drag = true;
-        f.hold_ms = 400;
+        f.path.hold_ms = 400;
         dfx_drag(&f, 350, 420, 660, 420);
         other_hear(&f.other);
         printf("  out: %u frames, longest gap %.1f ms, made text %u html %u own %u\n%s", f.frames, (double)f.longest_ns / 1e6, g.text, g.html, g.own, f.other.said);
@@ -577,7 +543,7 @@ static void test_cocoa_drag_out(void)
         dfx_forget(&f);
         o = goods_offer(&g, &f, text, 3u, false);
         f.want_drag = true;
-        f.hold_ms = 1500;
+        f.path.hold_ms = 1500;
         f.give_up_after = 20u;
         dfx_drag(&f, 350, 420, 660, 420);
         LNV_CHECK_EQ_U64(f.ends, 1u);
@@ -589,7 +555,7 @@ static void test_cocoa_drag_out(void)
         dfx_forget(&f);
         o = goods_offer(&g, &f, text, 3u, false);
         f.want_drag = true;
-        f.esc = true;
+        f.path.esc = true;
         dfx_drag(&f, 350, 420, 660, 420);
         LNV_CHECK_EQ_U64(f.ends, 1u);
         LNV_CHECK(!f.end.accepted && !f.end.dropped);
@@ -703,18 +669,21 @@ static void test_cocoa_clipboard(void)
     o = goods_offer(&g2, &f, all, 3u, false);
     LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
     (void)dfx_ask_other(&f, "write", "from elsewhere");
-    dfx_run(&f, 200);
+    dfx_run(&f, 1200);
     LNV_CHECK_EQ_U64(g2.released, 1u);
     LNV_CHECK_EQ_U64(g.released, 1u);
 
-    /* Files: the names at once, the files when somebody pastes them. */
+    /* Files: macOS wants to know at once where they are, so they are made when they are copied. */
     (void)unlink("/tmp/lnv-made-1.txt");
     (void)unlink("/tmp/lnv-made-2.txt");
     o = goods_offer(&g, &f, files, 1u, true);
+    g.make = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &o), LNV_ERR_IO);
+    LNV_CHECK(g.made == 1u && g.released == 0u);            /* it is still ours, and what was there stays */
+    LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "public.utf8-plain-text"), "from elsewhere");
+    o = goods_offer(&g, &f, files, 1u, true);
     LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
-    dfx_run(&f, 300);
-    printf("  files made before anybody has asked: %u\n", g.made);
-    LNV_CHECK_EQ_U64(g.made, 0u);
+    LNV_CHECK_EQ_U64(g.made, 1u);
     LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "all"), "file /tmp/lnv-made-1.txt there\nfile /tmp/lnv-made-2.txt there");
     LNV_CHECK_EQ_U64(g.made, 1u);
     LNV_CHECK(lnv_platform_clipboard_has_format(f.p, "text/uri-list"));

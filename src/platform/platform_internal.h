@@ -411,6 +411,7 @@ struct LnvPlatform {
     /* RFC-0040 §7: set by the functions that need them, so that programs without them do not contain what is behind them. */
     LnvClipOffer_ *clip_offer;         /* Windows: on the clipboard, and can still be asked for */
     void (*clip_offer_last)(LnvPlatform *p);  /* makes what has not been made and lets go of it: the platform ends */
+    void (*clip_offer_look)(LnvPlatform *p);  /* macOS: whether it still lies there; NULL: nothing does */
     LnvClipReads_ *clip_reads;
     void (*clip_reads_pump)(LnvPlatform *p);
     void (*clip_reads_end)(LnvPlatform *p);

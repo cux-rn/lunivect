@@ -18,7 +18,7 @@ typedef struct LnvCocoaDragNew_ {
     /* One item for each file, the first one with everything else, autoreleased. `out_giver` makes the content; its `user` becomes NULL when the
      * drag is over. nil: no memory. */
     NSArray<NSPasteboardItem *> *(*items)(LnvPlatform *p, LnvDragPayload_ *payload, LnvCocoaGiver_ **out_giver);
-    /* The button has come up over `there` (nil: none of our windows), and nobody has the content yet. */
+    /* The button has come up over `there` (nil: none of our windows), and nobody has the content yet: now the files are made. */
     void (*released)(LnvPlatform *p, LnvDragPayload_ *payload, NSWindow *there, NSDraggingSession *session);
     /* Returns when `*ended` is true. The windows are drawn meanwhile. */
     void (*run)(LnvPlatform *p, const bool *ended);

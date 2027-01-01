@@ -21,7 +21,7 @@ static void say(NSString *s)
 
 @interface Give : NSView <NSDraggingSource> {
 @public
-    NSArray<NSPasteboardItem *> *items;
+    NSArray<NSPasteboardItem *> *(^items)(void);     /* new ones for every drag: each can be written once */
     bool started;
 }
 @end
@@ -37,7 +37,7 @@ static void say(NSString *s)
     NSMutableArray *all = [NSMutableArray array];
     if (started) return;
     started = true;
-    for (NSPasteboardItem *item in items) {
+    for (NSPasteboardItem *item in items()) {
         NSDraggingItem *di = [[[NSDraggingItem alloc] initWithPasteboardWriter:item] autorelease];
         [di setDraggingFrame:NSMakeRect(0, 0, 20, 20) contents:[[[NSImage alloc] initWithSize:NSMakeSize(20, 20)] autorelease]];
         [all addObject:di];
@@ -141,18 +141,19 @@ int main(int argc, char **argv)
             window(t, NSColor.greenColor, 560);
         } else {
             Give *g = [[[Give alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
-            NSMutableArray *items = [NSMutableArray array];
-            if (strcmp(what, "text") == 0) [items addObject:item_with(@"Gr\u00fc\u00dfe \u4e2d\u6587", NSPasteboardTypeString)];
-            if (strcmp(what, "html") == 0) {
-                NSPasteboardItem *item = item_with(@"<meta charset='utf-8'><b>\u4e2d</b>", NSPasteboardTypeHTML);
-                (void)[item setString:@"\u4e2d" forType:NSPasteboardTypeString];
-                [items addObject:item];
-            }
-            if (strcmp(what, "web") == 0) [items addObject:item_with(@"file://computer/share/a", NSPasteboardTypeFileURL)];
-            for (i = 3; i < argc; ++i) {
-                [items addObject:item_with([NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[i]]].absoluteString, NSPasteboardTypeFileURL)];
-            }
-            g->items = [items retain];
+            NSMutableArray<NSString *> *files = [NSMutableArray array];
+            for (i = 3; i < argc; ++i) [files addObject:[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[i]]].absoluteString];
+            if (strcmp(what, "web") == 0) [files addObject:@"file://computer/share/a"];
+            g->items = [^{
+                NSMutableArray<NSPasteboardItem *> *items = [NSMutableArray array];
+                for (NSString *url in files) [items addObject:item_with(url, NSPasteboardTypeFileURL)];
+                if (strcmp(what, "text") == 0) [items addObject:item_with(@"Gr\u00fc\u00dfe \u4e2d\u6587", NSPasteboardTypeString)];
+                if (strcmp(what, "html") == 0) {
+                    [items addObject:item_with(@"<meta charset='utf-8'><b>\u4e2d</b>", NSPasteboardTypeHTML)];
+                    (void)[items.lastObject setString:@"\u4e2d" forType:NSPasteboardTypeString];
+                }
+                return (NSArray<NSPasteboardItem *> *)items;
+            } copy];
             window(g, NSColor.redColor, 560);
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{

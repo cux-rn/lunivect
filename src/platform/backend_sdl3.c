@@ -959,6 +959,7 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
     }
     lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
     lnv_cocoa_drag_pump_(p, s->drag_state);
+    if (p->clip_offer_look != NULL) p->clip_offer_look(p);
     dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
 #elif defined(__linux__) && !defined(__ANDROID__)
     {

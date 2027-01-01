@@ -15,6 +15,8 @@
 
 #include "offer_cocoa.h"
 
+#include "lunivect/core/time.h"
+
 #include <SDL3/SDL.h>
 #include <string.h>
 
@@ -34,17 +36,27 @@ static NSData *lnv_cocoao_content_(LnvPlatform *p, LnvClipOffer_ *o, const char 
     return data;
 }
 
-/* The items for an offer, autoreleased: each file is one, and the first has everything else. The files have to be known now, because their
- * number is that of the items. `givers` has the one that makes the content, and gets one more for each other file if the files are not there
- * before somebody asks for them. nil: no memory. */
-static NSArray<NSPasteboardItem *> *lnv_cocoao_items_(LnvPlatform *p, LnvClipOffer_ *o, const struct LnvClipConv_ *conv,
-                                                      NSMutableArray<LnvCocoaGiver_ *> *givers, bool files_later)
+/* Each file is one item. macOS asks for its address once, as soon as it is copied or the drag leaves the window, and forgets the address of a
+ * file that is not there then. */
+static NSArray<NSPasteboardItem *> *lnv_cocoao_file_items_(NSArray<NSURL *> *files)
 {
-    LnvCocoaGiver_ *giver = givers.firstObject;
+    NSMutableArray<NSPasteboardItem *> *items = [NSMutableArray array];
+    for (NSURL *u in files) {
+        NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+        if (item == nil) return nil;
+        (void)[item setString:u.absoluteString forType:NSPasteboardTypeFileURL];
+        [items addObject:item];
+    }
+    return items;
+}
+
+/* The items for an offer, autoreleased: the first has everything that is not a file, too. `giver` makes the content. `late`: the files are not
+ * there yet, and the giver is asked for their addresses, which it does not have. nil: no memory. */
+static NSArray<NSPasteboardItem *> *lnv_cocoao_items_(LnvClipOffer_ *o, NSArray<NSURL *> *files, LnvCocoaGiver_ *giver, bool late)
+{
     NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
     NSMutableArray<NSPasteboardType> *types = [NSMutableArray array];          /* in the order of the application: the best one first */
     NSMutableArray<NSPasteboardItem *> *items = [NSMutableArray array];
-    NSArray<NSURL *> *files = nil;
     NSUInteger n;
     uint32_t i;
     for (i = 0u; i < o->offer.type_count; ++i) {
@@ -53,42 +65,43 @@ static NSArray<NSPasteboardItem *> *lnv_cocoao_items_(LnvPlatform *p, LnvClipOff
         NSString *uti[2] = {lnv_cocoa_clip_uti_for_mime_(canon, false), text ? lnv_cocoa_clip_uti_for_mime_("text/plain", true) : nil};
         NSString *name = [NSString stringWithUTF8String:canon];
         int k;
+        if (lnv_clip_offer_is_files_(o, i) && o->files_result != LNV_OK) continue;
         for (k = 0; k < 2; ++k) {
             if (uti[k] == nil || name == nil || [names objectForKey:uti[k]] != nil) continue;
             [names setObject:name forKey:uti[k]];
             [types addObject:uti[k]];
         }
-        if (lnv_clip_offer_is_files_(o, i)) {
-            LnvStrBuf list;
-            lnv_strbuf_init(&list, p->allocator);
-            if (lnv_clip_offer_provide_(p, o, i, &list) == LNV_OK) files = lnv_cocoa_board_files_(p, conv, list.data, list.len);
-            lnv_strbuf_destroy(&list);
-        }
     }
-    for (n = 0u; n == 0u || n < files.count; ++n) {
+    if (!late) [items addObjectsFromArray:lnv_cocoao_file_items_(files)];
+    for (n = 0u; late && n < files.count; ++n) {
         NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
-        NSString *url = n < files.count ? [files objectAtIndex:n].absoluteString : nil;
+        if (item == nil) return nil;
+        if (n > 0u) (void)[item setDataProvider:giver forTypes:@[ NSPasteboardTypeFileURL ]];
+        [items addObject:item];
+    }
+    if (late && files.count > 0u) [types insertObject:NSPasteboardTypeFileURL atIndex:0u];
+    if (items.count == 0u) {
+        NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
         if (item == nil) return nil;
         [items addObject:item];
-        if (url == nil) continue;
-        if (!files_later) {
-            (void)[item setString:url forType:NSPasteboardTypeFileURL];
-        } else if (n == 0u) {
-            [names setObject:url forKey:NSPasteboardTypeFileURL];
-            [types insertObject:NSPasteboardTypeFileURL atIndex:0u];
-        } else {
-            LnvCocoaGiver_ *g = [[[LnvCocoaGiver_ alloc] init] autorelease];
-            if (g == nil) return nil;
-            g->names = [@{NSPasteboardTypeFileURL : url} copy];
-            g->give = giver->give;
-            g->user = giver->user;
-            [givers addObject:g];
-            (void)[item setDataProvider:g forTypes:@[ NSPasteboardTypeFileURL ]];
-        }
     }
     giver->names = [names copy];
     if (types.count > 0u) (void)[items.firstObject setDataProvider:giver forTypes:types];
     return items;
+}
+
+/* The files that an offer names, if they are all on this computer; nil: none. */
+static NSArray<NSURL *> *lnv_cocoao_files_(LnvPlatform *p, LnvClipOffer_ *o, const struct LnvClipConv_ *conv)
+{
+    NSArray<NSURL *> *files = nil;
+    LnvStrBuf list;
+    uint32_t i = 0u;
+    while (i < o->offer.type_count && !lnv_clip_offer_is_files_(o, i)) ++i;
+    if (i == o->offer.type_count) return nil;
+    lnv_strbuf_init(&list, p->allocator);
+    if (lnv_clip_offer_provide_(p, o, i, &list) == LNV_OK) files = lnv_cocoa_board_files_(p, conv, list.data, list.len);
+    lnv_strbuf_destroy(&list);
+    return files;
 }
 
 /* ==== The clipboard ================================================================================================ */
@@ -96,8 +109,9 @@ static NSArray<NSPasteboardItem *> *lnv_cocoao_items_(LnvPlatform *p, LnvClipOff
 typedef struct LnvCocoaBoardOffer_ {
     LnvPlatform *p;
     LnvClipOffer_ *o;
-    NSMutableArray<LnvCocoaGiver_ *> *givers;
+    LnvCocoaGiver_ *giver;
     NSInteger change;                  /* of the clipboard, since this lies on it */
+    int64_t looked_ns;                 /* when it was still there */
     size_t made;                       /* bytes, while everything is made at once */
     bool all;                          /* that is now */
     NSData *text;                      /* then: it goes by two names, and is made once */
@@ -107,8 +121,8 @@ static LnvCocoaBoardOffer_ *g_lnv_cocoao_;                 /* there is one clipb
 
 static void lnv_cocoao_free_(LnvCocoaBoardOffer_ *b)
 {
-    for (LnvCocoaGiver_ *g in b->givers) g->user = NULL;   /* AppKit can keep them for longer */
-    [b->givers release];
+    b->giver->user = NULL;             /* AppKit can keep it for longer */
+    [b->giver release];
     [b->text release];
     lnv_free(b->p->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvCocoaBoardOffer_));
 }
@@ -120,8 +134,21 @@ static void lnv_cocoao_end_(void *user)
     LnvPlatform *p = b->p;
     LnvClipOffer_ *o = b->o;
     if (g_lnv_cocoao_ == b) g_lnv_cocoao_ = NULL;
+    p->clip_offer_look = NULL;
     lnv_cocoao_free_(b);
     lnv_clip_offer_end_(p, o);
+}
+
+/* AppKit tells us when this process has written something else, but not when another one has. */
+static void lnv_cocoao_look_(LnvPlatform *p)
+{
+    LnvCocoaBoardOffer_ *b = g_lnv_cocoao_;
+    const int64_t now = lnv_time_now_ns();
+    if (b == NULL || b->p != p || b->o->busy != 0u || now - b->looked_ns < LNV_NS_PER_SEC) return;
+    b->looked_ns = now;
+    @autoreleasepool {
+        if ([NSPasteboard generalPasteboard].changeCount != b->change) lnv_cocoao_end_(b);
+    }
 }
 
 static NSData *lnv_cocoao_give_(void *user, const char *canon, NSString *uti)
@@ -129,9 +156,6 @@ static NSData *lnv_cocoao_give_(void *user, const char *canon, NSString *uti)
     LnvCocoaBoardOffer_ *b = (LnvCocoaBoardOffer_ *)user;
     LnvPlatform *p = b->p;
     NSData *data;
-    if ([uti isEqualToString:NSPasteboardTypeFileURL]) {   /* `canon` is the URL of one file: whoever pastes it opens it */
-        return lnv_clip_offer_files_(p, b->o) == LNV_OK ? [NSData dataWithBytes:canon length:strlen(canon)] : nil;
-    }
     if (b->text != nil && lnv_platform_mime_is_plain_utf8_(canon)) return b->text;
     data = lnv_cocoao_content_(p, b->o, canon, uti, lnv_clip_offer_paste_);
     if (!b->all || data == nil) return data;
@@ -149,20 +173,26 @@ LnvResult lnv_cocoa_clip_offer_put_(LnvPlatform *p, LnvClipOffer_ *o, const char
     LnvResult r = LNV_OK;
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSArray<NSURL *> *files = lnv_cocoao_files_(p, o, p->clip_conv);
         NSArray<NSPasteboardItem *> *items;
-        LnvCocoaGiver_ *giver = [[[LnvCocoaGiver_ alloc] init] autorelease];
-        LnvCocoaBoardOffer_ *b = (LnvCocoaBoardOffer_ *)lnv_alloc(p->allocator, sizeof(*b), LNV_ALIGNOF(LnvCocoaBoardOffer_));
-        if (b == NULL || giver == nil) {
-            lnv_free(p->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvCocoaBoardOffer_));
-            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        LnvCocoaBoardOffer_ *b;
+        if (files != nil && lnv_clip_offer_files_(p, o) != LNV_OK) {
+            files = nil;
+            if (o->offer.type_count == 1u) return lnv_platform_fail_(p, o->files_result, "%s: the files could not be made", fn);
         }
+        b = (LnvCocoaBoardOffer_ *)lnv_alloc(p->allocator, sizeof(*b), LNV_ALIGNOF(LnvCocoaBoardOffer_));
+        if (b == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
         memset(b, 0, sizeof(*b));
         b->p = p;
         b->o = o;
-        b->givers = [[NSMutableArray alloc] initWithObjects:giver, nil];
-        giver->give = lnv_cocoao_give_;
-        giver->user = b;
-        items = lnv_cocoao_items_(p, o, p->clip_conv, b->givers, o->offer.make_files != NULL);
+        b->giver = [[LnvCocoaGiver_ alloc] init];
+        if (b->giver == nil) {
+            lnv_free(p->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvCocoaBoardOffer_));
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+        b->giver->give = lnv_cocoao_give_;
+        b->giver->user = b;
+        items = lnv_cocoao_items_(o, files, b->giver, false);
         if (items == nil) {
             lnv_cocoao_free_(b);
             return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -173,10 +203,11 @@ LnvResult lnv_cocoa_clip_offer_put_(LnvPlatform *p, LnvClipOffer_ *o, const char
             lnv_cocoao_free_(b);
             r = lnv_platform_fail_(p, LNV_ERR_IO, "%s: the system does not take it", fn);
         } else {
-            giver->finished = lnv_cocoao_end_;
+            b->giver->finished = lnv_cocoao_end_;
             b->change = pb.changeCount;
             g_lnv_cocoao_ = b;
             p->clip_offer = o;
+            p->clip_offer_look = lnv_cocoao_look_;
         }
     }
     return r;
@@ -200,7 +231,16 @@ void lnv_cocoa_clip_offer_flush_(LnvPlatform *p)
 
 /* ==== A drag ======================================================================================================= */
 
-/* `user` is the platform: there is one drag at a time. */
+static NSArray<NSURL *> *g_lnv_cocoao_late_;               /* there is one drag at a time; nil: no files have to be made */
+
+static void lnv_cocoao_late_(NSArray<NSURL *> *files)
+{
+    [files retain];
+    [g_lnv_cocoao_late_ release];
+    g_lnv_cocoao_late_ = files;
+}
+
+/* `user` is the platform. */
 static NSData *lnv_cocoao_drag_give_(void *user, const char *canon, NSString *uti)
 {
     LnvPlatform *p = (LnvPlatform *)user;
@@ -211,23 +251,36 @@ static NSData *lnv_cocoao_drag_give_(void *user, const char *canon, NSString *ut
 static NSArray<NSPasteboardItem *> *lnv_cocoao_drag_items_(LnvPlatform *p, LnvDragPayload_ *payload, LnvCocoaGiver_ **out_giver)
 {
     LnvCocoaGiver_ *giver = [[[LnvCocoaGiver_ alloc] init] autorelease];
+    NSArray<NSURL *> *files;
     NSArray<NSPasteboardItem *> *items;
+    bool late;
     if (giver == nil) return nil;
     giver->give = lnv_cocoao_drag_give_;
     giver->user = p;
     *out_giver = giver;
-    /* The system asks for the names of the files as soon as the drag leaves the window, whoever gets it: they are written at once. */
-    items = lnv_cocoao_items_(p, payload->offer, payload->conv, [NSMutableArray arrayWithObject:giver], false);
+    files = lnv_cocoao_files_(p, payload->offer, payload->conv);
+    late = files != nil && payload->offer->offer.make_files != NULL;
+    lnv_cocoao_late_(late ? files : nil);
+    items = lnv_cocoao_items_(payload->offer, files, giver, late);
     (void)[items.firstObject setData:[NSData data] forType:LNV_COCOA_DRAG_MARK_];
     return items;
 }
 
 static void lnv_cocoao_released_(LnvPlatform *p, LnvDragPayload_ *payload, NSWindow *there, NSDraggingSession *session)
 {
-    LnvClipOffer_ *o = payload->offer;
-    if (o == NULL || o->offer.make_files == NULL || (there != nil && payload->session != NULL)) return;   /* our own UI sees to it itself */
+    NSArray<NSURL *> *files = g_lnv_cocoao_late_;
+    NSArray<NSPasteboardItem *> *items;
+    NSUInteger n;
+    if (files == nil || (there != nil && payload->session != NULL)) return;        /* our own UI sees to it itself */
     /* Whoever takes the drag opens the files next. The system does not tell whether anybody does. */
-    if (lnv_clip_offer_files_(p, o) != LNV_OK) (void)[session.draggingPasteboard clearContents];
+    if (lnv_clip_offer_files_(p, payload->offer) != LNV_OK) {
+        (void)[session.draggingPasteboard clearContents];
+        return;
+    }
+    items = session.draggingPasteboard.pasteboardItems;    /* those of the offer are the last ones */
+    for (n = 0u; n < files.count && files.count <= items.count; ++n) {
+        (void)[[items objectAtIndex:items.count - files.count + n] setString:[files objectAtIndex:n].absoluteString forType:NSPasteboardTypeFileURL];
+    }
 }
 
 static void lnv_cocoao_run_(LnvPlatform *p, const bool *ended)
@@ -245,6 +298,7 @@ static void lnv_cocoao_run_(LnvPlatform *p, const bool *ended)
         }
     }
     [frames invalidate];
+    lnv_cocoao_late_(nil);
 }
 
 const LnvCocoaDragNew_ *lnv_cocoa_drag_new_(void)
