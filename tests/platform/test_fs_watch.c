@@ -844,6 +844,158 @@ static void tfsw_check_rules_(const TfswRule_ *rules, size_t count, LnvFsWatchFl
 
 #define TFSW_RULES_(table, flags) tfsw_check_rules_(table, sizeof(table) / sizeof((table)[0]), flags)
 
+/* [KI-367] Directory renames and deletes must find descendants via a per-directory index instead of scanning the
+ * whole pending queue, while preserving exact prefix boundaries, multi-root isolation, old_path references, and FIFO
+ * ordering for moved descendants (including >64 children and OOM fallback). */
+static void test_queue_dir_index(void)
+{
+    static const TfswRule_ rules[] = {
+        /* Prefix boundaries around '/' (0x2F): '-' (0x2D), '.' (0x2E), '0' (0x30), 'x' (0x78). */
+        {"C d-1/a; C d.a/b; C d/c; M d/sub/d; C d0/e; C dx/f; D d/",
+         "C d-1/a; C d.a/b; C d0/e; C dx/f; D d/"},
+        {"C d-1/a; C d.a/b; C d/c; M d/sub/d; C d0/e; C dx/f; R d/ e/",
+         "C d-1/a; C d.a/b; C d0/e; C dx/f; R d/ e/; C e/c; M e/sub/d"},
+        /* old_path strictly below removed dir keeps `referenced = true` so C d/ is retired instead of dropped. */
+        {"C d/; R d/a out; D d/", "C d/; R d/a out; D d/"},
+        {"C d/; R d/sub/a out; D d/", "C d/; R d/sub/a out; D d/"},
+        /* Duplicate paths (retired + live at same path) below a removed/renamed dir. */
+        {"D d/a/; C d/a/; C d/a/x; D d/", "D d/a/; D d/"},
+        {"D d/a/; C d/a/; M d/a/x; R d/ e/", "D d/a/; C d/a/; R d/ e/; M e/a/x"},
+        /* Deep nesting renamed and deleted at intermediate levels. */
+        {"M a/b/c/d/e/f/g/h/file; R a/b/c/ x/y/; D x/y/d/e/",
+         "R a/b/c/ x/y/; D x/y/d/e/"},
+        {"M a/b/c/d/e/f/g/h/file; R a/b/c/ x/y/; R x/y/d/ z/",
+         "R a/b/c/ x/y/; R x/y/d/ z/; M z/e/f/g/h/file"},
+        /* Non-alphabetical insertion order of descendants is preserved when a directory is renamed. */
+        {"C d/z; M d/m; A d/a; R d/ e/", "R d/ e/; C e/z; M e/m; A e/a"},
+    };
+    TFSW_RULES_(rules, LNV_FS_WATCH_RECURSIVE);
+
+    /* Multi-root isolation: removing/renaming `d/` on root 2 does not affect identical paths on roots 1 and 3. */
+    {
+        TfswRules_ t;
+        LnvFsWatchDesc d = lnv_fs_watch_desc_default();
+        LnvFsWatchEvent ev[16];
+        uint32_t n = 0u, i, r1 = 0u, r2 = 0u, r3 = 0u;
+        d.debounce_ms = 0u;
+        if (!tfsw_rules_open_(&t, d, LNV_FS_WATCH_RECURSIVE)) return;
+        lnv_mutex_lock(&t.w->mu);
+        for (i = 1u; i < 3u; ++i) {
+            t.w->roots[i].id = i + 1u;
+            t.w->roots[i].flags = LNV_FS_WATCH_RECURSIVE;
+            t.w->roots[i].active = true;
+            t.w->roots[i].in_use = true;
+        }
+        for (i = 1u; i <= 3u; ++i) {
+            (void)lnv_fsw_push_event_locked_(t.w, i, LNV_FS_WATCH_MODIFIED, 0u, false, "d/f", 3u, NULL, 0u, t.now);
+            (void)lnv_fsw_push_event_locked_(t.w, i, LNV_FS_WATCH_RENAMED, 0u, false, "out", 3u, "d/old", 5u, t.now);
+        }
+        (void)lnv_fsw_push_event_locked_(t.w, 2u, LNV_FS_WATCH_REMOVED, 1u, false, "d", 1u, NULL, 0u, t.now);
+        lnv_mutex_unlock(&t.w->mu);
+        LNV_CHECK_OK(lnv_fsw_poll_at_(t.w, ev, 16u, &n, NULL, t.now));
+        for (i = 0u; i < n; ++i) {
+            if (ev[i].watch_id == 1u && strcmp(ev[i].path, "d/f") == 0) r1++;
+            if (ev[i].watch_id == 2u && strcmp(ev[i].path, "d/f") == 0) r2++;
+            if (ev[i].watch_id == 3u && strcmp(ev[i].path, "d/f") == 0) r3++;
+        }
+        LNV_CHECK_EQ_U64(r1, 1u);
+        LNV_CHECK_EQ_U64(r2, 0u);
+        LNV_CHECK_EQ_U64(r3, 1u);
+        tfsw_rules_close_(&t);
+    }
+
+    /* >64 children moved in reverse-alphabetical FIFO order, both normally and when scratch allocation fails. */
+    {
+        int oom_mode;
+        for (oom_mode = 0; oom_mode < 2; ++oom_mode) {
+            LnvTrackingAllocator tr;
+            LnvAllocStats st;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvContext *ctx = NULL;
+            LnvFsWatch *w = NULL;
+            LnvFsWatchDesc d = lnv_fs_watch_desc_default();
+            LnvFsWatchEvent ev[256];
+            uint32_t n = 0u, i;
+            LnvResult r;
+            LNV_CHECK_OK(lnv_tracking_allocator_init(&tr, NULL));
+            cd.allocator = &tr.iface;
+            LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+            d.debounce_ms = 0u;
+            r = lnv_fs_watch_create(ctx, &d, &w);
+            if (r == LNV_OK) {
+                lnv_mutex_lock(&w->mu);
+                w->has_renames = true;
+                w->roots[0].id = 1u;
+                w->roots[0].flags = LNV_FS_WATCH_RECURSIVE;
+                w->roots[0].active = true;
+                w->roots[0].in_use = true;
+                for (i = 0u; i < 120u; ++i) {
+                    char p[32];
+                    int len = snprintf(p, sizeof(p), "d/f%03u", (unsigned)(119u - i));
+                    (void)lnv_fsw_push_event_locked_(w, 1u, LNV_FS_WATCH_MODIFIED, 0u, false,
+                                                     p, (size_t)len, NULL, 0u, 100 + (int64_t)i);
+                }
+                if (oom_mode == 1) {
+                    /* Fail the 3rd alloc during rename (after path + old_path of the RENAMED entry succeed),
+                     * hitting any dynamic scratch allocation used to sort >64 moved children. */
+                    lnv_tracking_allocator_fail_after(&tr, 2);
+                }
+                (void)lnv_fsw_push_event_locked_(w, 1u, LNV_FS_WATCH_RENAMED, 1u, false, "e", 1u, "d", 1u, 1000);
+                lnv_tracking_allocator_fail_after(&tr, -1);
+                lnv_mutex_unlock(&w->mu);
+                LNV_CHECK_OK(lnv_fsw_poll_at_(w, ev, 256u, &n, NULL, 2000));
+                if (oom_mode == 1 && n == 1u && ev[0].kind == LNV_FS_WATCH_OVERFLOW) {
+                    /* OOM during rename cleanly collapses the root to OVERFLOW with zero leaks. */
+                } else {
+                    LNV_CHECK(!w->roots[0].overflow_pending);
+                    LNV_CHECK_EQ_U64(n, 121u);
+                    LNV_CHECK_EQ_U64(ev[0].kind, LNV_FS_WATCH_RENAMED);
+                    for (i = 0u; i < 120u && 1u + i < n; ++i) {
+                        char expect[32];
+                        (void)snprintf(expect, sizeof(expect), "e/f%03u", (unsigned)(119u - i));
+                        LNV_CHECK(strcmp(ev[1u + i].path, expect) == 0);
+                    }
+                }
+                lnv_fs_watch_destroy(w);
+            }
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_stats(&tr, &st);
+            LNV_CHECK_EQ_U64(st.live_count, 0u);
+            lnv_tracking_allocator_destroy(&tr);
+            if (r == LNV_ERR_UNSUPPORTED) return;
+        }
+    }
+
+    /* Algorithmic scaling: 2,048 subdir entries + 512 unrelated dir renames + 512 dir deletes must NOT scan O(N*M). */
+    {
+        TfswRules_ t;
+        LnvFsWatchDesc d = lnv_fs_watch_desc_default();
+        uint32_t i;
+        d.debounce_ms = 5000u;
+        d.max_queue_events = 4096u;
+        if (!tfsw_rules_open_(&t, d, LNV_FS_WATCH_RECURSIVE)) return;
+        lnv_mutex_lock(&t.w->mu);
+        for (i = 0u; i < 2048u; ++i) {
+            char p[48];
+            int len = snprintf(p, sizeof(p), "sub_%04u/f_%04u", (unsigned)(i % 256u), (unsigned)i);
+            (void)lnv_fsw_push_event_locked_(t.w, 1u, LNV_FS_WATCH_MODIFIED, 0u, false, p, (size_t)len, NULL, 0u, t.now);
+        }
+        t.w->test.dir_scan_steps = 0u;
+        for (i = 0u; i < 512u; ++i) {
+            char a[32], b[32];
+            int la = snprintf(a, sizeof(a), "dir_%04u", (unsigned)i);
+            int lb = snprintf(b, sizeof(b), "new_%04u", (unsigned)i);
+            (void)lnv_fsw_push_event_locked_(t.w, 1u, LNV_FS_WATCH_RENAMED, 1u, false, b, (size_t)lb, a, (size_t)la, t.now);
+            (void)lnv_fsw_push_event_locked_(t.w, 1u, LNV_FS_WATCH_REMOVED, 1u, false, b, (size_t)lb, NULL, 0u, t.now);
+        }
+        lnv_mutex_unlock(&t.w->mu);
+        LNV_CHECK(!t.w->roots[0].overflow_pending);
+        /* Linear scan visits > 3,000,000 entries here; an indexed lookup visits O(M log N) (< 60,000). */
+        LNV_CHECK(t.w->test.dir_scan_steps < 100000u);
+        tfsw_rules_close_(&t);
+    }
+}
+
 static void test_queue_merging(void)
 {
     static const TfswRule_ rules[] = {
@@ -3957,6 +4109,7 @@ static void test_win32_place_fast_path(void)
 
 LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.queue_merging", test_queue_merging},
+    {"platform.fswatch.queue_dir_index", test_queue_dir_index},
     {"platform.fswatch.queue_ignore_hidden", test_queue_ignore_hidden},
     {"platform.fswatch.queue_read_before_rename", test_queue_read_before_rename},
     {"platform.fswatch.queue_debounce", test_queue_debounce},
