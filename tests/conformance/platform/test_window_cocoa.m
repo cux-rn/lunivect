@@ -182,6 +182,20 @@ static MacPixel fx_see(const CocoaFx *f, NSWindow *w, double x, double y)
     return p;
 }
 
+/* For a person: a picture of the window and what is around it, where there is a folder for it. */
+static void fx_keep(const CocoaFx *f, NSString *name)
+{
+    BOOL folder = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:@"facts" isDirectory:&folder] && folder) {
+        CGImageRef img = mac_look(f->below.frame);
+        if (img != NULL) {
+            NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithCGImage:img] autorelease];
+            (void)[[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"facts/%@.png", name] atomically:NO];
+            CGImageRelease(img);
+        }
+    }
+}
+
 static bool near_(MacPixel p, int r, int g, int b, int by)
 {
     if (abs(p.r - r) <= by && abs(p.g - g) <= by && abs(p.b - b) <= by) return true;
@@ -250,6 +264,15 @@ static bool fx_front(CocoaFx *f, LnvPlatformWindow *w, NSWindow *ns)
     return NSApp.active && ns.keyWindow;
 }
 
+/* Another program comes to the front. */
+static bool fx_back(CocoaFx *f)
+{
+    int i;
+    [[NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"].firstObject activateWithOptions:0];
+    for (i = 0; i < 20 && NSApp.active; ++i) fx_run(f, 100);
+    return !NSApp.active;
+}
+
 static void test_cocoa_material(void)
 {
     static const LnvPlatformWindowFlags k_frames[] = {LNV_PLATFORM_WINDOW_RESIZABLE, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME,
@@ -298,9 +321,30 @@ static void test_cocoa_material(void)
                         if (front && m != LNV_WINDOW_MATERIAL_TRANSIENT) LNV_CHECK(near_(bar, blue.r, blue.g, blue.b, 12));
                     }
                     if (i == 1u) LNV_CHECK(near_(fx_see(&f, ns, 0, 0), 0, 0, 255, 60));      /* a round corner: outside */
-                    if (i == 2u) LNV_CHECK(fx_see(&f, ns, 1, 1).r == blue.r);
+                    if (i == 2u && m != LNV_WINDOW_MATERIAL_TRANSIENT) LNV_CHECK(near_(fx_see(&f, ns, 1, 1), blue.r, blue.g, blue.b, 3));
+                    if (i == 2u) LNV_CHECK(light_(fx_see(&f, ns, 1, 1)) > 30);      /* glass has an edge that shines */
+                    if (i != 2u) LNV_CHECK(light_(fx_see(&f, ns, 270, ns.frame.size.height + 3.0)) < 250);      /* a shadow */
+                    fx_keep(&f, [NSString stringWithFormat:@"window-%u-%u%s", (unsigned)i, (unsigned)m, dark != 0 ? "-dark" : ""]);
                 }
             }
+        }
+        if (look && front && on_("LNV_TEST_MOUSE")) {
+            /* While another program is in front the system shows a plain colour, and takes it back. */
+            LNV_CHECK_OK(lnv_platform_window_set_material(f.p, w, LNV_WINDOW_MATERIAL_MAIN, false));
+            if (fx_back(&f)) {
+                MacPixel blue;
+                fx_run(&f, 600);
+                [ns orderFrontRegardless];
+                fx_run(&f, 200);
+                blue = fx_see(&f, ns, 30, 100);
+                LNV_CHECK(near_(fx_see(&f, ns, -30, 100), blue.r, blue.g, blue.b, 3) && light_(blue) > 200);
+                fx_keep(&f, [NSString stringWithFormat:@"window-%u-back", (unsigned)i]);
+            } else {
+                printf("  the program does not go to the back\n");
+            }
+            front = fx_front(&f, w, ns);
+            fx_run(&f, 600);
+            if (front && !plain) LNV_CHECK(fx_see(&f, ns, 30, 100).b - fx_see(&f, ns, 30, 100).r > 15);
         }
         if (look && front) {
             /* What is drawn lies on it. */
@@ -321,8 +365,47 @@ static void test_cocoa_material(void)
         if (look) {
             fx_run(&f, 400);
             LNV_CHECK(near_(fx_see(&f, ns, 30, 100), 0, 0, 255, 3));
+            /* Now the application draws a ground, and it is a window like any other. */
+            fx_fill(&f, sc, 0.5f, 0.5f, 0.5f, 1.0f);
+            if (i != 2u) LNV_CHECK(light_(fx_see(&f, ns, 290, ns.frame.size.height + 3.0)) < 250);
+            fx_keep(&f, [NSString stringWithFormat:@"window-%u-none", (unsigned)i]);
         }
         lnv_gpu_swapchain_destroy(sc);
+        lnv_platform_window_destroy(w);
+    }
+    fx_done(&f);
+}
+
+/* In full screen there are no corners, no shadow, and the title bar has a ground of its own again. */
+static void test_cocoa_fullscreen(void)
+{
+    static const LnvPlatformWindowFlags k_frames[] = {LNV_PLATFORM_WINDOW_RESIZABLE, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME};
+    CocoaFx f;
+    size_t i;
+    LNV_REQUIRE(fx_init(&f));
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_frames); ++i) {
+        NSWindow *ns;
+        LnvPlatformWindow *w = fx_window(&f, k_frames[i] | LNV_PLATFORM_WINDOW_TRANSPARENT, &ns);
+        int k, turn;
+        LNV_REQUIRE(w != NULL);
+        LNV_CHECK_OK(lnv_platform_window_set_material(f.p, w, LNV_WINDOW_MATERIAL_MAIN, true));
+        LNV_CHECK(ns.hasShadow && ns.titlebarAppearsTransparent == (i == 0u));
+        LNV_CHECK((ns.contentView.layer.cornerRadius > 0.0) == (i == 1u));
+        for (turn = 0; turn < 2; ++turn) {
+            const bool full = turn == 0;
+            LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, full));
+            for (k = 0; k < 50 && (((ns.styleMask & NSWindowStyleMaskFullScreen) != 0) != full || (full && ns.frame.size.width < 800.0)); ++k) fx_run(&f, 100);
+            fx_run(&f, 1000);
+            if (((ns.styleMask & NSWindowStyleMaskFullScreen) != 0) != full) {
+                printf("  the system does not go %s full screen\n", full ? "into" : "out of");
+                break;
+            }
+            LNV_CHECK(ns.hasShadow == !full);
+            LNV_CHECK(ns.titlebarAppearsTransparent == (i == 0u && !full));
+            LNV_CHECK((ns.contentView.layer.cornerRadius > 0.0) == (i == 1u && !full));
+            LNV_CHECK(NSContainsRect(ns.contentView.subviews.firstObject.frame, ns.contentView.bounds));
+            LNV_CHECK_EQ_U64(ns.contentView.subviews.count, 2u);
+        }
         lnv_platform_window_destroy(w);
     }
     fx_done(&f);
@@ -391,6 +474,7 @@ static void test_cocoa_click_through(void)
 LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.transparent", test_cocoa_transparent},
     {"conformance.platform.cocoa.material", test_cocoa_material},
+    {"conformance.platform.cocoa.fullscreen", test_cocoa_fullscreen},
     {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
 };
 LNV_TEST_SUITE_COUNT(window_cocoa);
