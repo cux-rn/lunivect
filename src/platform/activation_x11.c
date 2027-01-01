@@ -12,11 +12,446 @@
 
 #include <SDL3/SDL.h>
 
+#include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define LNV_X11_SUBSTRUCT_NOTIFY_MASK_   (1L << 19)
 #define LNV_X11_SUBSTRUCT_REDIRECT_MASK_ (1L << 20)
+#define LNV_X11_XA_ATOM_                 4UL
+#define LNV_X11_XA_CARDINAL_             6UL
+#define LNV_X11_TRUE_COLOR_              4
+#define LNV_X11_INPUT_OUTPUT_            1U
+#define LNV_X11_ALLOC_NONE_              0
+#define LNV_X11_CW_BACK_PIXEL_           (1UL << 1)
+#define LNV_X11_CW_BORDER_PIXEL_         (1UL << 3)
+#define LNV_X11_CW_COLORMAP_             (1UL << 13)
+#define LNV_X11_VIS_SCREEN_MASK_         0x2L
+#define LNV_X11_VIS_DEPTH_MASK_          0x4L
+#define LNV_X11_VIS_CLASS_MASK_          0x8L
+#define LNV_X11_IS_VIEWABLE_             2
+#define LNV_X11_REVERT_TO_PARENT_        2
+#define LNV_X11_SHAPE_SET_               0
+#define LNV_X11_SHAPE_INPUT_             2
+#define LNV_X11_SHAPE_UNSORTED_          0
+
+typedef struct LnvX11SetWinAttr_ {
+    unsigned long background_pixmap;
+    unsigned long background_pixel;
+    unsigned long border_pixmap;
+    unsigned long border_pixel;
+    int bit_gravity;
+    int win_gravity;
+    int backing_store;
+    unsigned long backing_planes;
+    unsigned long backing_pixel;
+    int save_under;
+    long event_mask;
+    long do_not_propagate_mask;
+    int override_redirect;
+    unsigned long colormap;
+    unsigned long cursor;
+} LnvX11SetWinAttr_;
+
+typedef struct LnvX11VisualInfo_ {
+    void *visual;
+    unsigned long visualid;
+    int screen;
+    int depth;
+    int cls;
+    unsigned long red_mask;
+    unsigned long green_mask;
+    unsigned long blue_mask;
+    int colormap_size;
+    int bits_per_rgb;
+} LnvX11VisualInfo_;
+
+typedef struct LnvX11OvX11Api_ {
+    LnvX11VisualInfo_ *(*get_visual_info)(void *dpy, long vinfo_mask, LnvX11VisualInfo_ *vinfo_tmpl, int *nitems);
+    int (*match_visual_info)(void *dpy, int screen, int depth, int cls, LnvX11VisualInfo_ *vinfo_ret);
+    unsigned long (*create_colormap)(void *dpy, LnvX11Xid_ w, void *visual, int alloc);
+    int (*free_colormap)(void *dpy, unsigned long cmap);
+    int (*get_input_focus)(void *dpy, LnvX11Xid_ *focus_ret, int *revert_to_ret);
+    int (*set_input_focus)(void *dpy, LnvX11Xid_ focus, int revert_to, unsigned long time);
+} LnvX11OvX11Api_;
+
+typedef struct LnvX11ShapeApi_ {
+    int (*query_extension)(void *dpy, int *event_base, int *error_base);
+    void (*combine_rectangles)(void *dpy, LnvX11Xid_ dest, int dest_kind, int x_off, int y_off,
+                               void *rects, int n_rects, int op, int ordering);
+    void (*combine_mask)(void *dpy, LnvX11Xid_ dest, int dest_kind, int x_off, int y_off,
+                         LnvX11Xid_ src, int op);
+} LnvX11ShapeApi_;
+
+static bool lnv_x11_ov_sym_(void *lib, const char *name, void *out)
+{
+    void *s = dlsym(lib, name);
+    if (s == NULL) return false;
+    memcpy(out, &s, sizeof(s));
+    return true;
+}
+
+static const LnvX11OvX11Api_ *lnv_x11_ov_api_(void)
+{
+    static LnvX11OvX11Api_ api;
+    static bool probed = false;
+    static bool ok = false;
+    if (!probed) {
+        void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+        probed = true;
+        if (lib != NULL &&
+            lnv_x11_ov_sym_(lib, "XGetVisualInfo", &api.get_visual_info) &&
+            lnv_x11_ov_sym_(lib, "XMatchVisualInfo", &api.match_visual_info) &&
+            lnv_x11_ov_sym_(lib, "XCreateColormap", &api.create_colormap) &&
+            lnv_x11_ov_sym_(lib, "XFreeColormap", &api.free_colormap) &&
+            lnv_x11_ov_sym_(lib, "XGetInputFocus", &api.get_input_focus) &&
+            lnv_x11_ov_sym_(lib, "XSetInputFocus", &api.set_input_focus)) {
+            ok = true;
+        }
+    }
+    return ok ? &api : NULL;
+}
+
+static const LnvX11ShapeApi_ *lnv_x11_shape_api_(void)
+{
+    static LnvX11ShapeApi_ api;
+    static bool probed = false;
+    static bool ok = false;
+    if (!probed) {
+        void *lib = dlopen("libXext.so.6", RTLD_LAZY | RTLD_LOCAL);
+        probed = true;
+        if (lib != NULL &&
+            lnv_x11_ov_sym_(lib, "XShapeQueryExtension", &api.query_extension) &&
+            lnv_x11_ov_sym_(lib, "XShapeCombineRectangles", &api.combine_rectangles) &&
+            lnv_x11_ov_sym_(lib, "XShapeCombineMask", &api.combine_mask)) {
+            ok = true;
+        }
+    }
+    return ok ? &api : NULL;
+}
+
+static LnvX11Xid_ lnv_x11_win_xid_(const LnvPlatformWindow *w)
+{
+    SDL_Window *sdl_win;
+    if (w == NULL) return 0ul;
+    if (w->surface.kind == LNV_NATIVE_SURFACE_XLIB && w->surface.window_id != 0u) {
+        return (LnvX11Xid_)w->surface.window_id;
+    }
+    sdl_win = (SDL_Window *)lnv_sdl_window_handle_(w);
+    if (sdl_win == NULL) return 0ul;
+    return (LnvX11Xid_)SDL_GetNumberProperty(SDL_GetWindowProperties(sdl_win),
+                                             SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+}
+
+bool lnv_x11_has_compositor_(void)
+{
+    const LnvX11CApi_ *api;
+    void *dpy;
+    int screen;
+    char atom_name[32];
+    LnvX11CAtom_ cm_atom;
+    if (!lnv_x11c_is_x11_driver_()) return false;
+    api = lnv_x11c_api_();
+    dpy = lnv_x11c_sdl_display_();
+    if (api == NULL || dpy == NULL) return false;
+    screen = api->default_screen(dpy);
+    (void)snprintf(atom_name, sizeof(atom_name), "_NET_WM_CM_S%d", screen);
+    cm_atom = api->intern_atom(dpy, atom_name, 1);
+    return cm_atom != 0ul && api->get_selection_owner(dpy, cm_atom) != 0ul;
+}
+
+static bool lnv_x11_pick_argb32_visual_(void *dpy, const LnvX11CApi_ *api, const LnvX11OvX11Api_ *ov,
+                                        LnvX11VisualInfo_ *out_vi)
+{
+    int screen = api->default_screen(dpy);
+    int n = 0, i;
+    LnvX11VisualInfo_ tmpl;
+    LnvX11VisualInfo_ *list;
+
+    memset(&tmpl, 0, sizeof(tmpl));
+    tmpl.screen = screen;
+    tmpl.depth = 32;
+    tmpl.cls = LNV_X11_TRUE_COLOR_;
+    list = ov->get_visual_info(dpy, LNV_X11_VIS_SCREEN_MASK_ | LNV_X11_VIS_DEPTH_MASK_ | LNV_X11_VIS_CLASS_MASK_,
+                               &tmpl, &n);
+    if (list != NULL && n > 0) {
+        /* Prefer standard ARGB8888 channel layout (R=0xff0000, G=0xff00, B=0xff) for GLX/Vulkan/XComposite. */
+        *out_vi = list[0];
+        for (i = 0; i < n; ++i) {
+            if (list[i].red_mask == 0xFF0000ul && list[i].green_mask == 0xFF00ul && list[i].blue_mask == 0xFFul) {
+                *out_vi = list[i];
+                break;
+            }
+        }
+        (void)api->xfree(list);
+        return out_vi->visual != NULL && out_vi->visualid != 0ul;
+    }
+    if (list != NULL) (void)api->xfree(list);
+    if (ov->match_visual_info(dpy, screen, 32, LNV_X11_TRUE_COLOR_, out_vi) != 0) {
+        return out_vi->visual != NULL && out_vi->visualid != 0ul;
+    }
+    return false;
+}
+
+unsigned long lnv_x11_find_argb32_visual_(void)
+{
+    const LnvX11CApi_ *api;
+    const LnvX11OvX11Api_ *ov;
+    void *dpy;
+    LnvX11VisualInfo_ vi;
+
+    if (!lnv_x11c_is_x11_driver_()) return 0ul;
+    api = lnv_x11c_api_();
+    ov = lnv_x11_ov_api_();
+    dpy = lnv_x11c_sdl_display_();
+    if (api == NULL || ov == NULL || dpy == NULL) return 0ul;
+    if (!lnv_x11_pick_argb32_visual_(dpy, api, ov, &vi)) return 0ul;
+    return vi.visualid;
+}
+
+bool lnv_x11_create_argb32_window_(int width, int height, void **out_dpy,
+                                   unsigned long *out_win, unsigned long *out_cmap)
+{
+    const LnvX11CApi_ *api;
+    const LnvX11OvX11Api_ *ov;
+    void *dpy;
+    LnvX11VisualInfo_ vi;
+    LnvX11Xid_ root, win;
+    unsigned long cmap;
+    LnvX11SetWinAttr_ attr;
+    LnvX11ErrorHandlerFn_ prev;
+    bool err;
+
+    if (out_dpy != NULL) *out_dpy = NULL;
+    if (out_win != NULL) *out_win = 0ul;
+    if (out_cmap != NULL) *out_cmap = 0ul;
+    if (!lnv_x11c_is_x11_driver_()) return false;
+    api = lnv_x11c_api_();
+    ov = lnv_x11_ov_api_();
+    dpy = lnv_x11c_sdl_display_();
+    if (api == NULL || ov == NULL || dpy == NULL) return false;
+    if (!lnv_x11_pick_argb32_visual_(dpy, api, ov, &vi)) return false;
+
+    root = api->root_window(dpy, vi.screen);
+    prev = lnv_x11c_trap_begin_(api);
+    cmap = ov->create_colormap(dpy, root, vi.visual, LNV_X11_ALLOC_NONE_);
+    if (cmap == 0ul) {
+        (void)lnv_x11c_trap_end_(api, dpy, prev);
+        return false;
+    }
+    memset(&attr, 0, sizeof(attr));
+    attr.background_pixel = 0ul;
+    attr.border_pixel = 0ul;
+    attr.colormap = cmap;
+    win = api->create_window(dpy, root, 0, 0,
+                             (unsigned int)(width > 0 ? width : 1),
+                             (unsigned int)(height > 0 ? height : 1),
+                             0u, 32, LNV_X11_INPUT_OUTPUT_, vi.visual,
+                             LNV_X11_CW_BACK_PIXEL_ | LNV_X11_CW_BORDER_PIXEL_ | LNV_X11_CW_COLORMAP_,
+                             &attr);
+    if (win != 0ul) {
+        LnvX11CAtom_ a_proto = api->intern_atom(dpy, "WM_PROTOCOLS", 0);
+        LnvX11CAtom_ a_del = api->intern_atom(dpy, "WM_DELETE_WINDOW", 0);
+        if (a_proto != 0ul && a_del != 0ul) {
+            (void)api->change_property(dpy, win, a_proto, LNV_X11_XA_ATOM_, 32,
+                                       LNV_X11C_PROP_REPLACE_, (const unsigned char *)&a_del, 1);
+        }
+    }
+    err = lnv_x11c_trap_end_(api, dpy, prev);
+    if (err || win == 0ul) {
+        prev = lnv_x11c_trap_begin_(api);
+        if (win != 0ul) (void)api->destroy_window(dpy, win);
+        (void)ov->free_colormap(dpy, cmap);
+        (void)lnv_x11c_trap_end_(api, dpy, prev);
+        return false;
+    }
+    if (out_dpy != NULL) *out_dpy = dpy;
+    if (out_win != NULL) *out_win = (unsigned long)win;
+    if (out_cmap != NULL) *out_cmap = cmap;
+    return true;
+}
+
+void lnv_x11_destroy_argb32_window_(void *dpy, unsigned long win, unsigned long cmap)
+{
+    const LnvX11CApi_ *api = lnv_x11c_api_();
+    const LnvX11OvX11Api_ *ov = lnv_x11_ov_api_();
+    LnvX11ErrorHandlerFn_ prev;
+    if (api == NULL || ov == NULL || dpy == NULL) return;
+    prev = lnv_x11c_trap_begin_(api);
+    if (win != 0ul) (void)api->destroy_window(dpy, (LnvX11Xid_)win);
+    if (cmap != 0ul) (void)ov->free_colormap(dpy, cmap);
+    (void)api->flush(dpy);
+    (void)lnv_x11c_trap_end_(api, dpy, prev);
+}
+
+bool lnv_x11_has_shape_ext_(void)
+{
+    const LnvX11ShapeApi_ *sapi;
+    void *dpy;
+    int ev_base = 0, err_base = 0;
+    if (!lnv_x11c_is_x11_driver_()) return false;
+    sapi = lnv_x11_shape_api_();
+    dpy = lnv_x11c_sdl_display_();
+    if (sapi == NULL || dpy == NULL) return false;
+    return sapi->query_extension(dpy, &ev_base, &err_base) != 0;
+}
+
+bool lnv_x11_window_has_depth32_(const LnvPlatformWindow *w)
+{
+    const LnvX11CApi_ *api = lnv_x11c_api_();
+    void *dpy = lnv_x11c_sdl_display_();
+    LnvX11Xid_ xwin = lnv_x11_win_xid_(w);
+    LnvX11CWinAttr_ wa;
+    LnvX11ErrorHandlerFn_ prev;
+    bool err;
+    int rc;
+    if (api == NULL || dpy == NULL || xwin == 0ul) return false;
+    memset(&wa, 0, sizeof(wa));
+    prev = lnv_x11c_trap_begin_(api);
+    rc = api->get_window_attributes(dpy, xwin, &wa);
+    err = lnv_x11c_trap_end_(api, dpy, prev);
+    return !err && rc != 0 && wa.depth == 32;
+}
+
+LnvResult lnv_x11_window_set_click_through_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled)
+{
+    const LnvX11CApi_ *api = lnv_x11c_api_();
+    const LnvX11ShapeApi_ *sapi = lnv_x11_shape_api_();
+    void *dpy = lnv_x11c_sdl_display_();
+    LnvX11Xid_ xwin = lnv_x11_win_xid_(w);
+    int ev_base = 0, err_base = 0;
+    LnvX11ErrorHandlerFn_ prev;
+    bool err;
+
+    if (api == NULL || sapi == NULL || dpy == NULL || sapi->query_extension(dpy, &ev_base, &err_base) == 0) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_click_through: X11 SHAPE extension unavailable");
+    }
+    if (xwin == 0ul) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_window_set_click_through: window has no X11 handle");
+    }
+    prev = lnv_x11c_trap_begin_(api);
+    if (enabled) {
+        sapi->combine_rectangles(dpy, xwin, LNV_X11_SHAPE_INPUT_, 0, 0, NULL, 0,
+                                 LNV_X11_SHAPE_SET_, LNV_X11_SHAPE_UNSORTED_);
+    } else {
+        /* Passing None resets ShapeInput back to the default bounding rectangle, preserving CUSTOM_CHROME hit-tests. */
+        sapi->combine_mask(dpy, xwin, LNV_X11_SHAPE_INPUT_, 0, 0, 0ul, LNV_X11_SHAPE_SET_);
+    }
+    (void)api->flush(dpy);
+    err = lnv_x11c_trap_end_(api, dpy, prev);
+    if (err) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_platform_window_set_click_through: XShape request failed");
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_x11_window_set_opacity_(LnvPlatform *p, LnvPlatformWindow *w, float opacity)
+{
+    SDL_Window *sdl_win = (w != NULL) ? (SDL_Window *)lnv_sdl_window_handle_(w) : NULL;
+    const LnvX11CApi_ *api = lnv_x11c_api_();
+    void *dpy = lnv_x11c_sdl_display_();
+    if (!lnv_x11_has_compositor_()) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_opacity: no X11 compositing manager running");
+    }
+    if (sdl_win == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_window_set_opacity: window has no X11 handle");
+    }
+    if (!SDL_SetWindowOpacity(sdl_win, opacity)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_platform_window_set_opacity: SDL_SetWindowOpacity failed");
+    }
+    if (api != NULL && dpy != NULL) (void)api->flush(dpy);
+    return LNV_OK;
+}
+
+void lnv_x11_window_set_no_activate_hints_(const LnvPlatformWindow *w)
+{
+    const LnvX11CApi_ *api = lnv_x11c_api_();
+    void *dpy = lnv_x11c_sdl_display_();
+    LnvX11Xid_ xwin = lnv_x11_win_xid_(w);
+    LnvX11CAtom_ a_wm_hints, a_user_time;
+    long hints[9];
+    long zero = 0L;
+    LnvX11ErrorHandlerFn_ prev;
+    if (api == NULL || dpy == NULL || xwin == 0ul) return;
+    a_wm_hints = api->intern_atom(dpy, "WM_HINTS", 0);
+    a_user_time = api->intern_atom(dpy, "_NET_WM_USER_TIME", 0);
+    memset(hints, 0, sizeof(hints));
+    /* ICCCM WM_HINTS: InputHint (1) with input = False tells WMs not to focus on click/map,
+     * and EWMH _NET_WM_USER_TIME = 0 asks WMs not to focus on initial show (also covers external
+     * 32-bit ARGB windows where SDL's X11_CreateWindow does not write WM_HINTS). */
+    prev = lnv_x11c_trap_begin_(api);
+    if (a_wm_hints != 0ul) {
+        LnvX11CAtom_ at = 0ul;
+        int af = 0;
+        unsigned long nitems = 0ul, after = 0ul;
+        unsigned char *raw = NULL;
+        if (api->get_window_property(dpy, xwin, a_wm_hints, 0L, 9L, 0, a_wm_hints,
+                                     &at, &af, &nitems, &after, &raw) == 0 && raw != NULL) {
+            if (af == 32 && nitems > 0ul) {
+                unsigned long n = nitems < 9ul ? nitems : 9ul;
+                memcpy(hints, raw, (size_t)n * sizeof(long));
+            }
+            (void)api->xfree(raw);
+        }
+        hints[0] |= 1L; /* InputHint */
+        hints[1] = 0L;  /* input = False */
+        (void)api->change_property(dpy, xwin, a_wm_hints, a_wm_hints, 32,
+                                   LNV_X11C_PROP_REPLACE_, (const unsigned char *)hints, 9);
+    }
+    if (a_user_time != 0ul) {
+        (void)api->change_property(dpy, xwin, a_user_time, LNV_X11_XA_CARDINAL_, 32,
+                                   LNV_X11C_PROP_REPLACE_, (const unsigned char *)&zero, 1);
+    }
+    (void)api->flush(dpy);
+    (void)lnv_x11c_trap_end_(api, dpy, prev);
+}
+
+void lnv_x11_window_before_show_no_activate_(const LnvPlatformWindow *w,
+                                             unsigned long *out_prev_focus,
+                                             int *out_prev_revert)
+{
+    const LnvX11OvX11Api_ *ov = lnv_x11_ov_api_();
+    void *dpy = lnv_x11c_sdl_display_();
+    if (out_prev_focus != NULL) *out_prev_focus = 0ul;
+    if (out_prev_revert != NULL) *out_prev_revert = 0;
+    lnv_x11_window_set_no_activate_hints_(w);
+    if (ov != NULL && dpy != NULL && out_prev_focus != NULL && out_prev_revert != NULL) {
+        LnvX11Xid_ f = 0ul;
+        int r = 0;
+        (void)ov->get_input_focus(dpy, &f, &r);
+        *out_prev_focus = (unsigned long)f;
+        *out_prev_revert = r;
+    }
+}
+
+void lnv_x11_window_after_show_no_activate_(const LnvPlatformWindow *w,
+                                            unsigned long prev_focus,
+                                            int prev_revert)
+{
+    const LnvX11CApi_ *api = lnv_x11c_api_();
+    const LnvX11OvX11Api_ *ov = lnv_x11_ov_api_();
+    void *dpy = lnv_x11c_sdl_display_();
+    LnvX11Xid_ xwin = lnv_x11_win_xid_(w);
+    LnvX11Xid_ cur_focus = 0ul;
+    int cur_revert = 0;
+    if (api == NULL || ov == NULL || dpy == NULL || xwin == 0ul) return;
+    /* Without an EWMH WM (e.g. Xvfb), SDL3's X11_ShowWindow unconditionally calls XSetInputFocus(xwin).
+     * Restore the prior focus window when our NO_ACTIVATE window stole it. */
+    (void)ov->get_input_focus(dpy, &cur_focus, &cur_revert);
+    if (cur_focus == xwin && prev_focus != (unsigned long)xwin) {
+        LnvX11ErrorHandlerFn_ prev = lnv_x11c_trap_begin_(api);
+        (void)ov->set_input_focus(dpy, (LnvX11Xid_)prev_focus, prev_revert, LNV_X11C_CURRENT_TIME_);
+        (void)api->flush(dpy);
+        (void)lnv_x11c_trap_end_(api, dpy, prev);
+    }
+}
 
 /* Extracts the optional freedesktop startup-notification _TIME<uint32> timestamp from a startup ID. */
 static unsigned long lnv_x11_parse_startup_time_(const char *token)
@@ -87,6 +522,25 @@ LnvResult lnv_x11_window_raise_(LnvPlatform *p, LnvPlatformWindow *w, const char
 
     if (!SDL_RaiseWindow(sdlWin)) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_raise: SDL_RaiseWindow failed");
+    }
+
+    if ((w->flags & LNV_PLATFORM_WINDOW_NO_ACTIVATE) != 0u) {
+        /* Explicit raise on a NO_ACTIVATE window grants keyboard focus (matching macOS/Windows RFC-0030 §4.3)
+         * while leaving WM_HINTS.input = False so passive show/click still does not steal focus. */
+        const LnvX11CApi_ *api = lnv_x11c_api_();
+        const LnvX11OvX11Api_ *ov = lnv_x11_ov_api_();
+        void *dpy = lnv_x11c_sdl_display_();
+        LnvX11Xid_ xwin = lnv_x11_win_xid_(w);
+        if (api != NULL && ov != NULL && dpy != NULL && xwin != 0ul) {
+            LnvX11CWinAttr_ wa;
+            LnvX11ErrorHandlerFn_ prev = lnv_x11c_trap_begin_(api);
+            memset(&wa, 0, sizeof(wa));
+            if (api->get_window_attributes(dpy, xwin, &wa) != 0 && wa.map_state == LNV_X11_IS_VIEWABLE_) {
+                (void)ov->set_input_focus(dpy, xwin, LNV_X11_REVERT_TO_PARENT_, LNV_X11C_CURRENT_TIME_);
+                (void)api->flush(dpy);
+            }
+            (void)lnv_x11c_trap_end_(api, dpy, prev);
+        }
     }
 
     if (activation_token != NULL && activation_token[0] != '\0') {

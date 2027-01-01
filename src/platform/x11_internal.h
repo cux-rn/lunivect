@@ -307,6 +307,24 @@ LnvResult lnv_x11_clip_save_targets_(LnvPlatform *p, uint32_t timeout_ms, const 
 LnvResult lnv_x11_clip_offer_put_(LnvPlatform *p, struct LnvClipOffer_ *o, const char *fn);
 LnvResult lnv_x11_clip_offer_flush_(LnvPlatform *p, uint32_t timeout_ms, const char *fn);
 
+/* X11 overlay windows (activation_x11.c; RFC-0030 §4.2 Linux · X11) */
+bool lnv_x11_has_compositor_(void);
+unsigned long lnv_x11_find_argb32_visual_(void);
+bool lnv_x11_create_argb32_window_(int width, int height, void **out_dpy,
+                                   unsigned long *out_win, unsigned long *out_cmap);
+void lnv_x11_destroy_argb32_window_(void *dpy, unsigned long win, unsigned long cmap);
+bool lnv_x11_has_shape_ext_(void);
+bool lnv_x11_window_has_depth32_(const LnvPlatformWindow *w);
+LnvResult lnv_x11_window_set_click_through_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled);
+LnvResult lnv_x11_window_set_opacity_(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
+void lnv_x11_window_set_no_activate_hints_(const LnvPlatformWindow *w);
+void lnv_x11_window_before_show_no_activate_(const LnvPlatformWindow *w,
+                                             unsigned long *out_prev_focus,
+                                             int *out_prev_revert);
+void lnv_x11_window_after_show_no_activate_(const LnvPlatformWindow *w,
+                                            unsigned long prev_focus,
+                                            int prev_revert);
+
 LNV_EXTERN_C_END
 
 #endif
