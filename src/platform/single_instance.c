@@ -61,7 +61,17 @@
 
 #if !LNV_SI_ALWAYS_PRIMARY_
 static const uint8_t LNV_SI_ACK_[4] = {'O', 'K', 0u, 0u};
+static LnvAtomicU32 lnv_si_test_destroy_delay_ms_;
 #endif
+
+void lnv_si_set_destroy_delay_for_test_(uint32_t delay_ms)
+{
+#if !LNV_SI_ALWAYS_PRIMARY_
+    lnv_atomic_store_u32(&lnv_si_test_destroy_delay_ms_, delay_ms, LNV_ORDER_RELEASE);
+#else
+    LNV_UNUSED(delay_ms);
+#endif
+}
 
 /* ---- Compact FIPS 180-4 SHA-256 (zero external dependencies) --------------------------------- */
 static uint32_t lnv_sha_rotr_(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
@@ -965,6 +975,14 @@ static void lnv_si_win32_thread_(void *arg)
     CloseHandle(io_ev);
 }
 
+static void lnv_si_retry_sleep_(int64_t deadline_ns)
+{
+    int64_t rem_ns = deadline_ns - lnv_time_now_ns();
+    if (rem_ns <= 0) return;
+    if (rem_ns > 10 * LNV_NS_PER_MS) rem_ns = 10 * LNV_NS_PER_MS;
+    lnv_sleep_ns(rem_ns);
+}
+
 static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns)
 {
     const WCHAR *pipe_name = (const WCHAR *)user;
@@ -982,12 +1000,19 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
         err = GetLastError();
         if (err == ERROR_ACCESS_DENIED) return LNV_ERR_ACCESS_DENIED;
         rem_ns = deadline_ns - lnv_time_now_ns();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_BROKEN_PIPE ||
+            err == ERROR_NO_DATA || err == ERROR_PIPE_NOT_CONNECTED) {
+            lnv_si_retry_sleep_(deadline_ns);
+            return LNV_ERR_NOT_FOUND;
+        }
         if (rem_ns <= 0) return LNV_ERR_TIMEOUT;
         if (err == ERROR_PIPE_BUSY) {
-            (void)WaitNamedPipeW(pipe_name, (DWORD)(rem_ns / 1000000ll + 1ll));
-        } else if (err == ERROR_FILE_NOT_FOUND) {
-            lnv_sleep_ns(10 * LNV_NS_PER_MS);
-            return LNV_ERR_NOT_FOUND;
+            int64_t wait_ms = rem_ns / 1000000ll + 1ll;
+            if (wait_ms > 50ll) wait_ms = 50ll;
+            if (!WaitNamedPipeW(pipe_name, (DWORD)wait_ms) && GetLastError() == ERROR_FILE_NOT_FOUND) {
+                lnv_si_retry_sleep_(deadline_ns);
+                return LNV_ERR_NOT_FOUND;
+            }
         } else {
             return LNV_ERR_TIMEOUT;
         }
@@ -1002,8 +1027,9 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
         if (!WriteFile(pipe, wire + sent, (DWORD)(wire_len - sent), &wr, NULL) || wr == 0u) {
             DWORD werr = GetLastError();
             CloseHandle(pipe);
-            if (werr == ERROR_BROKEN_PIPE || werr == ERROR_NO_DATA || werr == ERROR_PIPE_NOT_CONNECTED) {
-                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            if (werr == ERROR_BROKEN_PIPE || werr == ERROR_NO_DATA ||
+                werr == ERROR_PIPE_NOT_CONNECTED || werr == ERROR_INVALID_HANDLE) {
+                lnv_si_retry_sleep_(deadline_ns);
                 return LNV_ERR_NOT_FOUND;
             }
             return LNV_ERR_TIMEOUT;
@@ -1015,8 +1041,9 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
         if (!PeekNamedPipe(pipe, NULL, 0u, NULL, &avail, NULL)) {
             DWORD perr = GetLastError();
             CloseHandle(pipe);
-            if (perr == ERROR_BROKEN_PIPE || perr == ERROR_NO_DATA || perr == ERROR_PIPE_NOT_CONNECTED) {
-                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            if (perr == ERROR_BROKEN_PIPE || perr == ERROR_NO_DATA ||
+                perr == ERROR_PIPE_NOT_CONNECTED || perr == ERROR_INVALID_HANDLE) {
+                lnv_si_retry_sleep_(deadline_ns);
                 return LNV_ERR_NOT_FOUND;
             }
             return LNV_ERR_TIMEOUT;
@@ -1032,8 +1059,9 @@ static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t w
         if (!ReadFile(pipe, ack + got, (DWORD)(sizeof(ack) - got), &rd, NULL) || rd == 0u) {
             DWORD rerr = GetLastError();
             CloseHandle(pipe);
-            if (rerr == ERROR_BROKEN_PIPE || rerr == ERROR_NO_DATA || rerr == ERROR_PIPE_NOT_CONNECTED) {
-                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            if (rerr == ERROR_BROKEN_PIPE || rerr == ERROR_NO_DATA ||
+                rerr == ERROR_PIPE_NOT_CONNECTED || rerr == ERROR_INVALID_HANDLE) {
+                lnv_si_retry_sleep_(deadline_ns);
                 return LNV_ERR_NOT_FOUND;
             }
             return LNV_ERR_TIMEOUT;
@@ -1235,6 +1263,20 @@ static void lnv_si_posix_thread_(void *arg)
             }
         }
     }
+    /* Close the listening socket before returning so peers queued in the backlog see immediate
+     * teardown instead of stalling until destroy finishes (KI-2200). */
+    if (inst->listen_fd >= 0) {
+        close(inst->listen_fd);
+        inst->listen_fd = -1;
+    }
+}
+
+static void lnv_si_posix_retry_sleep_(int64_t deadline_ns)
+{
+    int64_t rem_ns = deadline_ns - lnv_time_now_ns();
+    if (rem_ns <= 0) return;
+    if (rem_ns > 10 * LNV_NS_PER_MS) rem_ns = 10 * LNV_NS_PER_MS;
+    lnv_sleep_ns(rem_ns);
 }
 
 static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns)
@@ -1264,19 +1306,26 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
         con_err = errno;
         close(fd);
         fd = -1;
-        if (lnv_time_now_ns() >= deadline_ns) return LNV_ERR_TIMEOUT;
-        lnv_sleep_ns(10 * LNV_NS_PER_MS);
-        if (con_err == ENOENT || con_err == ECONNREFUSED) {
+        /* Always return LNV_ERR_NOT_FOUND on transient/teardown errors so acquire() re-tries
+         * flock() rather than looping inside connect() until timeout (KI-2200). */
+        if (con_err == ENOENT || con_err == ECONNREFUSED || con_err == EAGAIN || con_err == EWOULDBLOCK ||
+            con_err == EINPROGRESS || con_err == ECONNRESET || con_err == ECONNABORTED || con_err == EPIPE) {
+            lnv_si_posix_retry_sleep_(deadline_ns);
             return LNV_ERR_NOT_FOUND;
         }
+        if (lnv_time_now_ns() >= deadline_ns) return LNV_ERR_TIMEOUT;
+        lnv_si_posix_retry_sleep_(deadline_ns);
     }
     while (sent < wire_len) {
         int64_t rem_ns = deadline_ns - lnv_time_now_ns();
         struct pollfd pfd;
+        int prc;
         ssize_t n;
         if (rem_ns <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
-        if (poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll)) <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
+        prc = poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll));
+        if (prc < 0 && errno == EINTR) continue;
+        if (prc <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         n = send(fd, wire + sent, wire_len - sent, LNV_SI_SEND_FLAGS_);
         if (n <= 0) {
             int serr = errno;
@@ -1284,8 +1333,8 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
                 continue;
             }
             close(fd);
-            if (n == 0 || serr == EPIPE || serr == ECONNRESET) {
-                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            if (n == 0 || serr == EPIPE || serr == ECONNRESET || serr == ECONNABORTED || serr == ENOTCONN) {
+                lnv_si_posix_retry_sleep_(deadline_ns);
                 return LNV_ERR_NOT_FOUND;
             }
             return LNV_ERR_TIMEOUT;
@@ -1295,10 +1344,13 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
     while (got < sizeof(ack)) {
         int64_t rem_ns = deadline_ns - lnv_time_now_ns();
         struct pollfd pfd;
+        int prc;
         ssize_t n;
         if (rem_ns <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
-        if (poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll)) <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
+        prc = poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll));
+        if (prc < 0 && errno == EINTR) continue;
+        if (prc <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         n = recv(fd, ack + got, sizeof(ack) - got, 0);
         if (n <= 0) {
             int rerr = errno;
@@ -1306,8 +1358,9 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
                 continue;
             }
             close(fd);
-            if (n == 0 || rerr == ECONNRESET) {
-                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            /* On macOS/XNU closing listen_fd aborts queued peers with ECONNABORTED/ENOTCONN (KI-2200). */
+            if (n == 0 || rerr == ECONNRESET || rerr == ECONNABORTED || rerr == ENOTCONN || rerr == EPIPE) {
+                lnv_si_posix_retry_sleep_(deadline_ns);
                 return LNV_ERR_NOT_FOUND;
             }
             return LNV_ERR_TIMEOUT;
@@ -1413,6 +1466,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         swprintf(pipe_name, 128, L"\\\\.\\pipe\\lnv_si_%lu_%ls", (unsigned long)session_id, hex_w);
 
         int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+        bool final_try = false;
         for (;;) {
             mh = CreateMutexW(&sa, TRUE, mutex_name);
             if (mh == NULL) {
@@ -1422,6 +1476,11 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
             }
             if (GetLastError() != ERROR_ALREADY_EXISTS) {
                 break;
+            }
+            if (final_try) {
+                CloseHandle(mh);
+                LocalFree(sd);
+                return lnv_context_fail(ctx, LNV_ERR_TIMEOUT, "%s: failed to forward args to primary instance", fn);
             }
             {
                 bool sent_any = false;
@@ -1435,8 +1494,10 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                     *out_is_primary = false;
                     return LNV_OK;
                 }
-                if (r == LNV_ERR_NOT_FOUND && !sent_any && lnv_time_now_ns() < deadline_ns) {
-                    /* Primary may have just exited and released the mutex (N4); re-try lock. */
+                if (r == LNV_ERR_NOT_FOUND && !sent_any) {
+                    /* Primary may have just exited and released the mutex (N4 / KI-2200); re-try lock,
+                     * allowing one final non-blocking lock check if retry sleep crossed the deadline. */
+                    if (lnv_time_now_ns() >= deadline_ns) final_try = true;
                     continue;
                 }
                 LocalFree(sd);
@@ -1519,6 +1580,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
 #endif
         {
             int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+            bool final_try = false;
             for (;;) {
                 int open_tries;
                 int open_err = 0;
@@ -1556,6 +1618,10 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                         close(dir_fd);
                         return lnv_context_fail(ctx, LNV_ERR_IO, "%s: flock failed", fn);
                     }
+                    if (final_try) {
+                        close(dir_fd);
+                        return lnv_context_fail(ctx, LNV_ERR_TIMEOUT, "%s: failed to forward args to primary instance", fn);
+                    }
                     /* Threat model: activation tokens are intentionally forwarded to the same-UID primary over the 0700-directory, O_NOFOLLOW-guarded AF_UNIX socket (RFC-0032 §1.5). */
                     token = getenv("XDG_ACTIVATION_TOKEN");
                     if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
@@ -1566,8 +1632,10 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                         *out_is_primary = false;
                         return LNV_OK;
                     }
-                    if (r == LNV_ERR_NOT_FOUND && !sent_any && lnv_time_now_ns() < deadline_ns) {
-                        /* Primary may have just exited and released flock (N4); re-try lock. */
+                    if (r == LNV_ERR_NOT_FOUND && !sent_any) {
+                        /* Primary may have just exited and released flock (N4 / KI-2200); re-try lock,
+                         * allowing one final non-blocking check if retry sleep crossed the deadline. */
+                        if (lnv_time_now_ns() >= deadline_ns) final_try = true;
                         continue;
                     }
                     close(dir_fd);
@@ -1710,6 +1778,12 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
 #if defined(_WIN32)
     if (inst->stop_ev != NULL) (void)SetEvent(inst->stop_ev);
 #elif !LNV_SI_ALWAYS_PRIMARY_
+    /* Unlink the rendezvous socket path before waking the listener so new connect() calls fail
+     * immediately with ENOENT instead of entering a closing accept queue (KI-2200). */
+    if (inst->sock_path[0] != '\0') {
+        (void)unlink(inst->sock_path);
+        inst->sock_path[0] = '\0';
+    }
     if (inst->stop_pipe[1] >= 0) {
         unsigned char b = 1u;
         ssize_t wr = write(inst->stop_pipe[1], &b, 1u);
@@ -1720,6 +1794,12 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
         lnv_thread_join(inst->listener);
         inst->listener = NULL;
     }
+#if !LNV_SI_ALWAYS_PRIMARY_
+    {
+        uint32_t delay_ms = lnv_atomic_load_u32(&lnv_si_test_destroy_delay_ms_, LNV_ORDER_ACQUIRE);
+        if (delay_ms > 0u) lnv_sleep_ns((int64_t)delay_ms * LNV_NS_PER_MS);
+    }
+#endif
 #if defined(_WIN32)
     if (inst->pipe_h != INVALID_HANDLE_VALUE) CloseHandle(inst->pipe_h);
     if (inst->stop_ev != NULL) CloseHandle(inst->stop_ev);

@@ -6533,6 +6533,43 @@ static void test_host_single_instance_and_open_files(void)
             LNV_CHECK_EQ_INT(rw.res, LNV_OK);
         }
     }
+
+    /* 8b. KI-2200: primary holds the instance lock for 250 ms after the listener has stopped
+     *     answering; a concurrent acquire with forward_timeout_ms=1000 must keep retrying and
+     *     take over as primary instead of failing with LNV_ERR_TIMEOUT. */
+    {
+        char app_id[64];
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvSingleInstance *primary = NULL;
+        bool is_primary = false;
+        SiRaceWorker_ rw;
+        LnvThread *th = NULL;
+        LnvAtomicU32 go, ready;
+
+        lnv_atomic_store_u32(&go, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&ready, 0u, LNV_ORDER_RELAXED);
+        snprintf(app_id, sizeof(app_id), "lnv.si.ki2200.%llu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull));
+        sd.app_id = app_id;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+
+        memset(&rw, 0, sizeof(rw));
+        rw.app_id = app_id;
+        rw.idx = 0u;
+        rw.go = &go;
+        rw.ready = &ready;
+        lnv_si_set_destroy_delay_for_test_(250u);
+        LNV_REQUIRE(lnv_thread_create(NULL, si_race_worker_fn_, &rw, "si-ki2200", &th) == LNV_OK);
+        while (lnv_atomic_load_u32(&ready, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_sleep_ns(100 * 1000ll);
+        }
+        lnv_atomic_store_u32(&go, 1u, LNV_ORDER_RELEASE);
+        lnv_single_instance_destroy(primary);
+        lnv_si_set_destroy_delay_for_test_(0u);
+        lnv_thread_join(th);
+        LNV_CHECK_EQ_INT(rw.res, LNV_OK);
+    }
     /* 9. Two single-instance handles attached to the same LnvPlatform (#1):
      *    attaching B must detach A so detaching A never clobbers B, and destroying the platform
      *    first must not leave a dangling pointer in A. */
