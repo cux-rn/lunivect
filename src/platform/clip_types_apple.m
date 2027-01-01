@@ -6,6 +6,7 @@
 #include "platform_internal.h"
 
 #if defined(__APPLE__)
+#  include <TargetConditionals.h>
 
 #import <Foundation/Foundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -53,6 +54,10 @@ LnvResult lnv_cocoa_clip_list_types_(LnvClipListBuilder_ *b, NSArray<NSString *>
         if ([type isEqualToString:LNV_UTF8_TEXT_]) {
             result = lnv_platform_clip_list_add_(b, "text/plain;charset=utf-8");
             if (result == LNV_OK) result = lnv_platform_clip_list_add_(b, "text/plain");
+#if TARGET_OS_OSX
+        } else if ([type isEqualToString:@"public.file-url"]) {      /* which the system has no MIME type for */
+            result = lnv_platform_clip_list_add_(b, "text/uri-list");
+#endif
         } else {
             const char *typeUtf8 = [type UTF8String];
             if (@available(macOS 11.0, iOS 14.0, *)) {

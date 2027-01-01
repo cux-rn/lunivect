@@ -69,9 +69,17 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
+/* Where the platform can do what a UI wants of a drag that leaves a window (RFC-0040 §6.2). */
 #if defined(_WIN32)
+#  define LNV_APP_DRAGS_OUT_ 1
+#  define lnv_app_covered_ lnv_win32_window_covered_
+#elif defined(__APPLE__) && TARGET_OS_OSX
+#  define LNV_APP_DRAGS_OUT_ 1
+#  define lnv_app_covered_ lnv_platform_window_covered_
+#endif
+#if defined(LNV_APP_DRAGS_OUT_)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
-bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
+bool lnv_app_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 #endif
 LNV_EXTERN_C_END
 
@@ -4236,8 +4244,8 @@ void lnv_app_drop_for_test_(LnvApp *app, const LnvDropInput *in, LnvDropReply *o
     lnv_app_on_drop_(app, in, out);
 }
 
-#if defined(_WIN32)
-/* ---- Drags that leave a window (RFC-0040 §6.2). So far the platform can only do on Windows what a UI wants of it. */
+#if defined(LNV_APP_DRAGS_OUT_)
+/* ---- Drags that leave a window (RFC-0040 §6.2). */
 
 static LnvWindow *lnv_app_drag_window_(LnvWindow *owner, LnvViewportId viewport)
 {
@@ -4253,7 +4261,7 @@ static void lnv_app_drag_prepare_(void *user, LnvViewportId viewport)
 static bool lnv_app_drag_covered_(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours)
 {
     const LnvWindow *w = lnv_app_drag_window_((LnvWindow *)user, viewport);
-    return w != NULL && lnv_win32_window_covered_(w->pw, at, out_ours);
+    return w != NULL && lnv_app_covered_(w->pw, at, out_ours);
 }
 
 static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed, void *session,
@@ -4339,13 +4347,13 @@ static LnvResult lnv_app_drag_enable_(LnvApp *app, LnvWindow *w)
     LnvResult r;
     LNV_UNUSED(app);
     host.user = w;
-#if defined(_WIN32)
+#if defined(LNV_APP_DRAGS_OUT_)
     host.prepare = lnv_app_drag_prepare_;
     host.start = lnv_app_drag_start_;
     host.cancel = lnv_app_drag_cancel_;
 #endif
     r = lnv_ui_enable_drag_drop(w->ui, host.start != NULL ? &host : NULL);
-#if defined(_WIN32)
+#if defined(LNV_APP_DRAGS_OUT_)
     if (r == LNV_OK) lnv_uidrag_set_covered_for_app_(w->ui, lnv_app_drag_covered_);
 #endif
     return r;
@@ -4369,7 +4377,7 @@ LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags)
         memset(drag, 0, sizeof(*drag));
         drag->enable = lnv_app_drag_enable_;
         drag->finished = lnv_app_drag_finished_;
-#if defined(_WIN32)
+#if defined(LNV_APP_DRAGS_OUT_)
         drag->cancel = lnv_app_drag_cancel_;
         drag->draw_image = lnv_app_drag_image_draw_;
         drag->tidy_image = lnv_app_drag_image_tidy_;

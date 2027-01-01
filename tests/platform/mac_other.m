@@ -1,0 +1,162 @@
+/*
+ * The other program of the tests on a Mac: it drags something into our window, takes what we drag, or looks at the clipboard.
+ * SPDX-License-Identifier: MIT
+ *
+ *     mac_other give text|html|files|web <path>...     a red window; dragging from it gives that
+ *     mac_other take copy|move|none                    a green window; says what it gets
+ *     mac_other read <type>                            what the clipboard has for a type of the system
+ *     mac_other write <text>
+ * One line on stdout for everything that happens. It ends when its stdin does.
+ */
+#import <AppKit/AppKit.h>
+
+#include <stdio.h>
+#include <string.h>
+
+static void say(NSString *s)
+{
+    printf("%s\n", [s stringByReplacingOccurrencesOfString:@"\n" withString:@"|"].UTF8String);
+    (void)fflush(stdout);
+}
+
+@interface Give : NSView <NSDraggingSource> {
+@public
+    NSArray<NSPasteboardItem *> *items;
+    bool started;
+}
+@end
+@implementation Give
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouseDragged:(NSEvent *)e
+{
+    NSMutableArray *all = [NSMutableArray array];
+    if (started) return;
+    started = true;
+    for (NSPasteboardItem *item in items) {
+        NSDraggingItem *di = [[[NSDraggingItem alloc] initWithPasteboardWriter:item] autorelease];
+        [di setDraggingFrame:NSMakeRect(0, 0, 20, 20) contents:[[[NSImage alloc] initWithSize:NSMakeSize(20, 20)] autorelease]];
+        [all addObject:di];
+    }
+    (void)[self beginDraggingSessionWithItems:all event:e source:self];
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession *)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c
+{
+    (void)s;
+    (void)c;
+    return NSDragOperationCopy | NSDragOperationMove | NSDragOperationLink | NSDragOperationGeneric;
+}
+- (void)draggingSession:(NSDraggingSession *)s endedAtPoint:(NSPoint)p operation:(NSDragOperation)op
+{
+    (void)s;
+    (void)p;
+    started = false;
+    say([NSString stringWithFormat:@"end %s", op == NSDragOperationCopy ? "copy" : op == NSDragOperationMove ? "move" : op == NSDragOperationLink ? "link"
+         : op == NSDragOperationNone ? "none" : "other"]);
+}
+@end
+
+static void say_content(NSPasteboard *pb)
+{
+    NSArray<NSURL *> *files = [pb readObjectsForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    NSString *text = [pb stringForType:NSPasteboardTypeString];
+    NSString *html = [pb stringForType:NSPasteboardTypeHTML];
+    NSString *own = [pb stringForType:@"org.lunivect.drag"];
+    NSArray<NSAttributedString *> *shown = [pb readObjectsForClasses:@[ NSAttributedString.class ] options:nil];
+    if (text != nil) say([NSString stringWithFormat:@"text %@", text]);
+    if (html != nil) say([NSString stringWithFormat:@"html %@", html]);
+    if (html != nil && shown.count > 0u) say([NSString stringWithFormat:@"shown %@", shown.firstObject.string]);
+    if (own != nil) say(@"marked");
+    for (NSURL *u in files) {
+        say([NSString stringWithFormat:@"file %@ %s", u.path, [NSFileManager.defaultManager fileExistsAtPath:u.path] ? "there" : "missing"]);
+    }
+}
+
+@interface Take : NSView {
+@public
+    NSDragOperation op;
+}
+@end
+@implementation Take
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info
+{
+    say([NSString stringWithFormat:@"enter%s%s%s", (info.draggingSourceOperationMask & NSDragOperationCopy) != 0u ? " copy" : "",
+         (info.draggingSourceOperationMask & NSDragOperationMove) != 0u ? " move" : "", (info.draggingSourceOperationMask & NSDragOperationLink) != 0u ? " link" : ""]);
+    return op;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { (void)info; return op; }
+- (void)draggingExited:(id<NSDraggingInfo>)info { (void)info; say(@"exit"); }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info
+{
+    say(@"drop");
+    say_content(info.draggingPasteboard);
+    say(@"dropped");
+    return YES;
+}
+@end
+
+static void window(NSView *v, NSColor *color, double x)
+{
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, 320, 200, 200) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    w.backgroundColor = color;
+    w.contentView = v;
+    [w orderFrontRegardless];
+}
+
+static NSPasteboardItem *item_with(NSString *s, NSPasteboardType type)
+{
+    NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+    (void)[item setString:s forType:type];
+    return item;
+}
+
+int main(int argc, char **argv)
+{
+    @autoreleasepool {
+        const char *mode = argc > 1 ? argv[1] : "", *what = argc > 2 ? argv[2] : "";
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        int i;
+        (void)[NSApplication sharedApplication];
+        if (strcmp(mode, "read") == 0) {
+            NSData *d = [pb dataForType:[NSString stringWithUTF8String:what]];
+            if (strcmp(what, "all") == 0) say_content(pb);
+            else if (d == nil) say(@"nothing");
+            else say([[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] autorelease]);
+            return 0;
+        }
+        if (strcmp(mode, "write") == 0) {
+            [pb clearContents];
+            (void)[pb setString:[NSString stringWithUTF8String:what] forType:NSPasteboardTypeString];
+            return 0;
+        }
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp finishLaunching];
+        if (strcmp(mode, "take") == 0) {
+            Take *t = [[[Take alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
+            t->op = strcmp(what, "copy") == 0 ? NSDragOperationCopy : strcmp(what, "move") == 0 ? NSDragOperationMove : NSDragOperationNone;
+            [t registerForDraggedTypes:@[ @"public.data", NSPasteboardTypeString, NSPasteboardTypeFileURL, NSPasteboardTypeHTML, @"org.lunivect.drag" ]];
+            window(t, NSColor.greenColor, 560);
+        } else {
+            Give *g = [[[Give alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
+            NSMutableArray *items = [NSMutableArray array];
+            if (strcmp(what, "text") == 0) [items addObject:item_with(@"Gr\u00fc\u00dfe \u4e2d\u6587", NSPasteboardTypeString)];
+            if (strcmp(what, "html") == 0) {
+                NSPasteboardItem *item = item_with(@"<meta charset='utf-8'><b>\u4e2d</b>", NSPasteboardTypeHTML);
+                (void)[item setString:@"\u4e2d" forType:NSPasteboardTypeString];
+                [items addObject:item];
+            }
+            if (strcmp(what, "web") == 0) [items addObject:item_with(@"file://computer/share/a", NSPasteboardTypeFileURL)];
+            for (i = 3; i < argc; ++i) {
+                [items addObject:item_with([NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[i]]].absoluteString, NSPasteboardTypeFileURL)];
+            }
+            g->items = [items retain];
+            window(g, NSColor.redColor, 560);
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            while (getchar() != EOF) {}
+            exit(0);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ say(@"ready"); });
+        [NSApp run];
+    }
+    return 0;
+}

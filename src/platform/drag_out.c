@@ -153,7 +153,7 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
     pl = (LnvDragPayload_ *)lnv_alloc(a, sizeof(LnvDragPayload_), LNV_ALIGNOF(LnvDragPayload_));
     if (pl == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(pl, 0, sizeof(*pl));
-#if defined(_WIN32)
+#if defined(LNV_CLIP_HAS_CONV_)
     pl->conv = lnv_clip_conv_();
 #endif
     pl->allowed_actions = d->allowed_actions;
@@ -406,6 +406,19 @@ void lnv_platform_drag_on_destroy_(LnvPlatform *p)
     p->active_drag_complete_emitted = true;
 }
 
+#if defined(__APPLE__)
+bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours)
+{
+#if defined(LNV_CLIP_COCOA_)
+    if (w->platform->kind != LNV_PLATFORM_BACKEND_HOST) return lnv_cocoa_window_covered_(w, at, out_ours);
+#endif
+    LNV_UNUSED(w);
+    LNV_UNUSED(at);
+    *out_ours = false;
+    return false;
+}
+#endif
+
 LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window,
                                   const LnvDragDesc *desc, uint64_t *out_drag_id)
 {
@@ -436,6 +449,9 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
         on_demand = true;
     }
 #endif
+#if defined(LNV_CLIP_COCOA_)
+    on_demand = platform->kind != LNV_PLATFORM_BACKEND_HOST;
+#endif
     if (start == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
                                   "%s: not supported by the %s backend", fn, platform->be->name);
@@ -463,6 +479,9 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
 
     r = lnv_drag_build_payload_(platform, fn, &d, &payload);
     if (r != LNV_OK) return r;
+#if defined(LNV_CLIP_COCOA_)
+    if (d.offer != NULL || d.session != NULL) payload->cocoa_new = lnv_cocoa_drag_new_();
+#endif
 
     drag_id = ++platform->next_drag_id;
     if (drag_id == 0ull) drag_id = ++platform->next_drag_id;

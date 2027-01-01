@@ -1,0 +1,752 @@
+/*
+ * Lunivect Platform - tests: drags between a window of ours and another program on a Mac, and a clipboard whose content is made later
+ * (RFC-0040 sections 6 and 7).
+ * SPDX-License-Identifier: MIT
+ *
+ * The other program is tests/platform/mac_other.m. They move the mouse and change the clipboard, so they only run with LNV_TEST_MOUSE=1:
+ * on a machine without a person.
+ */
+#include "lnv_test.h"
+
+#include "lunivect/core/time.h"
+#include "lunivect/core/transfer.h"
+#include "lunivect/platform.h"
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "../../platform/mac_screen.h"
+
+extern char **environ;
+
+#define LNV_ERR_UNKNOWN_YET LNV_ERR_WRONG_THREAD          /* nothing here returns it */
+#define LNV_CHECK_EQ_STR(a, b) same_text(__LINE__, (a), (b))
+
+static void same_text(int line, const char *got, const char *want)
+{
+    if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, line, "\"%s\" instead of \"%s\"", got, want);
+}
+
+/* ==== The other program ============================================================================================ */
+
+typedef struct Other {
+    pid_t pid;
+    int in, out;
+    char said[16384];
+    size_t len;
+} Other;
+
+static void other_hear(Other *o)
+{
+    ssize_t n;
+    while (o->len + 1u < sizeof(o->said) && (n = read(o->out, o->said + o->len, sizeof(o->said) - o->len - 1u)) > 0) o->len += (size_t)n;
+    o->said[o->len] = '\0';
+}
+
+static bool other_said(Other *o, const char *line)
+{
+    char want[512];
+    other_hear(o);
+    (void)snprintf(want, sizeof(want), "%s\n", line);
+    return strncmp(o->said, want, strlen(want)) == 0 || (strstr(o->said, want) != NULL && strstr(o->said, want)[-1] == '\n');
+}
+
+/* ==== Ours ========================================================================================================= */
+
+typedef struct DragFx {
+    LnvContext *ctx;
+    LnvPlatform *p;
+    LnvPlatformWindow *w;
+    NSWindow *ns;
+    Other other;
+    /* What the mouse does, on a thread of its own: the main one is the system's while something is dragged. */
+    double path[4][2];
+    int points, hold_ms;
+    bool esc;
+    pthread_t hand;
+    /* What comes in. */
+    uint32_t over, leave, drop, old_events, calls_in_wait;
+    LnvDragAction answer, allowed, allowed_first;
+    LnvResult result;
+    char types[512], type[130], text[256];
+    uint32_t files, skipped;
+    char file[512];
+    void *session;
+    float x, y;
+    LnvKeyMods mods;
+    /* What goes out. */
+    LnvDragDesc drag;
+    bool want_drag;
+    LnvResult started;
+    LnvDragOutEventData end;
+    uint32_t ends, frames, cancels;
+    uint64_t drag_id;
+    uint32_t give_up_after;            /* frames */
+    int64_t last_frame_ns, longest_ns;
+} DragFx;
+
+static void dfx_drop(void *user, const LnvDropInput *in, LnvDropReply *out)
+{
+    DragFx *f = (DragFx *)user;
+    uint32_t i;
+    f->calls_in_wait += 1u;
+    f->session = in->session;
+    if (in->phase == LNV_DROP_PHASE_LEAVE) {
+        f->leave += 1u;
+        return;
+    }
+    f->x = in->position.x;
+    f->y = in->position.y;
+    f->mods = in->mods;
+    f->allowed = in->allowed;
+    if (f->over == 0u && in->phase == LNV_DROP_PHASE_OVER) {
+        f->allowed_first = in->allowed;
+        for (i = 0u; i < in->type_count; ++i) (void)lnv_test_addf(f->types, sizeof(f->types), strlen(f->types), "%s ", in->types[i]);
+    }
+    if (in->phase == LNV_DROP_PHASE_OVER) {
+        LNV_CHECK(in->data == NULL && in->file_count == 0u);
+        f->over += 1u;
+    } else {
+        f->drop += 1u;
+        f->result = in->result;
+        (void)snprintf(f->type, sizeof(f->type), "%s", in->type);
+        (void)snprintf(f->text, sizeof(f->text), "%.*s", (int)in->data_size, in->data != NULL ? (const char *)in->data : "");
+        f->files = in->file_count;
+        f->skipped = in->skipped;
+        for (i = 0u; i < in->file_count; ++i) (void)lnv_test_addf(f->file, sizeof(f->file), strlen(f->file), "%s;", in->files[i]);
+    }
+    out->action = (f->answer & in->allowed) != 0u || in->session != NULL ? f->answer : LNV_DRAG_ACTION_NONE;
+    out->type = 0u;
+}
+
+static void dfx_live(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    DragFx *f = (DragFx *)user;
+    const int64_t now = lnv_time_now_ns();
+    (void)window_id;
+    f->frames += 1u;
+    if (f->last_frame_ns != 0 && now - f->last_frame_ns > f->longest_ns) f->longest_ns = now - f->last_frame_ns;
+    f->last_frame_ns = now;
+    if (f->give_up_after != 0u && f->frames == f->give_up_after) LNV_CHECK_OK(lnv_platform_cancel_drag(p, f->drag_id));
+}
+
+static void dfx_run(DragFx *f, int ms)
+{
+    const int64_t end = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent e;
+        @autoreleasepool {
+            if (!lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e)) continue;
+            if (e.type >= LNV_EVENT_DROP_BEGIN && e.type <= LNV_EVENT_DROP_COMPLETE) f->old_events += 1u;
+            if (e.type == LNV_EVENT_POINTER_CANCEL) f->cancels += 1u;
+            if (e.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+                f->end = e.u.drag_out;
+                f->ends += 1u;
+            }
+            if (f->want_drag && e.type == LNV_EVENT_POINTER_MOVE && e.u.pointer.buttons != 0u) {
+                f->want_drag = false;
+                f->started = lnv_platform_start_drag(f->p, f->w, &f->drag, &f->drag_id);
+                if (f->started != LNV_OK) printf("  %s\n", lnv_context_last_error(f->ctx));
+            }
+        }
+    }
+}
+
+static bool dfx_start_other(DragFx *f, const char *const *args)
+{
+    Other *o = &f->other;
+    char *argv[8] = {(char *)(uintptr_t)LNV_TEST_MAC_OTHER, NULL};
+    posix_spawn_file_actions_t fa;
+    int in[2], out[2], i, r;
+    memset(o, 0, sizeof(*o));
+    for (i = 0; args[i] != NULL && i < 6; ++i) argv[i + 1] = (char *)(uintptr_t)args[i];
+    if (pipe(in) != 0) return false;
+    if (pipe(out) != 0) return false;
+    (void)posix_spawn_file_actions_init(&fa);
+    (void)posix_spawn_file_actions_adddup2(&fa, in[0], 0);
+    (void)posix_spawn_file_actions_adddup2(&fa, out[1], 1);
+    (void)posix_spawn_file_actions_addclose(&fa, in[1]);
+    (void)posix_spawn_file_actions_addclose(&fa, out[0]);
+    r = posix_spawn(&o->pid, LNV_TEST_MAC_OTHER, &fa, NULL, argv, environ);
+    (void)posix_spawn_file_actions_destroy(&fa);
+    (void)close(in[0]);
+    (void)close(out[1]);
+    o->in = in[1];
+    o->out = out[0];
+    (void)fcntl(o->out, F_SETFL, O_NONBLOCK);
+    if (r != 0) o->pid = 0;
+    return r == 0;
+}
+
+/* Until it has said `line`, or for three seconds. The platform runs meanwhile: it may want something of us. */
+static bool dfx_wait_other(DragFx *f, const char *line)
+{
+    int i;
+    for (i = 0; i < 300 && !other_said(&f->other, line); ++i) dfx_run(f, 10);
+    return other_said(&f->other, line);
+}
+
+static void dfx_end_other(DragFx *f)
+{
+    Other *o = &f->other;
+    int status;
+    if (o->pid <= 0) return;
+    (void)close(o->in);
+    dfx_run(f, 100);
+    other_hear(o);
+    (void)kill(o->pid, SIGKILL);
+    (void)waitpid(o->pid, &status, 0);
+    (void)close(o->out);
+    o->pid = 0;
+}
+
+/* Runs it to its end and returns what it has said, without the last end of line. */
+static const char *dfx_ask_other(DragFx *f, const char *mode, const char *what)
+{
+    const char *args[3];
+    int status, i;
+    args[0] = mode;
+    args[1] = what;
+    args[2] = NULL;
+    if (!dfx_start_other(f, args)) return "";
+    for (i = 0; i < 1000 && waitpid(f->other.pid, &status, WNOHANG) == 0; ++i) dfx_run(f, 10);
+    other_hear(&f->other);
+    (void)close(f->other.in);
+    (void)close(f->other.out);
+    f->other.pid = 0;
+    if (f->other.len > 0u) f->other.said[f->other.len - 1u] = '\0';
+    return f->other.said;
+}
+
+static void *dfx_hand(void *arg)
+{
+    const DragFx *f = (const DragFx *)arg;
+    int i, k;
+    mac_mouse(kCGEventMouseMoved, f->path[0][0], f->path[0][1]);
+    usleep(100000);
+    mac_mouse(kCGEventLeftMouseDown, f->path[0][0], f->path[0][1]);
+    usleep(50000);
+    for (k = 1; k < f->points; ++k) {
+        for (i = 1; i <= 30; ++i) {
+            mac_mouse(kCGEventLeftMouseDragged, f->path[k - 1][0] + (f->path[k][0] - f->path[k - 1][0]) * i / 30.0,
+                      f->path[k - 1][1] + (f->path[k][1] - f->path[k - 1][1]) * i / 30.0);
+            usleep(12000);
+        }
+    }
+    usleep((useconds_t)f->hold_ms * 1000u);
+    if (f->esc) {
+        CGEventRef e = CGEventCreateKeyboardEvent(NULL, 53, true);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+        usleep(50000);
+        e = CGEventCreateKeyboardEvent(NULL, 53, false);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+        usleep(900000);                /* the picture flies back first */
+    }
+    mac_mouse(kCGEventLeftMouseUp, f->path[f->points - 1][0], f->path[f->points - 1][1]);
+    return NULL;
+}
+
+/* Our window is at 200..500 x 320..520, that of the other program at 560..760 x 320..520. */
+static void dfx_drag(DragFx *f, double x0, double y0, double x1, double y1)
+{
+    f->path[0][0] = x0;
+    f->path[0][1] = y0;
+    f->path[1][0] = x1;
+    f->path[1][1] = y1;
+    f->points = 2;
+    LNV_CHECK(pthread_create(&f->hand, NULL, dfx_hand, f) == 0);
+    dfx_run(f, 1200 + f->hold_ms + (f->esc ? 1000 : 0));
+    (void)pthread_join(f->hand, NULL);
+    dfx_run(f, 900);
+}
+
+static void dfx_forget(DragFx *f)
+{
+    f->over = f->leave = f->drop = f->old_events = f->calls_in_wait = f->files = f->skipped = 0u;
+    f->ends = f->frames = f->cancels = f->give_up_after = 0u;
+    f->last_frame_ns = f->longest_ns = 0;
+    f->types[0] = f->type[0] = f->text[0] = f->file[0] = '\0';
+    f->result = LNV_ERR_UNKNOWN_YET;
+    f->started = LNV_ERR_UNKNOWN_YET;
+    f->session = NULL;
+    f->esc = false;
+    f->hold_ms = 150;
+    memset(&f->end, 0, sizeof(f->end));
+}
+
+static bool dfx_init(DragFx *f)
+{
+    const char *mouse = getenv("LNV_TEST_MOUSE");
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LnvNativeSurface s;
+    memset(f, 0, sizeof(*f));
+    if (mouse == NULL || mouse[0] != '1') {
+        printf("  not run: it moves the mouse (LNV_TEST_MOUSE=1)\n");
+        return false;
+    }
+    dfx_forget(f);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    pd.app_name = "Lunivect drags";
+    d.title = "Drags";
+    d.width = 300;
+    d.height = 200;
+    d.flags = LNV_PLATFORM_WINDOW_BORDERLESS;
+    LNV_CHECK_OK(lnv_context_create(NULL, &f->ctx));
+    if (f->ctx == NULL || lnv_platform_create(f->ctx, &pd, &f->p) != LNV_OK || lnv_platform_window_create(f->p, &d, &f->w) != LNV_OK ||
+        lnv_platform_window_native_surface(f->w, &s) != LNV_OK) {
+        LNV_CHECK(!"no window");
+        if (f->p != NULL) lnv_platform_destroy(f->p);
+        if (f->ctx != NULL) lnv_context_destroy(f->ctx);
+        return false;
+    }
+    f->ns = ((NSView *)s.window).window;
+    [f->ns setFrameOrigin:NSMakePoint(200, 320)];
+    [f->ns orderFrontRegardless];
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, dfx_live, f));
+    dfx_run(f, 200);
+    return true;
+}
+
+static void dfx_done(DragFx *f)
+{
+    dfx_end_other(f);
+    lnv_platform_window_destroy(f->w);
+    lnv_platform_destroy(f->p);
+    lnv_context_destroy(f->ctx);
+}
+
+static bool dfx_other(DragFx *f, const char *a, const char *b, const char *c, const char *d)
+{
+    const char *args[5];
+    args[0] = a;
+    args[1] = b;
+    args[2] = c;
+    args[3] = d;
+    args[4] = NULL;
+    dfx_forget(f);
+    if (dfx_start_other(f, args) && dfx_wait_other(f, "ready")) return true;
+    LNV_CHECK(!"the other program does not start");
+    return false;
+}
+
+/* ==== Another program drags something over our window ============================================================== */
+
+static void test_cocoa_drop(void)
+{
+    DragFx f;
+    if (!dfx_init(&f)) return;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(f.p, dfx_drop, &f));
+
+    f.answer = LNV_DRAG_ACTION_COPY;
+    if (dfx_other(&f, "give", "text", NULL, NULL)) {
+        dfx_drag(&f, 660, 420, 350, 400);
+        printf("  text: over %u, types %s, allowed 0x%x, at %.0f %.0f\n", f.over, f.types, f.allowed_first, (double)f.x, (double)f.y);
+        LNV_CHECK(f.over > 5u);
+        LNV_CHECK_EQ_U64(f.drop, 1u);
+        LNV_CHECK_EQ_U64(f.leave, 0u);
+        LNV_CHECK_EQ_U64(f.old_events, 0u);                /* SDL has heard nothing of it */
+        LNV_CHECK_EQ_STR(f.types, "text/plain ");
+        LNV_CHECK_EQ_STR(f.type, "text/plain");
+        LNV_CHECK_EQ_STR(f.text, "Gr\xC3\xBC\xC3\x9F" "e \xE4\xB8\xAD\xE6\x96\x87");
+        LNV_CHECK_OK(f.result);
+        LNV_CHECK_EQ_U64(f.allowed_first, LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK);
+        LNV_CHECK(f.x > 148.0f && f.x < 152.0f && f.y > 118.0f && f.y < 122.0f);     /* 350 - 200, and 520 - 400 from the top */
+        LNV_CHECK(f.session == NULL);
+        LNV_CHECK(dfx_wait_other(&f, "end copy"));
+
+        /* Moved: the other one hears it. */
+        dfx_forget(&f);
+        f.other.len = 0u;
+        f.answer = LNV_DRAG_ACTION_MOVE;
+        dfx_drag(&f, 660, 420, 350, 400);
+        LNV_CHECK_EQ_U64(f.drop, 1u);
+        LNV_CHECK(dfx_wait_other(&f, "end move"));
+
+        /* Nobody wants it. */
+        dfx_forget(&f);
+        f.other.len = 0u;
+        f.answer = LNV_DRAG_ACTION_NONE;
+        dfx_drag(&f, 660, 420, 350, 400);
+        LNV_CHECK(f.over > 5u);
+        LNV_CHECK_EQ_U64(f.drop, 0u);
+        LNV_CHECK_EQ_U64(f.leave, 1u);
+        LNV_CHECK(dfx_wait_other(&f, "end none"));
+
+        /* Given up with Esc over our window. */
+        dfx_forget(&f);
+        f.other.len = 0u;
+        f.answer = LNV_DRAG_ACTION_COPY;
+        f.esc = true;
+        dfx_drag(&f, 660, 420, 350, 400);
+        LNV_CHECK_EQ_U64(f.drop, 0u);
+        LNV_CHECK_EQ_U64(f.leave, 1u);
+        LNV_CHECK(dfx_wait_other(&f, "end none"));
+    }
+    dfx_end_other(&f);
+
+    if (dfx_other(&f, "give", "html", NULL, NULL)) {
+        f.answer = LNV_DRAG_ACTION_COPY;
+        dfx_drag(&f, 660, 420, 350, 400);
+        printf("  html: types %s, %s\n", f.types, f.text);
+        LNV_CHECK_EQ_STR(f.types, "text/html text/plain ");
+        LNV_CHECK_EQ_STR(f.type, "text/html");
+        LNV_CHECK_EQ_STR(f.text, "<b>\xE4\xB8\xAD</b>");
+    }
+    dfx_end_other(&f);
+
+    if (dfx_other(&f, "give", "files", "/tmp/lnv \xE4\xB8\x80.txt", "/tmp/lnv2.txt")) {
+        f.answer = LNV_DRAG_ACTION_COPY;
+        dfx_drag(&f, 660, 420, 350, 400);
+        printf("  files: types %s, allowed 0x%x, %u: %s\n", f.types, f.allowed_first, f.files, f.file);
+        LNV_CHECK(strncmp(f.types, "text/uri-list ", 14u) == 0);
+        LNV_CHECK_EQ_U64(f.allowed_first & LNV_DRAG_ACTION_MOVE, 0u);       /* that program would delete them */
+        LNV_CHECK_EQ_U64(f.files, 2u);
+        LNV_CHECK_EQ_STR(f.file, "/tmp/lnv \xE4\xB8\x80.txt;/tmp/lnv2.txt;");
+        LNV_CHECK_EQ_U64(f.skipped, 0u);
+    }
+    dfx_end_other(&f);
+
+    if (dfx_other(&f, "give", "web", NULL, NULL)) {        /* a file on another computer: opening it would go there */
+        f.answer = LNV_DRAG_ACTION_COPY;
+        dfx_drag(&f, 660, 420, 350, 400);
+        LNV_CHECK_EQ_U64(f.files, 0u);
+        LNV_CHECK_EQ_U64(f.skipped, 1u);
+    }
+    dfx_end_other(&f);
+
+    /* Without the handler SDL's events come again. */
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(f.p, NULL, NULL));
+    if (dfx_other(&f, "give", "text", NULL, NULL)) {
+        dfx_drag(&f, 660, 420, 350, 400);
+        LNV_CHECK_EQ_U64(f.over, 0u);
+        LNV_CHECK(f.old_events > 0u);
+    }
+    dfx_done(&f);
+}
+
+/* ==== We drag something ============================================================================================ */
+
+typedef struct Goods {
+    DragFx *f;
+    uint32_t text, html, own, list, made, released;
+    LnvResult make;
+    bool made_before_release;
+    bool main_only;
+} Goods;
+
+static LnvResult goods_provide(void *user, const char *type, LnvStrBuf *out)
+{
+    Goods *g = (Goods *)user;
+    const char *s = "";
+    g->main_only = g->main_only && [NSThread isMainThread];
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_clear(g->f->p), LNV_ERR_PRECONDITION);
+    if (strcmp(type, "text/plain") == 0) {
+        g->text += 1u;
+        s = "made late";
+    } else if (strcmp(type, "text/html") == 0) {
+        g->html += 1u;
+        s = "<i>\xE4\xB8\xAD</i>";
+    } else if (strcmp(type, "application/x-lunivect-test") == 0) {
+        g->own += 1u;
+        s = "own";
+    } else {
+        g->list += 1u;
+        s = "file:///tmp/lnv-made-1.txt\r\nfile:///tmp/lnv-made-2.txt\r\n";
+    }
+    return lnv_strbuf_append(out, lnv_str_make(s, strlen(s)));
+}
+
+static LnvResult goods_make(void *user)
+{
+    Goods *g = (Goods *)user;
+    g->made += 1u;
+    g->made_before_release = g->made_before_release || (NSEvent.pressedMouseButtons & 1u) != 0u;
+    usleep(200000);                    /* whoever takes them has to wait for this */
+    if (g->make == LNV_OK) {
+        (void)close(open("/tmp/lnv-made-1.txt", O_CREAT | O_WRONLY, 0644));
+        (void)close(open("/tmp/lnv-made-2.txt", O_CREAT | O_WRONLY, 0644));
+    }
+    return g->make;
+}
+
+static void goods_release(void *user) { ((Goods *)user)->released += 1u; }
+
+static LnvDataOffer goods_offer(Goods *g, DragFx *f, const char *const *types, uint32_t count, bool files)
+{
+    LnvDataOffer o = lnv_data_offer_default();
+    memset(g, 0, sizeof(*g));
+    g->f = f;
+    g->main_only = true;
+    o.types = types;
+    o.type_count = count;
+    o.provide = goods_provide;
+    o.release = goods_release;
+    o.make_files = files ? goods_make : NULL;
+    o.user = g;
+    return o;
+}
+
+static void test_cocoa_drag_out(void)
+{
+    static const char *const text[] = {"text/html", "text/plain", "application/x-lunivect-test"};
+    static const char *const files[] = {"text/uri-list"};
+    DragFx f;
+    Goods g;
+    LnvDataOffer o;
+    int token = 0;
+    if (!dfx_init(&f)) return;
+    (void)unlink("/tmp/lnv-made-1.txt");
+    (void)unlink("/tmp/lnv-made-2.txt");
+
+    if (dfx_other(&f, "take", "copy", NULL, NULL)) {
+        o = goods_offer(&g, &f, text, 3u, false);
+        f.drag = lnv_drag_desc_default();
+        f.drag.allowed_actions = LNV_DRAG_ACTION_COPY;
+        f.drag.offer = &o;
+        f.want_drag = true;
+        f.hold_ms = 400;
+        dfx_drag(&f, 350, 420, 660, 420);
+        printf("  out: %u frames, longest gap %.1f ms, made text %u html %u own %u\n%s", f.frames, (double)f.longest_ns / 1e6, g.text, g.html, g.own, f.other.said);
+        LNV_CHECK_OK(f.started);
+        LNV_CHECK_EQ_U64(f.ends, 1u);
+        LNV_CHECK_EQ_U64(f.cancels, 1u);
+        LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_COPY && !f.end.remove_source && f.end.result == LNV_OK);
+        LNV_CHECK(f.end.dropped && f.end.outside);
+        LNV_CHECK(f.end.x > 458.0f && f.end.x < 462.0f && f.end.y > 98.0f && f.end.y < 102.0f);
+        LNV_CHECK(f.frames > 20u);                         /* in about 0.8 s */
+        LNV_CHECK(other_said(&f.other, "enter copy"));
+        LNV_CHECK(other_said(&f.other, "text made late"));
+        LNV_CHECK(other_said(&f.other, "shown \xE4\xB8\xAD"));               /* not "ä¸­" */
+        LNV_CHECK(g.text == 1u && g.html == 1u && g.own == 0u && g.main_only);
+        LNV_CHECK_EQ_U64(g.released, 1u);
+
+        /* Files that are made when they have been dropped, and before the other one looks. */
+        f.other.len = 0u;
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);
+        f.want_drag = true;
+        dfx_drag(&f, 350, 420, 660, 420);
+        printf("%s", f.other.said);
+        LNV_CHECK(other_said(&f.other, "file /tmp/lnv-made-1.txt there"));
+        LNV_CHECK(other_said(&f.other, "file /tmp/lnv-made-2.txt there"));
+        LNV_CHECK(g.made == 1u && !g.made_before_release && g.released == 1u);
+        LNV_CHECK(f.end.accepted);
+
+        /* They could not be made: nothing was dropped. */
+        (void)unlink("/tmp/lnv-made-1.txt");
+        (void)unlink("/tmp/lnv-made-2.txt");
+        f.other.len = 0u;
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);
+        g.make = LNV_ERR_IO;
+        f.want_drag = true;
+        dfx_drag(&f, 350, 420, 660, 420);
+        printf("%s", f.other.said);
+        LNV_CHECK(strstr(f.other.said, "file ") == NULL);
+        LNV_CHECK(!f.end.accepted && f.end.result == LNV_ERR_IO && f.end.action == LNV_DRAG_ACTION_NONE);
+        LNV_CHECK_EQ_U64(g.released, 1u);
+
+        /* The program gives up. */
+        f.other.len = 0u;
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, text, 3u, false);
+        f.want_drag = true;
+        f.hold_ms = 1500;
+        f.give_up_after = 20u;
+        dfx_drag(&f, 350, 420, 660, 420);
+        LNV_CHECK_EQ_U64(f.ends, 1u);
+        LNV_CHECK(!f.end.accepted && !f.end.dropped && f.end.result == LNV_OK);
+        LNV_CHECK(strstr(f.other.said, "drop") == NULL);
+        LNV_CHECK_EQ_U64(g.released, 1u);
+
+        /* So does the user. */
+        f.other.len = 0u;
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, text, 3u, false);
+        f.want_drag = true;
+        f.esc = true;
+        dfx_drag(&f, 350, 420, 660, 420);
+        LNV_CHECK_EQ_U64(f.ends, 1u);
+        LNV_CHECK(!f.end.accepted && !f.end.dropped);
+        LNV_CHECK_EQ_U64(g.released, 1u);
+    }
+    dfx_end_other(&f);
+
+    if (dfx_other(&f, "take", "move", NULL, NULL)) {
+        o = goods_offer(&g, &f, text, 3u, false);
+        f.drag = lnv_drag_desc_default();
+        f.drag.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+        f.drag.offer = &o;
+        f.want_drag = true;
+        dfx_drag(&f, 350, 420, 660, 420);
+        LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_MOVE && f.end.remove_source);
+
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);          /* whoever moves files has moved them */
+        f.want_drag = true;
+        dfx_drag(&f, 350, 420, 660, 420);
+        LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_MOVE && !f.end.remove_source);
+    }
+    dfx_end_other(&f);
+
+    /* Over our own window: it knows the drag, and may move what other programs may not. */
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(f.p, dfx_drop, &f));
+    dfx_forget(&f);
+    o = goods_offer(&g, &f, text + 2, 1u, false);
+    f.answer = LNV_DRAG_ACTION_MOVE;
+    f.drag = lnv_drag_desc_default();
+    f.drag.allowed_actions = LNV_DRAG_ACTION_COPY;
+    f.drag.offer = &o;
+    f.drag.session = &token;
+    f.want_drag = true;
+    dfx_drag(&f, 250, 420, 450, 420);
+    printf("  own: over %u, types %s\n", f.over, f.types);
+    LNV_CHECK(f.over > 5u && f.drop == 1u && f.session == &token);
+    LNV_CHECK(strstr(f.types, "application/x-lunivect-test") != NULL);
+    LNV_CHECK_EQ_U64(g.own, 0u);                           /* a session needs no copy */
+    LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_MOVE && f.end.dropped && !f.end.outside);
+
+    /* Nobody takes it where no window is. */
+    dfx_forget(&f);
+    o = goods_offer(&g, &f, text + 2, 1u, false);
+    f.want_drag = true;
+    dfx_drag(&f, 350, 420, 350, 250);
+    LNV_CHECK(f.end.dropped && f.end.outside);
+    LNV_CHECK_EQ_U64(f.leave, 1u);
+    (void)unlink("/tmp/lnv-made-1.txt");
+    (void)unlink("/tmp/lnv-made-2.txt");
+    dfx_done(&f);
+}
+
+/* ==== The clipboard ================================================================================================ */
+
+static void read_done(void *user, LnvResult r, const char *type, const uint8_t *data, size_t size)
+{
+    DragFx *f = (DragFx *)user;
+    f->result = r;
+    (void)snprintf(f->type, sizeof(f->type), "%s", type);
+    (void)snprintf(f->text, sizeof(f->text), "%.*s", (int)size, data != NULL ? (const char *)data : "");
+    f->drop += 1u;
+}
+
+static void test_cocoa_clipboard(void)
+{
+    static const char *const all[] = {"text/html", "text/plain", "application/x-lunivect-test"};
+    static const char *const files[] = {"text/uri-list"};
+    DragFx f;
+    Goods g, g2;
+    LnvDataOffer o;
+    LnvClipboardItem item;
+    LnvEvent e;
+    uint8_t *data = NULL;
+    size_t size = 0u;
+    uint64_t id = 0u;
+    if (!dfx_init(&f)) return;
+
+    o = goods_offer(&g, &f, all, 3u, false);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
+    dfx_run(&f, 100);
+    LNV_CHECK(g.text == 0u && g.html == 0u && g.own == 0u && g.released == 0u);      /* nobody has asked */
+    LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "public.utf8-plain-text"), "made late");
+    LNV_CHECK(g.text == 1u && g.html == 0u);
+    LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "public.html"), "<meta charset='utf-8'><i>\xE4\xB8\xAD</i>");
+    LNV_CHECK_EQ_U64(g.html, 1u);
+    /* We read our own. */
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(f.p, "text/html", &data, &size));
+    LNV_CHECK(size == 10u && data != NULL && memcmp(data, "<i>\xE4\xB8\xAD</i>", 10u) == 0);
+    lnv_platform_clipboard_free(f.p, data);
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "application/x-lunivect-test", read_done, &f, &id));
+    LNV_CHECK_EQ_U64(f.drop, 0u);
+    dfx_run(&f, 100);
+    LNV_CHECK_EQ_U64(f.drop, 1u);
+    LNV_CHECK_OK(f.result);
+    LNV_CHECK_EQ_STR(f.text, "own");
+    LNV_CHECK(g.main_only && g.released == 0u);
+
+    /* Another one of ours, then something else of ours, then another program: each time the one before is released, once. */
+    o = goods_offer(&g2, &f, all, 3u, false);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
+    LNV_CHECK_EQ_U64(g.released, 1u);
+    item.mime_type = "text/plain";
+    item.data = (const uint8_t *)"now";
+    item.size = 3u;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_data(f.p, &item, 1u));
+    printf("  released by our own clipboard_set_data: at once %u", g2.released);
+    (void)lnv_platform_poll_event(f.p, &e);
+    printf(", after the next look for events %u\n", g2.released);
+    LNV_CHECK_EQ_U64(g2.released, 1u);
+    o = goods_offer(&g2, &f, all, 3u, false);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
+    (void)dfx_ask_other(&f, "write", "from elsewhere");
+    dfx_run(&f, 200);
+    LNV_CHECK_EQ_U64(g2.released, 1u);
+    LNV_CHECK_EQ_U64(g.released, 1u);
+
+    /* Files: the names at once, the files when somebody pastes them. */
+    (void)unlink("/tmp/lnv-made-1.txt");
+    (void)unlink("/tmp/lnv-made-2.txt");
+    o = goods_offer(&g, &f, files, 1u, true);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
+    dfx_run(&f, 300);
+    printf("  files made before anybody has asked: %u\n", g.made);
+    LNV_CHECK_EQ_U64(g.made, 0u);
+    LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "all"), "file /tmp/lnv-made-1.txt there\nfile /tmp/lnv-made-2.txt there");
+    LNV_CHECK_EQ_U64(g.made, 1u);
+    LNV_CHECK(lnv_platform_clipboard_has_format(f.p, "text/uri-list"));
+    data = NULL;
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(f.p, "text/uri-list", &data, &size));
+    LNV_CHECK(data != NULL && size == 56u && memcmp(data, "file:///tmp/lnv-made-1.txt\r\nfile:///tmp/lnv-made-2.txt\r\n", size) == 0);
+    lnv_platform_clipboard_free(f.p, data);
+
+    /* A list that is there already. */
+    item.mime_type = "text/uri-list";
+    item.data = (const uint8_t *)"file:///tmp/lnv-made-1.txt\r\nfile:///tmp/lnv-made-2.txt\r\n";
+    item.size = 56u;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_data(f.p, &item, 1u));
+    LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "all"), "file /tmp/lnv-made-1.txt there\nfile /tmp/lnv-made-2.txt there");
+
+    /* It stays when it is written, and when the platform ends. */
+    o = goods_offer(&g, &f, all, 3u, false);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
+    LNV_CHECK_OK(lnv_platform_clipboard_flush(f.p));
+    LNV_CHECK(g.text == 1u && g.html == 1u && g.own == 1u && g.released == 1u);
+    LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "public.utf8-plain-text"), "made late");
+    LNV_CHECK_EQ_U64(g.text, 1u);
+    o = goods_offer(&g, &f, all, 3u, false);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &o));
+    lnv_platform_window_destroy(f.w);
+    lnv_platform_destroy(f.p);
+    LNV_CHECK(g.text == 1u && g.released == 1u);
+    f.p = NULL;
+    {
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+        LNV_CHECK_OK(lnv_platform_create(f.ctx, &pd, &f.p));
+    }
+    if (f.p != NULL) {
+        LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "public.utf8-plain-text"), "made late");
+        LNV_CHECK_EQ_STR(dfx_ask_other(&f, "read", "public.html"), "<meta charset='utf-8'><i>\xE4\xB8\xAD</i>");
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(f.p));
+        lnv_platform_destroy(f.p);
+    }
+    (void)unlink("/tmp/lnv-made-1.txt");
+    (void)unlink("/tmp/lnv-made-2.txt");
+    lnv_context_destroy(f.ctx);
+}
+
+LNV_TEST_SUITE(drag_cocoa) = {
+    {"conformance.platform.cocoa.drop", test_cocoa_drop},
+    {"conformance.platform.cocoa.drag_out", test_cocoa_drag_out},
+    {"conformance.platform.cocoa.clipboard", test_cocoa_clipboard},
+};
+LNV_TEST_SUITE_COUNT(drag_cocoa);

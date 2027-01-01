@@ -35,6 +35,7 @@ typedef struct LnvDragPayload_ {
     struct LnvClipOffer_ *offer;       /* clipboard_offer.h; NULL: everything is in the fields above */
     void (*end_offer)(LnvPlatform *p, struct LnvClipOffer_ *o);   /* so that only programs with offers contain what is behind it */
     void *session;
+    const struct LnvCocoaDragNew_ *cocoa_new;   /* macOS: what only a drag with an offer or a session needs (offer_cocoa.h); else NULL */
 } LnvDragPayload_;
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
@@ -693,7 +694,8 @@ bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);   /* never AUTO */
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);   /* LnvPlatformBackendIface::frame_drawn, where there is one */
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
-bool lnv_platform_in_drag_(const LnvPlatform *p);       /* Windows runs DoDragDrop, and waits for everything that we do in there */
+bool lnv_platform_in_drag_(const LnvPlatform *p);       /* lnv_platform_start_drag waits for the end, and the system for everything that we do in there */
+bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);   /* macOS: see lnv_win32_window_covered_ */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -903,6 +905,8 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                                 LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_cocoa_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+/* Like lnv_win32_window_covered_ (src/platform/pasteboard_cocoa.m). */
+bool lnv_cocoa_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 /* Native Cocoa global NSMenu bar (src/platform/app_menu_cocoa.m; RFC-0026 §7). */
 void *lnv_cocoa_app_menu_init_(LnvPlatform *p);
 void lnv_cocoa_app_menu_destroy_(LnvPlatform *p, void *state);

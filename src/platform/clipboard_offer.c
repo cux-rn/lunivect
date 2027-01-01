@@ -269,6 +269,9 @@ static void lnv_clip_offer_last_(LnvPlatform *p)
 #if defined(_WIN32)
     if (p->clip_offer != NULL) (void)lnv_win32_clip_offer_flush_(p, 60u, "lnv_platform_destroy");
 #endif
+#if defined(LNV_CLIP_COCOA_)
+    lnv_cocoa_clip_offer_flush_(p);
+#endif
     if (p->clip_offer != NULL) lnv_clip_offer_end_(p, p->clip_offer);
 }
 
@@ -287,8 +290,15 @@ LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataO
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
     }
     platform->clip_offer_last = lnv_clip_offer_last_;
-#if defined(_WIN32)
+#if defined(LNV_CLIP_HAS_CONV_)
     platform->clip_conv = lnv_clip_conv_();
+#endif
+#if defined(LNV_CLIP_COCOA_)
+    if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {
+        r = lnv_cocoa_clip_offer_put_(platform, o, fn);
+        if (r != LNV_OK) lnv_clip_offer_free_(platform, o);
+        return r;
+    }
 #endif
     if (lnv_clip_is_native_win32_(platform)) {
 #if defined(_WIN32)
@@ -319,6 +329,9 @@ LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform)
 #endif
 #if defined(_WIN32)
     if (platform->clip_offer != NULL) return lnv_win32_clip_offer_flush_(platform, 12u, fn);
+#endif
+#if defined(LNV_CLIP_COCOA_)
+    lnv_cocoa_clip_offer_flush_(platform);
 #endif
     return LNV_OK;                                         /* everything has been made already */
 }

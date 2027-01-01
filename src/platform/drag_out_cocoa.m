@@ -5,14 +5,13 @@
  * Compiled with -fno-objc-arc (manual reference counting) and weak-linked against
  * UniformTypeIdentifiers (-weak_framework UniformTypeIdentifiers). Uses
  * [NSView beginDraggingSessionWithItems:event:source:] and reuses the shared MIME -> UTI
- * mapper from clipboard_cocoa.m.
+ * mapper from clip_types_apple.m.
  *
  * Concurrency & lifetime protocol (RFC-0026 §4.2 #2):
- *   - ObjC provider/source objects hold ONLY a refcounted LnvDragShell_ * (never LnvPlatform *
- *     or LnvAllocator *).
- *   - pasteboard:item:provideDataForType: copies requested bytes into an independent malloc
- *     buffer under lock via lnv_drag_shell_copy_format_malloc_, unlocks, wraps in NSData, and
- *     frees the malloc buffer immediately.
+ *   - Without an offer and a session, the ObjC objects hold ONLY a refcounted LnvDragShell_ * (never
+ *     LnvPlatform * or LnvAllocator *), and the drag goes on after lnv_platform_start_drag has returned.
+ *   - With one of them (RFC-0040 section 6.2, offer_cocoa.m) lnv_platform_start_drag waits for the end,
+ *     and they hold the platform until then.
  *   - draggingSession:endedAtPoint:operation: writes completion into the mutex-protected pending
  *     slot and posts the SDL wake event; platform-thread consumes once in pump().
  *
@@ -30,76 +29,25 @@
 #import <Foundation/Foundation.h>
 #include <SDL3/SDL.h>
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-@interface LnvCocoaDragProvider_ : NSObject <NSPasteboardItemDataProvider> {
-@private
-    LnvDragShell_ *_shell;
-    NSDictionary<NSString *, NSString *> *_utiToMime;
-}
-- (instancetype)initWithShell:(LnvDragShell_ *)shell
-                    utiToMime:(NSDictionary<NSString *, NSString *> *)utiToMime;
-@end
+#include "offer_cocoa.h"
 
-@implementation LnvCocoaDragProvider_
-
-- (instancetype)initWithShell:(LnvDragShell_ *)shell
-                    utiToMime:(NSDictionary<NSString *, NSString *> *)utiToMime
+static NSData *lnv_cocoa_drag_give_(void *user, const char *canon, NSString *uti)
 {
-    self = [super init];
-    if (self != nil) {
-        _shell = shell;
-        if (_shell != NULL) lnv_drag_shell_retain_(_shell);
-        _utiToMime = [utiToMime copy];
-    }
-    return self;
-}
-
-- (void)dealloc
-{
-    [_utiToMime release];
-    _utiToMime = nil;
-    if (_shell != NULL) {
-        lnv_drag_shell_release_(_shell);
-        _shell = NULL;
-    }
-    [super dealloc];
-}
-
-- (void)pasteboard:(NSPasteboard *)pasteboard
-              item:(NSPasteboardItem *)item
-provideDataForType:(NSPasteboardType)type
-{
-    NSString *mimeStr;
-    const char *mimeUtf8;
+    LnvDragShell_ *shell = (LnvDragShell_ *)user;
     uint8_t *bytes = NULL;
     size_t len = 0u;
-    NSData *nsData;
-
-    (void)pasteboard;
-    if (_shell == NULL || item == nil || type == nil) return;
-    if (lnv_drag_shell_is_cancel_requested_(_shell)) return;
-    mimeStr = [_utiToMime objectForKey:type];
-    if (mimeStr == nil) return;
-    mimeUtf8 = [mimeStr UTF8String];
-    if (mimeUtf8 == NULL) return;
-    if (!lnv_drag_shell_copy_format_malloc_(_shell, mimeUtf8, &bytes, &len)) return;
-    nsData = (len > 0u && bytes != NULL)
-                 ? [NSData dataWithBytes:bytes length:(NSUInteger)len]
-                 : [NSData data];
+    NSData *data;
+    if (lnv_drag_shell_is_cancel_requested_(shell) || !lnv_drag_shell_copy_format_malloc_(shell, canon, &bytes, &len)) return nil;
+    data = lnv_cocoa_board_out_(uti, bytes, len);
     free(bytes);
-    if (nsData != nil) {
-        (void)[item setData:nsData forType:type];
-    }
+    return data;
 }
 
-- (void)pasteboardFinishedWithDataProvider:(NSPasteboard *)pasteboard
-{
-    (void)pasteboard;
-}
-
-@end
+static void lnv_cocoa_drag_let_go_(void *user) { lnv_drag_shell_release_((LnvDragShell_ *)user); }
 
 static LnvDragAction lnv_cocoa_op_to_action_(NSDragOperation op)
 {
@@ -122,17 +70,23 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
 @private
     LnvDragShell_ *_shell;
     NSDragOperation _allowedOps;
-    LnvCocoaDragProvider_ *_provider;
+    LnvCocoaGiver_ *_provider;
     NSDraggingSession *_session;
     NSInteger _srcWindowNumber;
     bool _hasUpEvent;
     NSEventType _upEventType;
     NSUInteger _btnMask;
     bool _selfRetained;
+@public
+    LnvPlatform *platform;             /* with an offer or a session, until the drag has ended; else NULL */
+    LnvDragPayload_ *payload;          /* the same */
+    LnvDragOutEventData end;
+    bool released;                     /* the button has come up before the drag was given up; `end` says where */
+    bool ended;
 }
 - (instancetype)initWithShell:(LnvDragShell_ *)shell
                    allowedOps:(NSDragOperation)allowedOps
-                     provider:(LnvCocoaDragProvider_ *)provider
+                     provider:(LnvCocoaGiver_ *)provider
               srcWindowNumber:(NSInteger)srcWindowNumber
                    hasUpEvent:(bool)hasUpEvent
                   upEventType:(NSEventType)upEventType
@@ -146,7 +100,7 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
 
 - (instancetype)initWithShell:(LnvDragShell_ *)shell
                    allowedOps:(NSDragOperation)allowedOps
-                     provider:(LnvCocoaDragProvider_ *)provider
+                     provider:(LnvCocoaGiver_ *)provider
               srcWindowNumber:(NSInteger)srcWindowNumber
                    hasUpEvent:(bool)hasUpEvent
                   upEventType:(NSEventType)upEventType
@@ -204,11 +158,36 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
 sourceOperationMaskForDraggingContext:(NSDraggingContext)context
 {
     (void)session;
-    (void)context;
     if (_shell == NULL || lnv_drag_shell_is_cancel_requested_(_shell)) {
         return NSDragOperationNone;
     }
+    /* Our own windows know from the session what is allowed, and answer with what they really do; what is missing here they could not say. */
+    if (platform != NULL && payload->session != NULL && context == NSDraggingContextWithinApplication) {
+        return NSDragOperationCopy | NSDragOperationMove | NSDragOperationLink | NSDragOperationGeneric;
+    }
     return _allowedOps;
+}
+
+/* Where the button came up. AppKit tells the source before whoever gets the drag. */
+- (void)draggingSession:(NSDraggingSession *)session movedToPoint:(NSPoint)screenPoint
+{
+    NSWindow *there, *source;
+    (void)screenPoint;
+    if (released || (_btnMask != 0u && ([NSEvent pressedMouseButtons] & _btnMask) != 0u)) return;
+    if (_shell == NULL || lnv_drag_shell_is_cancel_requested_(_shell)) return;
+    released = true;
+    there = lnv_cocoa_window_at_([NSEvent mouseLocation]);
+    source = [NSApp windowWithWindowNumber:_srcWindowNumber];
+    end.dropped = true;
+    end.outside = there == nil;
+    end.x = end.y = NAN;
+    if (source != nil) {
+        NSView *view = [source contentView];
+        const NSPoint at = [view convertPoint:[source convertPointFromScreen:[NSEvent mouseLocation]] fromView:nil];
+        end.x = (float)at.x;
+        end.y = (float)([view isFlipped] ? at.y : [view bounds].size.height - at.y);
+    }
+    if (platform != NULL) payload->cocoa_new->released(platform, payload, there, session);
 }
 
 - (void)draggingSession:(NSDraggingSession *)session
@@ -222,6 +201,10 @@ sourceOperationMaskForDraggingContext:(NSDraggingContext)context
 
     (void)session;
     _session = nil;
+    ended = true;
+    end.action = action;
+    end.accepted = accepted;
+    if (accepted) end.dropped = true;
     /* AppKit swallows mouse-up inside the drag session; synthesize the matching release on the
      * source window so SDL resets button state (stale release stays filtered by platform.c). */
     if (_srcWindowNumber > 0 && _hasUpEvent && _btnMask != 0u && NSApp != nil &&
@@ -243,7 +226,7 @@ sourceOperationMaskForDraggingContext:(NSDraggingContext)context
             }
         }
     }
-    if (_shell != NULL &&
+    if (platform == NULL && _shell != NULL &&
         lnv_drag_shell_set_pending_complete_(_shell, action, LNV_OK, accepted, &wake_type) &&
         wake_type != 0u) {
         SDL_Event wakeEv;
@@ -648,11 +631,51 @@ void lnv_cocoa_drag_pump_(LnvPlatform *p, void *state)
     bool accepted = false;
     if (st == NULL || st->active_shell == NULL) return;
     if (lnv_drag_shell_take_pending_complete_(st->active_shell, &drag_id, &action, &res, &accepted)) {
+        LnvDragOutEventData end;
+        memset(&end, 0, sizeof(end));
+        if (st->active_source != nil) end = st->active_source->end;
+        end.drag_id = drag_id;
+        end.action = action;
+        end.result = res;
+        end.accepted = accepted;
+        /* Whoever moves files moves them itself: there is nothing left to remove. */
+        end.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE &&
+                            (p->active_drag_payload == NULL || p->active_drag_payload->file_count == 0u);
         @autoreleasepool {
             lnv_cocoa_drag_clear_active_(st);
         }
-        lnv_platform_drag_finish_(p, drag_id, action, res, accepted);
+        lnv_platform_drag_end_(p, &end);
     }
+}
+
+/* With an offer or a session: until the button is released, as on Windows. */
+static void lnv_cocoa_drag_wait_(LnvPlatform *p, LnvCocoaDragState_ *st, LnvPlatformWindow *src, uint64_t drag_id, LnvDragPayload_ *payload)
+{
+    LnvCocoaDragSource_ *source = [st->active_source retain];
+    LnvDragOutEventData end;
+    bool files = payload->file_count > 0u;
+    uint32_t i;
+    p->in_drag_modal = true;
+    p->drag_frame_ns = 0;
+    lnv_platform_drag_emit_cancel_(p, src);
+    payload->cocoa_new->run(p, &source->ended);
+    p->in_drag_modal = false;
+    for (i = 0u; payload->offer != NULL && i < payload->offer->offer.type_count; ++i) {
+        if (lnv_clip_offer_is_files_(payload->offer, i)) files = true;
+    }
+    end = source->end;
+    end.drag_id = drag_id;
+    if (payload->offer != NULL && payload->offer->files_result != LNV_OK) {
+        memset(&end, 0, sizeof(end));
+        end.drag_id = drag_id;
+        end.result = payload->offer->files_result;         /* as if nothing was dropped */
+    }
+    end.remove_source = end.accepted && end.action == LNV_DRAG_ACTION_MOVE && !files;      /* whoever moves files moves them itself */
+    source->platform = NULL;
+    source->payload = NULL;
+    [source release];
+    lnv_cocoa_drag_clear_active_(st);
+    lnv_platform_drag_end_(p, &end);
 }
 
 static bool lnv_cocoa_add_type_mapping_(NSMutableArray<NSPasteboardType> *types,
@@ -711,7 +734,8 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
         uint32_t mimeCount = 0u;
         char *filesBuf = NULL;
         uint32_t fileCount = 0u;
-        LnvCocoaDragProvider_ *provider = nil;
+        LnvCocoaGiver_ *provider = nil;
+        LnvCocoaGiver_ *offered = nil;     /* lives as long as the pool */
         LnvCocoaDragSource_ *source = nil;
         NSImage *previewImg;
         CGFloat imgW = 1.0, imgH = 1.0, hx = 0.0, hy = 0.0;
@@ -799,8 +823,16 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
 
         if ([itemTypes count] > 0u) {
             NSPasteboardItem *pbItem = [[NSPasteboardItem alloc] init];
-            provider = [[LnvCocoaDragProvider_ alloc] initWithShell:shell utiToMime:utiToMime];
+            provider = [[LnvCocoaGiver_ alloc] init];
+            if (provider != nil) {
+                provider->give = lnv_cocoa_drag_give_;
+                provider->let_go = lnv_cocoa_drag_let_go_;
+                provider->user = shell;
+                provider->names = [utiToMime copy];
+                lnv_drag_shell_retain_(shell);
+            }
             if (pbItem != nil && provider != nil && [pbItem setDataProvider:provider forTypes:itemTypes]) {
+                (void)[pbItem setData:[NSData data] forType:LNV_COCOA_DRAG_MARK_];
                 NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:pbItem];
                 if (di != nil) {
                     [dragItems addObject:di];
@@ -808,6 +840,14 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                 }
             }
             [pbItem release];
+        }
+
+        /* 3. An offer; what came before it has precedence for the same type. */
+        if (payload->offer != NULL) {
+            for (NSPasteboardItem *item in payload->cocoa_new->items(p, payload, &offered)) {
+                NSDraggingItem *di = [[[NSDraggingItem alloc] initWithPasteboardWriter:item] autorelease];
+                if (di != nil) [dragItems addObject:di];
+            }
         }
 
         if ([dragItems count] == 0u) {
@@ -876,7 +916,17 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
             [source markSelfRetained];
             st->active_shell = shell;
             st->active_source = source;
-            lnv_platform_drag_emit_cancel_(p, src);
+            if (payload->cocoa_new != NULL) {
+                source->platform = p;
+                source->payload = payload;
+                lnv_cocoa_drag_wait_(p, st, src, drag_id, payload);
+                if (out_is_sync != NULL) *out_is_sync = true;
+            } else {
+                lnv_platform_drag_emit_cancel_(p, src);
+            }
+        }
+        if (offered != nil) {
+            offered->user = NULL;                          /* the system can keep it until the next drag */
         }
     }
     return rc;
@@ -893,7 +943,16 @@ LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id)
         /* AppKit exposes no public NSDraggingSession -cancel selector. Mark cancel requested so
          * sourceOperationMaskForDraggingContext returns NSDragOperationNone (preventing Finder or
          * targets from moving/copying files), unbind payload so late data queries return empty,
-         * and keep wake_type + active_drag_id alive until endedAtPoint:operation: finishes. */
+         * and keep wake_type + active_drag_id alive until endedAtPoint:operation: finishes.
+         * What the user would do ends it at once: an Esc, which AppKit takes from our own queue while
+         * the button is down. */
+        if (st->active_source != nil && !st->active_source->released && !st->active_source->ended &&
+            !lnv_drag_shell_is_cancel_requested_(st->active_shell)) {
+            NSEvent *esc = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+                                           timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:0 context:nil
+                                          characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53];
+            if (esc != nil) [NSApp postEvent:esc atStart:YES];
+        }
         lnv_drag_shell_request_cancel_(st->active_shell);
         if (st->active_source != nil) {
             [st->active_source cancelVisualFeedback];

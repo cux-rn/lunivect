@@ -79,6 +79,15 @@ LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char
 
 #endif
 
+#if defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)
+/* offer_cocoa.m. Reading stays on this thread there: NSPasteboard does not bear another one. */
+#define LNV_CLIP_COCOA_ 1
+LnvResult lnv_cocoa_clip_offer_put_(LnvPlatform *p, LnvClipOffer_ *o, const char *fn);
+/* Makes what has not been made yet, as far as it can be, and releases the offer. */
+void lnv_cocoa_clip_offer_flush_(LnvPlatform *p);
+const struct LnvCocoaDragNew_ *lnv_cocoa_drag_new_(void);
+#endif
+
 #if defined(_WIN32) || defined(LNV_PLATFORM_HAS_IOS)
 /* Reading on another thread, where the system can: Windows (clipboard_offer_win32.c) and iOS (ios_clipboard.m). */
 #define LNV_CLIP_ASIDE_ 1
