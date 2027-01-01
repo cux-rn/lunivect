@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MIT
-name: Windows ARM64 (branch)
+name: Soak (branch)
 on:
   push:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  call:
+  soak:
     permissions:
       contents: read
-    uses: ./.github/workflows/windows-arm.yml
+    uses: ./.github/workflows/soak.yml
     with:
-      builds: win-msvc-release
-      some: 'lnv_soak --minutes 4 --leak device'
+      minutes: '4'
+      systems: 'windows linux macos'

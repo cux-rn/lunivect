@@ -42,6 +42,12 @@ uint32_t soak_rounds_left_out(uint32_t rounds);
 #define SOAK_MIN_ROUNDS 6u
 SoakTrend soak_judge(SoakWhat what, const double *values, uint32_t rounds);
 
+/* How many rounds come before the first one that loses the device. A device that is made anew gives back what the driver has kept for the old one,
+ * and so hides that it grew: two thirds of the rounds leave it alone. `lost`, `others`: whether that load is there, and any other one. */
+uint32_t soak_rounds_before_loss(uint32_t rounds, bool lost, bool others);
+/* With fewer, one of the two parts has not enough that count. */
+#define SOAK_ROUNDS_LEAST 24u
+
 /* Whether soak_judge finds what it should and nothing else, with numbers made up for it. 0: yes. */
 int soak_test_judge(void);
 

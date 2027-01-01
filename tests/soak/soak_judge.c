@@ -56,6 +56,11 @@ uint32_t soak_rounds_left_out(uint32_t rounds)
     return quarter < 2u ? 2u : quarter > 10u ? 10u : quarter;
 }
 
+uint32_t soak_rounds_before_loss(uint32_t rounds, bool lost, bool others)
+{
+    return !lost ? rounds : !others ? 0u : rounds - rounds / 3u;
+}
+
 SoakTrend soak_judge(SoakWhat what, const double *values, uint32_t rounds)
 {
     SoakTrend t;
@@ -113,6 +118,17 @@ int soak_test_judge(void)
             printf("    wrong\n");
             ++wrong;
         }
+    }
+    for (i = SOAK_ROUNDS_LEAST; i <= 240u; ++i) {
+        const uint32_t before = soak_rounds_before_loss(i, true, true), after = i - before;
+        if (before < after || before - soak_rounds_left_out(before) < SOAK_MIN_ROUNDS || after - soak_rounds_left_out(after) < SOAK_MIN_ROUNDS) {
+            printf("%u rounds: %u and %u are too few\n", (unsigned)i, (unsigned)before, (unsigned)after);
+            ++wrong;
+        }
+    }
+    if (soak_rounds_before_loss(30u, false, true) != 30u || soak_rounds_before_loss(30u, true, false) != 0u) {
+        printf("only one kind of load: all rounds are one part\n");
+        ++wrong;
     }
     return wrong;
 }
