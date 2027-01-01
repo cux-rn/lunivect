@@ -342,7 +342,10 @@ static LnvResult dt_full_layer_off(void)
 
 static void dt_full_lag(void)
 {
-    if (d.seen[0].frames < 30u || d.seen[1].frames < 30u) return;
+    if (d.seen[0].frames < 30u || d.seen[1].frames < 30u) {
+        dt_report_line(d.p->report, "桌面：全屏时从画到看见：屏幕没有说几时看见（%u 帧和 %u 帧说了），量不出来", d.seen[0].frames, d.seen[1].frames);
+        return;
+    }
     dt_report_line(d.p->report, "桌面：全屏时从画到看见：能拖文件进来时 %.1f 毫秒，关掉以后 %.1f 毫秒", (double)d.seen[0].lag_ns / d.seen[0].frames / 1e6,
                    (double)d.seen[1].lag_ns / d.seen[1].frames / 1e6);
 }
