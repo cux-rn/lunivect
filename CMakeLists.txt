@@ -2,11 +2,24 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.25)
 
+# The oldest macOS that programs run on (docs/architecture/11-cross-platform.md §1). Whoever says another one, here or with
+# MACOSX_DEPLOYMENT_TARGET, gets that. CMake wants it before project(); where that has been said already, or a toolchain file says what the
+# system is, see below.
+set(LNV_OLDEST_MACOS "12.0")
+if(CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME AND NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET
+        AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${LNV_OLDEST_MACOS}" CACHE STRING "The oldest macOS that this runs on")
+endif()
+
 project(Lunivect
     VERSION 0.1.0
     DESCRIPTION "Cross-platform native graphics & multimedia framework"
     HOMEPAGE_URL "https://github.com/cux-rn/lunivect"
     LANGUAGES C CXX)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${LNV_OLDEST_MACOS}")
+endif()
 
 # Objective-C is used only on Apple platforms (ADR-0012: src/gpu/metal/ and Apple Metal tests).
 if(APPLE)

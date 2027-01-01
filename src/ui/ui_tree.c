@@ -1686,11 +1686,13 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
            of the three nodes. Hold callback_depth so nothing is reclaimed, then validate again from the handles
            (ui_internal.h, re-entrancy rules). */
         LnvNode old_parent = cn->parent;
+        bool had_hidden_focus = (old_parent.id != parent.id) && lnv_uisem_child_had_hidden_focus_(ui, old_parent, child);
         ui->callback_depth++;
         lnv_uitree_unlink_(ui, cn);
         if (old_parent.id != parent.id) {
             lnv_uiev_on_node_detach_(ui, cn, old_parent);
-            lnv_uisem_notify_structure_(ui, old_parent);
+            if (had_hidden_focus) lnv_uisem_notify_structure_forced_(ui, old_parent);
+            else lnv_uisem_notify_structure_(ui, old_parent);
         }
         ui->callback_depth--;
         r = lnv_uitree_check_insert_(ui, parent, child, before, part, fn, &pn, &cn, &bn, &noop);
@@ -1736,9 +1738,32 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
         lnv_w_tab_view_on_child_inserted_(ui, parent, child);
         ui->callback_depth--;
     }
-    lnv_uisem_notify_structure_(ui, parent);
+    if (lnv_uisem_child_had_hidden_focus_(ui, parent, child)) lnv_uisem_notify_structure_forced_(ui, parent);
+    else lnv_uisem_notify_structure_(ui, parent);
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
+}
+
+/* `child` has no parent, and it has been looked at whether it can have this one. */
+static void lnv_uitree_link_last_(LnvUi *ui, LnvUiNode_ *pn, LnvUiNode_ *cn)
+{
+    cn->parent = pn->self_handle;
+    cn->prev_sibling = pn->last_child;
+    cn->next_sibling.id = 0u;
+    if (pn->last_child.id != 0u) {
+        LnvUiNode_ *last = lnv_ui_get_node_(ui, pn->last_child);
+        if (last != NULL) last->next_sibling = cn->self_handle;
+    } else {
+        pn->first_child = cn->self_handle;
+    }
+    pn->last_child = cn->self_handle;
+    pn->child_count++;
+    if (ui->machines != NULL) ui->machines->find = true;
+    if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+    cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (lnv_uisem_child_had_hidden_focus_(ui, pn->self_handle, cn->self_handle)) lnv_uisem_notify_structure_forced_(ui, pn->self_handle);
+    else lnv_uisem_notify_structure_(ui, pn->self_handle);
 }
 
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
@@ -1769,10 +1794,12 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     if (cn->parent.id != 0u) {
         /* Same as lnv_node_insert_before: callbacks run while unlinking; re-check both nodes afterwards. */
         LnvNode old_parent = cn->parent;
+        bool had_hidden_focus = lnv_uisem_child_had_hidden_focus_(ui, old_parent, child);
         ui->callback_depth++;
         lnv_uitree_unlink_(ui, cn);
         lnv_uiev_on_node_detach_(ui, cn, old_parent);
-        lnv_uisem_notify_structure_(ui, old_parent);
+        if (had_hidden_focus) lnv_uisem_notify_structure_forced_(ui, old_parent);
+        else lnv_uisem_notify_structure_(ui, old_parent);
         ui->callback_depth--;
         pn = lnv_ui_get_node_(ui, parent);
         cn = lnv_uitree_movable_(ui, child);
@@ -1791,23 +1818,36 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
                                 (unsigned)LNV_UI_MAX_DEPTH);
         }
     }
-    cn->parent = parent;
-    cn->prev_sibling = pn->last_child;
-    cn->next_sibling.id = 0u;
-    if (pn->last_child.id != 0u) {
-        LnvUiNode_ *last = lnv_ui_get_node_(ui, pn->last_child);
-        if (last != NULL) last->next_sibling = child;
-    } else {
-        pn->first_child = child;
-    }
-    pn->last_child = child;
-    pn->child_count++;
-    if (ui->machines != NULL) ui->machines->find = true;
-    if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
-    cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_structure_(ui, parent);
+    lnv_uitree_link_last_(ui, pn, cn);
     return LNV_OK;
+}
+
+LnvResult lnv_uitree_may_rehang_(const LnvUi *ui, LnvNode child, LnvNode parent, bool secondary)
+{
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, child), *pn = lnv_ui_get_node_(ui, parent);
+    if (cn == NULL || pn == NULL) return LNV_ERR_STALE_HANDLE;
+    if (secondary && ui->viewport_count > 0u && lnv_uitree_subtree_has_viewport_root_(ui, child)) return LNV_ERR_PRECONDITION;
+    return lnv_uitree_depth_from_root_(ui, pn) + 1u + lnv_uitree_subtree_height_(ui, cn) <= LNV_UI_MAX_DEPTH ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED;
+}
+
+void lnv_uitree_rehang_(LnvUi *ui, LnvNode child, LnvNode parent)
+{
+    LnvUiNode_ *pn = lnv_ui_get_node_(ui, parent), *cn = lnv_ui_get_node_(ui, child);
+    LnvNode old_parent;
+    uint16_t hidden;
+    bool had_hidden_focus;
+    if (pn == NULL || cn == NULL || cn->parent.id == 0u || cn->parent.id == parent.id) return;
+    old_parent = cn->parent;
+    had_hidden_focus = lnv_uisem_child_had_hidden_focus_(ui, old_parent, child);
+    hidden = (uint16_t)(cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+    lnv_uitree_unlink_(ui, cn);
+    cn->flags |= hidden;
+    lnv_uilay_root_left_(ui);
+    if (had_hidden_focus) lnv_uisem_notify_structure_forced_(ui, old_parent);
+    else lnv_uisem_notify_structure_(ui, old_parent);
+    lnv_uitree_link_last_(ui, pn, cn);
+    lnv_uilay_invalidate_subtree_measure_ext_(ui, child);   /* the other window can have another scale */
+    lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
 }
 
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child)
@@ -2789,13 +2829,17 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     ui->viewports[free_idx].window_focused = true;
     ui->viewport_count++;
 
-    rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
-    lnv_ui_mark_node_dirty_(ui, rn, LNV_UI_DIRTY_ALL);
-    if (rn->parent.id != 0u) {
-        LnvUiNode_ *pn = lnv_ui_get_node_(ui, rn->parent);
-        if (pn != NULL) {
-            lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_structure_(ui, rn->parent);
+    {
+        bool had_hidden_focus = (rn->parent.id != 0u) && lnv_uisem_child_had_hidden_focus_(ui, rn->parent, rn->self_handle);
+        rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
+        lnv_ui_mark_node_dirty_(ui, rn, LNV_UI_DIRTY_ALL);
+        if (rn->parent.id != 0u) {
+            LnvUiNode_ *pn = lnv_ui_get_node_(ui, rn->parent);
+            if (pn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                if (had_hidden_focus) lnv_uisem_notify_structure_forced_(ui, rn->parent);
+                else lnv_uisem_notify_structure_(ui, rn->parent);
+            }
         }
     }
     *out_viewport = candidate_id;
@@ -2943,17 +2987,21 @@ static void lnv_ui_viewport_release_pending_(LnvUi *ui, LnvViewportId candidate_
     }
 }
 
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y)
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units)
 {
     LnvUiViewport_ *slot;
-    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
-    if (!isfinite(desktop_x) || !isfinite(desktop_y)) return;
-    if (desktop_x < -32768.0f) desktop_x = -32768.0f;
-    else if (desktop_x > 32768.0f) desktop_x = 32768.0f;
-    if (desktop_y < -32768.0f) desktop_y = -32768.0f;
-    else if (desktop_y > 32768.0f) desktop_y = 32768.0f;
+    if (ui == NULL || !isfinite(desktop_x) || !isfinite(desktop_y)) return;
+    desktop_x = fmaxf(-32768.0f, fminf(desktop_x, 32768.0f));
+    desktop_y = fmaxf(-32768.0f, fminf(desktop_y, 32768.0f));
+    if (viewport == LNV_VIEWPORT_MAIN) {
+        ui->main_pos = lnv_vec2(desktop_x, desktop_y);
+        ui->main_units = units;
+        return;
+    }
     slot = lnv_ui_viewport_find_(ui, viewport);
     if (slot == NULL) return;
+    slot->units = units;
+    if (!(units > 0.0f)) return; /* it stays where it was, for when it comes back */
     slot->has_effective_pos = true;
     slot->last_pos_x = desktop_x;
     slot->last_pos_y = desktop_y;
@@ -3198,13 +3246,17 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
     ui->viewports[slot_idx].window_focused = true;
     ui->viewport_count++;
 
-    rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
-    lnv_ui_mark_node_dirty_(ui, rn, LNV_UI_DIRTY_ALL);
-    if (rn->parent.id != 0u) {
-        LnvUiNode_ *pn = lnv_ui_get_node_(ui, rn->parent);
-        if (pn != NULL) {
-            lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_structure_(ui, rn->parent);
+    {
+        bool had_hidden_focus = (rn->parent.id != 0u) && lnv_uisem_child_had_hidden_focus_(ui, rn->parent, rn->self_handle);
+        rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
+        lnv_ui_mark_node_dirty_(ui, rn, LNV_UI_DIRTY_ALL);
+        if (rn->parent.id != 0u) {
+            LnvUiNode_ *pn = lnv_ui_get_node_(ui, rn->parent);
+            if (pn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                if (had_hidden_focus) lnv_uisem_notify_structure_forced_(ui, rn->parent);
+                else lnv_uisem_notify_structure_(ui, rn->parent);
+            }
         }
     }
     memset(staged, 0, sizeof(*staged));

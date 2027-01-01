@@ -6,6 +6,7 @@
 
 - CMake ≥ 3.25、Ninja
 - 编译器：Windows（MSVC 2022 或 clang-cl）、Linux（GCC 或 Clang）、macOS（AppleClang / Xcode）、Android（NDK r30，API 26+）
+- 编出来的程序面向的最低系统：Windows 10 1809、macOS 12、Android 8.0（API 26）、iOS 15（Windows 10 和 26 以前的 macOS 还没有实际试过）
 
 ## 1.2 从源码构建并运行示例
 
@@ -63,6 +64,14 @@ cmake -S my_app -B my_app/build -DCMAKE_PREFIX_PATH=/path/to/dist
    add_executable(my_app main.c)
    target_link_libraries(my_app PRIVATE Lunivect::App Lunivect::Layout)
    ```
+
+   **macOS**：SDK 里的库是给 macOS 12.0 和以后的系统编的。你的工程不写目标版本时，编出来的程序只能在和你一样新的系统上打开，所以在 `project()` 之前写上：
+
+   ```cmake
+   set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "")
+   ```
+
+   比 12.0 低的写法不支持，链接时会有警告。从源码编、或者用 `add_subdirectory` 时，Lunivect 自己的库没有写就是 12.0，你写了别的就照你的。
 
    静态目标会自动传递已安装的私有静态依赖（如 `Lunivect::Platform` 依赖私有 SDL3，`Lunivect::Text` 在 Linux 上需要 `fontconfig` 开发包）。
 
@@ -351,12 +360,41 @@ while (r == LNV_OK && lnv_platform_poll_event(platform, &ev)) {
 
 - 返回 `LNV_OK` 只表示表收下了。每个热键能不能用要单独问，在设置里显示出来，让用户换一个。
 - 字母、数字、标点、空格、回车、退格之类要带 Ctrl、Alt 或 Super（macOS 上是 Command），不然用户就打不了字了；F1 到 F24、Print Screen、小键盘可以单独用。
-- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。在别的程序里换的，macOS 上要等我们的窗口下一次收到按键才跟过来，Windows 上标点也是（KI-2127）。
+- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。在别的程序里换也一样；只有 Windows 上的标点要等我们的窗口下一次收到按键才跟过来（KI-2127）。
 - 不要写死，要让用户能改、能关。Windows 上 Ctrl+Alt 就是很多键盘的 AltGr，会挡住打字；F12 留给调试器。
 - 支持 Windows、macOS、X11。**Wayland 会话里还没有做**，每个热键的状态是 `LNV_ERR_UNSUPPORTED`；Android、iOS 上 `lnv_platform_hotkeys_set` 返回这个错误（清空除外）。
 - 播放、暂停这些媒体键不用注册，见 `lunivect/media_controls.h`。
 
-## 1.13 按语言排序
+## 1.13 用你的程序打开文件
+
+用户在访达、资源管理器里双击一个文件，或者选“打开方式”，你的程序收到 `LNV_EVENT_OPEN_FILES`：
+
+```c
+static void on_event(const LnvEvent *ev)
+{
+    uint32_t i;
+    if (ev->type != LNV_EVENT_OPEN_FILES) return;
+    for (i = 0u; i < ev->u.open_files.count; ++i) puts(ev->u.open_files.paths[i]); /* 只在这一次有效，要留着就复制 */
+}
+```
+
+- **macOS**：程序开没开都是这个事件，启动它的那个文件也是，不在命令行参数里。要让访达知道你能开什么，在 `.app` 的 `Info.plist` 里写：
+
+  ```xml
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Text</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key><array><string>public.plain-text</string></array>
+    </dict>
+  </array>
+  ```
+
+- **Windows、Linux**：系统每次都启动一个新的程序，文件在命令行参数里。只想开一个，就写 `LnvAppDesc.single_instance`，后来的把命令行参数（不含程序名）原样交给先开的就退出，先开的收到这个事件；第一次启动的文件还是在参数里。
+- Android 见《[做一个安卓程序](10-android-app.md)》。
+
+## 1.14 按语言排序
 
 `lnv_str_cmp_natural`（§1.7）按码位排，“李”和“张”谁在前没有道理。给用户看的列表用 `lunivect/collate.h`（在 `Lunivect::Platform` 里）：中文按拼音，德语的 ä 挨着 a，数字按大小（Windows 上不超过 19 位）。
 

@@ -228,19 +228,20 @@ bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *w
     return true;
 }
 
-bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal)
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, double dx, double dy, bool has_goal)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiScrollMotion_ *m;
     /* Before the first layout nobody knows how far it may go: the motion would end at the start. */
-    if (n == NULL || !n->layout.has_arranged || lnv_uiscroll_hooks_(ui, n) == NULL || !lnv_uiscroll_may_move_(ui)) {
+    if (n == NULL || !n->layout.has_arranged || !isfinite(dx) || !isfinite(dy) ||
+        lnv_uiscroll_hooks_(ui, n) == NULL || !lnv_uiscroll_may_move_(ui)) {
         return false;
     }
     m = lnv_uiscroll_get_(ui, node);
     if (m == NULL) return false;
     lnv_uiscroll_take_over_(ui, m);
-    m->left[0] = (double)delta.x;
-    m->left[1] = (double)delta.y;
+    m->left[0] = dx;
+    m->left[1] = dy;
     m->spring = true;
     m->has_goal = has_goal;
     return true;

@@ -118,24 +118,75 @@ void dt_report_close(DtReport *r)
     r->allocator = NULL;
 }
 
+/* ==== What is nobody's business =============================================================== */
+
+static char g_hidden[8][256];
+static uint32_t g_hidden_count;
+
+void dt_report_hide(const char *name)
+{
+    uint32_t at;
+    if (name == NULL || name[0] == '\0' || strlen(name) >= sizeof(g_hidden[0]) || g_hidden_count >= LNV_ARRAY_COUNT(g_hidden)) return;
+    /* The longest one first: "Mac mini" is in "Bobby's Mac mini", and that would not be found any more. */
+    for (at = g_hidden_count; at > 0u && strlen(g_hidden[at - 1u]) < strlen(name); --at) memcpy(g_hidden[at], g_hidden[at - 1u], sizeof(g_hidden[0]));
+    memcpy(g_hidden[at], name, strlen(name) + 1u);
+    g_hidden_count += 1u;
+}
+
+static char dt_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+static bool dt_in_word(char c) { return (dt_lower(c) >= 'a' && dt_lower(c) <= 'z') || (c >= '0' && c <= '9'); }
+
+/* `word` is at `at`, and not in the middle of a longer one: "mac" is not in "macOS". */
+static bool dt_word_at(const char *text, size_t at, const char *word, size_t len)
+{
+    size_t i;
+    for (i = 0u; i < len; ++i) if (dt_lower(text[at + i]) != dt_lower(word[i])) return false;      /* also at the end of `text` */
+    return !(at > 0u && dt_in_word(text[at - 1u]) && dt_in_word(word[0])) && !(dt_in_word(text[at + len]) && dt_in_word(word[len - 1u]));
+}
+
+static size_t dt_cover(char *text, size_t at, size_t len)
+{
+    const size_t stars = len < 3u ? len : 3u;
+    memset(text + at, '*', stars);
+    memmove(text + at + stars, text + at + len, strlen(text + at + len) + 1u);
+    return at + stars;
+}
+
+void dt_report_clean(char *text)
+{
+    static const char *const roots[] = {"/Users/", "/home/", "/Volumes/", "/private/", "/var/folders/", "\\Users\\"};
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(roots); ++i) {
+        char *at = strstr(text, roots[i]);
+        if (at != NULL) (void)dt_cover(text, (size_t)(at - text), strlen(at));       /* a name can have spaces in it: all the rest */
+    }
+    for (i = 0u; i < g_hidden_count; ++i) {
+        const size_t len = strlen(g_hidden[i]);
+        size_t at = 0u;
+        while (text[at] != '\0') at = dt_word_at(text, at, g_hidden[i], len) ? dt_cover(text, at, len) : at + 1u;
+    }
+}
+
+#define DT_LINE_BYTES 400u
+
 void dt_report_line(DtReport *r, const char *format, ...)
 {
-    char line[448];
-    int n, m;
+    char line[1100];
+    int n;
     size_t len, i;
     va_list args;
     if (r->file == NULL) return;
     n = snprintf(line, sizeof(line), "%9.3f  ", (double)(lnv_time_now_ns() - r->begin_ns) / 1e9);
     if (n < 0 || n >= 40) return;
     va_start(args, format);
-    m = vsnprintf(line + n, 401u, format, args);
+    if (vsnprintf(line + n, sizeof(line) - (size_t)n, format, args) < 0) line[n] = '\0';
     va_end(args);
-    if (m < 0) return;
-    len = (size_t)n + (m > 400 ? 400u : (size_t)m);
-    /* Not in the middle of a letter. */
-    if (m > 400) {
-        while (len > (size_t)n && ((unsigned char)line[len - 1u] & 0xC0u) == 0x80u) --len;
-        if (len > (size_t)n && (unsigned char)line[len - 1u] >= 0xC0u) --len;
+    dt_report_clean(line + n);                                /* before it is cut: half a name is still one */
+    len = strlen(line);
+    if (len > (size_t)n + DT_LINE_BYTES) {
+        len = (size_t)n + DT_LINE_BYTES;
+        /* Not in the middle of a letter. */
+        while (len > (size_t)n && ((unsigned char)line[len] & 0xC0u) == 0x80u) --len;
     }
     for (i = (size_t)n; i < len; ++i) {
         if (line[i] == '\n' || line[i] == '\r') line[i] = ' ';

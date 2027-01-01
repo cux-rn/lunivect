@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "color.h"
+#include "desk.h"
 #include "sound.h"
 #include "voice.h"
 #include "system.h"
@@ -14,13 +15,17 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const unsigned char dt_layout[] = {
 #include "device-test.lnvl.inc" /* the bytes of the file: embed.cmake */
 };
 
-static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "颜色", "读屏", "前后台", "导出"};
+static const char *const k_title[DT_PAGE_ALL] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "颜色", "读屏", "前后台", "导出", "用手做", "全屏"};
+/* Of a computer, in the order of the tabs. */
+static const uint32_t k_computer[] = {DT_PAGE_DEVICE, DT_PAGE_DRAW, DT_PAGE_TYPE, DT_PAGE_SOUND, DT_PAGE_COLOR, DT_PAGE_VOICE, DT_PAGE_DESK, DT_PAGE_RESULT};
 
 /* One for each finger. */
 static const LnvColor8 k_color[DT_FINGERS] = {{229u, 72u, 77u, 255u},  {0u, 114u, 245u, 255u}, {46u, 158u, 91u, 255u}, {245u, 145u, 0u, 255u},
@@ -49,10 +54,10 @@ void dt_pages_say(DtPages *p, const char *path, const char *text) { dt_set_text(
 /* The colour alone does not say it to somebody who listens. */
 static void tell_tabs(const DtPages *p)
 {
-    char name[] = "tab0";
+    char name[8];
     uint32_t i;
-    for (i = 0u; i < DT_PAGE_COUNT; ++i) {
-        name[3] = (char)('0' + i);
+    for (i = 0u; i <= DT_PAGE_DESK; ++i) {
+        (void)snprintf(name, sizeof(name), "tab%u", (unsigned)i);
         (void)lnv_node_set_state(p->ui, lnv_ui_find(p->ui, lnv_ui_root(p->ui), name), LNV_STATE_SELECTED, i == p->page);
     }
 }
@@ -73,15 +78,24 @@ static LnvResult speak_chinese(LnvUi *ui)
 
 void dt_pages_open(DtPages *p, uint32_t page)
 {
-    if (page >= DT_PAGE_COUNT) return;
+    uint32_t i;
+    if (page >= (p->computer ? DT_PAGE_ALL : DT_PAGE_COUNT)) return;
     if (p->page == DT_PAGE_SOUND) dt_sound_leave(p);
     p->page = page;
     dt_set(p, "ui.page", lnv_value_int((int32_t)page));
     dt_set_text(p, "ui.title", k_title[page]);
-    dt_setf(p, "ui.count", "%u / %u", page + 1u, DT_PAGE_COUNT);
+    if (!p->computer) {
+        dt_setf(p, "ui.count", "%u / %u", page + 1u, DT_PAGE_COUNT);
+    } else {
+        dt_set_text(p, "ui.count", "");
+        for (i = 0u; i < LNV_ARRAY_COUNT(k_computer); ++i) {
+            if (k_computer[i] == page) dt_setf(p, "ui.count", "%u / %u", i + 1u, (unsigned)LNV_ARRAY_COUNT(k_computer));
+        }
+    }
     if (page == DT_PAGE_DRAW) {
         dt_frames_begin(&p->frames, p->max_fps);
         p->frames_told_ns = 0;
+        p->frames_left_out = 0u;
         p->frames_done = p->frames_full = false;
         dt_set_text(p, "draw.frames", "正在量……");
     }
@@ -90,6 +104,16 @@ void dt_pages_open(DtPages *p, uint32_t page)
     if (page == DT_PAGE_VOICE) dt_voice_tell(p);
     if (p->opened != NULL) p->opened(p->user, page);
     dt_color_open(p, page == DT_PAGE_COLOR);
+    dt_desk_look(p);
+}
+
+void dt_pages_computer(DtPages *p)
+{
+    p->computer = true;
+    dt_set(p, "ui.computer", lnv_value_bool(true));
+    dt_sound_computer(p);
+    dt_voice_tell(p);
+    dt_pages_open(p, p->page);
 }
 
 void dt_pages_set_device(DtPages *p, const DtDevice *d, const char *gpu, bool broke_off)
@@ -136,11 +160,11 @@ void dt_pages_set_start(DtPages *p, int64_t given_ns, int64_t seen_ns, uint32_t 
 
 /* ==== Frames ================================================================================== */
 
-bool dt_pages_moves(const DtPages *p) { return p->page == DT_PAGE_DRAW; }
+bool dt_pages_moves(const DtPages *p) { return p->page == DT_PAGE_DRAW || p->page == DT_PAGE_FULL; }
 
 const char *dt_pages_excuse(const DtDevice *d)
 {
-    if (d->simulated) return "模拟器看电脑忙不忙";
+    if (d->simulated) return "模拟器和虚拟机看电脑忙不忙";
     if (d->low_power) return "低电量模式开着";
     if (d->hot) return "设备太热";
     return NULL;
@@ -153,6 +177,8 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
     const char *verdict;
     int n;
     if (p->page != DT_PAGE_DRAW) return;
+    /* A display that says when it was does not say it of every frame on a Mac. Silent for a second: it no longer does. */
+    if (!real && p->frames_real && f->last_ns != 0 && shown_ns - f->last_ns < LNV_NS_PER_SEC) return;
     if (real != p->frames_real) {                      /* the first news from the display: what was counted before is of another kind */
         p->frames_real = real;
         dt_frames_begin(f, p->max_fps);
@@ -169,6 +195,10 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
     n = snprintf(text, sizeof(text), "平均每秒 %.1f 帧（屏幕最高 %u），最慢一帧 %.1f 毫秒，%u 帧里慢了 %u 帧。%s", (double)dt_frames_per_second(f),
                  p->max_fps, (double)f->worst_ns / 1e6, f->count, f->late, verdict);
     if (n < 0) return;
+    if (p->frames_left_out > 0u) {
+        const size_t at = strlen(text);
+        (void)snprintf(text + at, sizeof(text) - at, "系统说有 %u 帧没有上屏。", p->frames_left_out);
+    }
     dt_set_text(p, "draw.frames", text);
     if (!p->frames_done && f->sum_ns >= 5 * LNV_NS_PER_SEC) {
         p->frames_done = true;
@@ -176,6 +206,13 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
         p->frames_runs += 1u;
         dt_report_line(p->report, "量帧 5 秒（%s）：%s", real ? "屏幕给的时间" : "程序自己的时间", text);
     }
+}
+
+void dt_pages_frame_left_out(DtPages *p, int64_t given_ns)
+{
+    if (p->page != DT_PAGE_DRAW) return;
+    p->frames_left_out += 1u;
+    dt_pages_frame(p, given_ns, false, 0);
 }
 
 static void on_measure(LnvUi *ui, LnvUiEvent *e, void *user)
@@ -410,7 +447,7 @@ void dt_pages_done(DtPages *p, DtStep step)
 static void on_page(LnvUi *ui, LnvUiEvent *e, void *user)
 {
     const char *name = lnv_node_name(ui, e->current);
-    if (name != NULL && strncmp(name, "tab", 3u) == 0) dt_pages_open((DtPages *)user, (uint32_t)(name[3] - '0'));
+    if (name != NULL && strncmp(name, "tab", 3u) == 0) dt_pages_open((DtPages *)user, (uint32_t)strtoul(name + 3, NULL, 10));
 }
 
 static void on_share(LnvUi *ui, LnvUiEvent *e, void *user)
@@ -464,11 +501,13 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     if (r == LNV_OK) r = dt_sound_register(p);
     if (r == LNV_OK) r = dt_color_register(p);
     if (r == LNV_OK) r = dt_voice_register(p);
+    if (r == LNV_OK) r = dt_desk_register(p);
     if (r == LNV_OK) r = speak_chinese(ui);
     if (r == LNV_OK) r = lnv_store_create(ctx, NULL, &p->store);
     if (r != LNV_OK) return r;
     dt_pages_open(p, DT_PAGE_DEVICE);
     dt_set(p, "ui.flat", lnv_value_bool(false));
+    dt_set(p, "ui.computer", lnv_value_bool(false));
     dt_set(p, "dev.broke", lnv_value_bool(false));
     dt_set_text(p, "dev.start", "正在量……");
     dt_set_text(p, "draw.frames", "");
@@ -478,6 +517,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     dt_sound_begin(p);
     dt_color_begin(p);
     dt_voice_begin(p);
+    dt_desk_begin(p);
     for (i = 0u; i < DT_STEP_COUNT; ++i) dt_tell_step(p, i);
     dt_tell_fingers(p);
     dt_tell_zoom(p);
@@ -498,6 +538,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     p->zoom = lnv_ui_find(ui, root, "zoom");
     r = lnv_ui_canvas_set_draw(ui, p->strip, draw_strip, p);
     if (r == LNV_OK) r = lnv_ui_canvas_set_draw(ui, lnv_ui_find(ui, root, "scene"), draw_scene, p);
+    if (r == LNV_OK) r = lnv_ui_canvas_set_draw(ui, lnv_ui_find(ui, root, "fullStrip"), draw_strip, p);
     if (r == LNV_OK) r = lnv_ui_canvas_set_draw(ui, p->pad, draw_pad, p);
     if (r == LNV_OK) r = lnv_ui_canvas_set_draw(ui, p->zoom, draw_zoom, p);
     for (i = 0u; i < LNV_ARRAY_COUNT(pointer) && r == LNV_OK; ++i) r = lnv_node_on(ui, p->pad, pointer[i], 0u, on_pad, p, NULL);
@@ -506,6 +547,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     if (r == LNV_OK) r = dt_typing_create(p);
     if (r == LNV_OK) r = dt_color_create(p);
     if (r == LNV_OK) r = dt_voice_create(p);
+    if (r == LNV_OK) r = dt_desk_create(p);
     return r;
 }
 

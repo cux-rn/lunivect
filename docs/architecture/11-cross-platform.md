@@ -14,6 +14,17 @@
 
 1.0 发布要求：Windows x64、Linux x64、macOS arm64 均为 Tier 1。
 
+**最低系统版本**：
+
+| 系统 | 最低版本 | 写在哪里 |
+|---|---|---|
+| Windows | 10 1809（`01-product-positioning.md` §5） | — |
+| macOS | **12.0**（2027-01-02 定） | 预设里的 `CMAKE_OSX_DEPLOYMENT_TARGET`；没有写目标版本的人由 `CMakeLists.txt` 给 12.0，写了别的（包括环境变量 `MACOSX_DEPLOYMENT_TARGET`）照别人的 |
+| Android | 8.0（API 26） | 预设、`docs/guides/10-android-app.md` |
+| iOS | 15.0 | 预设、`docs/guides/09-ios-app.md` |
+
+macOS 上用到更新的接口时要写 `@available`，编译时 `-Wunguarded-availability-new` 会查，警告当错误。**没有在 macOS 26 以外的版本上运行过**：GitHub 的机器只有新系统。
+
 ## 2. 为什么第二平台选 Linux 而不是 macOS
 
 - Vulkan 后端可以在同一台 Windows 开发机上先行开发与调试，再在 Linux 验证——成本最低。

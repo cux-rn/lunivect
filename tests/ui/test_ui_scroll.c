@@ -5,6 +5,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 #include "ui_derived.h"
 #include "ui_internal.h"
@@ -2026,6 +2027,334 @@ static void test_list_far_off_estimate_settles_fast(void)
     }
 }
 
+/* ==== Million-row smooth scroll (KI-051) ====================================================== */
+
+typedef struct ScMillionTree_ {
+    LnvTreeModel base;
+    uint32_t count;
+} ScMillionTree_;
+
+static uint32_t sc_mtree_child_count_(const LnvTreeModel *m, uint64_t parent_id)
+{
+    return parent_id == LNV_TREE_ROOT_ID ? ((const ScMillionTree_ *)m)->count : 0u;
+}
+
+static uint64_t sc_mtree_child_id_(const LnvTreeModel *m, uint64_t parent_id, uint32_t child_index)
+{
+    LNV_UNUSED(m);
+    return parent_id == LNV_TREE_ROOT_ID ? (uint64_t)child_index + 1ull : 0ull;
+}
+
+static bool sc_mtree_has_children_(const LnvTreeModel *m, uint64_t node_id)
+{
+    LNV_UNUSED(m);
+    return node_id == LNV_TREE_ROOT_ID;
+}
+
+static LnvResult sc_mtree_create_item_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_STACK, out_node);
+}
+
+static void sc_mtree_bind_item_(LnvUi *ui, LnvNode item_node, const LnvTreeModel *model,
+                                uint64_t node_id, uint32_t depth, bool expanded, bool has_children, void *user)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(depth);
+    LNV_UNUSED(expanded);
+    LNV_UNUSED(has_children);
+    LNV_UNUSED(user);
+    lnv_node_set_user(ui, item_node, (void *)(uintptr_t)node_id);
+}
+
+static LnvResult sc_mtable_create_cell_(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out_cell)
+{
+    LNV_UNUSED(column_id);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_STACK, out_cell);
+}
+
+static void sc_mtable_bind_cell_(LnvUi *ui, LnvNode cell_node, const LnvListModel *model,
+                                 uint32_t row_index, uint32_t column_id, void *user)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(column_id);
+    LNV_UNUSED(user);
+    lnv_node_set_user(ui, cell_node, (void *)(uintptr_t)(1000u + row_index));
+}
+
+/* Measure rendered Y of a bound row/cell whose user pointer equals `tag`, relative to `container`. */
+static float sc_tagged_child_y_(const ScRig_ *g, LnvNode container, uintptr_t tag)
+{
+    LnvNode c = lnv_node_first_child(g->ui, container);
+    float base_y = lnv_node_window_bounds(g->ui, container).y;
+    while (c.id != 0u) {
+        if (lnv_node_user(g->ui, c) == (void *)tag) {
+            return lnv_node_window_bounds(g->ui, c).y - base_y;
+        }
+        c = lnv_node_next_sibling(g->ui, c);
+    }
+    return SC_NOWHERE;
+}
+
+static void sc_wheel_at_(ScRig_ *g, float x, float y, float dy)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_WHEEL;
+    ev.timestamp_ns = g->t;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.wheel_y = dy;
+    LNV_CHECK_OK(lnv_ui_push_event(g->ui, &ev));
+}
+
+/* KI-051: smooth scroll near the end of 1,000,000 rows (y ~ 2.8e7, where float ULP = 2 DIP) must stay
+ * monotonic with < 1 DIP step error against the small-offset spring trajectory in ListView, TableView, TreeView. */
+static void test_million_rows_smooth(void)
+{
+    enum { NROWS = 1000000u, ANCHOR_ROW = 999900u, MAX_FRAMES = 64 };
+    float ref_disp[MAX_FRAMES];
+    int ref_frames = 0, k;
+
+    /* 1. Capture exact small-offset reference trajectory for 1 wheel notch (+48 DIP) at scale 1.0. */
+    {
+        ScListRig_ l;
+        float y0;
+        int64_t deadline;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, 28.0f, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_float(l.g.ui, l.list, LNV_PROP_ITEM_EXTENT, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_enum(l.g.ui, l.list, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        sc_frame_(&l.g, SC_FRAME_60);
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 100u, LNV_LIST_SCROLL_START, false));
+        sc_frame_(&l.g, SC_FRAME_60);
+        y0 = sc_row_top_(&l.g, l.list, 104u);
+        LNV_REQUIRE(y0 > 80.0f && y0 < 160.0f);
+        sc_wheel_at_(&l.g, 100.0f, 100.0f, -1.0f);
+        for (k = 0; k < MAX_FRAMES; ++k) {
+            float yk;
+            sc_frame_(&l.g, SC_FRAME_60);
+            yk = sc_row_top_(&l.g, l.list, 104u);
+            LNV_REQUIRE(yk > SC_NOWHERE + 1.0f);
+            ref_disp[k] = y0 - yk;
+            ref_frames = k + 1;
+            if (!lnv_ui_needs_frame(l.g.ui, &deadline)) break;
+        }
+        LNV_CHECK(ref_frames >= 6 && ref_frames < MAX_FRAMES);
+        LNV_CHECK_NEAR(ref_disp[ref_frames - 1], 48.0f, 0.01f);
+        sc_list_close_(&l);
+    }
+
+    /* 2. ListView: 1,000,000 rows near end, with two-way scrollOffset binding + wheel and scroll_to_index(animate=true). */
+    {
+        ScListRig_ l;
+        LnvStore *store = NULL;
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvValue init_v;
+        float y0, prev_disp = 0.0f;
+        int64_t deadline;
+        LNV_REQUIRE(sc_list_open_(&l, NROWS, 28.0f, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_float(l.g.ui, l.list, LNV_PROP_ITEM_EXTENT, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_enum(l.g.ui, l.list, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        LNV_CHECK_OK(lnv_store_create(l.g.ctx, NULL, &store));
+        memset(&init_v, 0, sizeof(init_v));
+        init_v.type = LNV_VALUE_POINT;
+        init_v.u.vec2 = lnv_vec2(0.0f, (float)((double)ANCHOR_ROW * 28.0));
+        LNV_CHECK_OK(lnv_store_set(store, "off", &init_v));
+        bd.model = lnv_store_model(store);
+        bd.path = "off";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(l.g.ui, l.list, LNV_PROP_SCROLL_OFFSET, &bd, NULL));
+        sc_frame_(&l.g, SC_FRAME_60);
+        y0 = sc_row_top_(&l.g, l.list, ANCHOR_ROW + 4u);
+        LNV_REQUIRE(y0 > 80.0f && y0 < 160.0f);
+
+        /* Wheel smooth scroll with two-way binding echoing rounded float back every frame. */
+        sc_wheel_at_(&l.g, 100.0f, 100.0f, -1.0f);
+        for (k = 0; k < MAX_FRAMES; ++k) {
+            float yk, disp, ref_d = k < ref_frames ? ref_disp[k] : ref_disp[ref_frames - 1];
+            float ref_step = k == 0 ? ref_d : (ref_d - (k - 1 < ref_frames ? ref_disp[k - 1] : ref_disp[ref_frames - 1]));
+            sc_frame_(&l.g, SC_FRAME_60);
+            /* Force a store echo of the rounded float value (simulating external two-way binding refresh). */
+            {
+                LnvValue cur_v;
+                LNV_CHECK_OK(lnv_store_get(store, "off", &cur_v));
+                LNV_CHECK_OK(lnv_node_set(l.g.ui, l.list, LNV_PROP_SCROLL_OFFSET, &cur_v));
+            }
+            yk = sc_row_top_(&l.g, l.list, ANCHOR_ROW + 4u);
+            LNV_REQUIRE(yk > SC_NOWHERE + 1.0f);
+            disp = y0 - yk;
+            LNV_CHECK(disp >= prev_disp - 1e-4f);
+            LNV_CHECK_NEAR(disp, ref_d, 0.99f);
+            LNV_CHECK_NEAR(disp - prev_disp, ref_step, 0.99f);
+            prev_disp = disp;
+            if (!lnv_ui_needs_frame(l.g.ui, &deadline)) break;
+        }
+        LNV_CHECK_NEAR(prev_disp, 48.0f, 0.5f);
+
+        /* Animated scroll_to_index near the end (+3 rows = +84 DIP). */
+        y0 = sc_row_top_(&l.g, l.list, ANCHOR_ROW + 6u);
+        prev_disp = 0.0f;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, ANCHOR_ROW + 5u, LNV_LIST_SCROLL_START, true));
+        for (k = 0; k < MAX_FRAMES; ++k) {
+            float yk, disp;
+            sc_frame_(&l.g, SC_FRAME_60);
+            yk = sc_row_top_(&l.g, l.list, ANCHOR_ROW + 6u);
+            LNV_REQUIRE(yk > SC_NOWHERE + 1.0f);
+            disp = y0 - yk;
+            LNV_CHECK(disp >= prev_disp - 1e-4f);
+            prev_disp = disp;
+            if (!lnv_ui_needs_frame(l.g.ui, &deadline)) break;
+        }
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, ANCHOR_ROW + 5u), 1.0f, 1.0f);
+        LNV_CHECK_OK(lnv_list_view_set_model(l.g.ui, l.list, NULL));
+        lnv_ui_destroy(l.g.ui);
+        lnv_store_destroy(store);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(l.g.ctx), 0u);
+        lnv_context_destroy(l.g.ctx);
+    }
+
+    /* 3. TableView: 1,000,000 rows near end (even 28 DIP and odd 29 DIP row heights). */
+    {
+        ScRig_ g;
+        ScList_ model;
+        LnvListModelVtbl mvtbl;
+        LnvTableColumnDesc col = lnv_table_column_desc_default();
+        LnvTableCellDelegate del = lnv_table_cell_delegate_default();
+        LnvNode tv;
+        float y0, prev_disp = 0.0f, y_next;
+        int64_t deadline;
+        col.column_id = 1u;
+        col.title_utf8 = "Col";
+        col.width_dip = 200.0f;
+        LNV_REQUIRE(sc_open_(&g, 100.0f));
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(g.ui, LNV_WIDGETS_PRO));
+        lnv_node_destroy(g.ui, g.view);
+
+        memset(&mvtbl, 0, sizeof(mvtbl));
+        memset(&model, 0, sizeof(model));
+        mvtbl.size = (uint32_t)sizeof(mvtbl);
+        mvtbl.count = sc_list_count_;
+        mvtbl.item_key = sc_list_key_;
+        mvtbl.subscribe = sc_list_subscribe_;
+        mvtbl.unsubscribe = sc_list_unsubscribe_;
+        model.base.vtbl = &mvtbl;
+        model.count = NROWS;
+        del.create_cell = sc_mtable_create_cell_;
+        del.bind_cell = sc_mtable_bind_cell_;
+
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TABLE_VIEW, &tv));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(g.ui, tv, LNV_PROP_ROW_HEIGHT, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(g.ui, tv, LNV_PROP_SMOOTH_SCROLL, true));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, tv, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), tv));
+        LNV_CHECK_OK(lnv_table_view_set_columns(g.ui, tv, &col, 1u));
+        LNV_CHECK_OK(lnv_table_view_set_delegate(g.ui, tv, &del));
+        LNV_CHECK_OK(lnv_table_view_set_model(g.ui, tv, &model.base));
+        LNV_CHECK_OK(sc_offset_(&g, tv, 0.0f, (float)((double)ANCHOR_ROW * 28.0)));
+        sc_frame_(&g, SC_FRAME_60);
+
+        y0 = sc_tagged_child_y_(&g, tv, (uintptr_t)(1000u + ANCHOR_ROW + 4u));
+        LNV_REQUIRE(y0 > 80.0f && y0 < 200.0f);
+        sc_wheel_at_(&g, 100.0f, 100.0f, -1.0f);
+        for (k = 0; k < MAX_FRAMES; ++k) {
+            float yk, disp, ref_d = k < ref_frames ? ref_disp[k] : ref_disp[ref_frames - 1];
+            float ref_step = k == 0 ? ref_d : (ref_d - (k - 1 < ref_frames ? ref_disp[k - 1] : ref_disp[ref_frames - 1]));
+            sc_frame_(&g, SC_FRAME_60);
+            yk = sc_tagged_child_y_(&g, tv, (uintptr_t)(1000u + ANCHOR_ROW + 4u));
+            LNV_REQUIRE(yk > SC_NOWHERE + 1.0f);
+            disp = y0 - yk;
+            LNV_CHECK(disp >= prev_disp - 1e-4f);
+            LNV_CHECK_NEAR(disp, ref_d, 0.99f);
+            LNV_CHECK_NEAR(disp - prev_disp, ref_step, 0.99f);
+            prev_disp = disp;
+            if (!lnv_ui_needs_frame(g.ui, &deadline)) break;
+        }
+        LNV_CHECK_NEAR(prev_disp, 48.0f, 0.5f);
+
+        /* Odd row height (29 DIP): adjacent rows near 1M must stay exactly 29 DIP apart without float ULP drift. */
+        LNV_CHECK_OK(lnv_node_set_float(g.ui, tv, LNV_PROP_ROW_HEIGHT, 29.0f));
+        LNV_CHECK_OK(sc_offset_(&g, tv, 0.0f, (float)((double)ANCHOR_ROW * 29.0)));
+        sc_frame_(&g, SC_FRAME_60);
+        y0 = sc_tagged_child_y_(&g, tv, (uintptr_t)(1000u + ANCHOR_ROW + 4u));
+        y_next = sc_tagged_child_y_(&g, tv, (uintptr_t)(1000u + ANCHOR_ROW + 5u));
+        LNV_CHECK_NEAR(y_next - y0, 29.0f, 0.01f);
+
+        LNV_CHECK_OK(lnv_table_view_set_model(g.ui, tv, NULL));
+        sc_close_(&g);
+    }
+
+    /* 4. TreeView: 1,000,000 visible rows near end (even 28 DIP and odd 29 DIP item extents). */
+    {
+        ScRig_ g;
+        ScMillionTree_ model;
+        LnvTreeModelVtbl tvtbl;
+        LnvTreeViewDelegate del = lnv_tree_view_delegate_default();
+        LnvNode tree;
+        float y0, prev_disp = 0.0f, y_next;
+        int64_t deadline;
+        LNV_REQUIRE(sc_open_(&g, 100.0f));
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(g.ui, LNV_WIDGETS_PRO));
+        lnv_node_destroy(g.ui, g.view);
+
+        memset(&tvtbl, 0, sizeof(tvtbl));
+        memset(&model, 0, sizeof(model));
+        tvtbl.size = (uint32_t)sizeof(tvtbl);
+        tvtbl.child_count = sc_mtree_child_count_;
+        tvtbl.child_id = sc_mtree_child_id_;
+        tvtbl.has_children = sc_mtree_has_children_;
+        model.base.vtbl = &tvtbl;
+        model.count = NROWS;
+        del.create_item = sc_mtree_create_item_;
+        del.bind_item = sc_mtree_bind_item_;
+
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TREE_VIEW, &tree));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, tree, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, tree, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(g.ui, tree, LNV_PROP_ITEM_EXTENT, 28.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(g.ui, tree, LNV_PROP_SMOOTH_SCROLL, true));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, tree, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), tree));
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(g.ui, tree, &del));
+        LNV_CHECK_OK(lnv_tree_view_set_model(g.ui, tree, &model.base));
+        LNV_CHECK_OK(sc_offset_(&g, tree, 0.0f, (float)((double)ANCHOR_ROW * 28.0)));
+        sc_frame_(&g, SC_FRAME_60);
+
+        y0 = sc_tagged_child_y_(&g, tree, (uintptr_t)(ANCHOR_ROW + 5u));
+        LNV_REQUIRE(y0 > 80.0f && y0 < 200.0f);
+        sc_wheel_at_(&g, 100.0f, 100.0f, -1.0f);
+        for (k = 0; k < MAX_FRAMES; ++k) {
+            float yk, disp, ref_d = k < ref_frames ? ref_disp[k] : ref_disp[ref_frames - 1];
+            float ref_step = k == 0 ? ref_d : (ref_d - (k - 1 < ref_frames ? ref_disp[k - 1] : ref_disp[ref_frames - 1]));
+            sc_frame_(&g, SC_FRAME_60);
+            yk = sc_tagged_child_y_(&g, tree, (uintptr_t)(ANCHOR_ROW + 5u));
+            LNV_REQUIRE(yk > SC_NOWHERE + 1.0f);
+            disp = y0 - yk;
+            LNV_CHECK(disp >= prev_disp - 1e-4f);
+            LNV_CHECK_NEAR(disp, ref_d, 0.99f);
+            LNV_CHECK_NEAR(disp - prev_disp, ref_step, 0.99f);
+            prev_disp = disp;
+            if (!lnv_ui_needs_frame(g.ui, &deadline)) break;
+        }
+        LNV_CHECK_NEAR(prev_disp, 48.0f, 0.5f);
+
+        /* Odd item extent (29 DIP): adjacent rows near 1M must stay exactly 29 DIP apart without float ULP drift. */
+        LNV_CHECK_OK(lnv_node_set_float(g.ui, tree, LNV_PROP_ITEM_EXTENT, 29.0f));
+        LNV_CHECK_OK(sc_offset_(&g, tree, 0.0f, (float)((double)ANCHOR_ROW * 29.0)));
+        sc_frame_(&g, SC_FRAME_60);
+        y0 = sc_tagged_child_y_(&g, tree, (uintptr_t)(ANCHOR_ROW + 5u));
+        y_next = sc_tagged_child_y_(&g, tree, (uintptr_t)(ANCHOR_ROW + 6u));
+        LNV_CHECK_NEAR(y_next - y0, 29.0f, 0.01f);
+
+        LNV_CHECK_OK(lnv_tree_view_set_model(g.ui, tree, NULL));
+        sc_close_(&g);
+    }
+}
+
 LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.wheel_glides", test_wheel_glides},
     {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
@@ -2067,5 +2396,6 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.bar_clock_jump_and_max_time", test_ui_scroll_bar_clock_jump_and_max_time},
     {"ui.scroll.scroll_to_while_content_grows", test_scroll_to_while_content_grows},
     {"ui.scroll.list_far_off_estimate_settles_fast", test_list_far_off_estimate_settles_fast},
+    {"ui.scroll.million_rows_smooth", test_million_rows_smooth},
 };
 LNV_TEST_SUITE_COUNT(ui_scroll);

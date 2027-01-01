@@ -1689,9 +1689,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
          * must not overwrite the virtual desktop position (RFC-0023 §2.7 erratum, KI-403). */
         break;
     case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (viewport != LNV_VIEWPORT_MAIN) {
-            lnv_dock_space_on_viewport_close_requested_(ui, viewport);
-        }
+        if (viewport != LNV_VIEWPORT_MAIN && ui->close_window != NULL) ui->close_window(ui, viewport);
         break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
@@ -3104,7 +3102,7 @@ LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId vi
     return lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_native_event_viewport_for_app_");
 }
 
-/* An edit role of the native menu with a command (RFC-0028 §2.3). It waits its turn behind the keys typed before. */
+/* A choice in the native menu with a command (RFC-0028 §2.3). It waits its turn behind the keys typed before. */
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command)
 {
     LnvResult r = lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_edit_role_for_app_");
@@ -3112,6 +3110,11 @@ LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, cons
         LNV_VEC_AT(&ui->ev_queue, LnvUiQueuedEvent_, ui->ev_queue.count - 1u)->menu_command = command;
     }
     return r;
+}
+
+bool lnv_ui_has_events_for_app_(const LnvUi *ui)
+{
+    return ui->ev_queue.count != 0u;
 }
 
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui)
@@ -4472,6 +4475,24 @@ LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command)
     ui->callback_depth--;
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
+}
+
+uint64_t lnv_ui_command_place_(const LnvUi *ui, LnvNode focus)
+{
+    /* Without a focus the keys go by the root, and lnv_ui_find_command only by the commands of the whole window. */
+    uint64_t h = focus.id != 0u ? 14695981039346656037ull : 1ull, raw = 0u;
+    LnvNode at = focus.id != 0u ? focus : lnv_ui_viewport_root_(ui, ui->active_viewport);
+    const LnvUiNode_ *n;
+    void *payload = NULL;
+    for (; (n = lnv_ui_get_node_(ui, at)) != NULL; at = n->parent) {
+        uint32_t cursor = 0u;
+        while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+            if (((const LnvUiCmdEntry_ *)payload)->scope.id != at.id) continue;
+            h = (h ^ at.id) * 1099511628211ull;
+            break;
+        }
+    }
+    return h;
 }
 
 LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command)

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_drag_internal.h"
+#include "ui_tab_drag.h"
 
 #include <math.h>
 #include <string.h>
@@ -338,41 +339,6 @@ static void lnv_uidrag_draw_preview_(LnvUi *ui, LnvUiDrag_ *d, LnvCanvas *canvas
 
 /* ==== Where it would go ====================================================================== */
 
-/* From the viewport to `n`, inside everything that cuts off its content; the number of things to pop. */
-static uint32_t lnv_uidrag_push_to_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas)
-{
-    const LnvUiNode_ *chain[LNV_UI_MAX_DEPTH + 2u];
-    uint32_t len = 0u, pushes = 0u;
-    while (n != NULL && len < LNV_UI_MAX_DEPTH + 2u) {
-        chain[len++] = n;
-        n = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
-    }
-    if (len > 0u && chain[len - 1u]->self_handle.id == ui->root.id && ui->ime_pan_y != 0.0f) {
-        LnvMat3 pan = lnv_mat3_translate(0.0f, ui->ime_pan_y);
-        lnv_canvas_push_transform(canvas, &pan);
-        pushes++;
-    }
-    while (len-- > 0u) {
-        const LnvUiNode_ *c = chain[len];
-        const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, c->class_slot);
-        const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
-        LnvRect box = lnv_rect(0.0f, 0.0f, c->layout.bounds.w, c->layout.bounds.h);
-        LnvMat3 xf;
-        (void)lnv_uidraw_node_xform_(ui, c, &xf);
-        lnv_canvas_push_transform(canvas, &xf);
-        pushes++;
-        if ((c->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) {
-            lnv_uidraw_push_clip_(ui, canvas, box, lnv_w_node_radii_(ui, c));
-            pushes++;
-        }
-        if (len > 0u && hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, c, &box)) {
-            lnv_uidraw_push_clip_rect_(ui, canvas, box);
-            pushes++;
-        }
-    }
-    return pushes;
-}
-
 LnvRect lnv_uidrag_line_(LnvRect mark, LnvVec2 size, float width, float scale)
 {
     bool across = mark.w >= mark.h;
@@ -395,7 +361,7 @@ static void lnv_uidrag_draw_mark_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDro
     line = lnv_uidrag_paint_(ui, n, "drag.lineColor", lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(37u, 99u, 235u, 255u)),
                              1.0f);
     if (!(width > 0.0f) || line.color.a == 0u) return;
-    pushes = lnv_uidrag_push_to_(ui, n, canvas);
+    pushes = lnv_uiguide_push_to_(ui, n, canvas);
     if (e->text || e->place.where == LNV_DROP_BEFORE) {
         r = lnv_uidrag_line_(r, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h), width, scale);
         lnv_canvas_fill_rounded_rect(canvas, r, lnv_corner_radii(width * 0.5f), &line);
@@ -441,7 +407,7 @@ LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_draw_drag_image");
     if (r != LNV_OK) return r;
-    d = lnv_uidrag_get_(ui);
+    d = lnv_uidrag_is_on_(ui) ? lnv_uidrag_get_(ui) : NULL;
     if (d == NULL || !lnv_uidrag_picture_(ui, d, &pic)) return LNV_ERR_NOT_FOUND;
     if (out_size != NULL) *out_size = lnv_vec2(pic.size.x + pic.over, pic.size.y + pic.over);
     if (out_hotspot != NULL) *out_hotspot = lnv_vec2(fmaxf(0.0f, pic.hotspot.x), fmaxf(0.0f, pic.hotspot.y + pic.over)); /* systems want it in there */

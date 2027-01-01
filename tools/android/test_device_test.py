@@ -79,7 +79,7 @@ class ScreenReader(unittest.TestCase):
     def test_names_are_those_of_the_program(self):
         java = read("android", "app", "src", "main", "java", "org", "lunivect", "devicetest", "Reader.java")
         pages = re.findall(r'"([^"]+)"', re.search(r"PAGES = \{(.*?)\};", java).group(1))
-        tabs = re.findall(r'id = "tab\d+";.*?text = "([^"]+)"', read("device-test.lnvl"))
+        tabs = re.findall(r'id = "tab\d";.*?text = "([^"]+)"', read("device-test.lnvl"))      # tab10 is only on a computer
         self.assertEqual(pages, tabs)
         self.assertLessEqual({page for page, _ in device_test.HEARD}, set(pages))
         self.assertIn('android:name=".Reader"', read("android", "app", "src", "main", "AndroidManifest.xml"))

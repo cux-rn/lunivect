@@ -113,7 +113,9 @@ static uint32_t sh_flags_(const LnvA11yNode_ *n, const LnvSemanticInfo *info)
     uint32_t f = sh_can_(n), i;
     for (i = 0u; i < LNV_ARRAY_COUNT(k_is); ++i) if ((n->states & k_is[i].state) != 0u) f |= k_is[i].flag;
     if (!live) f &= ~(LNV_A11Y_CAN_MORE_ | LNV_A11Y_CAN_LESS_);
-    if (role == LNV_ROLE_CHECKBOX || role == LNV_ROLE_RADIO || role == LNV_ROLE_SWITCH || (role == LNV_ROLE_MENU_ITEM && (f & LNV_A11Y_CHECKED_) != 0u))
+    if (role == LNV_ROLE_CHECKBOX || role == LNV_ROLE_RADIO || role == LNV_ROLE_SWITCH ||
+        ((role == LNV_ROLE_BUTTON || role == LNV_ROLE_MENU_ITEM) &&
+         ((n->flags & LNV_SEM_FLAG_CHECKABLE) != 0u || (f & (LNV_A11Y_CHECKED_ | LNV_A11Y_MIXED_)) != 0u)))
         f |= LNV_A11Y_CHECKABLE_;
     if (role == LNV_ROLE_RADIO && (f & LNV_A11Y_SELECTED_) != 0u) f = (f & ~LNV_A11Y_SELECTED_) | LNV_A11Y_CHECKED_;
     if (role == LNV_ROLE_TEXT_AREA) f |= LNV_A11Y_LINES_;

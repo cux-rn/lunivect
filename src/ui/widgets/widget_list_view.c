@@ -1080,7 +1080,7 @@ static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, const double *delta
     LnvUiListViewState_ *st = n != NULL ? (LnvUiListViewState_ *)n->widget_state : NULL;
     if (st == NULL) return;
     lnv_wlv_set_scroll_d_(ui, n, st, fmin(st->scroll_pos_d, lnv_wlv_max_scroll_(ui, n, st)) +
-                          (double)(float)delta[lnv_wlv_is_horizontal_(ui, n) ? 0 : 1], true);
+                          delta[lnv_wlv_is_horizontal_(ui, n) ? 0 : 1], true);
 }
 
 /* The anchor is another row now, whose key nobody knows yet. */
@@ -2809,13 +2809,14 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 double pos = (double)(horiz ? v.u.vec2.x : v.u.vec2.y);
                 if (pos < 0.0) pos = 0.0;
                 if ((float)pos != (float)st->scroll_pos_d) {
-                    /* The app wants to be here now, not at the row it asked for before. */
+                    /* The app wants to be here now, not at the row it asked for before. Keep scroll_pos_d
+                     * when a binding merely echoes back the rounded float written by set_scroll_d_ (KI-051). */
                     st->goal_index = LNV_LIST_NO_INDEX;
                     st->goal_tries = 0u;
                     st->scroll_placed = true;
                     st->anchor_stale = true;
+                    st->scroll_pos_d = pos;
                 }
-                st->scroll_pos_d = pos;
             }
         }
     } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION ||
@@ -3348,10 +3349,11 @@ static LnvResult lnv_wlv_scroll_to_index_(LnvUi *ui, LnvNode list_view, uint32_t
     }
 
     if (animate) {
-        float d = (float)(lnv_wlv_pos_for_item_(ui, n, st, index, align) - st->scroll_pos_d);
+        bool horiz = lnv_wlv_is_horizontal_(ui, n);
+        double d = lnv_wlv_pos_for_item_(ui, n, st, index, align) - st->scroll_pos_d;
         st->goal_index = index;
         st->goal_align = align;
-        if (lnv_uiscroll_to_(ui, list_view, lnv_wlv_is_horizontal_(ui, n) ? lnv_vec2(d, 0.0f) : lnv_vec2(0.0f, d), true)) {
+        if (lnv_uiscroll_to_(ui, list_view, horiz ? d : 0.0, horiz ? 0.0 : d, true)) {
             return LNV_OK;
         }
     }

@@ -313,6 +313,7 @@ typedef struct LnvAudioStreamRt_ {
     LnvAudioFollowFade_ rt_follow_out;
     LnvAtomicU32        follow_done;       /* the last rt_follow_seq that has begun or was called off (RT -> owner) */
     uint32_t            rt_resets;         /* how many of owner_resets have arrived */
+    bool                rt_seek_wait;      /* KI-2282: RT-only; after SEEK_FLUSH wait until post-seek data or EOS arrives */
     LnvAtomicU32        ended_in;          /* rt_resets + 1 when it last came to ENDED; 0 = never (RT -> owner) */
 
     /* Single-writer (RT ONLY!) seqlock summary snapshot with relaxed-atomic payload fields. */

@@ -559,6 +559,16 @@ if(TARGET Lunivect::GPU)
         target_link_libraries(lnv_metal_probe PRIVATE
             "-framework Metal" "-framework QuartzCore" "-framework AppKit" "-framework Foundation")
         lnv_apply_defaults(lnv_metal_probe)
+
+        # What macOS does where the documentation says nothing. It moves the mouse: started by hand only (macos.yml, `some`).
+        add_executable(lnv_macos_facts EXCLUDE_FROM_ALL platform/macos_facts.m)
+        target_link_libraries(lnv_macos_facts PRIVATE
+            "-framework AppKit" "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework ApplicationServices"
+            "-framework UniformTypeIdentifiers")
+        if(TARGET SDL3::SDL3-static)
+            target_compile_definitions(lnv_macos_facts PRIVATE LNV_FACTS_SDL3=1)
+            target_link_libraries(lnv_macos_facts PRIVATE SDL3::SDL3-static)
+        endif()
     endif()
 endif()
 
@@ -746,13 +756,28 @@ if(TARGET Lunivect::Platform)
     if(TARGET SDL3::SDL3-static)
         target_sources(lnv_platform_tests PRIVATE conformance/platform/test_platform_sdl3.c conformance/platform/test_hotkeys_sdl3.c)
         if(UNIX AND NOT APPLE AND NOT ANDROID)
-            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_x11_transfer.c)
+            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_x11_transfer.c conformance/platform/test_x11_activation.c conformance/platform/test_wayland_transfer.c)
         endif()
         target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_SDL3=1)
         target_link_libraries(lnv_platform_tests PRIVATE SDL3::SDL3-static)   # the test injects SDL events
         if(TARGET Lunivect::GPU AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
             target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_GPU=1)
             target_link_libraries(lnv_platform_tests PRIVATE Lunivect::GPU)
+        endif()
+        if(APPLE AND LNV_GPU_METAL AND TARGET Lunivect::GPU)
+            # The other program that the drags go to and come from.
+            add_executable(lnv_mac_other platform/mac_other.m)
+            target_link_libraries(lnv_mac_other PRIVATE "-framework AppKit" "-framework Foundation")
+            # A program that the Finder opens files with.
+            add_executable(lnv_mac_opener MACOSX_BUNDLE platform/mac_opener.c)
+            set_target_properties(lnv_mac_opener PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER org.lunivect.test.opener)
+            target_link_libraries(lnv_mac_opener PRIVATE Lunivect::Platform)
+            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_window_cocoa.m conformance/platform/test_drag_cocoa.m
+                conformance/platform/test_open_cocoa.m)
+            target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_COCOA=1 LNV_TEST_MAC_OTHER="$<TARGET_FILE:lnv_mac_other>"
+                LNV_TEST_MAC_OPENER="$<TARGET_BUNDLE_DIR:lnv_mac_opener>")
+            add_dependencies(lnv_platform_tests lnv_mac_other lnv_mac_opener)
+            target_link_libraries(lnv_platform_tests PRIVATE "-framework AppKit" "-framework QuartzCore")
         endif()
     endif()
     if(WIN32)
@@ -1262,7 +1287,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_dock_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
         app/test_pipelines.c "${PROJECT_SOURCE_DIR}/src/app/pipelines.c"   # in App on Android only
         unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
@@ -1283,7 +1308,7 @@ if(TARGET Lunivect::App)
         add_test(NAME a11y.ios COMMAND lnv_app_tests a11y.ios.)
         set_tests_properties(a11y.ios PROPERTIES TIMEOUT 120 LABELS "unit")
     elseif(APPLE)
-        target_sources(lnv_app_tests PRIVATE app/test_a11y_macos.m)
+        target_sources(lnv_app_tests PRIVATE app/test_a11y_macos.m app/test_drag_macos.m app/test_menu_macos.m)
         target_compile_definitions(lnv_app_tests PRIVATE LNV_TEST_APP_MACOS=1)
         target_link_libraries(lnv_app_tests PRIVATE "-framework AppKit" "-framework Foundation")
         add_test(NAME a11y.macos COMMAND lnv_app_tests a11y.macos.)
@@ -1294,6 +1319,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.args PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.oom COMMAND lnv_app_tests app.oom.)   # out-of-memory paths that need no display
     set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.dock COMMAND lnv_app_tests app.dock.)
+    set_tests_properties(app.dock PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.menu COMMAND lnv_app_tests app.menu.)
     set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_material COMMAND lnv_app_tests material.)   # no window
@@ -1385,6 +1412,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_overlays.c
         ui/widgets/test_video_view.c
         ui/widgets/test_widgets_pro.c
+        ui/widgets/test_dock.c
         ui/widgets/test_widgets_tiles.c
         ui/widgets/test_widgets_date.c
         ui/widgets/test_widgets_color.c
@@ -1502,6 +1530,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)
     set_tests_properties(ui.motion PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
+    add_test(NAME ui.dock COMMAND lnv_ui_tests ui.dock.)
+    set_tests_properties(ui.dock PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)
     add_test(NAME ui.doc_tabs COMMAND lnv_ui_tests ui.doc_tabs.)

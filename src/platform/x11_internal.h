@@ -229,6 +229,8 @@ typedef struct LnvX11CApi_ {
     int (*query_pointer)(void *dpy, LnvX11Xid_ w, LnvX11Xid_ *root_ret, LnvX11Xid_ *child_ret,
                          int *root_x, int *root_y, int *win_x, int *win_y, unsigned int *mask_ret);
     int (*send_event)(void *dpy, LnvX11Xid_ w, int propagate, long event_mask, LnvX11CEvent_ *ev);
+    int (*check_if_event)(void *dpy, LnvX11CEvent_ *ev_out,
+                          int (*predicate)(void *dpy, LnvX11CEvent_ *ev, char *arg), char *arg);
     int (*flush)(void *dpy);
     int (*sync)(void *dpy, int discard);
     int (*connection_number)(void *dpy);

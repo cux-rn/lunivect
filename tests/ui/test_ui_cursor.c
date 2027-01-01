@@ -699,7 +699,7 @@ static const CuCase_ cu_cases_[] = {
     {"SplitView, the splitter", LNV_WIDGET_SPLIT_VIEW, 204.0f, 100.0f, 102.0f, 10.0f, CU_EW, CU_EW, CU_EW},
     {"SplitView, a page", LNV_WIDGET_SPLIT_VIEW, 204.0f, 100.0f, 50.0f, 10.0f, CU_ARROW, CU_ARROW, CU_ARROW},
     {"DockSpace, a splitter", LNV_WIDGET_DOCK_SPACE, 204.0f, 100.0f, 102.0f, 60.0f, CU_EW, CU_EW, CU_EW},
-    {"DockSpace, a tab", LNV_WIDGET_DOCK_SPACE, 204.0f, 100.0f, 20.0f, 10.0f, CU_ARROW, CU_ARROW, CU_ARROW},
+    {"DockSpace, a tab", LNV_WIDGET_DOCK_SPACE, 204.0f, 100.0f, 20.0f, 10.0f, CU_ARROW, CU_ARROW, LNV_CURSOR_NOT_ALLOWED},
     {"PropertyGrid, the divider", LNV_WIDGET_PROPERTY_GRID, 300.0f, 100.0f, -1.0f, 40.0f, CU_EW, CU_EW, CU_EW},
     {"PropertyGrid, a row", LNV_WIDGET_PROPERTY_GRID, 300.0f, 100.0f, 10.0f, 40.0f, CU_ARROW, CU_ARROW, CU_ARROW},
     {"ListView", LNV_WIDGET_LIST_VIEW, 200.0f, 100.0f, 50.0f, 20.0f, CU_ARROW, CU_ARROW, CU_ARROW},

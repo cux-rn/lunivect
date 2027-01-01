@@ -177,6 +177,7 @@ static int faulty_rename_new_(const char *from, const char *to)
     return lnv_os_rename_new_(from, to);
 }
 
+#define TRASH_PORTAL_TIMEOUT_MS_ (trash_faults.portal_timeout_ms > 0 ? trash_faults.portal_timeout_ms : 5000)
 #define lnv_trash_ faulty_trash_
 #define mkdir(path, mode) faulty_mkdir_(path, mode)
 #define open(path, flags, mode) faulty_open_(path, flags, mode)

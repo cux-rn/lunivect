@@ -167,9 +167,16 @@ static BOOL am_do_(LnvAxElement_ *e, uint32_t action, const LnvValue *arg)
 }
 
 static bool am_is_text_(const LnvAxElement_ *e) { return e->_kind == LNV_ROLE_TEXT_FIELD || e->_kind == LNV_ROLE_TEXT_AREA; }
+static bool am_is_toggle_button_(const LnvAxElement_ *e)
+{
+    return e->_kind == LNV_ROLE_BUTTON &&
+           ((e->_flags & LNV_SEM_FLAG_CHECKABLE) != 0u ||
+            (e->_states & (LNV_SEM_STATE_CHECKED | LNV_SEM_STATE_MIXED)) != 0u);
+}
 static bool am_is_onoff_(const LnvAxElement_ *e)
 {
-    return e->_kind == LNV_ROLE_CHECKBOX || e->_kind == LNV_ROLE_SWITCH || e->_kind == LNV_ROLE_RADIO || e->_kind == LNV_ROLE_TAB;
+    return e->_kind == LNV_ROLE_CHECKBOX || e->_kind == LNV_ROLE_SWITCH || e->_kind == LNV_ROLE_RADIO ||
+           e->_kind == LNV_ROLE_TAB || am_is_toggle_button_(e);
 }
 static bool am_is_range_(const LnvAxElement_ *e)
 {
@@ -190,7 +197,8 @@ static NSAccessibilityRole am_role_(const LnvAxElement_ *e)
     if (am_is_heading_(e)) return @"AXHeading";                               /* AppKit has a name for it only since macOS 26 */
     if (am_is_plain_(e)) return NSAccessibilityStaticTextRole;
     switch (e->_kind) {
-    case LNV_ROLE_BUTTON: case LNV_ROLE_TABLE_HEADER: return NSAccessibilityButtonRole;
+    case LNV_ROLE_BUTTON: return am_is_toggle_button_(e) ? NSAccessibilityCheckBoxRole : NSAccessibilityButtonRole;
+    case LNV_ROLE_TABLE_HEADER: return NSAccessibilityButtonRole;
     case LNV_ROLE_CHECKBOX: case LNV_ROLE_SWITCH: return NSAccessibilityCheckBoxRole;
     case LNV_ROLE_RADIO: case LNV_ROLE_TAB: return NSAccessibilityRadioButtonRole;
     case LNV_ROLE_SLIDER: return NSAccessibilitySliderRole;
@@ -291,6 +299,7 @@ static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, 
 {
     am_read_(self);
     if (_kind == LNV_ROLE_SWITCH) return NSAccessibilitySwitchSubrole;
+    if (am_is_toggle_button_(self)) return NSAccessibilityToggleSubrole;
     if (_kind == LNV_ROLE_TAB) return NSAccessibilityTabButtonSubrole;
     if (_kind == LNV_ROLE_TREE_ITEM) return NSAccessibilityOutlineRowSubrole;
     return (_flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u ? NSAccessibilitySecureTextFieldSubrole : nil;

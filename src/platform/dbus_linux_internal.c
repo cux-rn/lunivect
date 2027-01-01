@@ -13,8 +13,8 @@
 
 #if defined(__linux__) && !defined(__ANDROID__)
 
-#include <dlfcn.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -35,10 +35,12 @@ typedef struct LnvDBusMsgNode_ {
 } LnvDBusMsgNode_;
 
 struct LnvLinuxDBus_ {
+    LnvContext *ctx;
     const LnvAllocator *allocator;
-    void *lib;
     LnvDBusApi_ api;
     LnvDBusConnection_ *conn;
+    char *addr;
+    size_t addr_alloc;
     uint32_t wake_type;
     int wake_pipe[2];
     int default_timeout_ms;
@@ -46,6 +48,7 @@ struct LnvLinuxDBus_ {
     bool conn_broken;
     bool has_mu;
     bool has_cb_done;
+    bool task_cap_warned;
     LnvThread *thread;
     LnvMutex mu;
     LnvCondVar cb_done;
@@ -57,62 +60,12 @@ struct LnvLinuxDBus_ {
     uint32_t in_cb[2];
     LnvDBusTaskNode_ *task_head;
     LnvDBusTaskNode_ *task_tail;
+    uint32_t task_count;
     /* Worker-only list of non-reply messages received during lnv_linux_dbus_call_. */
     LnvDBusMsgNode_ *pending_head;
     LnvDBusMsgNode_ *pending_tail;
     uint32_t pending_count;
 };
-
-static bool lnv_dbus_load_sym_(void *lib, const char *name, void *out_fn_ptr)
-{
-    void *sym = dlsym(lib, name);
-    if (sym == NULL) return false;
-    memcpy(out_fn_ptr, &sym, sizeof(sym));
-    return true;
-}
-
-static bool lnv_dbus_load_api_(void *lib, LnvDBusApi_ *api)
-{
-    return (lnv_dbus_load_sym_(lib, "dbus_threads_init_default", &api->threads_init_default) || true) &&
-           lnv_dbus_load_sym_(lib, "dbus_error_init", &api->error_init) &&
-           lnv_dbus_load_sym_(lib, "dbus_error_free", &api->error_free) &&
-           lnv_dbus_load_sym_(lib, "dbus_error_is_set", &api->error_is_set) &&
-           lnv_dbus_load_sym_(lib, "dbus_bus_get_private", &api->bus_get_private) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_set_exit_on_disconnect", &api->conn_set_exit_on_disconnect) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_close", &api->conn_close) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_unref", &api->conn_unref) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_read_write", &api->conn_read_write) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_pop_message", &api->conn_pop_message) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_get_unix_fd", &api->conn_get_unix_fd) &&
-           lnv_dbus_load_sym_(lib, "dbus_connection_send", &api->conn_send) &&
-           (lnv_dbus_load_sym_(lib, "dbus_connection_has_messages_to_send",
-                               &api->conn_has_messages_to_send) || true) &&
-           lnv_dbus_load_sym_(lib, "dbus_bus_add_match", &api->bus_add_match) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_new_method_call", &api->msg_new_method_call) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_new_method_return", &api->msg_new_method_return) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_new_error", &api->msg_new_error) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_new_signal", &api->msg_new_signal) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_unref", &api->msg_unref) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_get_type", &api->msg_get_type) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_get_reply_serial", &api->msg_get_reply_serial) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_get_path", &api->msg_get_path) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_get_interface", &api->msg_get_interface) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_get_member", &api->msg_get_member) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_is_signal", &api->msg_is_signal) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_is_method_call", &api->msg_is_method_call) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_append_args", &api->msg_append_args) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_init", &api->msg_iter_init) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_get_arg_type", &api->msg_iter_get_arg_type) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_recurse", &api->msg_iter_recurse) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_get_basic", &api->msg_iter_get_basic) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_next", &api->msg_iter_next) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_init_append", &api->msg_iter_init_append) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_open_container", &api->msg_iter_open_container) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_close_container", &api->msg_iter_close_container) &&
-           (lnv_dbus_load_sym_(lib, "dbus_message_iter_abandon_container_if_open",
-                               &api->msg_iter_abandon_container_if_open) || true) &&
-           lnv_dbus_load_sym_(lib, "dbus_message_iter_append_basic", &api->msg_iter_append_basic);
-}
 
 static void lnv_dbus_drain_wake_pipe_(LnvLinuxDBus_ *bus)
 {
@@ -216,6 +169,7 @@ static void lnv_dbus_run_tasks_(LnvLinuxDBus_ *bus)
         if (t != NULL) {
             bus->task_head = t->next;
             if (bus->task_head == NULL) bus->task_tail = NULL;
+            if (bus->task_count > 0u) bus->task_count--;
         }
         lnv_mutex_unlock(&bus->mu);
         if (t == NULL) break;
@@ -232,6 +186,7 @@ static void lnv_dbus_free_tasks_(LnvLinuxDBus_ *bus)
     t = bus->task_head;
     bus->task_head = NULL;
     bus->task_tail = NULL;
+    bus->task_count = 0u;
     lnv_mutex_unlock(&bus->mu);
     while (t != NULL) {
         LnvDBusTaskNode_ *next = t->next;
@@ -241,10 +196,43 @@ static void lnv_dbus_free_tasks_(LnvLinuxDBus_ *bus)
     }
 }
 
+static bool lnv_dbus_wait_stopping_(void *ctx)
+{
+    return lnv_linux_dbus_stopping_((const LnvLinuxDBus_ *)ctx);
+}
+
+static void lnv_dbus_wait_on_wake_(void *ctx)
+{
+    lnv_dbus_drain_wake_pipe_((LnvLinuxDBus_ *)ctx);
+}
+
+static void lnv_dbus_wait_on_other_msg_(void *ctx, LnvDBusMessage_ *msg)
+{
+    lnv_dbus_push_pending_msg_((LnvLinuxDBus_ *)ctx, msg);
+}
+
+static LnvDBusWaitOps_ lnv_dbus_make_wait_ops_(LnvLinuxDBus_ *bus)
+{
+    LnvDBusWaitOps_ ops;
+    ops.wake_fd = bus->wake_pipe[0];
+    ops.ctx = bus;
+    ops.is_stopping = lnv_dbus_wait_stopping_;
+    ops.on_wake = lnv_dbus_wait_on_wake_;
+    ops.on_other_msg = lnv_dbus_wait_on_other_msg_;
+    return ops;
+}
+
+static bool lnv_dbus_connect_async_(LnvLinuxDBus_ *bus)
+{
+    LnvDBusWaitOps_ ops = lnv_dbus_make_wait_ops_(bus);
+    int64_t deadline_ns = lnv_time_now_ns() + (int64_t)LNV_DBUS_HANDSHAKE_TIMEOUT_MS_ * 1000000ll;
+    bus->conn = lnv_dbus_client_connect_(&bus->api, bus->addr, deadline_ns, &ops, &bus->conn_broken);
+    return bus->conn != NULL;
+}
+
 static void lnv_dbus_worker_thread_(void *arg)
 {
     LnvLinuxDBus_ *bus = (LnvLinuxDBus_ *)arg;
-    LnvDBusError_ err;
     uint32_t seen_gen[2] = {0u, 0u};
     int dbus_fd = -1;
     uint32_t i;
@@ -252,21 +240,16 @@ static void lnv_dbus_worker_thread_(void *arg)
     lnv_atomic_store_u64(&bus->worker_tid, (uint64_t)(uintptr_t)pthread_self(), LNV_ORDER_RELEASE);
 
     if (!bus->external_conn) {
-        memset(&err, 0, sizeof(err));
-        bus->api.error_init(&err);
-        bus->conn = bus->api.bus_get_private(LNV_DBUS_BUS_SESSION_, &err);
-        if (bus->conn == NULL || bus->api.error_is_set(&err)) {
-            bus->api.error_free(&err);
+        if (!lnv_dbus_connect_async_(bus)) {
             if (bus->conn != NULL) {
                 bus->api.conn_close(bus->conn);
                 bus->api.conn_unref(bus->conn);
                 bus->conn = NULL;
             }
             lnv_atomic_store_u32(&bus->state, (uint32_t)LNV_DBUS_STATE_FAILED_, LNV_ORDER_RELEASE);
-            lnv_dbus_run_tasks_(bus);
+            if (!lnv_linux_dbus_stopping_(bus)) lnv_dbus_run_tasks_(bus);
             goto done;
         }
-        bus->api.conn_set_exit_on_disconnect(bus->conn, 0u);
     }
 
     if (lnv_linux_dbus_stopping_(bus)) goto done;
@@ -395,37 +378,45 @@ done:
 
 LnvLinuxDBus_ *lnv_linux_dbus_create_(LnvPlatform *p, uint32_t wake_type)
 {
-    const char *addr = getenv("DBUS_SESSION_BUS_ADDRESS");
+    char addr_buf[PATH_MAX * 3u + 32u];
+    char *addr;
+    size_t addr_alloc = 0u;
+    const LnvDBusApi_ *api;
     LnvLinuxDBus_ *bus;
-    void *lib;
     int fl;
 
-    if (p == NULL || addr == NULL || addr[0] == '\0') return NULL;
-    lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
-    if (lib == NULL) return NULL;
+    if (p == NULL) return NULL;
+    if (!lnv_dbus_client_session_addr_(addr_buf, sizeof(addr_buf))) return NULL;
+    api = lnv_dbus_client_api_();
+    if (api == NULL) return NULL;
+    addr_alloc = strlen(addr_buf) + 1u;
+    addr = (char *)lnv_alloc(p->allocator, addr_alloc, 1u);
+    if (addr == NULL) return NULL;
+    memcpy(addr, addr_buf, addr_alloc);
     bus = (LnvLinuxDBus_ *)lnv_alloc(p->allocator, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
-    if (bus == NULL) return NULL;
+    if (bus == NULL) {
+        lnv_free(p->allocator, addr, addr_alloc, 1u);
+        return NULL;
+    }
     memset(bus, 0, sizeof(*bus));
+    bus->ctx = p->ctx;
     bus->allocator = p->allocator;
-    bus->lib = lib;
+    bus->api = *api;
+    bus->addr = addr;
+    bus->addr_alloc = addr_alloc;
     bus->wake_type = wake_type;
     bus->wake_pipe[0] = -1;
     bus->wake_pipe[1] = -1;
     bus->default_timeout_ms = LNV_DBUS_TIMEOUT_MS_;
-    if (!lnv_dbus_load_api_(lib, &bus->api)) {
-        lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
-        return NULL;
-    }
-    if (bus->api.threads_init_default != NULL) {
-        (void)bus->api.threads_init_default();
-    }
     if (lnv_mutex_init(&bus->mu) != LNV_OK) {
+        lnv_free(p->allocator, addr, addr_alloc, 1u);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
     }
     bus->has_mu = true;
     if (lnv_cond_init(&bus->cb_done) != LNV_OK) {
         lnv_mutex_destroy(&bus->mu);
+        lnv_free(p->allocator, addr, addr_alloc, 1u);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
     }
@@ -433,6 +424,7 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_(LnvPlatform *p, uint32_t wake_type)
     if (pipe2(bus->wake_pipe, O_CLOEXEC) != 0) {
         lnv_cond_destroy(&bus->cb_done);
         lnv_mutex_destroy(&bus->mu);
+        lnv_free(p->allocator, addr, addr_alloc, 1u);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
     }
@@ -445,6 +437,7 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_(LnvPlatform *p, uint32_t wake_type)
         close(bus->wake_pipe[1]);
         lnv_cond_destroy(&bus->cb_done);
         lnv_mutex_destroy(&bus->mu);
+        lnv_free(p->allocator, addr, addr_alloc, 1u);
         lnv_free(p->allocator, bus, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
         return NULL;
     }
@@ -464,6 +457,11 @@ void lnv_linux_dbus_destroy_(LnvPlatform *p, LnvLinuxDBus_ *bus)
     }
     lnv_dbus_free_tasks_(bus);
     lnv_dbus_free_pending_msgs_(bus);
+    if (bus->addr != NULL) {
+        lnv_free(a, bus->addr, bus->addr_alloc, 1u);
+        bus->addr = NULL;
+        bus->addr_alloc = 0u;
+    }
     if (bus->wake_pipe[0] >= 0) close(bus->wake_pipe[0]);
     if (bus->wake_pipe[1] >= 0) close(bus->wake_pipe[1]);
     if (bus->has_cb_done) lnv_cond_destroy(&bus->cb_done);
@@ -515,10 +513,19 @@ void lnv_linux_dbus_wake_owner_(const LnvLinuxDBus_ *bus)
     }
 }
 
+/* Bounded async task queue (LNV_DBUS_MAX_TASKS_ = 256, KI-1109):
+ * When full (e.g. session bus stalled while connecting), evict the oldest queued task with the
+ * SAME `fn` so latest-state snapshots (MPRIS state/mode/metadata/timeline) stay fresh without
+ * ever dropping lifecycle tasks (register/unregister). If no queued task shares `fn`, reject the
+ * new task with LNV_ERR_BUSY. Logs a single warning per bus instance. */
 LnvResult lnv_linux_dbus_post_task_(LnvLinuxDBus_ *bus, LnvDBusTaskFn_ fn,
                                     LnvDBusTaskFreeFn_ free_fn, void *ctx)
 {
     LnvDBusTaskNode_ *n;
+    LnvDBusTaskNode_ *evicted = NULL;
+    bool should_warn = false;
+    LnvResult rc = LNV_OK;
+
     if (bus == NULL || fn == NULL) {
         if (free_fn != NULL && bus != NULL) free_fn(bus->allocator, ctx);
         return LNV_ERR_UNSUPPORTED;
@@ -532,6 +539,7 @@ LnvResult lnv_linux_dbus_post_task_(LnvLinuxDBus_ *bus, LnvDBusTaskFn_ fn,
     n->free_fn = free_fn;
     n->ctx = ctx;
     n->next = NULL;
+
     lnv_mutex_lock(&bus->mu);
     if (lnv_atomic_load_u32(&bus->state, LNV_ORDER_ACQUIRE) == (uint32_t)LNV_DBUS_STATE_FAILED_) {
         lnv_mutex_unlock(&bus->mu);
@@ -539,10 +547,52 @@ LnvResult lnv_linux_dbus_post_task_(LnvLinuxDBus_ *bus, LnvDBusTaskFn_ fn,
         lnv_free(bus->allocator, n, sizeof(*n), LNV_ALIGNOF(LnvDBusTaskNode_));
         return LNV_ERR_IO;
     }
-    if (bus->task_tail != NULL) bus->task_tail->next = n;
-    else bus->task_head = n;
-    bus->task_tail = n;
+    if (bus->task_count >= LNV_DBUS_MAX_TASKS_) {
+        LnvDBusTaskNode_ **pp = &bus->task_head;
+        LnvDBusTaskNode_ *prev = NULL;
+        if (!bus->task_cap_warned) {
+            bus->task_cap_warned = true;
+            should_warn = true;
+        }
+        while (*pp != NULL && (*pp)->fn != fn) {
+            prev = *pp;
+            pp = &(*pp)->next;
+        }
+        if (*pp != NULL) {
+            evicted = *pp;
+            *pp = evicted->next;
+            if (bus->task_tail == evicted) bus->task_tail = prev;
+            evicted->next = NULL;
+            bus->task_count--;
+            if (bus->task_tail != NULL) bus->task_tail->next = n;
+            else bus->task_head = n;
+            bus->task_tail = n;
+            bus->task_count++;
+        } else {
+            rc = LNV_ERR_BUSY;
+        }
+    } else {
+        if (bus->task_tail != NULL) bus->task_tail->next = n;
+        else bus->task_head = n;
+        bus->task_tail = n;
+        bus->task_count++;
+    }
     lnv_mutex_unlock(&bus->mu);
+
+    if (should_warn && bus->ctx != NULL) {
+        lnv_context_log(bus->ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                        "linux D-Bus pending task queue reached limit (%u); dropping oldest superseded task or rejecting new task",
+                        (unsigned)LNV_DBUS_MAX_TASKS_);
+    }
+    if (evicted != NULL) {
+        if (evicted->free_fn != NULL) evicted->free_fn(bus->allocator, evicted->ctx);
+        lnv_free(bus->allocator, evicted, sizeof(*evicted), LNV_ALIGNOF(LnvDBusTaskNode_));
+    }
+    if (rc != LNV_OK) {
+        if (free_fn != NULL) free_fn(bus->allocator, ctx);
+        lnv_free(bus->allocator, n, sizeof(*n), LNV_ALIGNOF(LnvDBusTaskNode_));
+        return rc;
+    }
     lnv_linux_dbus_wake_(bus);
     return LNV_OK;
 }
@@ -582,100 +632,16 @@ const LnvAllocator *lnv_linux_dbus_allocator_(const LnvLinuxDBus_ *bus)
 LnvDBusMessage_ *lnv_linux_dbus_call_(LnvLinuxDBus_ *bus, LnvDBusMessage_ *msg,
                                       int timeout_ms, bool *out_aborted)
 {
-    uint32_t serial = 0u;
-    int64_t deadline_ns;
+    LnvDBusWaitOps_ ops;
     int tms;
+    int64_t deadline_ns;
 
     if (out_aborted != NULL) *out_aborted = false;
     if (bus == NULL || bus->conn == NULL || msg == NULL) return NULL;
-    if (lnv_linux_dbus_stopping_(bus)) {
-        if (out_aborted != NULL) *out_aborted = true;
-        return NULL;
-    }
-    if (!bus->api.conn_send(bus->conn, msg, &serial) || serial == 0u) {
-        if (out_aborted != NULL) *out_aborted = true;
-        return NULL;
-    }
     tms = timeout_ms > 0 ? timeout_ms : bus->default_timeout_ms;
     deadline_ns = lnv_time_now_ns() + (int64_t)tms * 1000000ll;
-
-    for (;;) {
-        LnvDBusMessage_ *m;
-        int64_t rem_ns;
-        int wait_ms;
-        int dbus_fd = -1;
-        struct pollfd fds[2];
-        int nfd = 0;
-        int prc;
-
-        if (lnv_linux_dbus_stopping_(bus)) {
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        if (!bus->api.conn_read_write(bus->conn, 0)) {
-            bus->conn_broken = true;
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        while ((m = bus->api.conn_pop_message(bus->conn)) != NULL) {
-            if (bus->api.msg_get_reply_serial(m) == serial) {
-                return m;
-            }
-            lnv_dbus_push_pending_msg_(bus, m);
-        }
-        if (lnv_linux_dbus_stopping_(bus)) {
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        rem_ns = deadline_ns - lnv_time_now_ns();
-        if (rem_ns <= 0) {
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        wait_ms = (int)(rem_ns / 1000000ll + (rem_ns % 1000000ll != 0));
-        if (bus->api.conn_get_unix_fd != NULL) (void)bus->api.conn_get_unix_fd(bus->conn, &dbus_fd);
-        if (dbus_fd < 0 && wait_ms > 50) wait_ms = 50;
-
-        fds[nfd].fd = bus->wake_pipe[0];
-        fds[nfd].events = POLLIN;
-        fds[nfd].revents = 0;
-        nfd++;
-        if (dbus_fd >= 0) {
-            short ev = POLLIN;
-            if (bus->api.conn_has_messages_to_send != NULL && bus->api.conn_has_messages_to_send(bus->conn)) {
-                ev |= POLLOUT;
-            }
-            fds[nfd].fd = dbus_fd;
-            fds[nfd].events = ev;
-            fds[nfd].revents = 0;
-            nfd++;
-        }
-        prc = poll(fds, (nfds_t)nfd, wait_ms);
-        if (lnv_linux_dbus_stopping_(bus)) {
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        if (prc < 0) continue;
-        if (dbus_fd >= 0 && (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
-            bus->conn_broken = true;
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        if ((fds[0].revents & POLLNVAL) != 0) {
-            bus->conn_broken = true;
-            if (out_aborted != NULL) *out_aborted = true;
-            return NULL;
-        }
-        if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
-            /* Do NOT abort portal read on an unrelated MPRIS wake command; re-check stop flag! */
-            lnv_dbus_drain_wake_pipe_(bus);
-            if (lnv_linux_dbus_stopping_(bus)) {
-                if (out_aborted != NULL) *out_aborted = true;
-                return NULL;
-            }
-            continue;
-        }
-    }
+    ops = lnv_dbus_make_wait_ops_(bus);
+    return lnv_dbus_client_call_(&bus->api, bus->conn, msg, deadline_ns, &ops, &bus->conn_broken, out_aborted);
 }
 
 LnvLinuxDBus_ *lnv_linux_dbus_create_fake_for_test_(LnvPlatform *p, const LnvDBusApi_ *api,
@@ -688,6 +654,7 @@ LnvLinuxDBus_ *lnv_linux_dbus_create_fake_for_test_(LnvPlatform *p, const LnvDBu
     bus = (LnvLinuxDBus_ *)lnv_alloc(p->allocator, sizeof(*bus), LNV_ALIGNOF(LnvLinuxDBus_));
     if (bus == NULL) return NULL;
     memset(bus, 0, sizeof(*bus));
+    bus->ctx = p->ctx;
     bus->allocator = p->allocator;
     bus->api = *api;
     bus->conn = conn;

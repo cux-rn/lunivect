@@ -31,6 +31,7 @@ typedef struct TrashFaults {
     bool no_modes;          /* everybody can write everywhere on `volume`, as on NTFS that is mounted without permissions */
     bool rename_moved;      /* rename moves the file anyway, then returns EIO (NFS-style failure) */
     bool in_jail;           /* the root is the folder of the test */
+    int portal_timeout_ms;  /* 0 = default (5000 ms), > 0 = override portal D-Bus timeout in tests */
     /* Windows */
     int off;                /* 1: the user has turned the recycle bin off, 2: a policy for the user, 3: for the computer; -1: whatever is set, it is not looked at */
     bool removable;         /* GetDriveTypeW reports DRIVE_REMOVABLE */

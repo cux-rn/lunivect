@@ -1282,9 +1282,12 @@ static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, c
                 return;
             }
         }
-        (void)r2d_open_child_pass(c, LNV_R2D_STACK_LAYER, has_box, area.x0 - c->pass_origin_x, area.y0 - c->pass_origin_y,
-                                  area.x1 - c->pass_origin_x, area.y1 - c->pass_origin_y, 1.0f, LNV_CANVAS_BLEND_NORMAL,
-                                  layer->opacity * c->opacity, layer->blend, chain, fn);
+        if (r2d_open_child_pass(c, LNV_R2D_STACK_LAYER, has_box, area.x0 - c->pass_origin_x, area.y0 - c->pass_origin_y,
+                                area.x1 - c->pass_origin_x, area.y1 - c->pass_origin_y, 1.0f, LNV_CANVAS_BLEND_NORMAL,
+                                layer->opacity * c->opacity, layer->blend, chain, fn) &&
+            chain != NULL && chain->repeat_strips && c->current_pass != 0u && c->current_pass < c->r2d->pass_count) {
+            c->r2d->passes[c->current_pass].replay_only = true;
+        }
     }
 #else
     LNV_UNUSED(layer);
@@ -1521,12 +1524,14 @@ void lnv_canvas_pop(LnvCanvas *c)
         if (c->layer_depth > 0u) c->layer_depth--;
 
         if (child_pass != UINT32_MAX && child_pass < c->r2d->pass_count) {
-            const LnvR2dPass_ *cp = &c->r2d->passes[child_pass];
+            LnvR2dPass_ *cp_mut = &c->r2d->passes[child_pass];
+            const LnvR2dPass_ *cp = cp_mut;
             bool draw = !c->scissor_empty && comp_opacity > 0.0f, enlarge = false;
             LnvR2dBox_ box;
             float uv[4];
-            lnv_r2d_pass_complete_(c->r2d, child_pass);
+            if (!cp->replay_only) lnv_r2d_pass_complete_(c->r2d, child_pass);
             if (cp->item_count == 0u) {
+                cp_mut->replay_only = false;
                 lnv_r2d_pass_discard_empty_(c->r2d, child_pass);
                 draw = false;
             }

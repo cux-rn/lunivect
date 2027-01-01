@@ -31,7 +31,14 @@ LNV_DECLARE_SUITE(platform_sdl3)
 LNV_DECLARE_SUITE(platform_hotkeys_sdl3)
 #  if defined(__linux__) && !defined(__ANDROID__)
 LNV_DECLARE_SUITE(x11_transfer)
+LNV_DECLARE_SUITE(x11_activation)
+LNV_DECLARE_SUITE(wayland_transfer)
 #  endif
+#endif
+#if defined(LNV_TEST_PLATFORM_COCOA)
+LNV_DECLARE_SUITE(window_cocoa)
+LNV_DECLARE_SUITE(drag_cocoa)
+LNV_DECLARE_SUITE(open_cocoa)
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -60,7 +67,14 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_hotkeys_sdl3),
 #  if defined(__linux__) && !defined(__ANDROID__)
     LNV_SUITE_REF(x11_transfer),
+    LNV_SUITE_REF(x11_activation),
+    LNV_SUITE_REF(wayland_transfer),
 #  endif
+#endif
+#if defined(LNV_TEST_PLATFORM_COCOA)
+    LNV_SUITE_REF(window_cocoa),
+    LNV_SUITE_REF(drag_cocoa),
+    LNV_SUITE_REF(open_cocoa),
 #endif
 };
 

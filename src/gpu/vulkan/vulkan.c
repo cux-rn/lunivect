@@ -174,6 +174,9 @@ typedef struct LnvVkSwapchain_ {
     uint32_t acquire_next;
     uint32_t current;              /* acquired image, UINT32_MAX if none */
     VkSemaphore current_wait;      /* acquire semaphore no submission has waited on yet */
+    uint32_t stashed;              /* image acquired early by swapchain_wait (KI-2162), UINT32_MAX if none */
+    VkSemaphore stashed_wait;      /* acquire semaphore for stashed image */
+    bool stashed_suboptimal;       /* stashed acquire returned VK_SUBOPTIMAL_KHR */
     bool needs_recreate;
     VkSurfaceTransformFlagBitsKHR pre_transform;
     VkSurfaceTransformFlagBitsKHR surface_transform;
@@ -2881,6 +2884,9 @@ static LnvResult lnv_vk_swapchain_reset_acquire_sems_(LnvVk_ *d, LnvVkSwapchain_
     s->acquire_next = 0;
     s->current = UINT32_MAX;
     s->current_wait = VK_NULL_HANDLE;
+    s->stashed = UINT32_MAX;
+    s->stashed_wait = VK_NULL_HANDLE;
+    s->stashed_suboptimal = false;
     return LNV_OK;
 }
 
@@ -3096,6 +3102,9 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     s->needs_recreate = false;
     s->present_id = 0;
     s->slot_ready = false;
+    s->stashed = UINT32_MAX;
+    s->stashed_wait = VK_NULL_HANDLE;
+    s->stashed_suboptimal = false;
     return LNV_OK;
 }
 
@@ -3220,6 +3229,7 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     memset(s, 0, sizeof(*s));
     s->current = UINT32_MAX;
+    s->stashed = UINT32_MAX;
     lnv_gpu_unseen_reset_(&s->unseen, 0u);
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
     s->width = desc->width;
@@ -3369,29 +3379,60 @@ static void lnv_vk_swapchain_ask_(LnvVk_ *d, LnvVkSwapchain_ *s)
 }
 
 /* Frame pacing (RFC-0003): wait until the last presented image is on screen (VK_KHR_present_wait), or on Android until few enough of them
- * are on their way there (unseen.h). Without either there is nothing to wait for outside acquire. */
+ * are on their way there (unseen.h). Without either, probe/wait via vkAcquireNextImageKHR and stash the image for the next acquire so a
+ * non-blocking timeout_ns == 0 probe returns LNV_ERR_TIMEOUT instead of blocking 5 s in acquire (KI-2162). */
 static LnvResult lnv_vk_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
 {
     LnvVk_ *d = lnv_vk_(self);
     LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    VkSemaphore sem;
+    uint32_t index = 0u;
     VkResult vr;
-    if (d->display_timing && s->mode == VK_PRESENT_MODE_FIFO_KHR) {
-        lnv_vk_swapchain_ask_(d, s);
-        return lnv_gpu_unseen_sleep_(&s->unseen, timeout_ns);
-    }
-    if (!d->present_wait || s->swapchain == VK_NULL_HANDLE || s->present_id == 0 || s->slot_ready) return LNV_OK;
-    vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id,
-                                   timeout_ns < 0 ? UINT64_MAX : (uint64_t)timeout_ns);
-    if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
-        s->slot_ready = true;
+    if (d->display_timing) {
+        if (s->mode == VK_PRESENT_MODE_FIFO_KHR) {
+            lnv_vk_swapchain_ask_(d, s);
+            return lnv_gpu_unseen_sleep_(&s->unseen, timeout_ns);
+        }
         return LNV_OK;
     }
-    if (vr == VK_TIMEOUT) return LNV_ERR_TIMEOUT;
+    if (d->present_wait) {
+        if (s->swapchain == VK_NULL_HANDLE || s->present_id == 0 || s->slot_ready) return LNV_OK;
+        vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id,
+                                       timeout_ns < 0 ? UINT64_MAX : (uint64_t)timeout_ns);
+        if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
+            s->slot_ready = true;
+            return LNV_OK;
+        }
+        if (vr == VK_TIMEOUT) return LNV_ERR_TIMEOUT;
+        if (vr == VK_ERROR_OUT_OF_DATE_KHR || vr == VK_ERROR_SURFACE_LOST_KHR) {
+            s->needs_recreate = true;   /* acquire rebuilds it */
+            return LNV_OK;
+        }
+        return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
+    }
+    if (s->swapchain == VK_NULL_HANDLE || s->needs_recreate || s->width == 0u || s->height == 0u ||
+        s->current != UINT32_MAX || s->stashed != UINT32_MAX) {
+        return LNV_OK;
+    }
+    sem = s->acquire_sem[s->acquire_next % LNV_VK_ACQUIRE_RING];
+    vr = d->dt.vkAcquireNextImageKHR(d->device, s->swapchain,
+                                     timeout_ns < 0 ? UINT64_MAX : (uint64_t)timeout_ns,
+                                     sem, VK_NULL_HANDLE, &index);
+    if (vr == VK_TIMEOUT || vr == VK_NOT_READY) return LNV_ERR_TIMEOUT;
     if (vr == VK_ERROR_OUT_OF_DATE_KHR || vr == VK_ERROR_SURFACE_LOST_KHR) {
         s->needs_recreate = true;   /* acquire rebuilds it */
         return LNV_OK;
     }
-    return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
+    if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) return lnv_vk_fail_(d, vr, "vkAcquireNextImageKHR");
+    if (index >= s->image_count) {
+        return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkAcquireNextImageKHR returned out-of-range index %u (>= %u)",
+                                (unsigned)index, (unsigned)s->image_count);
+    }
+    s->acquire_next++;
+    s->stashed = index;
+    s->stashed_wait = sem;
+    s->stashed_suboptimal = (vr == VK_SUBOPTIMAL_KHR);
+    return LNV_OK;
 }
 
 static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture, uint32_t *out_w,
@@ -3410,6 +3451,22 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
         if (s->needs_recreate || s->swapchain == VK_NULL_HANDLE) {
             LnvResult r = lnv_vk_swapchain_build_(d, s);
             if (r != LNV_OK) return r;
+        }
+        if (s->stashed != UINT32_MAX) {
+            index = s->stashed;
+            sem = s->stashed_wait;
+            s->stashed = UINT32_MAX;
+            s->stashed_wait = VK_NULL_HANDLE;
+            if (s->stashed_suboptimal) {
+                s->stashed_suboptimal = false;
+                lnv_vk_handle_suboptimal_(d, s);
+            }
+            s->current = index;
+            s->current_wait = sem;
+            *out_texture = LNV_VK_NATIVE(&s->images[index]);
+            *out_w = s->extent_w;
+            *out_h = s->extent_h;
+            return LNV_OK;
         }
         if (d->present_wait && s->present_id != 0 && !s->slot_ready) {
             /* Like D3D11's frame-latency wait: start the next frame once the previous one is shown. */
@@ -5449,4 +5506,22 @@ uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device)
 {
     const LnvVk_ *d = lnv_vk_of_(device);
     return d != NULL ? d->queue_family : UINT32_MAX;
+}
+
+void lnv_vk_set_acquire_hook_for_test_(LnvGpuDevice *device, bool disable_present_wait,
+                                       PFN_vkAcquireNextImageKHR hook,
+                                       PFN_vkAcquireNextImageKHR *out_orig);
+
+void lnv_vk_set_acquire_hook_for_test_(LnvGpuDevice *device, bool disable_present_wait,
+                                       PFN_vkAcquireNextImageKHR hook,
+                                       PFN_vkAcquireNextImageKHR *out_orig)
+{
+    LnvVk_ *d = (LnvVk_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_VULKAN);
+    if (d == NULL) return;
+    if (out_orig != NULL) *out_orig = d->dt.vkAcquireNextImageKHR;
+    if (disable_present_wait) {
+        d->present_wait = false;
+        d->display_timing = false;
+    }
+    if (hook != NULL) d->dt.vkAcquireNextImageKHR = hook;
 }

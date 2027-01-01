@@ -153,7 +153,7 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
     pl = (LnvDragPayload_ *)lnv_alloc(a, sizeof(LnvDragPayload_), LNV_ALIGNOF(LnvDragPayload_));
     if (pl == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(pl, 0, sizeof(*pl));
-#if defined(_WIN32)
+#if defined(LNV_CLIP_HAS_CONV_)
     pl->conv = lnv_clip_conv_();
 #endif
     pl->allowed_actions = d->allowed_actions;
@@ -336,6 +336,25 @@ void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction a
     lnv_platform_drag_end_(p, &end);
 }
 
+void lnv_platform_drag_settle_(const LnvDragPayload_ *pl, LnvDragOutEventData *io)
+{
+    uint32_t i;
+    io->remove_source = false;
+    if (!io->accepted || pl == NULL) return;               /* in doubt one copy too many, not none */
+    if ((io->action & ~pl->allowed_actions) != 0u) {       /* only our own window may do that, and tells the source itself */
+        io->action = pl->allowed_actions & (0u - pl->allowed_actions);
+        return;
+    }
+    if (io->action != LNV_DRAG_ACTION_MOVE || pl->file_count > 0u) return; /* whoever moves files moves them itself */
+    for (i = 0u; i < pl->mime_count; ++i) {
+        if (strcmp(pl->mimes[i].canon_mime, "text/uri-list") == 0) return;
+    }
+    for (i = 0u; pl->offer != NULL && i < pl->offer->offer.type_count; ++i) {
+        if (strcmp(pl->offer->canon[i], "text/uri-list") == 0) return;
+    }
+    io->remove_source = true;
+}
+
 void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end)
 {
     LnvDragPayload_ *payload;
@@ -406,6 +425,19 @@ void lnv_platform_drag_on_destroy_(LnvPlatform *p)
     p->active_drag_complete_emitted = true;
 }
 
+#if defined(__APPLE__)
+bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours)
+{
+#if defined(LNV_CLIP_COCOA_)
+    if (w->platform->kind != LNV_PLATFORM_BACKEND_HOST) return lnv_cocoa_window_covered_(w, at, out_ours);
+#endif
+    LNV_UNUSED(w);
+    LNV_UNUSED(at);
+    *out_ours = false;
+    return false;
+}
+#endif
+
 LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window,
                                   const LnvDragDesc *desc, uint64_t *out_drag_id)
 {
@@ -436,6 +468,12 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
         on_demand = true;
     }
 #endif
+#if defined(LNV_CLIP_COCOA_)
+    if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {      /* as above */
+        start = lnv_sdl_cocoa_start_drag_;
+        on_demand = true;
+    }
+#endif
     if (start == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
                                   "%s: not supported by the %s backend", fn, platform->be->name);
@@ -463,6 +501,9 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
 
     r = lnv_drag_build_payload_(platform, fn, &d, &payload);
     if (r != LNV_OK) return r;
+#if defined(LNV_CLIP_COCOA_)
+    if (d.offer != NULL || d.session != NULL) payload->cocoa_new = lnv_cocoa_drag_new_();
+#endif
 
     drag_id = ++platform->next_drag_id;
     if (drag_id == 0ull) drag_id = ++platform->next_drag_id;

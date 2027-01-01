@@ -294,9 +294,13 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_pasteboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_offer_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_drop_in_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
                 "${_amal_full}/backends/lunivect_platform_media_controls_apple.m"
                 "${_amal_full}/backends/lunivect_platform_window_color_apple.m"
+                "${_amal_full}/backends/lunivect_platform_window_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"

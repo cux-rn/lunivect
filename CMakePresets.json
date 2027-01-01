@@ -76,7 +76,10 @@
       "name": "macos-clang-debug",
       "displayName": "macOS AppleClang Debug",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0"
+      }
     },
     {
       "name": "macos-clang-release",
@@ -85,7 +88,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++",
-        "LNV_BUILD_SHARED": "ON"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0", "LNV_BUILD_SHARED": "ON"
       }
     },
     {

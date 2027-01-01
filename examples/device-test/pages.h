@@ -28,7 +28,10 @@ LNV_EXTERN_C_BEGIN
 #define DT_PAGE_VOICE 7u
 #define DT_PAGE_LIFE 8u
 #define DT_PAGE_RESULT 9u
-#define DT_PAGE_COUNT 10u          /* the names of the tabs have one digit */
+#define DT_PAGE_COUNT 10u          /* of a phone */
+#define DT_PAGE_DESK 10u           /* only on a computer, which has not all of the others */
+#define DT_PAGE_FULL 11u           /* the question in full screen; no tab leads there */
+#define DT_PAGE_ALL 12u
 
 /* The fields on the page where things are typed. */
 #define DT_FIELD_CHINESE 0u
@@ -174,6 +177,20 @@ typedef struct DtVoice {
     bool done[DT_VOICE_COUNT];
 } DtVoice;
 
+#define DT_DESK_COUNT 12u
+struct DtDeskHost;
+
+/* What the page for a computer remembers (desk.c). */
+typedef struct DtDesk {
+    const struct DtDeskHost *host;   /* borrowed; NULL: there is nobody who does it */
+    LnvNode dock;
+    uint32_t got[DT_DESK_COUNT]; /* DT_DESK_FIRST and so on */
+    bool bad[DT_DESK_COUNT];     /* somebody says that it is wrong */
+    uint32_t out;                /* so many tabs are windows */
+    uint32_t made;               /* the file, since it was lifted */
+    uint32_t answers, answer[2];
+} DtDesk;
+
 typedef struct DtPages {
     LnvContext *ctx;
     LnvUi *ui;
@@ -198,6 +215,7 @@ typedef struct DtPages {
     bool frames_done;            /* written down: once for each time the page is opened */
     bool frames_full;            /* as fast as the display can, when it was written down */
     uint32_t frames_runs;
+    uint32_t frames_left_out;    /* since the page was opened: not shown, as the display says */
 
     DtFingers fingers;
     LnvTextLayout *number[DT_FINGERS];
@@ -215,6 +233,8 @@ typedef struct DtPages {
     DtSound sound;
     DtColor color;
     DtVoice voice;
+    DtDesk desk;
+    bool computer;               /* a mouse, a keyboard, windows: dt_desk_set */
 
     bool step[DT_STEP_COUNT];
     char log[DT_LOG_LINES][160];
@@ -225,6 +245,8 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
 void dt_pages_destroy(DtPages *p);     /* before the UI */
 
 void dt_pages_open(DtPages *p, uint32_t page);
+/* Other pages, and the words for a computer: dt_desk_set calls it. */
+void dt_pages_computer(DtPages *p);
 void dt_pages_set_device(DtPages *p, const DtDevice *device, const char *gpu, bool broke_off);
 /* DIP and pixels of the window, and its safe area: when they have changed. */
 void dt_pages_set_window(DtPages *p, float width, float height, uint32_t pixel_w, uint32_t pixel_h, float scale, LnvThickness safe);
@@ -232,6 +254,8 @@ void dt_pages_set_start(DtPages *p, int64_t given_ns, int64_t seen_ns, uint32_t 
 /* A frame was shown. `real`: when the display says. It counts on the page that measures. `taken_ns`: when what the fingers do was asked for it,
  * 0: not known. */
 void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns);
+/* The display says of a frame, given to it at `given_ns`, that it has not shown it. */
+void dt_pages_frame_left_out(DtPages *p, int64_t given_ns);
 /* Why this device need not be as fast as its display can; NULL: it has to be. */
 const char *dt_pages_excuse(const DtDevice *device);
 /* On that page the picture moves: main.c draws all the time. */

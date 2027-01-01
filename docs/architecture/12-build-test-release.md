@@ -24,6 +24,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | `LNV_ENABLE_<MODULE>` | 视平台 | 模块开关（见模块文档 §5），依赖校验在配置阶段完成 |
 | `LNV_GPU_D3D11/VULKAN/METAL/D3D12` | 平台默认 | 图形后端 |
 | `LNV_PLATFORM_SDL3/WIN32/ANDROID` | 平台默认 | 平台后端。`LNV_PLATFORM_SDL3`：Windows、macOS、Linux 默认 ON，Android/iOS 不可用；从 `third_party/SDL3` 构建静态的 `SDL3::SDL3-static`，只开视频与对话框子系统（`third_party/CMakeLists.txt`）。Linux 构建需要 X11、Wayland、xkbcommon、libdecor、D-Bus/IBus 的开发包（CI 的 apt 列表），SDL 在运行时动态加载它们 |
+| `CMAKE_OSX_DEPLOYMENT_TARGET` | macOS 上 12.0 | CMake 自己的变量。没有写时由顶层 `CMakeLists.txt` 给（作为子目录加进别的工程时也给，只管 Lunivect 自己的目标）；见 [11](11-cross-platform.md) §1 |
 | `LNV_BUILD_SHARED` | OFF；`win-msvc-release`、`linux-gcc-release`、`android-arm64-release` 预设为 ON | 模块库（`Lunivect::Core`、`Lunivect::GPU`）始终是静态库；该选项另外构建一个包含所有已启用模块的动态库 `Lunivect::Lunivect`（`liblunivect.so` / `lunivect.dll`）。它只导出 `LNV_API` 声明的函数，静态链接进来的 volk、VMA 和 C++ 运行时符号都隐藏（`shared.exports` 测试核对，TD-006）。消费者链接它时会得到 `LNV_SHARED` 定义 |
 | `LNV_BUILD_TOOLS/TESTS/EXAMPLES/BENCHMARKS/STUDIO` | 开发者 ON | — |
 | `LNV_SANITIZE` | 空 | `address;undefined` / `thread` |
@@ -151,7 +152,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | Runner | 配置 | GPU |
 |---|---|---|
 | Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe（Vulkan，注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`） |
-| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
+| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz。写代码时只想跑几组测试（含窗口测试，也能在 ASan、TSan 下跑），手动运行 `linux.yml`，几分钟出结果，用法在文件开头 | lavapipe |
 | macOS arm64 | `macos.yml`：AppleClang Debug、Release，MSL 编译。**不在 PR 上运行**：每周在 `main` 上跑一次；改到 macOS 代码的分支、每个大进度之后和发布之前手动运行 `gh workflow run macos.yml --ref <分支>`（`docs/decisions/2026-12-23-macos-not-on-pull-requests.md`） | Metal（Apple Paravirtual device） |
 | Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64 Debug/Release（Release 含 `liblunivect.so`），主机上运行 `shared.exports`；设备测试在开发机上用 `ctest --preset android-arm64-*` 运行（§1.5），尚无自托管设备 runner | 设备 GPU |
 | 自托管 Windows（RTX 4070 Laptop） | 夜间真实 GPU Golden + 基准 | NVIDIA |

@@ -1011,6 +1011,10 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     slot->value = incoming;
     slot->source = (uint8_t)layer;
     slot->write_seq = write_seq = ++ui->write_seq;
+    if (prop_id == LNV_PROP_ACCESSIBLE_HIDDEN && incoming.type == LNV_VALUE_ENUM &&
+        incoming.u.bits != LNV_PROP_ACCESSIBLE_HIDDEN_NONE) {
+        ui->sem_any_hidden = true;
+    }
     lnv_uiprop_refresh_hot_prop_(ui, n, prop);
 
     lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_marks_(ui, prop));

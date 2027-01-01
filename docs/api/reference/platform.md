@@ -178,8 +178,11 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
 Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
 good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
-application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
-the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
+application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap when
+org.freedesktop.portal.Trash is unavailable, declines, or cannot take the entry (such as a symbolic link, or a folder on
+Snap where O_PATH descriptors are rejected); a file or folder larger than the whole trash; what is in the trash already.
+In Flatpak and Snap, a read-only regular file cannot be opened read-write as the portal requires and returns
+LNV_ERR_ACCESS_DENIED. Windows also: a
 user who has turned the recycle bin off; a removable drive; a name in the path that ends with '.' or ' '; on many
 volumes a path of more than 259 characters.
 Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that
@@ -496,7 +499,7 @@ everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was
 see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
 A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
 LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now. If the user does that in another program, they
-may move only when a window of this one gets a key next: on macOS all of them, on Windows those with punctuation.
+may move only when a window of this one gets a key next: on Windows those with punctuation.
 Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
 changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
 should be set.
@@ -1039,9 +1042,9 @@ What the ground of a window is made of, named after what the window is for: the 
 
 ```c
 #define LNV_WINDOW_MATERIAL_NONE      0u   /* what the application draws, and nothing under it */
-#define LNV_WINDOW_MATERIAL_MAIN      1u   /* a main window (Windows 11: Mica) */
-#define LNV_WINDOW_MATERIAL_TABBED    2u   /* a window with tabs in its title bar (Windows 11: Mica Alt) */
-#define LNV_WINDOW_MATERIAL_TRANSIENT 3u   /* a panel that comes and goes (Windows 11: Acrylic) */
+#define LNV_WINDOW_MATERIAL_MAIN      1u   /* a main window (Windows 11: Mica; macOS: under a window) */
+#define LNV_WINDOW_MATERIAL_TABBED    2u   /* a window with tabs in its title bar (Windows 11: Mica Alt; macOS: a title bar) */
+#define LNV_WINDOW_MATERIAL_TRANSIENT 3u   /* a panel that comes and goes (Windows 11: Acrylic; macOS 26: glass, before: a popover) */
 ```
 
 #### `LnvDisplayColor`
@@ -1204,10 +1207,12 @@ platform then calls `fn` on the platform thread, about every 10 ms, so the windo
 at its new size. Inside `fn`, lnv_platform_poll_event returns the events received so far (the
 new size among them) without asking the system for more, and lnv_platform_wait_event does not
 wait. While a callback is set, the expose events of the modal loop are not queued. Backends
-without modal loops (X11, Wayland, host) never call it.
-On Windows lnv_platform_start_drag does not return either. If that drag has LnvDragDesc.offer or .session, the platform calls `fn`
-during it, too, with the window that it comes from, every 4 to 15 ms, also while the mouse rests; nothing has a new size then, and any
-window can want to be redrawn. Windows waits for `fn`: before drawing, ask lnv_gpu_swapchain_wait with a timeout of 0.
+without modal loops (X11, Wayland, host) never call it. On macOS the border waits for `fn`, and what a Metal swapchain presents
+in it is seen together with the new border.
+On Windows and macOS lnv_platform_start_drag does not return either if the drag has LnvDragDesc.offer or .session (on Windows it never
+does). The platform calls `fn` during such a drag, too, with the window that it comes from, every 4 to 15 ms, also while the mouse
+rests; nothing has a new size then, and any window can want to be redrawn. The system waits for `fn`: before drawing, ask
+lnv_gpu_swapchain_wait with a timeout of 0.
 See lnv_platform_set_resize_ahead for calls that come before the border moves.
 @param fn NULL turns it off.
 @ownership Borrows `platform` and `user` until cleared or platform destroy.
@@ -1234,7 +1239,7 @@ to take while the window still has the old one, so a frame presented inside the 
 appears together with the new border instead of one or more frames after it (KI-300 has measurements).
 The drag itself gets slower where presenting waits for vertical sync. Turn it on only if the swapchain
 takes a size that differs from the window's, as D3D11 and D3D12 do; Vulkan and OpenGL ES surfaces
-follow the window. LnvApp does this by itself. Nothing is called early while the system draws only an
+follow the window. LnvApp does this by itself. macOS does not support it and does not need it: see LnvPlatformLiveResizeFn. Nothing is called early while the system draws only an
 outline (the "show window contents while dragging" setting is off).
 @thread platform thread
 @ownership Borrows `platform`.
@@ -1297,7 +1302,8 @@ Per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NO
 #define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u
 ```
 
-Do not steal keyboard focus on show/click (RFC-0030 §3.1). @stability experimental
+Do not steal keyboard focus on show/click (RFC-0030 §3.1): the program in front stays there, and keys go on to it. A text field in
+such a window gets them after lnv_platform_window_raise (Windows, macOS). @stability experimental
 
 #### `LnvPlatformWindowDesc`
 
@@ -2040,7 +2046,7 @@ Convert integer virtual desktop coordinates to window-local DIP coordinates (RFC
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
 ```
 
-Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
+Set the UTF-8 clipboard text. On Wayland, copying requires window focus and a recent input serial (otherwise returns LNV_ERR_PRECONDITION). @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland without focus/valid input serial), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 
 #### `lnv_platform_clipboard_get_text`
 
@@ -2059,8 +2065,10 @@ LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
 
 Offer one or more MIME formats to the system clipboard (RFC-0026 §3.3).
 On Windows and macOS all items are written eagerly into the OS clipboard so contents persist
-after `lnv_platform_destroy` or process exit; on Linux (X11/Wayland) data is served via SDL3
-and post-exit persistence depends on the desktop's clipboard manager.
+after `lnv_platform_destroy` or process exit; on Linux (X11/Wayland) data is served natively
+(post-exit persistence depends on a clipboard manager on X11 and is not available in the Wayland
+protocol). On Wayland, setting the clipboard requires window focus and a recent input serial;
+calling while unfocused or when rejected by the compositor returns `LNV_ERR_PRECONDITION`.
 Items with MIME `text/plain` (with or without `charset=utf-8`) must be valid UTF-8 with no
 embedded NUL bytes (`LNV_ERR_INVALID_DATA`); all other MIME types are treated as raw bytes.
 If both `text/plain` and `text/plain;charset=utf-8` are supplied in one call, they are treated
@@ -2074,7 +2082,7 @@ files if it names nothing but local files, so that other programs can use them (
         LNV_ERR_INVALID_DATA (`text/plain` contains NUL or invalid UTF-8, or malformed `image/bmp`),
         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
         LNV_ERR_BUSY (OS clipboard locked by another process), LNV_ERR_OUT_OF_MEMORY,
-        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
+        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland without focus/valid input serial),
         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
         the OS clipboard, the clipboard may have been cleared to avoid leaving partial formats).
 @stability experimental
@@ -2153,7 +2161,8 @@ Clear all data from the clipboard and release any owned snapshot (RFC-0026 §3.3
 @thread platform-thread
 @ownership Borrows `platform`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
-        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
+        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland: content of another program while
+        no window has the focus),
         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
 @stability experimental
 
@@ -2166,26 +2175,35 @@ LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const 
 Put content on the clipboard that is made when somebody pastes it (RFC-0040 §7). Replaces the clipboard. Pasting can come
 minutes later: what `offer->user` points to has to be the content of the moment of copying, not data that is still edited.
 
-On Windows and Linux X11 `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event /
-_wait_event (and on Windows any other call that talks to Windows); on Windows that program waits for up to 30 s. While it runs,
-the functions of the clipboard and lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect
-afterwards. If it fails, that program gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody
-can ask any more: another program has copied something, the clipboard was set or cleared here, everything has been made, or the
-platform was destroyed; lnv_platform_destroy first makes what has not been asked for (on X11 via SAVE_TARGETS for up to ~1 s
-when a CLIPBOARD_MANAGER is running; without a manager, X11 clipboard content is lost on exit). `offer->make_files` runs after
-`provide` when files are pasted; if it fails, that offer has no files any more.
+On Windows, Linux X11, and Linux Wayland `offer->provide` runs when a program asks for one of the types, inside
+lnv_platform_poll_event / _wait_event (and on Windows any other call that talks to Windows); on Windows that program waits for
+up to 30 s. While it runs, the functions of the clipboard and lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a
+window takes effect afterwards. If it fails, that program gets nothing, and the clipboard stays as it is. `offer->release` runs
+as soon as nobody can ask any more: another program has copied something, the clipboard was set or cleared here, everything has
+been made, or the platform was destroyed; lnv_platform_destroy first makes what has not been asked for on Windows and X11 (on
+X11 via SAVE_TARGETS for up to ~1 s when a CLIPBOARD_MANAGER is running; without a manager on X11, and always on Wayland,
+clipboard content is lost on exit unless the compositor copies it early). On Wayland, setting the clipboard requires focus and a
+recent input serial (returns LNV_ERR_PRECONDITION if unfocused or rejected by the compositor, LNV_ERR_UNSUPPORTED if the
+compositor lacks wl_seat or wl_data_device_manager). `offer->make_files` runs after `provide` when files are pasted; if it fails,
+that offer has no files any more.
+
+On macOS it is the same, with these differences. The system wants to know at once where files are, so `make_files` runs inside this
+function; if it fails, the files are left out, and if there is nothing else, the clipboard does not change and its error is returned.
+Another program that pastes waits as long as it takes. When another program has copied something, `release` runs in the next
+lnv_platform_poll_event or _wait_event that is at least a second after the one before that has looked.
 
 Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
 or pass 64 MiB together, are left out then; if none remains, the clipboard does not change and the first error is returned.
 With a host that only has a clipboard for text, "text/plain" is copied.
 
 If there are "text/plain" and "text/plain;charset=utf-8", only the first of them is asked for. "text/uri-list" is a list of files
-for other programs on Windows only if it names nothing but local files. Small content that is there already is copied faster with
+for other programs on Windows and macOS only if it names nothing but local files. Small content that is there already is copied faster with
 lnv_platform_clipboard_set_data.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, no types, an invalid or repeated type), LNV_ERR_LIMIT_EXCEEDED,
-        LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY (another program holds the clipboard), LNV_ERR_UNSUPPORTED (no
-        clipboard: the host has none, Android), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
+        LNV_ERR_PRECONDITION (inside `provide`, or Wayland without focus/valid input serial), LNV_ERR_BUSY (another program
+        holds the clipboard), LNV_ERR_UNSUPPORTED (no clipboard: the host has none, Android, Wayland without seat/data device),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
 @ownership Copies the type names; takes over `offer` on LNV_OK, else leaves it to the caller.
 @stability experimental
 
@@ -2229,10 +2247,12 @@ LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const
 Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
 lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
 destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
-Windows and iOS read on another thread, and Linux X11 reads asynchronously over X11 selection/INCR events (5 s idle timeout,
-without taking CLIPBOARD ownership); elsewhere the content is read inside that later call, which can take as long as
-lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
-paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
+Windows and iOS read on another thread, Linux X11 reads asynchronously over X11 selection/INCR events, and Linux Wayland reads
+asynchronously over a non-blocking wl_data_offer pipe (5 s idle timeout, 30 s total cap, 64 MiB limit, without taking clipboard
+ownership); elsewhere the content is read inside that later call, which can take as long as lnv_platform_clipboard_get_data. So on
+macOS, where the clipboard must not be used on other threads, the call for events that runs `fn` waits while the program that has
+the content makes it. On iOS the user is asked before a program reads what another one has copied: read only when they paste, and
+ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
@@ -2281,8 +2301,9 @@ bottom-up `biHeight > 0`, 4-byte aligned stride) and submits via `lnv_platform_c
 @ownership Borrows `platform` and `rgba8`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or zero dimension),
         LNV_ERR_LIMIT_EXCEEDED (dimension > 16384 or BMP payload > 64 MiB), LNV_ERR_OVERFLOW,
-        LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
-        LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring the OS clipboard,
+        LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland without focus/valid input serial),
+        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
         the clipboard may have been cleared).
 @stability experimental
 
@@ -2353,7 +2374,7 @@ struct LnvDragDesc {
     const LnvPlatformIcon *preview_icon;  /* default NULL; optional drag preview (<= 256x256) */
     int32_t preview_hotspot_x_dip;        /* default 0 */
     int32_t preview_hotspot_y_dip;        /* default 0 */
-    /* So far only on Windows, elsewhere a drag with one of these is LNV_ERR_NOT_IMPLEMENTED. */
+    /* So far only on Windows and macOS, elsewhere a drag with one of these is LNV_ERR_NOT_IMPLEMENTED. */
     const LnvDataOffer *offer;            /* default NULL; more types, whose content is made when a program asks for it */
     void *session;                        /* default NULL; comes back in LnvDropInput.session when the drag is over a window
                                            * of this platform */
@@ -2389,6 +2410,9 @@ On Windows it returns when the drag has ended; the LnvDropFn of this platform an
 in an event handler of an LnvUi: its controls cannot take the drag then, because the UI is busy, and the cursor says so. Call it
 when the handler has returned, or use lnv_ui_start_drag, which does that by itself.
 
+On macOS a drag without `offer` and `session` goes on after the function has returned. With one of them it is as on Windows: the function
+returns when the drag has ended, and what is said here about the time in between holds there, too.
+
 There can only be one drag at a time on a desktop. While another program drags something, Windows refuses at once: this returns
 LNV_ERR_BUSY then, there is no LNV_EVENT_DRAG_OUT_COMPLETE, and the pointer still belongs to the window.
 
@@ -2397,13 +2421,18 @@ kept until the drag is over. While `offer->provide` or `offer->make_files` runs,
 LNV_ERR_PRECONDITION. If `provide` fails, or makes more than LNV_TRANSFER_MAX_BYTES, nobody gets that type; only after
 LNV_ERR_OUT_OF_MEMORY it is called again. If `make_files` fails, nothing was dropped, and LnvDragOutEventData.result says why. What
 the other fields have for a type comes first. `offer->release` runs when nobody can ask any more, before LNV_EVENT_DRAG_OUT_COMPLETE.
+On macOS there is an empty file in the place of each that `make_files` shall make, from the beginning of the drag on, because the Finder
+and others do not take the name of a file that is not there. They are gone before `make_files` is called, and when the drag ends without
+it, except those that have something in them by then. Their folder has to be there already. `make_files` runs whenever the button is
+released outside of the windows of this platform: the system does not tell whether anybody takes them.
 
 LnvDragOutEventData.remove_source is true on Windows if the source has to delete the original. With files (`file_paths_utf8`, or
 "text/uri-list" in `mime_items` or `offer`) the other program has to say so in both ways which Windows has for that: what DoDragDrop
 returns, and "Performed DropEffect". One that has moved them by itself, as Explorer does, reports only LNV_DRAG_ACTION_MOVE. Without
 files the first way is enough if the program does not use the second one at all and has read something of the content after the
-button was released: WordPad and others move text like that. After a drag that nobody has taken, LnvDragOutEventData.dropped tells
-there whether the button was released or the drag was cancelled.
+button was released: WordPad and others move text like that. On macOS it is true if the other program has taken the content to move it;
+with files it is never true, because whoever moves files there moves them by itself. After a drag that nobody has taken,
+LnvDragOutEventData.dropped tells on both whether the button was released or the drag was cancelled.
 @thread platform-thread
 @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
            LNV_OK, else leaves it to the caller. Borrows `desc->session` until LNV_EVENT_DRAG_OUT_COMPLETE.
@@ -2411,7 +2440,7 @@ there whether the button was released or the drag was cancelled.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED,
         (on Windows also with `offer` or `session` for a finger or a pen: the system follows the mouse),
-        LNV_ERR_NOT_IMPLEMENTED (`offer` or `session` on another system than Windows, or with the host backend),
+        LNV_ERR_NOT_IMPLEMENTED (`offer` or `session` on another system than Windows and macOS, or with the host backend),
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
@@ -2435,10 +2464,10 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 ```
 
 Receive the drags of other programs on all windows, with their types and actions and the possibility to refuse (RFC-0040 §6). `fn`
-answers during the call, because Windows wants to know at once what the cursor shall look like. This replaces LNV_EVENT_DROP_*:
+answers during the call, because the system wants to know at once what the cursor shall look like. This replaces LNV_EVENT_DROP_*:
 they are not produced while there is a handler. `fn` NULL ends it, and calling it again only changes `fn` and `user`.
 
-`fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows also inside lnv_platform_start_drag. A wait ends after it.
+`fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows and macOS also inside lnv_platform_start_drag. A wait ends after it.
 It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
 asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
 LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE,
@@ -2446,19 +2475,18 @@ with one exception for drags of this platform, see below.
 With lnv_app_enable_drag_drop, App has set its own function. Do not replace it: a drag that is over a window then never leaves it for
 the control that it comes from, and LnvDataOffer.make_files is not called when the files are dropped into another program.
 
-On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. On Linux X11 the
-content is fetched asynchronously via XdndSelection (including INCR) without blocking the event loop, and external file drags
-never allow LNV_DRAG_ACTION_MOVE (only COPY and LINK) so an external file manager does not delete source files before the
-application copies them. If you answer LNV_DRAG_ACTION_MOVE for files of another program on Windows, you move them yourself, now
-or later: that program is told not to delete them.
+On Windows and macOS the content is fetched while the program that has it waits: if it is slow, this thread waits, too. On Linux X11
+and Wayland it is fetched asynchronously (XdndSelection/INCR on X11, non-blocking wl_data_offer pipe on Wayland) without blocking
+the event loop. If you answer LNV_DRAG_ACTION_MOVE for files of another program on Windows, you move them yourself, now or later:
+that program is told not to delete them. On macOS and Linux there is no way to tell it, and `allowed` does not have
+LNV_DRAG_ACTION_MOVE for files of another program, so that it does not delete them before they have been copied.
 A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
-own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. The OS is told one of `allowed`
-then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and on Windows the cursor is a plain arrow, without the sign for copying;
-`remove_source` is false there, and `fn` has to say itself that it has moved it.
+own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. LNV_EVENT_DRAG_OUT_COMPLETE has one of
+`allowed` then, `remove_source` is false there, and `fn` has to say itself that it has moved it. The cursor has no sign for copying.
 @thread platform-thread
-@return LNV_OK, LNV_ERR_UNSUPPORTED (Wayland, macOS, mobile, and the host backend: nothing is written to the log, the
-        events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
-        LNV_ERR_WRONG_THREAD. After an error everything is as before.
+@return LNV_OK, LNV_ERR_UNSUPPORTED (mobile systems, the host backend, or headless Wayland without wl_seat /
+        wl_data_device_manager: nothing is written to the log, the events come as before), LNV_ERR_PRECONDITION (inside `fn`),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD. After an error everything is as before.
 @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.
 @stability experimental
 
@@ -3412,9 +3440,14 @@ into bounded IPC batches (<= 64 args, <= 64 KiB payload each) sent over internal
 set `*out_is_primary = false` with `*out_handle = NULL`, and return LNV_OK so main() can
 exit within milliseconds. Forwarded entries in LNV_EVENT_OPEN_FILES are raw CLI arguments
 after `argv[0]` (may contain flags/options; the app parses them).
-Each batch is delivered as an independent LNV_EVENT_OPEN_FILES event without a cross-batch
-correlation ID, so batches from concurrent secondaries may interleave; before attach_platform,
-the 16-event inbox drops excess batches (after ACK) with a warning log (KI-1101).
+Multi-batch forwards (2..64 chunks, up to 4096 arguments) use the v2 batched wire header
+carrying `(batch_id, batch_index, batch_count)` so the primary reassembles each forwarding
+invocation into ONE LNV_EVENT_OPEN_FILES event without interleaving concurrent secondaries
+(KI-1101). Single-batch launches (<= 64 args) and mixed-version peers interoperate without
+data loss: a v2 primary accepts incoming v1 frames directly, and a v2 secondary whose first
+v2 chunk is rejected by an older v1 primary automatically falls back to v1 chunks for that
+forward. Before attach_platform, the 16-event inbox drops excess complete events (after ACK)
+with a warning log.
 On Windows, if the primary runs elevated and a secondary runs unelevated, OpenProcessToken
 denies SID inspection and acquire returns LNV_ERR_ACCESS_DENIED (fail-closed, KI-1100).
 If a primary is exiting and releases its lock while a secondary retries forwarding, the
@@ -3469,12 +3502,19 @@ LNV_API LnvResult lnv_platform_window_raise(LnvPlatform *platform,
 
 Raise/activate a window, honoring foreground-activation handoff when invoked from
 LNV_EVENT_OPEN_FILES (RFC-0032 §2.2).
+On Wayland, non-empty `activation_token` is submitted via `xdg_activation_v1.activate` (returns
+LNV_ERR_UNSUPPORTED if the compositor does not advertise `xdg_activation_v1`; NULL falls back to
+best-effort raise). On X11, non-empty `activation_token` sets `_NET_STARTUP_ID`, sends
+`_NET_ACTIVE_WINDOW` (using the parsed `_TIME` timestamp if present), and broadcasts startup
+notification removal. When `activation_token` matches `XDG_ACTIVATION_TOKEN` or
+`DESKTOP_STARTUP_ID` in the process environment, the consumed variable is unset so child
+processes do not inherit it.
 @thread owner thread
 @ownership Borrows `platform`, `window`, and nullable `activation_token`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_IMPLEMENTED
-        (Linux with non-empty activation_token until xdg_activation_v1/DESKTOP_STARTUP_ID), LNV_ERR_UNSUPPORTED (also
-        Android and iOS: a program cannot come to the front by itself, and its window fills the screen when it is there), or
-        LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED (Wayland
+        compositor lacks `xdg_activation_v1` for a non-empty token; Android and iOS: a program
+        cannot come to the front by itself, and its window fills the screen when it is there;
+        host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `LnvKeepAwake`

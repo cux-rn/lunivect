@@ -42,6 +42,11 @@ bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *o
 uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
                                              LnvCommand *out_command);
 uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
+uint64_t lnv_ui_command_place_(const LnvUi *ui, LnvNode focus);
+/* Events (src/ui/ui_events.c). */
+bool lnv_ui_has_events_for_app_(const LnvUi *ui);
+void lnv_ui_run_choices_for_app_(LnvUi *ui);   /* src/ui/widgets/widget_menu_bar.c */
+LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 /* Uncapped internal command listeners (src/ui/ui_events.c) so the bridge does not consume user quota. */
 typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user);
 LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,

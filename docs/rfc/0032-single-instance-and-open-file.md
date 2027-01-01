@@ -175,4 +175,4 @@ LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwak
 
 - **OQ-1（已定案：两阶段解耦）**：归属 `Lunivect::Platform`，`LnvAppDesc` 尾追加指针 `const LnvSingleInstanceDesc *single_instance`（按 `A1`）。但 `lnv_single_instance_acquire` **不依赖 `LnvPlatform`**（只收 `LnvContext *`），确保第二实例在初始化 SDL/GPU 之前几毫秒内退出；再通过 `lnv_single_instance_attach_platform` 接入平台并冲刷有界（16 条）队列。
 - **OQ-2（已定案）**：锁已被持有但主实例卡死/超时时，第二实例返回 **`LNV_ERR_TIMEOUT`**，不兜底启动第二个实例。
-- **OQ-3（已定案）**：Cocoa 层统一将 Finder 打开文件事件转为 `LNV_EVENT_OPEN_FILES` 并与 SDL3 `SDL_EVENT_DROP_FILE` 去重。
+- **OQ-3（已定案，2027-01-01 实现）**：Cocoa 层统一将 Finder 打开文件事件转为 `LNV_EVENT_OPEN_FILES` 并与 SDL3 `SDL_EVENT_DROP_FILE` 去重。做法：SDL 自己接 `openFile:` 和 `openURLs:`，变成没有窗口的拖入事件；拖进窗口的总带着窗口号，所以分得开，不用再接第二份，也就没有重复。一次取事件里来的合成一个 `LNV_EVENT_OPEN_FILES`。程序没开时双击文件，第一次取事件就有它。

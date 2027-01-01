@@ -9,6 +9,9 @@
 
 LNV_EXTERN_C_BEGIN
 
+#if defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)
+LnvResult lnv_cocoa_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, const char *name);
+#endif
 #if defined(_WIN32)
 LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, const char *name);
 /* The IDropTarget of the window; NULL: it has none. */

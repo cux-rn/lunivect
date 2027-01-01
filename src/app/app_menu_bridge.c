@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define LNV_APP_MENU_BRIDGE_MAX_WARNED 64u
+#define LNV_AMB_RETRY_NS_ (250 * LNV_NS_PER_MS)
 
 struct LnvAppMenuBridge_ {
     LnvApp *app;
@@ -17,6 +18,9 @@ struct LnvAppMenuBridge_ {
     LnvUi *observed_ui;          /* whose commands the native menu shows */
     uint64_t cmd_listener;
     LnvNode scope;               /* the focused node of observed_ui when the native menu was made */
+    uint64_t place;              /* lnv_ui_command_place_ of it */
+    uint32_t edit;               /* lnv_ui_edit_target_for_app_ of it */
+    int64_t retry_ns;            /* there was no memory for the native menu: again at this time. 0: there was */
     uint64_t keymap_gen;         /* keymap generation when the native menu was made */
     LnvAppMenuPlan_ plan;        /* the native menu, as the platform has it */
     uint64_t menu_epoch;         /* of `plan` */
@@ -1044,11 +1048,14 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
     LnvResult r = LNV_OK;
 
     b->dirty = false;
+    b->retry_ns = 0;
     memset(&next, 0, sizeof(next));
     lnv_amb_observe_ui_(b, ui);
     if (ui != NULL) {
         next_scope = lnv_ui_focused(ui);
         next_km_gen = lnv_ui_keymap_gen_(ui);
+        b->place = lnv_ui_command_place_(ui, next_scope);
+        b->edit = lnv_ui_edit_target_for_app_(ui, next_scope);
     }
     if (b->model != NULL) {
         r = lnv_app_menu_translate_model_(lnv_app_get_alloc_internal_(b->app), b->model, ui,
@@ -1077,6 +1084,7 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
             b->dirty = true;   /* the platform is in the middle of a drag */
             return r;
         }
+        if (r == LNV_ERR_OUT_OF_MEMORY) b->retry_ns = lnv_time_now_ns() + LNV_AMB_RETRY_NS_;
     }
     /* No menu of ours, and none that is out of date: the MenuBars show the model instead. */
     if (b->has_plan) {
@@ -1170,6 +1178,11 @@ void lnv_app_menu_bridge_flush_(LnvApp *app)
         lnv_app_menu_bridge_bind_new_bars_(app, w);
     }
     if (!b->is_macos_native || (b->model == NULL && !b->has_plan)) return;
+    for (w = lnv_app_first_window_internal_(app); w != NULL; w = lnv_app_next_window_internal_(w)) {
+        if (!lnv_app_window_is_aux_or_dead_internal_(w) && lnv_app_window_ui_internal_(w) != NULL && !lnv_app_window_updates_internal_(app, w)) {
+            lnv_ui_run_choices_for_app_(lnv_app_window_ui_internal_(w));
+        }
+    }
     ui = lnv_amb_active_ui_(b);
     if (ui != NULL && ui == b->observed_ui && b->cmd_listener == 0u) {
         /* There was no memory for the listener. Making the whole menu again every frame would not help; once the
@@ -1177,13 +1190,25 @@ void lnv_app_menu_bridge_flush_(LnvApp *app)
         lnv_amb_observe_ui_(b, ui);
         if (b->cmd_listener != 0u) b->dirty = true;
     }
-    if (!b->dirty && ui == b->observed_ui &&
-        (ui == NULL || (lnv_ui_focused(ui).id == b->scope.id && lnv_ui_keymap_gen_(ui) == b->keymap_gen))) {
-        return;
+    if (b->retry_ns != 0 && lnv_time_now_ns() >= b->retry_ns) b->dirty = true;
+    if (!b->dirty && ui == b->observed_ui && (ui == NULL || lnv_ui_keymap_gen_(ui) == b->keymap_gen)) {
+        const LnvNode focus = ui != NULL ? lnv_ui_focused(ui) : b->scope;
+        /* Another focus with the same commands around it makes the same menu, and a big one takes milliseconds to make. */
+        if (focus.id == b->scope.id ||
+            (lnv_ui_command_place_(ui, focus) == b->place && lnv_ui_edit_target_for_app_(ui, focus) == b->edit)) {
+            b->scope = focus;
+            return;
+        }
     }
     shown = b->has_plan;
     (void)lnv_amb_update_native_(b);
     if (b->has_plan != shown) (void)lnv_amb_sync_all_(b, b->model);
+}
+
+int64_t lnv_app_menu_bridge_deadline_(const LnvApp *app)
+{
+    const LnvAppMenuBridge_ *b = *lnv_app_menu_bridge_slot_((LnvApp *)(uintptr_t)app);
+    return b != NULL && b->retry_ns != 0 ? b->retry_ns : INT64_MAX;
 }
 
 bool lnv_app_menu_bridge_find_command_(LnvApp *app, const LnvEvent *ev, LnvUi **out_ui, LnvCommand *out_command)
@@ -1225,7 +1250,12 @@ bool lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev)
     LnvUi *ui = NULL;
     LnvCommand cmd = {0u};
     bool found = lnv_app_menu_bridge_find_command_(app, ev, &ui, &cmd);
-    if (found && lnv_ui_command_is_enabled(ui, cmd)) (void)lnv_ui_command_execute(ui, cmd);
+    /* Save, right after a letter was typed: the letter still waits for the next update, and is to be in the file. */
+    if (found && (!lnv_ui_has_events_for_app_(ui) ||
+                  lnv_ui_push_edit_role_for_app_(ui, LNV_VIEWPORT_MAIN, ev, cmd) != LNV_OK) &&
+        lnv_ui_command_is_enabled(ui, cmd)) {
+        (void)lnv_ui_command_execute(ui, cmd);
+    }
     /* The OS already flipped a checkbox item before sending the event; record that state and mark
      * dirty so the next flush restores it if the command kept its previous checked value. */
     lnv_amb_note_native_checked_(lnv_amb_of_(app), ev);

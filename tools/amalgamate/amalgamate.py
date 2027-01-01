@@ -218,6 +218,34 @@ EXTRA_BACKENDS = [
         "desc": "What a screen of macOS and iOS can show (Objective-C, -fno-objc-arc); compile alongside lunivect.c, with the same definitions",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_pasteboard_cocoa.m",
+        "source": "src/platform/pasteboard_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "what lies on a pasteboard of a Mac (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c, clipboard_cocoa.m and clip_types_apple.m on macOS",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_offer_cocoa.m",
+        "source": "src/platform/offer_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS content for the clipboard and for a drag that is made on demand (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_pasteboard_cocoa.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_drop_in_cocoa.m",
+        "source": "src/platform/drop_in_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS drags of other programs over our windows (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_pasteboard_cocoa.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_window_cocoa.m",
+        "source": "src/platform/window_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS windows that are seen through and the material under them (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",
@@ -313,6 +341,7 @@ def cmake_sources(module, modules):
         items.append(("src/platform/fs_watch_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/fs_watch_macos.c", "defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)"))
         items.append(("src/platform/trash_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/dbus_client_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/trash_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/trash_macos.c", "defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)"))
         items.append(("src/platform/fs_watch_stub.c",
@@ -340,6 +369,8 @@ def cmake_sources(module, modules):
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/x11_common.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/activation_x11.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/clipboard_x11.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/clipboard_offer_x11.c",
@@ -349,6 +380,12 @@ def cmake_sources(module, modules):
         items.append(("src/platform/drag_out_x11.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/drag_out_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/clipboard_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/clipboard_offer_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/drop_in_wayland.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/hotkeys_x11.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
@@ -603,8 +640,10 @@ def generate(profile, out_root, commit):
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
+                  "    backends/lunivect_platform_pasteboard_cocoa.m, backends/lunivect_platform_offer_cocoa.m,\n"
+                  "    backends/lunivect_platform_drop_in_cocoa.m,\n"
                   "    backends/lunivect_platform_clip_types_apple.m, backends/lunivect_platform_media_controls_apple.m,\n"
-                  "    backends/lunivect_platform_window_color_apple.m,\n"
+                  "    backends/lunivect_platform_window_color_apple.m, backends/lunivect_platform_window_cocoa.m,\n"
                   "    backends/lunivect_platform_cursor_cocoa.m, backends/lunivect_platform_system_prefs_cocoa.m,\n"
                   "    backends/lunivect_platform_drag_out_cocoa.m and backends/lunivect_platform_app_menu_cocoa.m\n"
                   "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"

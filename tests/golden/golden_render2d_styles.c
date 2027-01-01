@@ -109,7 +109,9 @@ static void gs_fills(LnvCanvas *c, const LnvRender2DImage *images)
     int i;
     p.paint.kind = LNV_PAINT_PATTERN;
     p.image = images[0];
-    p.tile = lnv_rect(10.0f, 58.0f, 10.0f, 10.0f);
+    /* Shift tile origin by 0.1 DIP so nearest-sampled 5-DIP checker edges stay >= 0.125 px from pixel centers
+     * at 125% (and >= 0.3 px at 100%/200%), avoiding GPU tie-break rounding differences (KI-2231). */
+    p.tile = lnv_rect(10.1f, 58.1f, 10.0f, 10.0f);
     p.sampling = LNV_CANVAS_SAMPLING_NEAREST;
     lnv_canvas_fill_shape(c, &shape, &p);
     p.image = images[1];

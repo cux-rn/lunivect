@@ -8,6 +8,7 @@
 #include "a11y_bridge.h"
 #include "a11y_ios_test.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 
 #import <UIKit/UIKit.h>
 
@@ -571,6 +572,79 @@ static void test_no_memory(void)
     }
 }
 
+/* KI-351: unchecked checkable toolbar button and menu item expose UIAccessibilityTraitToggleButton on iOS 17+. */
+static void ax_ios_ki351_toggle_cmd(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    bool *on = (bool *)user;
+    if (on != NULL) {
+        *on = !(*on);
+        (void)lnv_ui_command_set_checked(ui, cmd, *on);
+    }
+}
+
+static void test_checkable_button_and_menu_item(void)
+{
+    @autoreleasepool {
+        Ax x;
+        LnvNode tb, menu, mi_chk;
+        LnvCommand c_save = {0u}, c_wrap = {0u};
+        LnvCommandDesc cd;
+        LnvToolBarItemDesc tbi[2];
+        bool wrap_on = false;
+        id e;
+        if (!ax_open(&x)) return;
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(x.ui, LNV_WIDGETS_PRO));
+
+        cd = lnv_command_desc_default();
+        cd.name = "ios.save";
+        cd.label = "Save";
+        cd.execute = ax_ios_ki351_toggle_cmd;
+        LNV_CHECK_OK(lnv_ui_command_create(x.ui, &cd, &c_save));
+        cd = lnv_command_desc_default();
+        cd.name = "ios.wrap";
+        cd.label = "Word Wrap";
+        cd.checkable = true;
+        cd.checked = false;
+        cd.execute = ax_ios_ki351_toggle_cmd;
+        cd.user = &wrap_on;
+        LNV_CHECK_OK(lnv_ui_command_create(x.ui, &cd, &c_wrap));
+
+        LNV_CHECK_OK(lnv_node_create(x.ui, LNV_WIDGET_TOOL_BAR, &tb));
+        LNV_CHECK_OK(lnv_node_append(x.ui, x.page, tb));
+        tbi[0] = lnv_tool_bar_item_desc_default();
+        tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tbi[0].command_name = "ios.save";
+        tbi[1] = lnv_tool_bar_item_desc_default();
+        tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tbi[1].command_name = "ios.wrap";
+        LNV_CHECK_OK(lnv_tool_bar_set_items(x.ui, tb, tbi, 2u));
+        ax_update(&x);
+
+        e = ax_at(&x, "Save");
+        if (@available(iOS 17.0, *)) LNV_CHECK(!AX_HAS_(e, UIAccessibilityTraitToggleButton));
+        e = ax_at(&x, "Word Wrap");
+        if (@available(iOS 17.0, *)) {
+            LNV_CHECK(AX_HAS_(e, UIAccessibilityTraitToggleButton) && [[e accessibilityValue] isEqualToString:@"0"]);
+            LNV_CHECK([e accessibilityActivate] && wrap_on && [[e accessibilityValue] isEqualToString:@"1"]);
+        }
+
+        LNV_CHECK_OK(lnv_node_create(x.ui, LNV_WIDGET_MENU, &menu));
+        LNV_CHECK_OK(lnv_node_create(x.ui, LNV_WIDGET_MENU_ITEM, &mi_chk));
+        LNV_CHECK_OK(lnv_node_set_string(x.ui, mi_chk, LNV_PROP_TEXT, "Show Grid"));
+        LNV_CHECK_OK(lnv_node_set_bool(x.ui, mi_chk, LNV_PROP_CHECKABLE, true));
+        LNV_CHECK_OK(lnv_node_append(x.ui, menu, mi_chk));
+        LNV_CHECK_OK(lnv_menu_open(x.ui, menu, tb, LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)));
+        ax_update(&x);
+        e = ax_at(&x, "Show Grid");
+        if (@available(iOS 17.0, *)) {
+            LNV_CHECK(AX_HAS_(e, UIAccessibilityTraitToggleButton) && [[e accessibilityValue] isEqualToString:@"0"]);
+        }
+        lnv_menu_close(x.ui, menu);
+        lnv_node_destroy(x.ui, menu);
+        ax_close(&x);
+    }
+}
+
 LNV_TEST_SUITE(a11y_ios) = {
     {"a11y.ios.nobody_asks", test_nobody_asks},
     {"a11y.ios.walk", test_walk},
@@ -579,5 +653,6 @@ LNV_TEST_SUITE(a11y_ios) = {
     {"a11y.ios.typing", test_typing},
     {"a11y.ios.afterwards", test_afterwards},
     {"a11y.ios.no_memory", test_no_memory},
+    {"a11y.ios.checkable_button_and_menu_item", test_checkable_button_and_menu_item},
 };
 LNV_TEST_SUITE_COUNT(a11y_ios);

@@ -2,6 +2,11 @@
 # Not part of pull requests: GitHub's macOS runners often cannot be had for hours, and one that never came used to hold
 # every merge (docs/decisions/2026-12-23-macos-not-on-pull-requests.md). Runs weekly on main; start it by hand on a
 # branch that changes macOS code, after a milestone, and before a release: gh workflow run macos.yml --ref <branch>
+# While working on something: -f some="lnv_platform_tests platform.drop. material.; lnv_gpu_tests gpu.metal." builds only these programs
+# (Debug) and runs only these groups, in five minutes and not in an hour. What they write into facts/ can be downloaded.
+# -f broken="$(git diff | base64 -w0)" puts a patch on it first: whether the tests notice a mistake, without pushing one.
+# -f sizes=<commit> builds a few programs for release, here and at that commit, and prints how big they are.
+# -f check=true makes the application of examples/device-test for somebody with a Mac, opens it here, takes pictures, and has the archive to send.
 # SPDX-License-Identifier: MIT
 name: macOS
 
@@ -9,16 +14,216 @@ on:
   schedule:
     - cron: '40 18 * * 6'
   workflow_dispatch:
+    inputs:
+      some:
+        description: "Only these: program group group; program group"
+        type: string
+        default: ''
+      broken:
+        description: "With the above: a patch to build with, in base64"
+        type: string
+        default: ''
+      sizes:
+        description: "Only this: how big programs are, compared with this commit"
+        type: string
+        default: ''
+      check:
+        description: "Only this: the application for somebody with a Mac"
+        type: boolean
+        default: false
 
 concurrency:
-  group: macos-${{ github.ref }}
+  # What is asked for in different ways does not stop each other.
+  group: macos-${{ github.ref }}-${{ inputs.some != '' && 'some' || inputs.sizes != '' && 'sizes' || inputs.check && 'check' || 'all' }}
   cancel-in-progress: true
 
 permissions: {}
 
 jobs:
+  some:
+    name: macOS, some tests
+    if: inputs.some != ''
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build
+        env:
+          LNV_SOME: ${{ inputs.some }}
+          LNV_BROKEN: ${{ inputs.broken }}
+        run: |
+          if [ -n "$LNV_BROKEN" ]; then echo "$LNV_BROKEN" | base64 -d | git apply --stat --apply -; fi
+          cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          IFS=';' read -ra parts <<< "$LNV_SOME"
+          targets=()
+          for part in "${parts[@]}"; do
+            read -ra words <<< "$part"
+            [[ "${words[0]}" =~ ^[a-z0-9_-]+$ ]] || { echo "not the name of a program: ${words[0]}"; exit 1; }
+            targets+=("${words[0]}")
+          done
+          cmake --build --preset macos-clang-debug --target "${targets[@]}" -- -k 0
+      - name: Let windows be seen through
+        run: |
+          # GitHub's image has "reduce transparency" on, and then every material is one colour.
+          defaults write com.apple.universalaccess reduceTransparency -bool false || sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          defaults read com.apple.universalaccess reduceTransparency || true
+      - name: Run
+        env:
+          LNV_SOME: ${{ inputs.some }}
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+          LNV_TEST_HOTKEYS: "1"
+          LNV_TEST_MOUSE: "1"
+          LNV_GOLDEN_KEEP: "1"
+        run: |
+          mkdir -p facts
+          bad=0
+          IFS=';' read -ra parts <<< "$LNV_SOME"
+          for part in "${parts[@]}"; do
+            read -ra words <<< "$part"
+            program=$(find build/macos-clang-debug -name "${words[0]}" -type f -perm +111 | head -1)
+            echo "==== $part"
+            code=0
+            "$program" "${words[@]:1}" || code=$?
+            if [ $code -ne 0 ]; then echo "==== ${words[0]}: $code"; bad=1; fi
+            if [ $code -gt 128 ]; then python3 tools/macos/crash.py "${words[0]}" || true; fi
+          done
+          exit $bad
+      - name: Upload what they wrote
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: macos-some
+          path: |
+            facts/
+            build/macos-clang-debug/golden-out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  sizes:
+    name: macOS, sizes
+    if: inputs.sizes != ''
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build both and compare
+        env:
+          LNV_BEFORE: ${{ inputs.sizes }}
+        run: |
+          [[ "$LNV_BEFORE" =~ ^[0-9a-f]{7,40}$ ]] || { echo "not a commit"; exit 1; }
+          programs=(hello-quad hello-ui lunivect-player-demo drag-out-demo material-demo lunivect-gallery)
+          here=$(pwd)
+          git worktree add --detach "$RUNNER_TEMP/before" "$LNV_BEFORE"
+          for tree in "$RUNNER_TEMP/before" "$here"; do
+            cd "$tree"
+            cmake --preset macos-clang-release > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+            cmake --build --preset macos-clang-release --target "${programs[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          done
+          # The file grows by pages of 16 KB, so it says little. What is in it is counted, too.
+          echo "==== sizes, Release: the sections; the file, stripped"
+          for name in "${programs[@]}"; do
+            sizes=()
+            inside=()
+            files=()
+            for tree in "$RUNNER_TEMP/before" "$here"; do
+              file=$(find "$tree/build/macos-clang-release" -name "$name" -type f -perm +111 | head -1)
+              strip -x -o "$RUNNER_TEMP/stripped" "$file"
+              sizes+=("$(stat -f %z "$RUNNER_TEMP/stripped")")
+              files+=("$file")
+              size -m "$file" > "$RUNNER_TEMP/sections${#inside[@]}"
+              inside+=("$(awk '$1 == "Section" && !/zero ?fill/ { all += $3 } END { print all }' "$RUNNER_TEMP/sections${#inside[@]}")")
+            done
+            echo "$name: ${inside[0]} -> ${inside[1]}, $((inside[1] - inside[0])) bytes; the file ${sizes[0]} -> ${sizes[1]}, $((sizes[1] - sizes[0]))"
+            python3 tools/macos/growth.py "${files[@]}" 45
+          done
+
+  check:
+    name: macOS, the application for somebody with a Mac
+    if: inputs.check
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build for both kinds of Mac
+        run: |
+          cmake --preset macos-clang-release -DLNV_BUILD_SHARED=OFF -DLNV_BUILD_TESTS=OFF "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          cmake --build --preset macos-clang-release --target device-test
+      - name: Package
+        run: |
+          python3 tools/macos/package_mac.py --binary build/macos-clang-release/examples/device-test --plist examples/device-test/Info-macos.plist \
+            --out dist --zip lunivect-mac-test.zip --sheet examples/device-test/mac-sheet.txt --commit "$(git rev-parse --short=9 HEAD)"
+      - name: Open it
+        run: |
+          defaults write com.apple.universalaccess reduceTransparency -bool false || sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          # What is sent, unpacked as the Finder does it.
+          ditto -x -k dist/lunivect-mac-test.zip unpacked
+          ls -l unpacked/lunivect-mac-test
+          code=0
+          python3 tools/macos/mac_test.py --app "unpacked/lunivect-mac-test/Lunivect Test.app" --out shots || code=$?
+          cat shots/lunivect-test.txt || true
+          if [ $code -ne 0 ]; then python3 tools/macos/crash.py device-test || true; fi
+          exit $code
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mac-test-pictures
+          path: shots/
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Upload the archive
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: lunivect-mac-test
+          path: |
+            dist/lunivect-mac-test.zip
+            dist/symbols/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  check-ios:
+    name: The same program still compiles for iOS
+    if: inputs.check
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+      - name: Build
+        run: |
+          cmake --preset ios-arm64-release -DLNV_WARNINGS_AS_ERRORS=ON > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          cmake --build --preset ios-arm64-release --target device-test
+
   macos-debug:
     name: macOS macos-clang-debug
+    if: (inputs.some == '' && inputs.sizes == '' && !inputs.check) || github.event_name != 'workflow_dispatch'
     permissions:
       contents: read
     runs-on: macos-latest
@@ -57,11 +262,17 @@ jobs:
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
           LNV_GOLDEN_KEEP: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
+      - name: Let windows be seen through
+        run: |
+          # GitHub's image has "reduce transparency" on, and then every material is one colour. The Release job leaves it on.
+          defaults write com.apple.universalaccess reduceTransparency -bool false || sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          defaults read com.apple.universalaccess reduceTransparency || true
       - name: Platform and App conformance (macOS)
         env:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
           LNV_TEST_HOTKEYS: "1"   # the tests register real global hotkeys only where this is set
+          LNV_TEST_MOUSE: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -L conformance
       - name: Metal swapchain feedback verbose log (RFC-0033 / T5-OPUS-M)
         env:
@@ -96,6 +307,7 @@ jobs:
   # The optimised build is the one that gets shipped.
   macos-release:
     name: macOS macos-clang-release
+    if: (inputs.some == '' && inputs.sizes == '' && !inputs.check) || github.event_name != 'workflow_dispatch'
     permissions:
       contents: read
     runs-on: macos-latest
@@ -110,12 +322,33 @@ jobs:
         run: |
           cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON
           cmake --build --preset macos-clang-release
+      - name: The oldest macOS that it is for
+        run: |
+          oldest() { otool -l "$1" | awk '$1 == "minos" { print $2 }' | sort -u | tr '\n' ' '; }
+          expect() { got=$(oldest "$2"); echo "$1: $got"; [ "$got" = "$3 " ] || { echo "::error::$1 is for macOS $got, not $3"; exit 1; }; }
+          expect "the preset, a program" build/macos-clang-release/examples/hello-ui 12.0
+          expect "the preset, the library" "$(find build/macos-clang-release -name 'liblunivect*.dylib' -type f | head -1)" 12.0
+          # Nobody has said one; somebody has; and Lunivect as a part of a project that says none, which has its own.
+          core="-G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_TESTS=OFF"
+          cmake -S . -B "$RUNNER_TEMP/plain" $core > plain.log 2>&1 || { tail -40 plain.log; exit 1; }
+          cmake -S . -B "$RUNNER_TEMP/other" $core -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 > other.log 2>&1 || { tail -40 other.log; exit 1; }
+          MACOSX_DEPLOYMENT_TARGET=14.0 cmake -S . -B "$RUNNER_TEMP/env" $core > env.log 2>&1 || { tail -40 env.log; exit 1; }
+          mkdir "$RUNNER_TEMP/whole"
+          printf 'cmake_minimum_required(VERSION 3.25)\nproject(whole C CXX)\nadd_subdirectory("%s" lunivect)\n' "$PWD" > "$RUNNER_TEMP/whole/CMakeLists.txt"
+          cmake -S "$RUNNER_TEMP/whole" -B "$RUNNER_TEMP/part" $core > part.log 2>&1 || { tail -40 part.log; exit 1; }
+          for tree in plain other env part; do cmake --build "$RUNNER_TEMP/$tree" --target lunivect_core; done
+          library() { find "$RUNNER_TEMP/$1" -name 'liblunivect_core.a' | head -1; }
+          expect "no version said" "$(library plain)" 12.0
+          expect "another version said" "$(library other)" 13.3
+          expect "said in the environment" "$(library env)" 14.0
+          expect "a part of a project" "$(library part)" 12.0
       - name: Test
         env:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
           LNV_GOLDEN_KEEP: "1"
           LNV_TEST_HOTKEYS: "1"
+          LNV_TEST_MOUSE: "1"
         run: ctest --preset macos-clang-release --output-on-failure
       - name: Upload Golden images
         if: always()
@@ -129,6 +362,7 @@ jobs:
   # The MSL that tools/shaderc generates, through Apple's own compiler (T1-GPU-04).
   msl:
     name: MSL compile (Metal)
+    if: (inputs.some == '' && inputs.sizes == '' && !inputs.check) || github.event_name != 'workflow_dispatch'
     permissions:
       contents: read
     runs-on: macos-latest

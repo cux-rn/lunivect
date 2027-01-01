@@ -454,6 +454,13 @@ bool lnv_w_list_ranges_change_(LnvVec *ranges, LnvVec *tmp, const LnvListChange 
 /* The number of a row after LNV_LIST_CHANGE_MOVE. */
 uint32_t lnv_wlv_map_move_index_(uint32_t idx, uint32_t from, uint32_t cnt, uint32_t to);
 
+/* Optional container-level semantic augmentation for direct realized children (e.g. TableView cells, KI-1075),
+ * registered per class so unused widgets stay zero-linked. */
+typedef struct LnvUiChildSemHooks_ {
+    bool (*info)(const LnvUi *ui, const struct LnvUiNode_ *parent, LnvNode child, LnvSemanticInfo *io_info);
+    LnvResult (*action)(LnvUi *ui, LnvNode parent, LnvNode child, uint32_t action, const LnvValue *arg);
+} LnvUiChildSemHooks_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -484,6 +491,7 @@ typedef struct LnvUiClassEntry_ {
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
     const LnvUiProject_ *project;    /* NULL: the children lie flat in the widget */
     LnvUiGroundFn_ ground;           /* NULL: as every widget */
+    const LnvUiChildSemHooks_ *child_sem; /* NULL: direct children need no parent-supplied grid/cell semantics */
     size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
     size_t own_state_at;         /* where its own begins */
@@ -839,6 +847,7 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     LnvNode rows_of;                                     /* a built-in list whose rows are dragged; id 0: none */
     uint32_t lift_row;                                   /* the one that `rows_of`, a TabView, shows where it is dragged, or
                                                           * LNV_LIST_NO_INDEX */
+    struct LnvUiGuide_ *guide;                           /* a drag of ui_tab_drag.c, which `hooks` belong to meanwhile, or NULL */
 } LnvUiDragHead_;
 
 /* What the rest of the UI asks of ui_motion.c. LnvUi has it only after lnv_ui_enable_motion: a program that never
@@ -1033,6 +1042,7 @@ typedef struct LnvUiViewport_ {
     bool has_effective_pos;
     float last_pos_x;           /* RFC-0026 virtual desktop X (reported solely by LnvApp) */
     float last_pos_y;           /* RFC-0026 virtual desktop Y (reported solely by LnvApp) */
+    float units;                /* of the desktop in a DIP; 0: nobody knows, or the window is not to be seen */
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -1196,6 +1206,10 @@ struct LnvUi {
     bool main_ime_active;
     bool main_ime_wanted;
     bool main_window_focused;
+    LnvVec2 main_pos;            /* as LnvUiViewport_.last_pos_x and so on */
+    float main_units;
+    /* The user closes another window. DockSpace sets this with its first panel, so that a program without one is linked without it. */
+    void (*close_window)(LnvUi *ui, LnvViewportId viewport);
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
     LnvRect ime_caret_told;      /* the last one that a window was told */
@@ -1336,6 +1350,7 @@ struct LnvUi {
     uint32_t sem_dedup_cap;
     bool sem_overflowed;         /* collapsed to root STRUCTURE_CHANGED when hitting 4096 */
     bool sem_focus_pending;      /* explicit focus event recorded this frame */
+    bool sem_any_hidden;         /* KI-2149: true once any node, class default, or style rule sets accessibleHidden != none */
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
@@ -1582,6 +1597,11 @@ LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
 LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
+/* `child` goes from its parent to another one that is attached as well, as the last child there. No callback runs, nothing fails, and
+ * whoever has the focus or the pointer in it keeps it: for a control that shows the same content in another window of its own. The
+ * caller has asked lnv_uitree_may_rehang_ before (`secondary`: the parent is, or will be, in a window other than the main one). */
+void lnv_uitree_rehang_(LnvUi *ui, LnvNode child, LnvNode parent);
+LnvResult lnv_uitree_may_rehang_(const LnvUi *ui, LnvNode child, LnvNode parent, bool secondary);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
 
 /* Secondary viewports (RFC-0023 §2.7.1; internal creation/destruction paired with DockSpace/tests) */
@@ -1608,9 +1628,11 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node);     /* that it draws itself, for a screen reader (RFC-0059) */
 bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);     /* a dialog or a menu, or its class could say that it is one */
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
+/* There are some that lnv_ui_update has not looked at yet. */
+bool lnv_ui_has_events_for_app_(const LnvUi *ui);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
@@ -1792,6 +1814,7 @@ void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ 
 void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
+void lnv_uireg_set_child_sem_(LnvUi *ui, LnvWidgetClassId id, const LnvUiChildSemHooks_ *child_sem);
 void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id);
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
 bool lnv_uitouch_no_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
@@ -1924,9 +1947,9 @@ void lnv_uiscroll_destroy_(LnvUi *ui);
 /* The wheel event `wheel` (NULL: a click beside the thumb) moves the content by `delta` DIP (positive = towards the end),
  * with the next step. False if it is going to the end of its range already: then the event is for the view around it. */
 bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
-/* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
+/* Send the content (`dx`, `dy`) DIP from where it is, smoothly. False if that is not possible: move it at once.
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
-bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, double dx, double dy, bool has_goal);
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
 /* For a ScrollArea only. halt: nothing moves axis `a` any more; true: something still moves the other one. follow:
  * asks scroll_range for a goal once, in the next step, also with reduced motion; false: out of memory. rested: tells the widget if
@@ -2152,6 +2175,11 @@ LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
 void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
+/* Runs the choices of the native menu that wait in the event queue, but not Copy, Paste and the like: of a window whose queue does not
+ * move on, because it is hidden or minimized or there is no graphics device. */
+LNV_EXTERN_C_BEGIN
+void lnv_ui_run_choices_for_app_(LnvUi *ui);
+LNV_EXTERN_C_END
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
@@ -2188,6 +2216,8 @@ void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
 bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
 LNV_EXTERN_C_BEGIN
 uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
+/* The nodes from `focus` to the root that have commands of their own, as one number: where it is the same, all commands and keys are. */
+uint64_t lnv_ui_command_place_(const LnvUi *ui, LnvNode focus);
 uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
                                              LnvCommand *out_command);
 LNV_EXTERN_C_END
@@ -2285,6 +2315,8 @@ void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
+bool lnv_uisem_child_had_hidden_focus_(const LnvUi *ui, LnvNode parent, LnvNode child);
+void lnv_uisem_notify_structure_forced_(LnvUi *ui, LnvNode parent);
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
 #define LNV_UI_MAX_ROW_NAME_ 512u    /* bytes; after that no more words are begun */
 LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out);
@@ -2392,7 +2424,6 @@ bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_
 LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
 uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock);
 int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock);
-void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
 
 /* Drawn rect and opacity of a live child under ui_motion.c; returns arranged bounds and 1.0 when motion is off (RFC-0047). */
 LNV_INLINE LnvRect lnv_uimotion_drawn_rect_(const LnvUi *ui, const LnvUiNode_ *n, float *out_opacity)
