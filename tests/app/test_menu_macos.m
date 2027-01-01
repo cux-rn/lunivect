@@ -146,7 +146,7 @@ static bool mm_open(MmFx *f)
         LNV_CHECK_OK(lnv_window_create(f->app, &d, &f->w[i]));
         if (f->w[i] == NULL) return true;
         f->ui[i] = lnv_window_ui(f->w[i]);
-        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui[i], LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_INPUT | LNV_WIDGETS_PRO));
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui[i], LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
         LNV_CHECK_OK(lnv_node_create(f->ui[i], LNV_WIDGET_COLUMN, &col));
         LNV_CHECK_OK(lnv_node_append(f->ui[i], lnv_ui_root(f->ui[i]), col));
         LNV_CHECK_OK(lnv_node_create(f->ui[i], LNV_WIDGET_MENU_BAR, &bar));
@@ -309,6 +309,7 @@ static void test_menu_macos_keys(void)
 static void test_menu_macos_while_open(void)
 {
     MmFx f;
+    MmFx *const fx = &f;                       /* the block would have a copy of `f` */
     __block int steps = 0;
     NSMenu *menu;
     NSTimer *timer;
@@ -318,13 +319,13 @@ static void test_menu_macos_while_open(void)
         LNV_UNUSED(t);
         steps += 1;
         if (steps == 1) {
-            LNV_CHECK_OK(lnv_ui_command_set_label(f.ui[0], f.save, "Save Now"));
-            LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+            LNV_CHECK_OK(lnv_ui_command_set_label(fx->ui[0], fx->save, "Save Now"));
+            LNV_CHECK_OK(lnv_app_poll(fx->app, NULL));
             LNV_CHECK(mm_find(menu, @"Save") != nil);      /* what the user looks at stays */
         } else if (steps == 2) {
-            lnv_menu_model_destroy(f.model);
-            f.model = NULL;
-            LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+            lnv_menu_model_destroy(fx->model);
+            fx->model = NULL;
+            LNV_CHECK_OK(lnv_app_poll(fx->app, NULL));
         } else {
             [menu cancelTracking];
         }

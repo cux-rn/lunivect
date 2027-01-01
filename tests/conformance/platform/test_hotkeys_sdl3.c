@@ -311,7 +311,7 @@ static void test_macos_layout(void)
     list[0] = hk(1u, 'q', CA | LNV_MOD_SHIFT, "q");
     list[1] = hk(2u, 'a', CA | LNV_MOD_SHIFT, "a");
     list[2] = hk(3u, '1', CA | LNV_MOD_SHIFT, "1");
-    list[3] = hk(4u, 0xE9u, CA | LNV_MOD_SHIFT, "e acute");            /* on no American key */
+    list[3] = hk(4u, 0xE9u, CA | LNV_MOD_SHIFT, "e-acute");            /* on no American key */
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 4u));
     LNV_CHECK_EQ_INT(state_of(&f, 4u), LNV_ERR_UNSUPPORTED);
     mac_type(kVK_ANSI_Q);
