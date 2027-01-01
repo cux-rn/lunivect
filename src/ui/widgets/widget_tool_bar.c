@@ -620,7 +620,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
 
 /* ==== Internal Hooks (ui_events.c) =========================================================== */
 
-bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
+static bool lnv_wtlb_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                              uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect)
 {
     const LnvUiToolBarState_ *st;
@@ -668,7 +668,7 @@ LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus)
     return base;
 }
 
-bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
+static bool lnv_wtlb_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiToolBarState_ *st;
     LnvNode scope, base;
@@ -1571,11 +1571,14 @@ static bool lnv_wtlb_leave_(const LnvWidgetSelf *self)
 
 static const LnvUiClassHooks_ lnv_hooks_tool_bar_ = LNV_UI_LEAVE_HOOKS_(lnv_wtlb_leave_);
 
+static const LnvUiBarHooks_ lnv_kind_tool_bar_ = {lnv_wtlb_tooltip_, lnv_wtlb_has_focus_stop_};
+
 LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tool_bar_, &lnv_cb_tool_bar_,
                                                     sizeof(LnvUiToolBarState_), LNV_ALIGNOF(LnvUiToolBarState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TOOL_BAR, &lnv_hooks_tool_bar_);
+    if (r == LNV_OK) ui->kind.tool_bar = &lnv_kind_tool_bar_;
     return r;
 }
 

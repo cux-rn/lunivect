@@ -69,13 +69,13 @@ void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
     if (from != NULL) there = p->items.list; /* `p` may be gone when these are through */
     ui->callback_depth++; /* none of both UIs can be destroyed meanwhile */
     if (from != NULL) from->callback_depth++;
-    lnv_w_list_view_catch_up_(ui);
+    if (ui->kind.list_view != NULL) ui->kind.list_view->catch_up(ui);
     /* Trees: those that somebody asks about. */
     lnv_uidrag_read_(ui, d->pressed_list, false);
     if (d->landing != NULL) lnv_uidrag_read_(ui, d->landing->node, false);
     for (i = 0u; i < d->asks.count; ++i) lnv_uidrag_read_(ui, LNV_VEC_AT(&d->asks, LnvUiDropAsk_, i)->node, false);
     if (from != NULL) {
-        lnv_w_list_view_catch_up_(from);
+        if (from->kind.list_view != NULL) from->kind.list_view->catch_up(from);
         lnv_uidrag_read_(from, there, false);
         from->callback_depth--;
         lnv_ui_flush_deferred_destroys_(from);

@@ -9,6 +9,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Fixed: on Windows the modules of Media Foundation stay loaded until the program ends. `mfreadwrite.dll` was unloaded with the last decoder, while a thread of the system could still be in it (KI-1256).
+- Fixed: a program crashed, or its memory was overwritten, when a screen reader set the value of a widget of the application that says it is a list of tabs (KI-2308).
 - Fixed, iOS: a file that another program opens with this one, and an address of its own, come as `LNV_EVENT_OPEN_FILES`, also when that is what starts the program (KI-2289).
 - Fixed: memory that one large picture needed on its way to the GPU is given back after a second of drawing; until now a program kept 64 to 128 MB for a 4K photograph until it ended (KI-2307).
 - Windows on ARM64 (`T7-WIN-01`, experimental; it has run on GitHub's Windows 11 on ARM, a virtual machine, never on a real computer): the same sources with MSVC and clang-cl, the package with the static and the shared libraries, and `lib/pkgconfig/lunivect.pc` for the shared one. Direct3D 11 and 12 with the software renderer; Vulkan is built and has not run there, for lack of a driver.
@@ -331,6 +333,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Render2D (RFC-0029 §5, `T6-FX-06`: `in progress`)
 
+- Waves under text that `lnv_canvas_draw_text_layout` or `lnv_canvas_draw_text_decorations` draws come out of the atlas: 1,000 of them cost 0.3 ms of CPU time in a frame instead of 1.5, and 0.3 instead of 73 while they scroll (Release, D3D11, the development computer). Programs without them are not a byte larger (KI-2241).
 - `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width. Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
 - `lnv_canvas_fill_shape`: patterns (an image that repeats), diamond gradients, and a transform of its own for every paint. Gradients of the new functions are dithered. `lnv_canvas_draw_mesh_gradient`: a mesh of 2 x 2 to 8 x 8 colours.
 - `lnv_canvas_draw_border`: a width and a colour for each side.
@@ -360,6 +363,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### UI widgets & DockSpace
 
+- A program has the code of TextField, TextArea, ListView, TabView, ToolBar, StatusBar, SplitView and MenuBar only if it registers them: `hello-ui` is 84 KB smaller, and so is every other program without them (KI-2278).
 - First batch of pro widgets: `TextArea`, `ComboBox`, `Toast`, `SpinBox`, read-only `RichText`, string overrides, Windows UIA rich text (#290, #292–#297); reopened and completed against RFC-0023 Revision 5: `TextArea` with a shared edit core (#335), `ComboBox`/`Toast` (#338), editable/filterable `ComboBox` (#344) — `T5-UI-05` stays `in progress` until KI-280–KI-282 are closed.
 - `TreeView`, `TableView` (background sort), `PropertyGrid` (#299, #300), completed with `RichText`/`SpinBox` and review fixes (#341).
 - Default theme and widget visual upgrade, multi-DPI/RTL Goldens (#306, #310, #313, #317, #323), pixel-snapped dividers (#345).
@@ -436,6 +440,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Text
 
+- Runs of a text that differ only in colour or in their decoration are shaped as one: Arabic letters stay joined, and ligatures and kerning stay as they are, where the colour changes within a word, on every system. A glyph of several characters has the colour of the first (KI-072).
 - `lnv_font_family_list_create`: the font families of a collection and of the system, with a name to store and one to show in a language, without loading the fonts; `lnv_font_face_is_symbol` (RFC-0041) (#495).
 - `LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS`: the fonts of the system that a collection has loaded are freed with it. Without it they stay in memory as long as the engine (KI-2113) (#495).
 

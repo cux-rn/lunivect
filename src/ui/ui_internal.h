@@ -1077,6 +1077,52 @@ typedef struct LnvUiViewportDetached_ {
     bool hovered_was_in_vp;
 } LnvUiViewportDetached_;
 
+/* ==== What the core asks single built-in widgets ============================================= */
+
+/* A widget sets its table when it is registered, and the core calls nothing of it in any other way: so a program without the widget does not
+ * have its code (KI-2278, `ui.unused_widgets`). NULL until then, and then there is no node of its class. */
+typedef struct LnvUiTextEditHooks_ { /* TextField, TextArea */
+    void (*replace)(LnvUi *ui, LnvNode node, const LnvEvent *ev);   /* LNV_EVENT_TEXT_REPLACE */
+    void (*resync_ime)(LnvUi *ui, LnvNode node);
+} LnvUiTextEditHooks_;
+
+typedef struct LnvUiListHooks_ {     /* ListView */
+    void (*flush_models)(LnvUi *ui);
+    /* Takes in what the models have told, and nothing else, until no list is behind; gives up if one never is up to date. */
+    void (*catch_up)(LnvUi *ui);
+    bool (*needs_frame)(const LnvUi *ui);
+    bool (*row_info)(const LnvUi *ui, const LnvUiNode_ *list, LnvNode row, LnvSemanticInfo *io_info);
+    LnvResult (*row_action)(LnvUi *ui, LnvNode list, LnvNode row, uint32_t action, const LnvValue *arg);
+} LnvUiListHooks_;
+
+typedef struct LnvUiTabHooks_ {      /* TabView */
+    void (*child_removed)(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page);
+    void (*child_inserted)(LnvUi *ui, LnvNode tab_view, LnvNode child);
+    /* `page`, a child of the TabView, goes in front of the child `before`, or to the end. The page in view stays in view, and nothing in
+     * it hears of this. Only when all pages are in their places does selectedIndex follow, once. */
+    LnvResult (*move_page)(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);
+    LnvResult (*set_value)(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);   /* LNV_SEM_ACTION_SET_VALUE */
+} LnvUiTabHooks_;
+
+typedef struct LnvUiBarHooks_ {      /* ToolBar, StatusBar */
+    bool (*tooltip)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt, uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
+    bool (*has_focus_stop)(const LnvUi *ui, const LnvUiNode_ *n);               /* ToolBar */
+} LnvUiBarHooks_;
+
+typedef struct LnvUiMenuBarHooks_ {  /* MenuBar */
+    void (*window_blurred)(LnvUi *ui, LnvViewportId viewport);
+    void (*key_consumed)(LnvUi *ui, LnvKeyMods mods);
+} LnvUiMenuBarHooks_;
+
+typedef struct LnvUiKindHooks_ {
+    const LnvUiTextEditHooks_ *text_field, *text_area;
+    const LnvUiListHooks_ *list_view;
+    const LnvUiTabHooks_ *tab_view;
+    const LnvUiBarHooks_ *tool_bar, *status_bar;
+    const LnvUiMenuBarHooks_ *menu_bar;
+    void (*split_flush_resize)(LnvUi *ui);                                      /* SplitView */
+} LnvUiKindHooks_;
+
 /* ==== LnvUi Object =========================================================================== */
 
 struct LnvUi {
@@ -1323,6 +1369,8 @@ struct LnvUi {
 
     /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
     LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
+
+    LnvUiKindHooks_ kind;        /* what the registered widgets have set */
 
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
@@ -2168,20 +2216,13 @@ void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
 LNV_EXTERN_C_END
 
 /* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
-bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
-                             uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
-bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
-void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
-void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 /* Runs the choices of the native menu that wait in the event queue, but not Copy, Paste and the like: of a window whose queue does not
  * move on, because it is hidden or minimized or there is no graphics device. */
 LNV_EXTERN_C_BEGIN
 void lnv_ui_run_choices_for_app_(LnvUi *ui);
 LNV_EXTERN_C_END
-bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
-                               uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
 typedef struct LnvUiCmdSnap_ {
     LnvCommand handle;
@@ -2279,28 +2320,13 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
 void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReason reason);
 
 /* widgets/widget_text_field.c & widget_text_area.c (RFC-0025 §5.2) */
-void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
-void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
-void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
 bool lnv_wtf_select_(LnvUi *ui, LnvNode node, size_t from, size_t to);   /* bytes; no such widget: false */
 bool lnv_wta_select_(LnvUi *ui, LnvNode node, size_t from, size_t to);
 void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node);
-void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
 /* widgets/widget_media.c */
 void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
-
-/* widgets/widget_list_view.c (RFC-0014 §3) */
-void lnv_w_list_view_flush_models_(LnvUi *ui);
-/* Takes in what the models have told, and nothing else, until no list is behind; gives up if one never is up to date. */
-void lnv_w_list_view_catch_up_(LnvUi *ui);
-void lnv_w_split_view_flush_resize_(LnvUi *ui);
-bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
-bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
-                                        LnvSemanticInfo *io_info);
-LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
-                                               const LnvValue *arg);
 
 /* ui_semantics.c (RFC-0017 §2-§3) */
 LnvResult lnv_uisem_init_(LnvUi *ui);
@@ -2371,16 +2397,10 @@ typedef struct LnvUiTabSwitchTestState_ {
 bool lnv_uitsw_state_for_test_(const LnvUi *ui, LnvUiTabSwitchTestState_ *out);
 
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
-void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page);
-void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child);
 uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx);
 uint32_t lnv_w_tab_view_page_to_visual_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t page_idx);
 uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n);
-/* `page`, a child of the TabView, goes in front of the child `before`, or to the end. The page in view stays in view, and nothing in
- * it hears of this. Only when all pages are in their places does selectedIndex follow, once. */
-LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);
 bool lnv_wtab_drawn_rect_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index, LnvRect *out_rect);
-LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
 /* What a Text draws. Returns whether fitMode has a say in it. */
 typedef struct LnvUiTextShown_ {
     float font_size;

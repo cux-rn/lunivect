@@ -724,7 +724,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             tmp.flags |= (enum_v == 1u) ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
         }
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
-            (void)lnv_w_list_view_row_semantic_info_(ui, lv_parent, id.node, &tmp);
+            (void)ui->kind.list_view->row_info(ui, lv_parent, id.node, &tmp);
         }
         if (n->parent.id != 0u) {
             const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
@@ -1095,7 +1095,7 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
          action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD)) {
         const LnvUiNode_ *lv_parent = NULL;
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
-            r = lnv_w_list_view_row_semantic_action_(ui, lv_parent->self_handle, id.node, action, arg);
+            r = ui->kind.list_view->row_action(ui, lv_parent->self_handle, id.node, action, arg);
             if (r != LNV_ERR_UNSUPPORTED) return r;
         }
     }
@@ -1135,8 +1135,8 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         if (arg == NULL) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_semantic_action(SET_VALUE): arg is NULL");
         }
-        if (info.base.role == LNV_ROLE_TAB_LIST) {
-            return lnv_w_tab_view_set_semantic_value_(ui, id.node, arg);
+        if (lnv_ui_kind_(ui, n) == LNV_WIDGET_TAB_VIEW) {
+            return ui->kind.tab_view->set_value(ui, id.node, arg);
         }
         pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_VALUE);
         if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {

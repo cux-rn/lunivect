@@ -3949,6 +3949,10 @@ const LnvUiEditHooks_ lnv_uidrag_edit_area_ = {
     lnv_wta_drag_selected_, lnv_wta_sem_rects_, lnv_wta_drag_place_, lnv_wta_drag_read_, lnv_wta_drag_put_, NULL, false
 };
 
+static void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
+static void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
+static const LnvUiTextEditHooks_ lnv_kind_text_area_ = {lnv_wta_handle_text_replace_, lnv_wta_resync_ime_};
+
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_area_, &lnv_cb_text_area_,
@@ -3956,6 +3960,7 @@ LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
                                                     LNV_ALIGNOF(LnvUiTextAreaState_));
     if (r == LNV_OK && ui != NULL) {
         lnv_uireg_set_hooks_(ui, LNV_WIDGET_TEXT_AREA, &lnv_hooks_text_area_);
+        ui->kind.text_area = &lnv_kind_text_area_;
         ui->text_area_read_prop_text = lnv_wta_read_prop_text_;
         ui->text_area_prop_text_stale = lnv_wta_prop_text_stale_;
     }
@@ -3978,7 +3983,7 @@ uint32_t lnv_text_area_sem_rect_iters_for_test_(const LnvUi *ui, LnvNode node)
     return st->sem_rect_iters_for_test;
 }
 
-void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
+static void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
 {
     const LnvTextReplaceEventData *tr;
     LnvUiNode_ *n;
@@ -4137,7 +4142,7 @@ bool lnv_wta_select_(LnvUi *ui, LnvNode node, size_t from, size_t to)
     return true;
 }
 
-void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
+static void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvWidgetSelf self;

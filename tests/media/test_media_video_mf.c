@@ -1562,6 +1562,31 @@ static void fk_sound_file_(IMFByteStream *file, void *user)
     s->file = file;
 }
 
+/* KI-1256: threads of the system may still be in its modules when the last decoder is gone. So these stay until the program ends, however
+ * often somebody gives back a reference. */
+static void test_media_mf_modules_stay(void)
+{
+    static const wchar_t *const names[2] = {L"mfplat.dll", L"mfreadwrite.dll"};
+    LnvMediaVideoDecoder *dec;
+    uint32_t i, k;
+    Film_ m;
+    if (!film_open_(&m)) return;
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+    film_close_(&m);
+    for (i = 0u; i < 2u; ++i) {
+        HMODULE h = GetModuleHandleW(names[i]);
+        LNV_CHECK(h != NULL);
+        for (k = 0u; k < 64u && h != NULL; ++k) {
+            (void)FreeLibrary(h);
+            h = GetModuleHandleW(names[i]);
+        }
+        if (h == NULL) lnv_test_failf(__FILE__, __LINE__, "%ls is gone after %u times", names[i], (unsigned)k);
+    }
+}
+
 static void test_media_mf_sound_outlives_all(void)
 {
     static const uint8_t frame[13] = {0xFFu, 0xF1u, 0x50u, 0x80u, 0x01u, 0xBFu, 0xFCu, 0x21u, 0x00u, 0x00u, 0x00u, 0x00u, 0x1Cu}; /* silence */
@@ -3685,6 +3710,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.late_answers", test_media_mf_late_answers},
     {"media.mf.outlives_all", test_media_mf_outlives_all},
     {"media.mf.sound_outlives_all", test_media_mf_sound_outlives_all},
+    {"media.mf.modules_stay", test_media_mf_modules_stay},
     {"media.mf.unused_answers", test_media_mf_unused_answers},
     {"media.mf.slow_decoder", test_media_mf_slow_decoder},
     {"media.mf.late_look", test_media_mf_late_look},

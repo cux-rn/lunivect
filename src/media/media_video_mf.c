@@ -146,8 +146,8 @@ static uint32_t mfv_places_(ID3D11Texture2D *tex)
 static bool win_mfv_open_(WinMfVidRt_ *rt)
 {
     memset(rt, 0, sizeof(*rt));
-    rt->h_mfplat = LoadLibraryExW(L"mfplat.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    rt->h_mfreadwrite = LoadLibraryExW(L"mfreadwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    rt->h_mfplat = (HMODULE)lnv_media_mf_module_(L"mfplat.dll");
+    rt->h_mfreadwrite = (HMODULE)lnv_media_mf_module_(L"mfreadwrite.dll");
     if (rt->h_mfplat == NULL || rt->h_mfreadwrite == NULL) goto fail;
     rt->p_MFStartup = (PFN_V_MFStartup_)(void *)GetProcAddress(rt->h_mfplat, "MFStartup");
     rt->p_MFShutdown = (PFN_V_MFShutdown_)(void *)GetProcAddress(rt->h_mfplat, "MFShutdown");
@@ -347,6 +347,16 @@ void *lnv_media_mf_shared_alloc_(size_t size)
     void *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
     if (p != NULL) (void)lnv_atomic_fetch_add_u32(&mf_shared_count_, 1u, LNV_ORDER_RELAXED);
     return p;
+}
+
+void *lnv_media_mf_module_(const wchar_t *name)
+{
+    HMODULE m = LoadLibraryExW(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), same = NULL;
+    if (m != NULL && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(const void *)m, &same)) {
+        FreeLibrary(m);
+        m = NULL;
+    }
+    return m;
 }
 
 void lnv_media_mf_shared_free_(void *p)

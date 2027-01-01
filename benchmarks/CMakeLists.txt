@@ -139,6 +139,20 @@ if(TARGET Lunivect::Text)
         add_test(NAME bench.text_color COMMAND bench-text-color --synthetic --rounds 1)
         set_tests_properties(bench.text_color PROPERTIES TIMEOUT 60 LABELS "unit")
     endif()
+
+    # Text in many colours (KI-072).
+    add_executable(bench-text-highlight text/bench_text_highlight.c)
+    target_link_libraries(bench-text-highlight PRIVATE Lunivect::Text)
+    if(WIN32)
+        target_compile_definitions(bench-text-highlight PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(bench-text-highlight PRIVATE m)
+    endif()
+    lnv_apply_defaults(bench-text-highlight)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME bench.text_highlight COMMAND bench-text-highlight --rounds 1)
+        set_tests_properties(bench.text_highlight PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
 endif()
 
 # UI 10,000-node memory footprint & 1,000-node layout benchmarks (T2-UI-01, RFC-0011 §4.3 / §5 / §8 / §14).

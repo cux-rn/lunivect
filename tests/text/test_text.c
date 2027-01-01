@@ -2644,7 +2644,8 @@ static void test_layout_style_boundary_context(void)
     styles[0].size = 20.0f;
     styles[0].color = lnv_color8(255u, 255u, 255u, 255u);
     styles[1] = styles[0];
-    styles[1].color = lnv_color8(255u, 80u, 80u, 255u); /* color-only change */
+    styles[1].color = lnv_color8(255u, 80u, 80u, 255u);
+    styles[1].size = 21.0f;                             /* which cuts the word; a colour alone does not */
 
     /* Prime shaping cache with standalone "بب" first (must produce [fina=4, init=2], NOT poison split "بب|بب"). */
     memset(&ld, 0, sizeof(ld));
@@ -2703,11 +2704,8 @@ static void test_layout_style_boundary_context(void)
     LNV_CHECK_EQ_INT(g_short[1], 2u);
     lnv_text_layout_destroy(ly_short);
 
-#if defined(_WIN32)
-    /* Also verify on a real OpenType GSUB system Arabic font (Windows Segoe UI; "محمد" split mid-word
-     * with a color change). Skipped on macOS (KI-072): macOS's default Arabic fallback (Geeza Pro)
-     * uses Apple AAT morx tables whose cross-slice contextual substitutions differ from OpenType GSUB
-     * context; the synthetic GSUB test above already validates KI-041 across all platforms. */
+    /* Also with the Arabic font of the system. That of macOS (Geeza Pro) has Apple's morx tables, with which a slice
+     * does not come out as in the whole word: only what is shaped in one piece is right there (KI-072). */
     {
         const char *ar = "\xD9\x85\xD8\xAD\xD9\x85\xD8\xAF"; /* محمد (8 bytes) */
         LnvTextStyle s_sys[2];
@@ -2746,7 +2744,6 @@ static void test_layout_style_boundary_context(void)
         lnv_text_layout_destroy(ly_split);
         lnv_text_layout_destroy(ly_single);
     }
-#endif
 
     lnv_font_collection_release(col);
     lnv_text_engine_destroy(eng);
@@ -5362,6 +5359,248 @@ static void test_letter_spacing_and_ligatures(void)
     free(ttf);
 }
 
+/* ---- Colours do not cut a word (KI-072) -------------------------------------------------------- */
+
+typedef struct Paint_ {
+    LnvTextEngine *eng;
+    LnvFontCollection *fc;
+    LnvTextStyle st[3];                                    /* the same but for the colour */
+    LnvTextStyleRun runs[64];
+    LnvTextLayoutDesc d;
+} Paint_;
+
+static void paint_init_(Paint_ *p, LnvTextEngine *eng, LnvFontCollection *fc, const char *family)
+{
+    uint32_t i;
+    memset(p, 0, sizeof(*p));
+    p->eng = eng;
+    p->fc = fc;
+    for (i = 0u; i < 3u; ++i) {
+        p->st[i].font.family = family;
+        p->st[i].size = 100.0f;
+        p->st[i].color = lnv_color8((uint8_t)(50u + i), 0u, 0u, 255u);
+    }
+    p->d.size = (uint32_t)sizeof(p->d);
+    p->d.fonts = fc;
+    p->d.styles = p->st;
+    p->d.style_count = 3u;
+}
+
+/* `which`: for each byte of `text` the style, '0' to '2'. NULL: all in the first. */
+static LnvTextLayout *painted_(Paint_ *p, const char *text, const char *which)
+{
+    LnvTextLayout *ly = NULL;
+    const size_t n = strlen(text);
+    size_t i;
+    p->d.text = text;
+    p->d.text_len = n;
+    p->d.runs = NULL;
+    p->d.run_count = 0u;
+    for (i = 0u; which != NULL && i < n; ++i) {
+        if (i == 0u || which[i] != which[i - 1u]) {
+            p->runs[p->d.run_count].start = i;
+            p->runs[p->d.run_count].style = (uint32_t)(which[i] - '0');
+            p->d.run_count++;
+        }
+        p->runs[p->d.run_count - 1u].end = i + 1u;
+    }
+    if (which != NULL) p->d.runs = p->runs;
+    LNV_CHECK_OK(lnv_text_layout_create(p->eng, &p->d, &ly));
+    return ly;
+}
+
+static void test_colours_do_not_cut(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *fc = NULL;
+    LnvFontSource src[2];
+    LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+    LnvFontFeature liga[2];
+    LnvTextLayout *ly;
+    LnvGlyphRun r[4];
+    LnvTextDecorationRect dec;
+    Paint_ p;
+    size_t size = 0u;
+    uint32_t i;
+    uint8_t *latin = lnv_build_synth_features_ttf("LnvFeatures", &size), *arabic;
+    const float fi = (float)LNV_FEATFONT_FI_ADV * 0.1f;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(src, 0, sizeof(src));
+    src[0].data = latin;
+    src[0].data_size = size;
+    arabic = build_arabic_joining_ttf(&size);
+    src[1].data = arabic;
+    src[1].data_size = size;
+    fcd.sources = src;
+    fcd.source_count = 2u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &fc) == LNV_OK);
+
+    /* The ligature is one glyph, in the colour of its first letter; the line under the second one begins behind it. */
+    paint_init_(&p, eng, fc, "LnvFeatures");
+    p.st[1].decoration = LNV_TEXT_UNDERLINE;
+    ly = painted_(&p, "1fi1", "0011");
+    LNV_REQUIRE(ly != NULL && lnv_text_layout_run_count(ly) == 2u);
+    LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r[0]) && lnv_text_layout_run(ly, 1u, &r[1]));
+    LNV_CHECK_EQ_INT(r[0].glyph_count, 2u);
+    LNV_CHECK_EQ_INT(r[1].glyph_count, 1u);
+    LNV_CHECK(r[0].text_start == 0u && r[0].text_end == 3u && r[1].text_start == 3u && r[1].text_end == 4u);
+    LNV_CHECK(r[0].style == 0u && r[1].style == 1u && r[1].color.r == 51u);
+    LNV_CHECK_NEAR(r[1].positions[0].x - r[0].positions[1].x, fi, 0.01f);
+    LNV_REQUIRE(lnv_text_layout_decoration_count(ly) == 1u && lnv_text_layout_decoration(ly, 0u, &dec));
+    LNV_CHECK_NEAR(dec.rect.x, r[1].positions[0].x, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    /* A letter and its accent are one character. */
+    ly = painted_(&p, "f\xCC\x81" "1", "0110");
+    LNV_REQUIRE(ly != NULL);
+    LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 1u);
+    lnv_text_layout_destroy(ly);
+
+    /* What changes the letters does cut: another size, another spacing, another feature; not the same feature from somewhere else. */
+    for (i = 0u; i < 4u; ++i) {
+        paint_init_(&p, eng, fc, "LnvFeatures");
+        liga[0].tag = LNV_FONT_TAG('l', 'i', 'g', 'a');
+        liga[0].value = 1u;
+        liga[1] = liga[0];
+        if (i == 0u) p.st[1].size = 90.0f;
+        if (i == 1u) p.st[1].letter_spacing = 1.0f;
+        if (i == 2u) p.st[1].features = &liga[0], p.st[1].feature_count = 1u;
+        if (i == 3u) {
+            p.st[0].features = &liga[0];
+            p.st[1].features = &liga[1];
+            p.st[0].feature_count = p.st[1].feature_count = 1u;
+            p.st[1].lang = "";
+        }
+        ly = painted_(&p, "fi", "01");
+        LNV_REQUIRE(ly != NULL);
+        LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), i < 3u ? 2u : 1u);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* From the right to the left: each run has the bytes of its letters, and they stand side by side. */
+    paint_init_(&p, eng, fc, "ArabJoin");
+    ly = painted_(&p, "\xD8\xA8\xD8\xA8\xD8\xA8\xD8\xA8", "00112211");
+    LNV_REQUIRE(ly != NULL && lnv_text_layout_run_count(ly) == 4u);
+    for (i = 0u; i < 4u; ++i) {
+        LNV_REQUIRE(lnv_text_layout_run(ly, i, &r[i]));
+        LNV_CHECK_EQ_INT(r[i].glyph_count, 1u);
+        LNV_CHECK(r[i].text_start == 6u - 2u * i && r[i].text_end == 8u - 2u * i);
+        LNV_CHECK_EQ_INT(r[i].style, i == 1u ? 2u : i == 3u ? 0u : 1u);
+        LNV_CHECK_EQ_INT(r[i].glyphs[0], i == 0u ? 4u : i == 3u ? 2u : 3u);
+    }
+    lnv_text_layout_destroy(ly);
+
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(latin);
+    free(arabic);
+}
+
+/* Any text in any colours has the glyphs of the same text in one, in the same places, and each run has the colour of its first character. */
+static void test_colours_move_nothing(void)
+{
+    static const char *const pieces[] = {"f", "i", "1", " ", "fi", "f\xCC\x81", "\xD8\xA8", "\xD8\xA8\xD8\xA8", "\n", "\t", "\xE4\xBD\xA0", "-"};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *fc = NULL;
+    LnvFontSource src[2];
+    LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+    size_t size = 0u;
+    uint32_t round, seed = 20u;
+    uint8_t *latin = lnv_build_synth_features_ttf("LnvFeatures", &size), *arabic;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(src, 0, sizeof(src));
+    src[0].data = latin;
+    src[0].data_size = size;
+    arabic = build_arabic_joining_ttf(&size);
+    src[1].data = arabic;
+    src[1].data_size = size;
+    fcd.sources = src;
+    fcd.source_count = 2u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &fc) == LNV_OK);
+
+    for (round = 0u; round < 400u; ++round) {
+        static LnvVec2 at[2][256];
+        uint32_t glyphs[2][256], count[2] = {0u, 0u}, pass, i, k;
+        char text[128], which[128];
+        LnvTextLayout *ly[2];
+        size_t n = 0u;
+        Paint_ p;
+                paint_init_(&p, eng, fc, "LnvFeatures, ArabJoin");
+        which[0] = '0';
+        for (i = 0u; i < 24u; ++i) {
+            const char *piece;
+            seed = seed * 1103515245u + 12345u;
+            piece = pieces[(seed >> 16) % (sizeof(pieces) / sizeof(pieces[0]))];
+            memcpy(text + n, piece, strlen(piece));
+            n += strlen(piece);
+        }
+        text[n] = '\0';
+        for (i = 0u; i < n; ++i) {                          /* another colour where a character begins, now and then */
+            seed = seed * 1103515245u + 12345u;
+            if (i > 0u) which[i] = which[i - 1u];
+            if (((unsigned char)text[i] & 0xC0u) != 0x80u && (seed >> 16) % 3u == 0u) which[i] = (char)('0' + (seed >> 20) % 3u);
+        }
+        which[n] = '\0';
+        p.d.max_width = round % 4u == 0u ? 0.0f : 150.0f + (float)(round % 7u) * 60.0f;
+        p.d.wrap = round % 4u == 0u ? LNV_TEXT_WRAP_NONE : LNV_TEXT_WRAP_WORD;
+        p.d.align = round % 5u == 0u ? LNV_TEXT_ALIGN_JUSTIFY : LNV_TEXT_ALIGN_START;
+        if (round % 6u == 1u) {
+            p.d.max_lines = 2u;
+            p.d.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+        }
+        for (pass = 0u; pass < 2u; ++pass) {
+            ly[pass] = painted_(&p, text, pass == 0u ? NULL : which);
+            LNV_REQUIRE(ly[pass] != NULL);
+            for (i = 0u; i < lnv_text_layout_run_count(ly[pass]); ++i) {
+                LnvGlyphRun r;
+                LNV_REQUIRE(lnv_text_layout_run(ly[pass], i, &r));
+                for (k = 0u; k < r.glyph_count && count[pass] < 256u; ++k) {
+                    glyphs[pass][count[pass]] = r.glyphs[k];
+                    at[pass][count[pass]++] = r.positions[k];
+                }
+                if (pass == 1u && p.d.max_lines == 0u) LNV_CHECK_EQ_INT(r.style, which[r.text_start] - '0');
+            }
+        }
+        LNV_CHECK_EQ_INT(count[0], count[1]);
+        for (i = 0u; i < count[0] && i < count[1]; ++i) {
+            LNV_CHECK_EQ_INT(glyphs[0][i], glyphs[1][i]);
+            LNV_CHECK_NEAR(at[0][i].x, at[1][i].x, 0.01f);
+            LNV_CHECK_NEAR(at[0][i].y, at[1][i].y, 0.01f);
+        }
+        for (i = 0u; i <= n; ++i) {
+            LnvTextPosition pos;
+            LnvTextCaret a, b;
+            if (i < n && (((unsigned char)text[i] & 0xC0u) == 0x80u || (unsigned char)text[i] == 0xCCu)) continue;   /* not within a character */
+            memset(&pos, 0, sizeof(pos));
+            pos.offset = i;
+            lnv_text_layout_caret(ly[0], pos, &a);
+            lnv_text_layout_caret(ly[1], pos, &b);
+            LNV_CHECK_NEAR(a.primary.x, b.primary.x, 0.01f);
+            LNV_CHECK_NEAR(a.primary.y, b.primary.y, 0.01f);
+        }
+        lnv_text_layout_destroy(ly[0]);
+        lnv_text_layout_destroy(ly[1]);
+        if (lnv_test_current_failed()) {
+            printf("round %u: %s\n", (unsigned)round, which);
+            break;
+        }
+    }
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(latin);
+    free(arabic);
+}
+
 static void test_decorations_rfc0045(void)
 {
     LnvContext *ctx = NULL;
@@ -6556,6 +6795,8 @@ LNV_TEST_SUITE(text_core) = {
     {"text.ellipsis_caret_and_64k", test_ellipsis_caret_and_64k},
     {"text.justify_rfc0045", test_justify_rfc0045},
     {"text.letter_spacing_and_ligatures", test_letter_spacing_and_ligatures},
+    {"text.colours_do_not_cut", test_colours_do_not_cut},
+    {"text.colours_move_nothing", test_colours_move_nothing},
     {"text.layout_bidi_and_linebreak_modes", test_layout_bidi_and_linebreak_modes},
     {"text.layout_concurrent_tsan", test_layout_concurrent_tsan},
     {"text.caret_hit_test_selection_move", test_caret_hit_test_selection_move},

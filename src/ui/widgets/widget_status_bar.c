@@ -274,7 +274,7 @@ static float lnv_wstb_measure_section_(LnvUi *ui, const LnvUiNode_ *n, LnvWsbSec
 
 /* ==== Internal Tooltip Hook (ui_events.c) ================================================== */
 
-bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
+static bool lnv_wstb_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect)
 {
     const LnvUiStatusBarState_ *st;
@@ -795,11 +795,14 @@ static bool lnv_wstb_leave_(const LnvWidgetSelf *self)
 
 static const LnvUiClassHooks_ lnv_hooks_status_bar_ = LNV_UI_LEAVE_HOOKS_(lnv_wstb_leave_);
 
+static const LnvUiBarHooks_ lnv_kind_status_bar_ = {lnv_wstb_tooltip_, NULL};
+
 LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_status_bar_, &lnv_cb_status_bar_,
                                                     sizeof(LnvUiStatusBarState_), LNV_ALIGNOF(LnvUiStatusBarState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_STATUS_BAR, &lnv_hooks_status_bar_);
+    if (r == LNV_OK) ui->kind.status_bar = &lnv_kind_status_bar_;
     return r;
 }
 
