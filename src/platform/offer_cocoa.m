@@ -291,16 +291,11 @@ static void lnv_cocoao_released_(LnvPlatform *p, LnvDragPayload_ *payload, NSWin
     if (lnv_clip_offer_files_(p, payload->offer) != LNV_OK) (void)[session.draggingPasteboard clearContents];
 }
 
-static void lnv_cocoao_run_(LnvPlatform *p, const bool *released, const bool *ended)
+static void lnv_cocoao_run_(LnvPlatform *p, const bool *ended)
 {
-    /* Released before the system had begun, for example while the application made the list of the files: it only notices at the next event of
-     * the mouse, and until then the program would seem to hang. */
-    __block int up = 0;
     /* The first search for events only comes back when the button is released; timers go on. */
     NSTimer *frames = [NSTimer timerWithTimeInterval:0.008 repeats:YES block:^(NSTimer *t) {
         (void)t;
-        up = !*released && !*ended && [NSEvent pressedMouseButtons] == 0u ? up + 1 : 0;
-        if (up == 40) (void)p->be->cancel_drag(p, p->active_drag_id);
         lnv_platform_drag_frame_(p);
     }];
     [[NSRunLoop currentRunLoop] addTimer:frames forMode:NSRunLoopCommonModes];

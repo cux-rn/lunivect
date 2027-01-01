@@ -658,7 +658,7 @@ static void lnv_cocoa_drag_wait_(LnvPlatform *p, LnvCocoaDragState_ *st, LnvPlat
     p->in_drag_modal = true;
     p->drag_frame_ns = 0;
     lnv_platform_drag_emit_cancel_(p, src);
-    payload->cocoa_new->run(p, &source->released, &source->ended);
+    payload->cocoa_new->run(p, &source->ended);
     p->in_drag_modal = false;
     for (i = 0u; payload->offer != NULL && i < payload->offer->offer.type_count; ++i) {
         if (lnv_clip_offer_is_files_(payload->offer, i)) files = true;

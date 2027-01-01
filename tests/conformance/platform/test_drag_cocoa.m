@@ -701,7 +701,7 @@ static void test_cocoa_drag_out(void)
         (void)unlink("/tmp/lnv-made-1.txt");
     }
 
-    /* The button is released before the system has begun: it does not wait for the next event of the mouse. */
+    /* The button is released before the system has begun: that event still waits, so it ends at once, as if dropped there. */
     dfx_forget(&f);
     o = goods_offer(&g, &f, files, 1u, true);
     f.want_drag = true;
@@ -709,8 +709,11 @@ static void test_cocoa_drag_out(void)
     f.give_up_after = 300u;
     dfx_drag(&f, 350, 420, 350, 200);
     printf("  released too early: %u frames, %s, accepted %d\n", f.frames, lnv_result_name(f.started), f.end.accepted);
-    LNV_CHECK(f.frames < 200u && !f.end.accepted && f.ends == (f.started == LNV_OK ? 1u : 0u));
-    LNV_CHECK(g.made == 0u && g.released == 1u && !is_there("/tmp/lnv-made-1.txt"));
+    LNV_CHECK_OK(f.started);
+    LNV_CHECK(f.frames < 200u && f.ends == 1u && f.end.dropped && !f.end.accepted);
+    LNV_CHECK(g.made == 1u && g.released == 1u);
+    (void)unlink("/tmp/lnv-made-1.txt");
+    (void)unlink("/tmp/lnv-made-2.txt");
     dfx_done(&f);
 }
 
