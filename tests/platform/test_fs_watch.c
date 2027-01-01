@@ -3072,6 +3072,36 @@ static void test_linux_ancestor_and_open_root(void)
     tfsw_close_(&e);
 }
 
+/* In a child process: mount and user namespaces of its own. Exits with 77 where that is not allowed. */
+static void tfsw_lin_own_mounts_(const char *test)
+{
+    uid_t uid = geteuid();
+    gid_t gid = getegid();
+    char map[64];
+    int fd;
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) {
+        printf("  SKIP %s: unshare(CLONE_NEWUSER|CLONE_NEWNS) unavailable (%d: %s)\n", test, errno, strerror(errno));
+        fflush(stdout);
+        _exit(77);
+    }
+    fd = open("/proc/self/setgroups", O_WRONLY);
+    if (fd >= 0) {
+        ssize_t wr = write(fd, "deny", 4u);
+        LNV_UNUSED(wr);
+        close(fd);
+    }
+    fd = open("/proc/self/uid_map", O_WRONLY);
+    if (fd < 0) _exit(77);
+    snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)uid);
+    if (write(fd, map, strlen(map)) < 0) { close(fd); _exit(77); }
+    close(fd);
+    fd = open("/proc/self/gid_map", O_WRONLY);
+    if (fd < 0) _exit(77);
+    snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)gid);
+    if (write(fd, map, strlen(map)) < 0) { close(fd); _exit(77); }
+    close(fd);
+}
+
 /* KI-371 #3: mounting a volume onto a subdirectory inside a watched root via an unprivileged user+mount namespace
  * triggers /proc/self/mountinfo POLLPRI and reports the mounted volume's contents and subsequent changes. */
 static void test_linux_mount_inside_root(void)
@@ -3085,36 +3115,10 @@ static void test_linux_mount_inside_root(void)
         return;
     }
     if (pid == 0) {
-        uid_t uid = geteuid();
-        gid_t gid = getegid();
-        char map[64];
-        int fd;
         TfswEnv_ e;
         char mnt[TFSW_PATH_], f1[TFSW_PATH_], f2[TFSW_PATH_];
 
-        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) {
-            printf("  SKIP platform.fswatch.linux_mount_inside_root: unshare(CLONE_NEWUSER|CLONE_NEWNS) unavailable (%d: %s)\n",
-                   errno, strerror(errno));
-            fflush(stdout);
-            _exit(77);
-        }
-        fd = open("/proc/self/setgroups", O_WRONLY);
-        if (fd >= 0) {
-            ssize_t wr = write(fd, "deny", 4u);
-            LNV_UNUSED(wr);
-            close(fd);
-        }
-        fd = open("/proc/self/uid_map", O_WRONLY);
-        if (fd < 0) _exit(77);
-        snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)uid);
-        if (write(fd, map, strlen(map)) < 0) { close(fd); _exit(77); }
-        close(fd);
-        fd = open("/proc/self/gid_map", O_WRONLY);
-        if (fd < 0) _exit(77);
-        snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)gid);
-        if (write(fd, map, strlen(map)) < 0) { close(fd); _exit(77); }
-        close(fd);
-
+        tfsw_lin_own_mounts_("platform.fswatch.linux_mount_inside_root");
         if (!tfsw_open_(&e, 0u, 1)) _exit(2);
         if (!tfsw_do_(&e, &e.r[0], "mk", "mnt", "") ||
             !tfsw_do_(&e, &e.r[0], "w", "mnt/under", "old") ||
@@ -3149,6 +3153,55 @@ static void test_linux_mount_inside_root(void)
         }
         tfsw_close_(&e);
         _exit(0);
+    }
+    LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+    LNV_REQUIRE(WIFEXITED(status));
+    if (WEXITSTATUS(status) == 77) return;
+    LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+}
+
+/* A volume mounted onto a directory above the watched one covers it: what the path names now is not what is watched. */
+static void test_linux_mount_above_root(void)
+{
+    pid_t pid;
+    int status = 0;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) {
+        printf("  SKIP platform.fswatch.linux_mount_above_root: fork failed (%d)\n", errno);
+        return;
+    }
+    if (pid == 0) {
+        TfswEnv_ e;
+        char above[TFSW_PATH_], inner[TFSW_PATH_], watched[TFSW_PATH_], f[TFSW_PATH_];
+        LnvFsWatchId id = 0u;
+        int rc = 0;
+
+        tfsw_lin_own_mounts_("platform.fswatch.linux_mount_above_root");
+        if (!tfsw_open_(&e, 0u, 1)) _exit(2);
+        if (!tfsw_join_(above, sizeof(above), e.r[0].out, "above") || !tfsw_mkdir_(above) ||
+            !tfsw_join_(inner, sizeof(inner), above, "inner") || !tfsw_mkdir_(inner) ||
+            !tfsw_join_(watched, sizeof(watched), inner, "watched") || !tfsw_mkdir_(watched) ||
+            !tfsw_join_(f, sizeof(f), watched, "alive") ||
+            lnv_fs_watch_add(e.w, watched, LNV_FS_WATCH_RECURSIVE, &id) != LNV_OK) {
+            tfsw_close_(&e);
+            _exit(3);
+        }
+        e.r[0].id = id;
+        if (!tfsw_write_(f, "1") || !tfsw_wait_for_(&e, 0, "C alive") || e.r[0].app.gone != 0) {
+            tfsw_close_(&e);
+            _exit(4);
+        }
+        if (mount("tmpfs", above, "tmpfs", 0u, "size=1m") != 0) {
+            printf("  SKIP platform.fswatch.linux_mount_above_root: mount(tmpfs) unavailable (%d: %s)\n", errno, strerror(errno));
+            fflush(stdout);
+            tfsw_close_(&e);
+            _exit(77);
+        }
+        if (!tfsw_wait_for_(&e, 0, "G")) rc = 5;
+        (void)umount2(above, MNT_DETACH);
+        tfsw_close_(&e);
+        _exit(rc);
     }
     LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
     LNV_REQUIRE(WIFEXITED(status));
@@ -4012,6 +4065,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.linux_rebuilding_takes_long", test_linux_rebuilding_takes_long},
     {"platform.fswatch.linux_ancestor_and_open_root", test_linux_ancestor_and_open_root},
     {"platform.fswatch.linux_mount_inside_root", test_linux_mount_inside_root},
+    {"platform.fswatch.linux_mount_above_root", test_linux_mount_above_root},
 #endif
 #if defined(_WIN32)
     {"platform.fswatch.win32_lost_events", test_win32_lost_events},
