@@ -129,13 +129,13 @@ if(TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Image AND N
 endif()
 
 # android-app: a Gradle project of its own that uses the AAR (docs/guides/10-android-app.md). Here its C code is only compiled.
-if(ANDROID AND TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Media)
+if(ANDROID AND TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Media AND TARGET lnv_agdk)
     add_library(lnv_android_app_examples OBJECT)
     foreach(program hello player permission)
         set_property(SOURCE android-app/${program}/src/main/cpp/main.c APPEND PROPERTY COMPILE_DEFINITIONS "lnv_android_main=lnv_android_main_${program}")
         target_sources(lnv_android_app_examples PRIVATE android-app/${program}/src/main/cpp/main.c)
     endforeach()
-    target_link_libraries(lnv_android_app_examples PRIVATE Lunivect::App Lunivect::UI Lunivect::Media)
+    target_link_libraries(lnv_android_app_examples PRIVATE Lunivect::App Lunivect::UI Lunivect::Media lnv_agdk)   # GameActivity.h
     lnv_apply_defaults(lnv_android_app_examples)
 endif()
 

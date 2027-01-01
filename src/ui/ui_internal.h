@@ -1601,6 +1601,7 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged);
 void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host);
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);      /* the words of the application, or the built-in ones */
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
@@ -2392,9 +2393,6 @@ LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
 uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock);
 int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock);
 void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
-
-/* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
-const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 
 /* Drawn rect and opacity of a live child under ui_motion.c; returns arranged bounds and 1.0 when motion is off (RFC-0047). */
 LNV_INLINE LnvRect lnv_uimotion_drawn_rect_(const LnvUi *ui, const LnvUiNode_ *n, float *out_opacity)

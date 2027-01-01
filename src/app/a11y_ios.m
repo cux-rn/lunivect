@@ -17,7 +17,9 @@
 #include <string.h>
 
 /* Of the UI, for the bridges in App (declared here as in app.c). */
+LNV_EXTERN_C_BEGIN
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+LNV_EXTERN_C_END
 
 /* A place where the reader stops. The system may keep it for longer than what it stands for lives: then `bridge` is NULL. */
 @interface LnvA11yElement_ : UIAccessibilityElement {

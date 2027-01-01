@@ -155,13 +155,13 @@ CRC 用 `core` 里已有的 `lnv_crc32c`。
 
 用例：
 
-- `gpu.pipeline_cache.header`：每个字段改一个数、每个长度截短一个字节，都返回该返回的错误，驱动的函数一次也没有被叫（替身）。
+- `gpu.common.pipeline_cache`、`gpu.common.pipeline_cache_of_vulkan`：每个字段改一个数、每个长度截短一个字节，都返回该返回的错误，驱动的函数一次也没有被叫（替身）。
 - `fuzz_pipeline_cache`：任意字节，不崩、不越界。
 - `gpu.vulkan.pipeline_cache`：存、换一个设备、放进去、画出来的像素和没有缓存时一样；软件 Vulkan 上也跑。
 - `app.pipeline_cache.*`（文件系统用临时文件夹，设备用替身）：标记还在时删掉两个文件；没有新管线时不写；写失败不影响进后台；文件是 8 MiB 加一个字节时不读。
-- 真机：手机上重新打开时，第一帧和改以前各量 10 次。
+- 真机：§2 的表。
 
-体积：`Gpu` 的 Vulkan 部分和 `App` 的 Android 部分合起来不超过 4 KB；Windows、iOS 的程序不变。
+体积（Release，arm64）：机器码 4.1 KB（目标 4 KB：`App` 1.9、检查和两个函数 1.8、Vulkan 0.4），连同出错的说明和展开表 5.5 KB。Windows 的 `hello-ui.exe`、`hello-quad.exe` 各多 512 字节（Vulkan 后端的三个函数）；iOS 的程序里没有它。
 
 ## 8. `RFC-0033` §6 的六点
 

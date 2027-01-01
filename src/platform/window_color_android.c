@@ -22,10 +22,10 @@ bool lnv_android_screen_(LnvPlatform *p, LnvAndroidScreen_ *out)
     if (activity == NULL || !lnv_and_java_(p, &j)) return false;
     m = lnv_and_java_fn_(&j, "color", "(Landroid/app/Activity;)[F");
     if (m != NULL) {
-        jfloatArray a = (jfloatArray)(*j.env)->CallStaticObjectMethod(j.env, j.system, m, activity);
-        ok = !lnv_android_threw_(j.env) && a != NULL && (*j.env)->GetArrayLength(j.env, a) == 4;
-        if (ok) (*j.env)->GetFloatArrayRegion(j.env, a, 0, 4, v);
-        if (a != NULL) (*j.env)->DeleteLocalRef(j.env, a);
+        jfloatArray a = (jfloatArray)LNV_JNI_(j.env)->CallStaticObjectMethod(j.env, j.system, m, activity);
+        ok = !lnv_android_threw_(j.env) && a != NULL && LNV_JNI_(j.env)->GetArrayLength(j.env, a) == 4;
+        if (ok) LNV_JNI_(j.env)->GetFloatArrayRegion(j.env, a, 0, 4, v);
+        if (a != NULL) LNV_JNI_(j.env)->DeleteLocalRef(j.env, a);
     }
     lnv_and_java_end_(&j);
     out->wide = v[0] != 0.0f;
