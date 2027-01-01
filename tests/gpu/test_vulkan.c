@@ -1737,6 +1737,19 @@ static void test_vulkan_transparent_swapchain_linux(void)
     LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &scd, &sc), LNV_ERR_UNSUPPORTED);
     LNV_CHECK(sc == NULL);
 
+    /* 1b. Already-destroyed X11 Window ID MUST return an error cleanly (never trigger Xlib exit()). */
+    {
+        unsigned long dead_win = p_simple(dpy, root, 0, 0, 64u, 64u, 0u, 0ul, 0ul);
+        LNV_REQUIRE(dead_win != 0ul);
+        (void)p_destroy_win(dpy, dead_win);
+        (void)p_sync(dpy, 0);
+        scd.surface.window_id = (uint64_t)dead_win;
+        scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+        LNV_CHECK(lnv_gpu_swapchain_create(f.dev, &scd, &sc) != LNV_OK);
+        LNV_CHECK(sc == NULL);
+        scd.surface.window_id = (uint64_t)opaque_win;
+    }
+
     /* 2. 32-bit ARGB TrueColor X11 window MUST succeed and preserve ARGB alpha through present. */
     memset(&tmpl, 0, sizeof(tmpl));
     tmpl.screen = screen;

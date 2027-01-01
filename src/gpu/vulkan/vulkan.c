@@ -167,8 +167,7 @@ typedef struct LnvVkSwapchain_ {
     LnvGpuAlphaMode alpha_mode;
 #if defined(LNV_PLATFORM_LINUX)
     LnvNativeSurfaceKind surface_kind;
-    void *x11_dpy;
-    uint64_t x11_win;
+    bool x11_has_depth32;
 #endif
     VkPresentModeKHR mode;
     uint32_t width, height;        /* requested size; 0 = not presentable */
@@ -2979,51 +2978,6 @@ static void lnv_vk_handle_suboptimal_(LnvVk_ *d, LnvVkSwapchain_ *s)
     }
 }
 
-#if defined(LNV_PLATFORM_LINUX)
-static bool lnv_vk_x11_window_has_depth32_(void *dpy, uint64_t win_id)
-{
-    typedef struct LnvVkXWinAttr_ {
-        int x, y, width, height, border_width, depth;
-        void *visual;
-        unsigned char pad[256];
-    } LnvVkXWinAttr_;
-    typedef void *(*PfnXOpenDisplay)(const char *);
-    typedef int (*PfnXCloseDisplay)(void *);
-    typedef int (*PfnXGetWindowAttributes)(void *, unsigned long, LnvVkXWinAttr_ *);
-    static bool probed = false;
-    static PfnXOpenDisplay p_open = NULL;
-    static PfnXCloseDisplay p_close = NULL;
-    static PfnXGetWindowAttributes p_attrs = NULL;
-    void *use_dpy = dpy;
-    bool own_dpy = false;
-    LnvVkXWinAttr_ wa;
-    int rc;
-
-    if (win_id == 0u) return false;
-    if (!probed) {
-        void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-        probed = true;
-        if (lib != NULL) {
-            void *s;
-            s = dlsym(lib, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
-            s = dlsym(lib, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
-            s = dlsym(lib, "XGetWindowAttributes"); memcpy(&p_attrs, &s, sizeof(s));
-        }
-    }
-    if (p_attrs == NULL) return false;
-    if (use_dpy == NULL) {
-        if (p_open == NULL || p_close == NULL) return false;
-        use_dpy = p_open(NULL);
-        if (use_dpy == NULL) return false;
-        own_dpy = true;
-    }
-    memset(&wa, 0, sizeof(wa));
-    rc = p_attrs(use_dpy, (unsigned long)win_id, &wa);
-    if (own_dpy) (void)p_close(use_dpy);
-    return rc != 0 && wa.depth == 32;
-}
-#endif
-
 /* (Re)create the VkSwapchainKHR and its views for the current requested size. */
 static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
@@ -3067,7 +3021,7 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
             /* X11 Present WSI (e.g. Mesa X11) reports OPAQUE | INHERIT and delegates alpha compositing
              * to the 32-bit ARGB X11 visual + compositing manager (RFC-0030 §4.2). Require depth == 32
              * so opaque 24-bit windows reliably fail with LNV_ERR_UNSUPPORTED. */
-            if (!lnv_vk_x11_window_has_depth32_(s->x11_dpy, s->x11_win)) {
+            if (!s->x11_has_depth32) {
                 return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
                                         "Vulkan: X11 window does not have a 32-bit ARGB visual");
             }
@@ -3307,8 +3261,16 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
 #if defined(LNV_PLATFORM_LINUX)
     s->surface_kind = desc->surface.kind;
-    s->x11_dpy = desc->surface.display;
-    s->x11_win = desc->surface.window_id;
+    if (s->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED &&
+        (s->surface_kind == LNV_NATIVE_SURFACE_XLIB || s->surface_kind == LNV_NATIVE_SURFACE_XCB)) {
+        /* Window depth is immutable after XCreateWindow; verify once at creation under an X error trap. */
+        s->x11_has_depth32 = lnv_gpu_x11_window_visual_depth32_(desc->surface.display, desc->surface.window_id, NULL);
+        if (!s->x11_has_depth32) {
+            lnv_vk_swapchain_free_(d, s);
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Vulkan: X11 window does not have a 32-bit ARGB visual");
+        }
+    }
 #endif
     s->width = desc->width;
     s->height = desc->height;

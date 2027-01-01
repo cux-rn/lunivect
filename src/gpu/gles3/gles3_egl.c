@@ -5,6 +5,7 @@
  * Dynamically loads libEGL and libGLESv2 via dlopen (zero link-time dependency).
  */
 #include "gles3_gl_defs.h"
+#include "../common/gpu_internal.h"
 #include "../common/unseen.h"
 
 #if defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
@@ -310,48 +311,12 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         }
 #if defined(LNV_PLATFORM_LINUX)
         if (premul) {
-            typedef struct LnvEglXWinAttr_ {
-                int x, y, width, height, border_width, depth;
-                void *visual;
-                unsigned char pad[256];
-            } LnvEglXWinAttr_;
-            typedef void *(*PfnXOpen)(const char *);
-            typedef int (*PfnXClose)(void *);
-            typedef int (*PfnXAttrs)(void *, unsigned long, LnvEglXWinAttr_ *);
-            typedef unsigned long (*PfnXVisId)(void *);
-            static bool x11_probed = false;
-            static PfnXOpen p_open = NULL;
-            static PfnXClose p_close = NULL;
-            static PfnXAttrs p_attrs = NULL;
-            static PfnXVisId p_vid = NULL;
-            void *xdpy = surface->display;
-            bool own_xdpy = false;
-            LnvEglXWinAttr_ wa;
             unsigned long win_vid = 0ul;
-            if (!x11_probed) {
-                void *lx = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-                x11_probed = true;
-                if (lx != NULL) {
-                    void *s;
-                    s = dlsym(lx, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
-                    s = dlsym(lx, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
-                    s = dlsym(lx, "XGetWindowAttributes"); memcpy(&p_attrs, &s, sizeof(s));
-                    s = dlsym(lx, "XVisualIDFromVisual"); memcpy(&p_vid, &s, sizeof(s));
-                }
-            }
-            if (xdpy == NULL && p_open != NULL) {
-                xdpy = p_open(NULL);
-                own_xdpy = (xdpy != NULL);
-            }
-            memset(&wa, 0, sizeof(wa));
-            if (xdpy == NULL || p_attrs == NULL || p_vid == NULL ||
-                p_attrs(xdpy, (unsigned long)surface->window_id, &wa) == 0 || wa.visual == NULL || wa.depth != 32) {
-                if (own_xdpy && p_close != NULL) (void)p_close(xdpy);
+            if (!lnv_gpu_x11_window_visual_depth32_(surface->display, surface->window_id, &win_vid) ||
+                win_vid == 0ul) {
                 return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                         "GLES3 EGL: transparent X11 swapchain requires a 32-bit ARGB window");
             }
-            win_vid = p_vid(wa.visual);
-            if (own_xdpy && p_close != NULL) (void)p_close(xdpy);
             if (c->eglChooseConfig != NULL && win_vid != 0ul) {
                 LnvEGLint match_attribs[] = {
                     LNV_EGL_SURFACE_TYPE, LNV_EGL_WINDOW_BIT,

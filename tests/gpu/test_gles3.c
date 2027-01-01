@@ -5087,6 +5087,32 @@ static void test_gles3_transparent_swapchain_linux(void)
     screen = p_scr(dpy);
     root = p_root(dpy, screen);
 
+    /* 1b. Already-destroyed X11 Window ID MUST return an error cleanly (never trigger Xlib exit()). */
+    {
+        typedef unsigned long (*PfnSimple)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                                           unsigned int, unsigned long, unsigned long);
+        PfnSimple p_simple = NULL;
+        void *s = dlsym(lx, "XCreateSimpleWindow");
+        memcpy(&p_simple, &s, sizeof(s));
+        LNV_REQUIRE(p_simple != NULL);
+        {
+            unsigned long dead_win = p_simple(dpy, root, 0, 0, 64u, 64u, 0u, 0ul, 0ul);
+            LNV_REQUIRE(dead_win != 0ul);
+            (void)p_destroy_win(dpy, dead_win);
+            (void)p_sync(dpy, 0);
+            scd = lnv_gpu_swapchain_desc_default();
+            scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+            scd.surface.display = dpy;
+            scd.surface.window_id = (uint64_t)dead_win;
+            scd.width = 64u;
+            scd.height = 64u;
+            scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+            LNV_CHECK(lnv_gpu_swapchain_create(dev, &scd, &sc) != LNV_OK);
+            LNV_CHECK(sc == NULL);
+        }
+    }
+
     memset(&tmpl, 0, sizeof(tmpl));
     tmpl.screen = screen;
     tmpl.depth = 32;
