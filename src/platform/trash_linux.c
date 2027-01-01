@@ -13,6 +13,10 @@
 #endif
 #include "../core/os_path.h"
 #include "folders_internal.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#  include "dbus_client_linux.h"
+#  include "lunivect/core/time.h"
+#endif
 
 #include "lunivect/core/url.h"
 
@@ -25,11 +29,6 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#if defined(__linux__) && !defined(__ANDROID__)
-#  include <dlfcn.h>
-#  include <poll.h>
-#  include <pthread.h>
-#endif
 
 #define TRASH_NAME_MAX_ 255u
 #define TRASH_ENDING_ ".trashinfo"
@@ -319,292 +318,38 @@ static bool trash_is_boxed_(void)
 
 #if defined(__linux__) && !defined(__ANDROID__)
 
-/* Minimal runtime-loaded libdbus-1 subset for org.freedesktop.portal.Trash.TrashFile (KI-2056).
- * Kept self-contained with trash_-prefixed types so trash_linux.c works in non-SDL builds and
- * never collides with dbus_linux_internal.c in the single-file amalgamation. */
-#  define TRASH_DBUS_TYPE_INVALID_ 0
-#  define TRASH_DBUS_TYPE_STRING_ ((int)'s')
-#  define TRASH_DBUS_TYPE_UINT32_ ((int)'u')
-#  define TRASH_DBUS_TYPE_UNIX_FD_ ((int)'h')
-#  define TRASH_DBUS_MSG_METHOD_RETURN_ 2
-#  define TRASH_DBUS_MSG_ERROR_ 3
 #  ifndef TRASH_PORTAL_TIMEOUT_MS_
 #    define TRASH_PORTAL_TIMEOUT_MS_ 5000
 #  endif
 
-typedef struct TrashDBusConn_ TrashDBusConn_;
-typedef struct TrashDBusMsg_ TrashDBusMsg_;
-
-typedef struct TrashDBusError_ {
-    const char *name;
-    const char *message;
-    unsigned int dummy1 : 1;
-    unsigned int dummy2 : 1;
-    unsigned int dummy3 : 1;
-    unsigned int dummy4 : 1;
-    unsigned int dummy5 : 1;
-    void *padding1;
-} TrashDBusError_;
-
-typedef struct TrashDBusIter_ {
-    void *dummy1;
-    void *dummy2;
-    uint32_t dummy3;
-    int dummy4;
-    int dummy5;
-    int dummy6;
-    int dummy7;
-    int dummy8;
-    int dummy9;
-    int dummy10;
-    int dummy11;
-    int pad1;
-    void *pad2;
-    void *pad3;
-    void *extra_pad[4];
-} TrashDBusIter_;
-
-typedef struct TrashDBusApi_ {
-    int (*threads_init_default)(void);
-    void (*error_init)(TrashDBusError_ *err);
-    void (*error_free)(TrashDBusError_ *err);
-    int (*error_is_set)(const TrashDBusError_ *err);
-    TrashDBusConn_ *(*conn_open_private)(const char *addr, TrashDBusError_ *err);
-    void (*conn_set_exit_on_disconnect)(TrashDBusConn_ *conn, uint32_t exit_on_disconnect);
-    void (*conn_close)(TrashDBusConn_ *conn);
-    void (*conn_unref)(TrashDBusConn_ *conn);
-    int (*conn_get_is_authenticated)(TrashDBusConn_ *conn);
-    int (*conn_get_is_connected)(TrashDBusConn_ *conn);
-    int (*conn_get_unix_fd)(TrashDBusConn_ *conn, int *fd);
-    int (*conn_can_send_type)(TrashDBusConn_ *conn, int type);
-    int (*conn_has_messages_to_send)(TrashDBusConn_ *conn);
-    int (*conn_read_write)(TrashDBusConn_ *conn, int timeout_ms);
-    int (*conn_send)(TrashDBusConn_ *conn, TrashDBusMsg_ *msg, uint32_t *serial);
-    TrashDBusMsg_ *(*conn_pop_message)(TrashDBusConn_ *conn);
-    int (*bus_set_unique_name)(TrashDBusConn_ *conn, const char *name);
-    TrashDBusMsg_ *(*msg_new_method_call)(const char *dest, const char *path, const char *iface, const char *method);
-    void (*msg_unref)(TrashDBusMsg_ *msg);
-    int (*msg_get_type)(TrashDBusMsg_ *msg);
-    uint32_t (*msg_get_reply_serial)(TrashDBusMsg_ *msg);
-    int (*msg_append_args)(TrashDBusMsg_ *msg, int first_arg_type, ...);
-    int (*msg_iter_init)(TrashDBusMsg_ *msg, TrashDBusIter_ *iter);
-    int (*msg_iter_get_arg_type)(TrashDBusIter_ *iter);
-    void (*msg_iter_get_basic)(TrashDBusIter_ *iter, void *val);
-} TrashDBusApi_;
-
-static pthread_once_t trash_dbus_once_ = PTHREAD_ONCE_INIT;
-static TrashDBusApi_ trash_dbus_api_;
-static bool trash_dbus_ready_ = false;
-
-static bool trash_dbus_sym_(void *lib, const char *name, void *out_fn)
-{
-    void *sym = dlsym(lib, name);
-    if (sym == NULL) return false;
-    memcpy(out_fn, &sym, sizeof(sym));
-    return true;
-}
-
-static void trash_dbus_init_once_(void)
-{
-    /* Never dlclose libdbus-1: its global state/locks can remain referenced by other threads/modules. */
-    void *lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
-    TrashDBusApi_ a;
-    if (lib == NULL) return;
-    memset(&a, 0, sizeof(a));
-    if (!(trash_dbus_sym_(lib, "dbus_threads_init_default", &a.threads_init_default) || true) ||
-        !trash_dbus_sym_(lib, "dbus_error_init", &a.error_init) ||
-        !trash_dbus_sym_(lib, "dbus_error_free", &a.error_free) ||
-        !trash_dbus_sym_(lib, "dbus_error_is_set", &a.error_is_set) ||
-        !trash_dbus_sym_(lib, "dbus_connection_open_private", &a.conn_open_private) ||
-        !trash_dbus_sym_(lib, "dbus_connection_set_exit_on_disconnect", &a.conn_set_exit_on_disconnect) ||
-        !trash_dbus_sym_(lib, "dbus_connection_close", &a.conn_close) ||
-        !trash_dbus_sym_(lib, "dbus_connection_unref", &a.conn_unref) ||
-        !trash_dbus_sym_(lib, "dbus_connection_get_is_authenticated", &a.conn_get_is_authenticated) ||
-        !(trash_dbus_sym_(lib, "dbus_connection_get_is_connected", &a.conn_get_is_connected) || true) ||
-        !trash_dbus_sym_(lib, "dbus_connection_get_unix_fd", &a.conn_get_unix_fd) ||
-        !trash_dbus_sym_(lib, "dbus_connection_can_send_type", &a.conn_can_send_type) ||
-        !(trash_dbus_sym_(lib, "dbus_connection_has_messages_to_send", &a.conn_has_messages_to_send) || true) ||
-        !trash_dbus_sym_(lib, "dbus_connection_read_write", &a.conn_read_write) ||
-        !trash_dbus_sym_(lib, "dbus_connection_send", &a.conn_send) ||
-        !trash_dbus_sym_(lib, "dbus_connection_pop_message", &a.conn_pop_message) ||
-        !(trash_dbus_sym_(lib, "dbus_bus_set_unique_name", &a.bus_set_unique_name) || true) ||
-        !trash_dbus_sym_(lib, "dbus_message_new_method_call", &a.msg_new_method_call) ||
-        !trash_dbus_sym_(lib, "dbus_message_unref", &a.msg_unref) ||
-        !trash_dbus_sym_(lib, "dbus_message_get_type", &a.msg_get_type) ||
-        !trash_dbus_sym_(lib, "dbus_message_get_reply_serial", &a.msg_get_reply_serial) ||
-        !trash_dbus_sym_(lib, "dbus_message_append_args", &a.msg_append_args) ||
-        !trash_dbus_sym_(lib, "dbus_message_iter_init", &a.msg_iter_init) ||
-        !trash_dbus_sym_(lib, "dbus_message_iter_get_arg_type", &a.msg_iter_get_arg_type) ||
-        !trash_dbus_sym_(lib, "dbus_message_iter_get_basic", &a.msg_iter_get_basic)) {
-        return;
-    }
-    if (a.threads_init_default != NULL) (void)a.threads_init_default();
-    trash_dbus_api_ = a;
-    trash_dbus_ready_ = true;
-}
-
-static int64_t trash_now_ms_(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
-}
-
-/* Resolve session bus address: DBUS_SESSION_BUS_ADDRESS, else $XDG_RUNTIME_DIR/bus (never autolaunch). */
-static bool trash_dbus_session_addr_(char *out, size_t cap)
-{
-    const char *env = getenv("DBUS_SESSION_BUS_ADDRESS");
-    const char *rt;
-    char sock_path[PATH_MAX];
-    struct stat st;
-    int n;
-    if (env != NULL && env[0] != '\0') {
-        size_t len = strlen(env);
-        if (len + 1u > cap) return false;
-        memcpy(out, env, len + 1u);
-        return true;
-    }
-    rt = getenv("XDG_RUNTIME_DIR");
-    if (rt == NULL || rt[0] != '/') return false;
-    n = snprintf(sock_path, sizeof(sock_path), "%s/bus", rt);
-    if (n <= 0 || (size_t)n >= sizeof(sock_path)) return false;
-    if (stat(sock_path, &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return false;
-    {
-        static const char hex[] = "0123456789abcdef";
-        const char prefix[] = "unix:path=";
-        size_t pos = sizeof(prefix) - 1u, i;
-        if (pos + 1u > cap) return false;
-        memcpy(out, prefix, pos);
-        for (i = 0u; sock_path[i] != '\0'; ++i) {
-            unsigned char ch = (unsigned char)sock_path[i];
-            bool plain = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-                         ch == '-' || ch == '_' || ch == '/' || ch == '.' || ch == '\\' || ch == '*';
-            if (plain) {
-                if (pos + 2u > cap) return false;
-                out[pos++] = (char)ch;
-            } else {
-                if (pos + 4u > cap) return false;
-                out[pos++] = '%';
-                out[pos++] = hex[ch >> 4];
-                out[pos++] = hex[ch & 0x0Fu];
-            }
-        }
-        out[pos] = '\0';
-        return true;
-    }
-}
-
-static bool trash_dbus_poll_step_(const TrashDBusApi_ *api, TrashDBusConn_ *conn, int conn_fd, int64_t deadline_ms,
-                                  bool want_write)
-{
-    struct pollfd pfd;
-    int64_t now = trash_now_ms_();
-    int rem;
-    if (now >= deadline_ms) return false;
-    rem = (int)(deadline_ms - now);
-    if (rem > 100) rem = 100;
-    pfd.fd = conn_fd;
-    pfd.events = (short)(POLLIN | (want_write ? POLLOUT : 0));
-    pfd.revents = 0;
-    if (poll(&pfd, 1u, rem) < 0 && errno != EINTR) return false;
-    if ((pfd.revents & POLLNVAL) != 0) return false;
-    if (!api->conn_read_write(conn, 0)) return false;
-    if (api->conn_get_is_connected != NULL && !api->conn_get_is_connected(conn)) return false;
-    return true;
-}
-
-static TrashDBusMsg_ *trash_dbus_wait_reply_(const TrashDBusApi_ *api, TrashDBusConn_ *conn, int conn_fd,
-                                             uint32_t serial, int64_t deadline_ms)
-{
-    for (;;) {
-        TrashDBusMsg_ *m;
-        bool want_write;
-        (void)api->conn_read_write(conn, 0);
-        while ((m = api->conn_pop_message(conn)) != NULL) {
-            int mt = api->msg_get_type(m);
-            if ((mt == TRASH_DBUS_MSG_METHOD_RETURN_ || mt == TRASH_DBUS_MSG_ERROR_) &&
-                api->msg_get_reply_serial(m) == serial) {
-                return m;
-            }
-            api->msg_unref(m);
-        }
-        if (api->conn_get_is_connected != NULL && !api->conn_get_is_connected(conn)) return NULL;
-        want_write = api->conn_has_messages_to_send != NULL && api->conn_has_messages_to_send(conn) != 0;
-        if (!trash_dbus_poll_step_(api, conn, conn_fd, deadline_ms, want_write)) return NULL;
-    }
-}
-
-/* Call org.freedesktop.portal.Trash.TrashFile(h fd) -> (u result) on the session bus.
+/* Call org.freedesktop.portal.Trash.TrashFile(h fd) -> (u result) on the session bus via the
+ * shared non-blocking D-Bus client (dbus_client_linux.c).
  * Per xdg-desktop-portal (data/org.freedesktop.portal.Trash.xml & desktop-portal/trash.c):
  * result == 1 means success; 0 (or any future non-1 value) or D-Bus error means failure. */
 static LnvResult trash_portal_send_fd_(int fd)
 {
-    const TrashDBusApi_ *api;
-    char addr[PATH_MAX + 64u];
-    TrashDBusError_ err;
-    TrashDBusConn_ *conn = NULL;
-    TrashDBusMsg_ *hello = NULL, *hreply = NULL, *call = NULL, *reply = NULL;
-    int conn_fd = -1;
-    int64_t deadline_ms;
-    uint32_t serial = 0u;
+    const LnvDBusApi_ *api = lnv_dbus_client_api_();
+    char addr[PATH_MAX * 3u + 32u];
+    LnvDBusConnection_ *conn = NULL;
+    LnvDBusMessage_ *call = NULL;
+    LnvDBusMessage_ *reply = NULL;
+    int64_t deadline_ns;
     LnvResult res = LNV_ERR_UNSUPPORTED;
 
-    (void)pthread_once(&trash_dbus_once_, trash_dbus_init_once_);
-    if (!trash_dbus_ready_) return LNV_ERR_UNSUPPORTED;
-    api = &trash_dbus_api_;
-    if (!trash_dbus_session_addr_(addr, sizeof(addr))) return LNV_ERR_UNSUPPORTED;
-
-    api->error_init(&err);
-    conn = api->conn_open_private(addr, &err);
-    if (conn == NULL || api->error_is_set(&err)) {
-        api->error_free(&err);
-        if (conn != NULL) {
-            api->conn_close(conn);
-            api->conn_unref(conn);
-        }
-        return LNV_ERR_UNSUPPORTED;
-    }
-    api->error_free(&err);
-    api->conn_set_exit_on_disconnect(conn, 0u);
-    if (!api->conn_get_unix_fd(conn, &conn_fd) || conn_fd < 0) goto done;
-
-    deadline_ms = trash_now_ms_() + (int64_t)(TRASH_PORTAL_TIMEOUT_MS_);
-    while (!api->conn_get_is_authenticated(conn)) {
-        if (!trash_dbus_poll_step_(api, conn, conn_fd, deadline_ms, true)) goto done;
-    }
-
-    hello = api->msg_new_method_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello");
-    if (hello == NULL || !api->conn_send(conn, hello, &serial)) goto done;
-    api->msg_unref(hello);
-    hello = NULL;
-    hreply = trash_dbus_wait_reply_(api, conn, conn_fd, serial, deadline_ms);
-    if (hreply == NULL || api->msg_get_type(hreply) != TRASH_DBUS_MSG_METHOD_RETURN_) goto done;
-    if (api->bus_set_unique_name != NULL) {
-        TrashDBusIter_ it;
-        if (api->msg_iter_init(hreply, &it) && api->msg_iter_get_arg_type(&it) == TRASH_DBUS_TYPE_STRING_) {
-            const char *uname = NULL;
-            api->msg_iter_get_basic(&it, &uname);
-            if (uname != NULL) (void)api->bus_set_unique_name(conn, uname);
-        }
-    }
-    api->msg_unref(hreply);
-    hreply = NULL;
-
-    if (!api->conn_can_send_type(conn, TRASH_DBUS_TYPE_UNIX_FD_)) goto done;
+    if (api == NULL || !lnv_dbus_client_session_addr_(addr, sizeof(addr))) return LNV_ERR_UNSUPPORTED;
+    deadline_ns = lnv_time_now_ns() + (int64_t)(TRASH_PORTAL_TIMEOUT_MS_) * 1000000ll;
+    conn = lnv_dbus_client_connect_(api, addr, deadline_ns, NULL, NULL);
+    if (conn == NULL) return LNV_ERR_UNSUPPORTED;
+    if (api->conn_can_send_type == NULL || !api->conn_can_send_type(conn, LNV_DBUS_TYPE_UNIX_FD_)) goto done;
 
     call = api->msg_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
                                     "org.freedesktop.portal.Trash", "TrashFile");
     if (call == NULL) goto done;
-    if (!api->msg_append_args(call, TRASH_DBUS_TYPE_UNIX_FD_, &fd, TRASH_DBUS_TYPE_INVALID_)) goto done;
-    serial = 0u;
-    if (!api->conn_send(conn, call, &serial)) goto done;
-    api->msg_unref(call);
-    call = NULL;
-
-    reply = trash_dbus_wait_reply_(api, conn, conn_fd, serial, deadline_ms);
-    if (reply != NULL && api->msg_get_type(reply) == TRASH_DBUS_MSG_METHOD_RETURN_) {
-        TrashDBusIter_ it;
-        if (api->msg_iter_init(reply, &it) && api->msg_iter_get_arg_type(&it) == TRASH_DBUS_TYPE_UINT32_) {
+    if (!api->msg_append_args(call, LNV_DBUS_TYPE_UNIX_FD_, &fd, LNV_DBUS_TYPE_INVALID_)) goto done;
+    reply = lnv_dbus_client_call_(api, conn, call, deadline_ns, NULL, NULL, NULL);
+    if (reply != NULL && api->msg_get_type(reply) == LNV_DBUS_MESSAGE_TYPE_METHOD_RETURN_) {
+        LnvDBusMessageIter_ it;
+        if (api->msg_iter_init(reply, &it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_UINT32_) {
             uint32_t portal_result = 0u;
             api->msg_iter_get_basic(&it, &portal_result);
             if (portal_result == 1u) res = LNV_OK;
@@ -612,14 +357,10 @@ static LnvResult trash_portal_send_fd_(int fd)
     }
 
 done:
-    if (hello != NULL) api->msg_unref(hello);
-    if (hreply != NULL) api->msg_unref(hreply);
     if (call != NULL) api->msg_unref(call);
     if (reply != NULL) api->msg_unref(reply);
-    if (conn != NULL) {
-        api->conn_close(conn);
-        api->conn_unref(conn);
-    }
+    api->conn_close(conn);
+    api->conn_unref(conn);
     return res;
 }
 

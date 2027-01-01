@@ -72,10 +72,6 @@ typedef struct LnvX11Clip_ {
     bool save_done;
     bool save_ok;
 
-    bool ts_waiting;
-    bool ts_done;
-    unsigned long ts_val;
-
     LnvX11ClipHooks_ hooks;
 } LnvX11Clip_;
 
@@ -451,11 +447,6 @@ static bool lnv_x11_clip_hook_(void *user, const void *xevent)
             return false;
         }
         if (ev->xproperty.window == c->win && ev->xproperty.state == LNV_X11C_PROP_NEW_VALUE_) {
-            if (c->ts_waiting && ev->xproperty.atom == c->a_prop_ts) {
-                c->ts_val = ev->xproperty.time;
-                c->ts_done = true;
-                return false;
-            }
             if (c->sync_req.active && !c->sync_req.done && c->sync_req.in_incr &&
                 ev->xproperty.atom == c->sync_req.prop) {
                 lnv_x11_clip_sync_read_prop_(c, &c->sync_req, lnv_time_now_ns());
@@ -512,34 +503,37 @@ static LnvX11Clip_ *lnv_x11_clip_ensure_(LnvPlatform *p)
     return c;
 }
 
+static int lnv_x11_clip_ts_pred_(void *dpy, LnvX11CEvent_ *ev, char *arg)
+{
+    const LnvX11Clip_ *c = (const LnvX11Clip_ *)(const void *)arg;
+    LNV_UNUSED(dpy);
+    return ev->type == LNV_X11C_PROPERTY_NOTIFY_ &&
+           ev->xproperty.window == c->win &&
+           ev->xproperty.atom == c->a_prop_ts &&
+           ev->xproperty.state == LNV_X11C_PROP_NEW_VALUE_ ? 1 : 0;
+}
+
 /* ICCCM §2.1: obtain the current X server timestamp via a zero-length PropertyNotify round-trip on our
- * helper window, then pass that server timestamp to XSetSelectionOwner and store it for TIMESTAMP replies (KI-2403 #3). */
+ * helper window, then pass that server timestamp to XSetSelectionOwner and store it for TIMESTAMP replies (KI-2403 #3).
+ * Uses XSync + XCheckIfEvent instead of SDL_PumpEvents() so clipboard_set_data never pumps unrelated
+ * X11/SDL events (e.g. XFixesSelectionNotify -> SDL_FORMATS) re-entrantly. */
 static unsigned long lnv_x11_clip_server_time_(LnvX11Clip_ *c)
 {
     static const unsigned char empty = 0u;
-    int fd;
-    int64_t deadline;
-    if (c->a_prop_ts == 0ul || c->win == 0ul) return LNV_X11C_CURRENT_TIME_;
-    c->ts_waiting = true;
-    c->ts_done = false;
-    c->ts_val = LNV_X11C_CURRENT_TIME_;
+    LnvX11CEvent_ ev;
+    LnvX11ErrorHandlerFn_ prev;
+    bool err;
+    if (c->a_prop_ts == 0ul || c->win == 0ul || c->api->check_if_event == NULL) return LNV_X11C_CURRENT_TIME_;
+    while (c->api->check_if_event(c->dpy, &ev, lnv_x11_clip_ts_pred_, (char *)(void *)c) != 0) {
+    }
+    prev = lnv_x11c_trap_begin_(c->api);
     (void)c->api->change_property(c->dpy, c->win, c->a_prop_ts, LNV_X11C_XA_INTEGER_, 8,
                                   LNV_X11C_PROP_REPLACE_, &empty, 0);
-    (void)c->api->flush(c->dpy);
-    fd = c->api->connection_number(c->dpy);
-    deadline = lnv_time_now_ns() + 500LL * LNV_NS_PER_MS;
-    while (!c->ts_done) {
-        struct pollfd pfd;
-        SDL_PumpEvents();
-        if (c->ts_done) break;
-        if (lnv_time_now_ns() >= deadline) break;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        (void)poll(&pfd, 1, 10);
+    err = lnv_x11c_trap_end_(c->api, c->dpy, prev);
+    if (!err && c->api->check_if_event(c->dpy, &ev, lnv_x11_clip_ts_pred_, (char *)(void *)c) != 0) {
+        return ev.xproperty.time;
     }
-    c->ts_waiting = false;
-    return c->ts_done ? c->ts_val : LNV_X11C_CURRENT_TIME_;
+    return LNV_X11C_CURRENT_TIME_;
 }
 
 static bool lnv_x11_clip_acquire_(LnvX11Clip_ *c)

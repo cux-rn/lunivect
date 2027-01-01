@@ -341,6 +341,7 @@ def cmake_sources(module, modules):
         items.append(("src/platform/fs_watch_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/fs_watch_macos.c", "defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)"))
         items.append(("src/platform/trash_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/dbus_client_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/trash_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/trash_macos.c", "defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)"))
         items.append(("src/platform/fs_watch_stub.c",
