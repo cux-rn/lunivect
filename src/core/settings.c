@@ -1348,8 +1348,66 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
     return *out_real != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
 }
 
+typedef struct StFileStamp_ {
+    bool valid;
+    uint64_t size;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    uint64_t vol;
+    uint64_t id_lo;
+    uint64_t id_hi;
+} StFileStamp_;
+
+static bool st_stamp_same_time_(const StFileStamp_ *a, const StFileStamp_ *b)
+{
+    return a->valid && b->valid && a->size == b->size &&
+           a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec && a->vol == b->vol;
+}
+
+static bool st_stamp_same_(const StFileStamp_ *a, const StFileStamp_ *b)
+{
+    return st_stamp_same_time_(a, b) && a->id_lo == b->id_lo && a->id_hi == b->id_hi;
+}
+
 #if defined(_WIN32)
 #define ST_WIN_OPEN_TRIES_ 4u
+
+static void st_stamp_from_handle_(HANDLE h, StFileStamp_ *out)
+{
+    BY_HANDLE_FILE_INFORMATION bi;
+    FILE_ID_INFO id;
+    memset(out, 0, sizeof(*out));
+    if (!GetFileInformationByHandle(h, &bi)) return;
+    out->valid = true;
+    out->size = ((uint64_t)bi.nFileSizeHigh << 32) | bi.nFileSizeLow;
+    out->mtime_sec = (int64_t)(((uint64_t)bi.ftLastWriteTime.dwHighDateTime << 32) | bi.ftLastWriteTime.dwLowDateTime);
+    out->mtime_nsec = 0;
+    out->vol = bi.dwVolumeSerialNumber;
+    out->id_lo = ((uint64_t)bi.nFileIndexHigh << 32) | bi.nFileIndexLow;
+    if (GetFileInformationByHandleEx(h, FileIdInfo, &id, (DWORD)sizeof(id))) {
+        uint64_t part[2];
+        memcpy(part, &id.FileId, sizeof(part));
+        if (!(part[0] == part[1] && (part[0] == 0u || part[0] == UINT64_MAX))) {
+            out->vol = id.VolumeSerialNumber;
+            out->id_lo = part[0];
+            out->id_hi = part[1];
+        }
+    }
+}
+
+static void st_stat_stamp_(const char *real_path, StFileStamp_ *out)
+{
+    LnvOsPath_ os;
+    HANDLE h;
+    memset(out, 0, sizeof(*out));
+    if (lnv_os_path_system_(lnv_default_allocator(), real_path, false, &os) != LNV_OK) return;
+    h = CreateFileW(os.text, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    lnv_os_path_free_(&os);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (GetFileType(h) == FILE_TYPE_DISK) st_stamp_from_handle_(h, out);
+    CloseHandle(h);
+}
 
 /* To read it. While another program, or another instance of this one, puts a new file in the place of the old one, Windows can say for
  * a moment that there is none, or that nobody may open it (KI-2146). Whoever believes that saves without what is in the file. */
@@ -1383,7 +1441,7 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
 /* Whether a file that is too large to be read is of a newer version. Scans at most
  * LNV_SETTINGS_MAX_JSON_BYTES; after an error or unclear cap nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
-                                               bool *out_future, uint32_t *out_ver)
+                                               bool *out_future, uint32_t *out_ver, StFileStamp_ *out_stamp)
 {
     HANDLE h;
     DWORD err;
@@ -1393,7 +1451,9 @@ static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const 
     bool eof = false;
     LnvResult r = st_win_open_(alloc, path_utf8, &h, &err);
     *out_future = false;
+    if (out_stamp != NULL) memset(out_stamp, 0, sizeof(*out_stamp));
     if (r != LNV_OK) return r;
+    if (out_stamp != NULL) st_stamp_from_handle_(h, out_stamp);
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_ && scanned < LNV_SETTINGS_MAX_JSON_BYTES) {
         size_t want = (size_t)LNV_SETTINGS_MAX_JSON_BYTES - scanned;
@@ -1417,7 +1477,7 @@ static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const 
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_data, size_t *out_len, size_t *out_alloc_len,
-                                       bool *out_missing)
+                                       bool *out_missing, StFileStamp_ *out_stamp)
 {
     HANDLE h;
     DWORD err = 0u;
@@ -1430,12 +1490,14 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     *out_len = 0u;
     *out_alloc_len = 0u;
     *out_missing = false;
+    if (out_stamp != NULL) memset(out_stamp, 0, sizeof(*out_stamp));
     r = st_win_open_(alloc, path_utf8, &h, &err);
     if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
         *out_missing = true;
         return LNV_OK;
     }
     if (r != LNV_OK) return r;
+    if (out_stamp != NULL) st_stamp_from_handle_(h, out_stamp);
     if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0) {
         CloseHandle(h);
         return LNV_ERR_IO;
@@ -1474,6 +1536,31 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
 
 #else /* POSIX */
 
+static void st_stamp_from_stat_(const struct stat *st, StFileStamp_ *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->valid = true;
+    out->size = (uint64_t)st->st_size;
+#if defined(__APPLE__)
+    out->mtime_sec = (int64_t)st->st_mtimespec.tv_sec;
+    out->mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+#else
+    out->mtime_sec = (int64_t)st->st_mtim.tv_sec;
+    out->mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
+#endif
+    out->vol = (uint64_t)st->st_dev;
+    out->id_lo = (uint64_t)st->st_ino;
+}
+
+static void st_stat_stamp_(const char *real_path, StFileStamp_ *out)
+{
+    struct stat st;
+    memset(out, 0, sizeof(*out));
+    if (stat(real_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0) {
+        st_stamp_from_stat_(&st, out);
+    }
+}
+
 /* Opens a regular file without blocking on FIFOs or acquiring a controlling terminal. */
 static LnvResult st_posix_open_reg_(const char *path_utf8, int *out_fd, struct stat *out_st,
                                     bool *out_missing)
@@ -1504,18 +1591,21 @@ static LnvResult st_posix_open_reg_(const char *path_utf8, int *out_fd, struct s
 /* Whether a file that is too large to be read is of a newer version. Scans at most
  * LNV_SETTINGS_MAX_JSON_BYTES; after an error or unclear cap nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
-                                               bool *out_future, uint32_t *out_ver)
+                                               bool *out_future, uint32_t *out_ver, StFileStamp_ *out_stamp)
 {
     LnvResult r = LNV_OK;
     int fd = -1;
+    struct stat st;
     char buf[4096];
     StVerProbe_ vp;
     size_t scanned = 0u;
     bool eof = false;
     LNV_UNUSED(alloc);
     *out_future = false;
-    r = st_posix_open_reg_(path_utf8, &fd, NULL, NULL);
+    if (out_stamp != NULL) memset(out_stamp, 0, sizeof(*out_stamp));
+    r = st_posix_open_reg_(path_utf8, &fd, &st, NULL);
     if (r != LNV_OK) return r;
+    if (out_stamp != NULL) st_stamp_from_stat_(&st, out_stamp);
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_ && scanned < LNV_SETTINGS_MAX_JSON_BYTES) {
         size_t want = (size_t)LNV_SETTINGS_MAX_JSON_BYTES - scanned;
@@ -1541,7 +1631,7 @@ static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const 
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_data, size_t *out_len, size_t *out_alloc_len,
-                                       bool *out_missing)
+                                       bool *out_missing, StFileStamp_ *out_stamp)
 {
     int fd = -1;
     struct stat st;
@@ -1554,8 +1644,10 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     *out_len = 0u;
     *out_alloc_len = 0u;
     *out_missing = false;
+    if (out_stamp != NULL) memset(out_stamp, 0, sizeof(*out_stamp));
     r = st_posix_open_reg_(path_utf8, &fd, &st, out_missing);
     if (r != LNV_OK || *out_missing) return r;
+    if (out_stamp != NULL) st_stamp_from_stat_(&st, out_stamp);
     if ((uint64_t)st.st_size > (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES) {
         close(fd);
         return LNV_ERR_LIMIT_EXCEEDED;
@@ -1630,8 +1722,10 @@ static bool st_rename_corrupt_file_(const char *real_path, char *out_backup, siz
 }
 
 /* The new contents are on the disk before the broken file is renamed, so a full disk never loses it. `is_new`: there was no file. If
- * there is one now, it stays as it is, and the result is LNV_ERR_ALREADY_EXISTS. */
-static LnvResult st_write_file_(const char *real_path, const char *data, size_t len, bool backup_corrupt, bool is_new)
+ * there is one now, it stays as it is, and the result is LNV_ERR_ALREADY_EXISTS. `expected`: if valid, re-checked right before
+ * renaming (and before any .corrupt move) so concurrent saves re-merge instead of overwriting or backing up a newer file (KI-2147). */
+static LnvResult st_write_file_(const char *real_path, const char *data, size_t len, bool backup_corrupt, bool is_new,
+                                const StFileStamp_ *expected)
 {
     LnvResult r;
     LnvFileSave_ save;
@@ -1649,6 +1743,23 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
 #endif
     backup[0] = '\0';
     if (lnv_file_save_begin_(&save, target, data, len, 0644u) != LNV_OK) return LNV_ERR_IO;
+    if (expected != NULL && expected->valid) {
+        StFileStamp_ now_stamp;
+        bool same;
+        st_stat_stamp_(real_path, &now_stamp);
+        same = st_stamp_same_(expected, &now_stamp);
+        if (!same && st_stamp_same_time_(expected, &now_stamp)) {
+            /* Only the number is another one. Some volumes (over the network, of other systems) make up a new one each time
+             * somebody asks: nothing could ever be saved there. */
+            StFileStamp_ again;
+            st_stat_stamp_(real_path, &again);
+            same = st_stamp_same_time_(&now_stamp, &again) && !st_stamp_same_(&now_stamp, &again);
+        }
+        if (!same) {
+            (void)lnv_file_save_end_(&save, NULL, false);
+            return LNV_ERR_ALREADY_EXISTS;
+        }
+    }
     if (backup_corrupt && !st_rename_corrupt_file_(real_path, backup, sizeof(backup))) target = NULL;
     r = lnv_file_save_end_(&save, target, !is_new);
     if (r == LNV_OK || (is_new && r == LNV_ERR_ALREADY_EXISTS)) return r;
@@ -2062,13 +2173,13 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
     r = (bound != NULL) ? st_resolve_real_path_(alloc, path_utf8, &real_path, &is_symlink)
                         : LNV_ERR_OUT_OF_MEMORY;
     if (r == LNV_OK) {
-        r = st_read_file_bounded_(alloc, real_path, &data, &data_len, &data_alloc_len, &missing);
+        r = st_read_file_bounded_(alloc, real_path, &data, &data_len, &data_alloc_len, &missing, NULL);
     }
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
         uint32_t future_ver = 0u;
         bool future = false;
         /* Probe >1 MiB files before treating them as corrupt. */
-        r = st_probe_future_version_file_(alloc, real_path, &future, &future_ver);
+        r = st_probe_future_version_file_(alloc, real_path, &future, &future_ver, NULL);
         if (r != LNV_OK) {
             /* not read, as if it could not be opened the first time */
         } else if (future) {
@@ -2140,6 +2251,7 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     bool all_keys = false;
     bool keeps_state = false;
     bool need_corrupt_backup = false;
+    StFileStamp_ disk_stamp;
     uint32_t reads = 0u;
 
     if (s == NULL || path_utf8 == NULL || path_utf8[0] == '\0' ||
@@ -2175,11 +2287,17 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
 
 read_again:
     memset(&merged, 0, sizeof(merged));
-    r = st_read_file_bounded_(alloc, real_path, &disk_data, &disk_len, &disk_alloc_len, &missing);
+    disk_rep = lnv_settings_load_report_default();
+    memset(&disk_stamp, 0, sizeof(disk_stamp));
+    merged_active = false;
+    merged_sv = 0u;
+    need_corrupt_backup = false;
+    missing = false;
+    r = st_read_file_bounded_(alloc, real_path, &disk_data, &disk_len, &disk_alloc_len, &missing, &disk_stamp);
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
         /* Never overwrite a >1 MiB future-version file or corrupt symlink; do not alter layer state. */
         bool future = false;
-        r = st_probe_future_version_file_(alloc, real_path, &future, NULL);
+        r = st_probe_future_version_file_(alloc, real_path, &future, NULL, &disk_stamp);
         if (r == LNV_OK && (future || is_symlink)) r = LNV_ERR_PRECONDITION;
         if (r != LNV_OK) goto fail;
         need_corrupt_backup = true;
@@ -2258,11 +2376,11 @@ read_again:
         goto fail;
     }
 
-    r = st_write_file_(real_path, lnv_strbuf_cstr(&sb), sb.len, need_corrupt_backup, missing);
+    r = st_write_file_(real_path, lnv_strbuf_cstr(&sb), sb.len, need_corrupt_backup, missing, &disk_stamp);
     lnv_strbuf_destroy(&sb);
     if (r == LNV_ERR_ALREADY_EXISTS) {
-        /* Another program has saved the first one by now, or the system was wrong when it said that there is none (KI-2146). */
-        if (++reads < 4u) goto read_again;                  /* nothing of the last time is left: there was no file to merge */
+        /* Another program saved or replaced the file while we merged/wrote (KI-2146, KI-2147). */
+        if (++reads < 8u) goto read_again;
         r = LNV_ERR_IO;
     }
     if (r == LNV_OK && !keeps_state) {

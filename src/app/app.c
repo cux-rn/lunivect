@@ -153,6 +153,7 @@ struct LnvWindow {
     uint64_t frame_number;
     LnvAtomicU32 ui_frame_requested; /* set from any thread by LnvUiHostServices::request_frame */
     int64_t ui_retry_ns; /* B-IDLE backoff deadline after lnv_ui_update failure (0 = healthy) */
+    bool ui_draw_old;    /* until then what there is is drawn: the failure was a lack of memory (KI-398) */
     int64_t t_frame_ns;  /* when the last frame was begun */
     int64_t last_ui_time_ns; /* monotonic floor for lnv_ui_begin_frame time_ns (KI-1117) */
     bool ui_error_logged;
@@ -338,7 +339,7 @@ static bool lnv_app_has_frame_(const LnvWindow *w, int64_t now_ns)
     if (w->app != NULL && w->app->backgrounded) return false;
     ui_owner = w->is_floating_aux ? w->owner_window : w;
     if (ui_owner != NULL && !ui_owner->dead && ui_owner->ui_retry_ns > 0) {
-        return now_ns >= ui_owner->ui_retry_ns;
+        return now_ns >= ui_owner->ui_retry_ns || (ui_owner->ui_draw_old && w->dirty);
     }
     if (w->dirty || w->animating || w->mode == LNV_FRAME_CONTINUOUS) return true;
     if (ui_owner != NULL && !ui_owner->dead) {
@@ -374,7 +375,7 @@ static bool lnv_app_ui_owner_has_drawable_(const LnvApp *app, const LnvWindow *o
 static bool lnv_app_ui_owner_wants_update_(const LnvApp *app, const LnvWindow *owner, int64_t now_ns)
 {
     const LnvWindow *w;
-    if (owner == NULL || owner->dead || owner->ui == NULL) return false;
+    if (owner == NULL || owner->dead || owner->ui == NULL || now_ns < owner->ui_retry_ns) return false;
     if (lnv_app_wants_frame_(owner, now_ns)) return true;
     for (w = app->windows; w != NULL; w = w->next) {
         if (!w->dead && w->is_floating_aux && w->owner_window == owner &&
@@ -2461,6 +2462,16 @@ static void lnv_app_collect_gpu_times_(LnvApp *app)
     }
 }
 
+/* The window and its floating ones are to be drawn. */
+static void lnv_app_ui_dirty_(LnvApp *app, LnvWindow *owner)
+{
+    LnvWindow *aux;
+    if (!owner->dead && owner->visible && !owner->minimized) owner->dirty = true;
+    for (aux = app->windows; aux != NULL; aux = aux->next) {
+        if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner && aux->visible && !aux->minimized) aux->dirty = true;
+    }
+}
+
 /* Sync per-window DIP size & content scale for every live floating aux viewport of `owner`,
  * then run lnv_ui_begin_frame + lnv_ui_update ONCE outside any GPU frame (RFC-0023 §2.7.1). */
 static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_time_ns)
@@ -2532,20 +2543,18 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
             owner->ui_error_logged = true;
         }
         owner->ui_retry_ns = lnv_time_now_ns() + LNV_APP_RETRY_NS;
+        /* A text that never gets its memory must not keep the rest of the window from being drawn. The tree can always be. */
+        owner->ui_draw_old = r == LNV_ERR_OUT_OF_MEMORY;
+        if (owner->ui_draw_old) lnv_app_ui_dirty_(app, owner);
         return;
     }
     owner->ui_retry_ns = 0;
+    owner->ui_draw_old = false;
     owner->ui_error_logged = false;
     if (app->drag != NULL && app->drag->image.ui == owner->ui) app->drag->tidy_image(&app->drag->image, false);
     lnv_app_sync_back_intercept_(app);
     lnv_app_sync_ui_focus_version_(owner);
-    if (!owner->dead && owner->visible && !owner->minimized) owner->dirty = true;
-    for (aux = app->windows; aux != NULL; aux = aux->next) {
-        if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner &&
-            aux->visible && !aux->minimized) {
-            aux->dirty = true;
-        }
-    }
+    lnv_app_ui_dirty_(app, owner);
 }
 
 /* One GPU frame for one window. Returns the first error (LNV_ERR_DEVICE_LOST among them). */
@@ -2584,11 +2593,11 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             w->dirty = false;
             return LNV_OK;
         }
-        if (w->owner_window->ui_retry_ns > 0) return LNV_OK;
+        if (w->owner_window->ui_retry_ns > 0 && !w->owner_window->ui_draw_old) return LNV_OK;
         draw_ui = w->owner_window->ui;
         draw_vp = w->viewport_id;
     } else if (w->ui != NULL) {
-        if (w->ui_retry_ns > 0) return LNV_OK;
+        if (w->ui_retry_ns > 0 && !w->ui_draw_old) return LNV_OK;
         draw_ui = w->ui;
         draw_vp = LNV_VIEWPORT_MAIN;
     }

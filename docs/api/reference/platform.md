@@ -387,7 +387,8 @@ subdirectory (RECURSIVE), so it takes as long as listing them.
 @ownership Borrows `path_utf8`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
         LNV_ERR_ALREADY_EXISTS, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
-        LNV_ERR_WRONG_THREAD, LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+        LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (Windows: the folder was renamed again and again in the meantime),
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
 
 #### `lnv_fs_watch_remove`
 

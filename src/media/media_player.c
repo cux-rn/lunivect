@@ -188,6 +188,7 @@ struct LnvMediaPlayer {
     LnvAudioOutput     *audio_output;      /* this, the bus and the stream: written by the owner under mtx, because */
     LnvAudioBus         audio_bus;         /* the worker uses the stream, under mtx too, and never waits there */
     bool                audio_output_bitperfect; /* (owner) */
+    bool                audio_output_no_stretch; /* BITPERFECT or LOW_LATENCY: rate != 1 mutes audio (KI-356) */
     LnvMediaPlayerFlags flags;
     uint32_t            video_q_cap;
     int64_t             scrub_throttle_ns;
@@ -254,6 +255,7 @@ struct LnvMediaPlayer {
     bool                  seek_pending;
     bool                  seek_running;      /* the worker is carrying one out */
     bool                  seek_given_up;     /* the one before it was not finished */
+    bool                  seek_device_lost;  /* seek hit LNV_ERR_DEVICE_LOST; wait for recovery (KI-2181) */
     uint32_t              seek_seq;          /* tells the worker that its target is out of date */
     int64_t               seek_target_ns;
     LnvMediaSeekMode      seek_mode;
@@ -1287,10 +1289,12 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
 
 /* ---- Audio Pipeline Management (strictly [owner-thread]) ------------------------------------ */
 
-/* Whether the output is BITPERFECT, and `{0}` as the handle of its master bus. */
-static LnvResult mp_output_check_(LnvAudioOutput *output, LnvAudioBus *io_bus, bool *out_bitperfect)
+/* Whether the output is BITPERFECT or refuses STRETCH (BITPERFECT / LOW_LATENCY), and `{0}` as its master bus. */
+static LnvResult mp_output_check_(LnvAudioOutput *output, LnvAudioBus *io_bus, bool *out_bitperfect,
+                                  bool *out_no_stretch)
 {
     *out_bitperfect = false;
+    *out_no_stretch = false;
     if (output == NULL) {
         io_bus->id = 0u;
         return LNV_OK;
@@ -1301,6 +1305,7 @@ static LnvResult mp_output_check_(LnvAudioOutput *output, LnvAudioBus *io_bus, b
         LnvResult r = lnv_audio_output_chain_info(output, &ci);
         if (r != LNV_OK) return r;
         *out_bitperfect = ci.mode == LNV_AUDIO_MODE_BITPERFECT;
+        *out_no_stretch = ci.mode == LNV_AUDIO_MODE_BITPERFECT || ci.mode == LNV_AUDIO_MODE_LOW_LATENCY;
         if (io_bus->id == 0u) *io_bus = lnv_audio_output_master_bus(output);
         return LNV_OK;
     }
@@ -1467,19 +1472,20 @@ static void mp_audio_destroy_owner_(LnvMediaPlayer *p)
 #endif
 }
 
-/* The stream can play rates in [0.5, 2] only, and a BITPERFECT output nothing but the original samples. For
+/* The stream can play rates in [0.5, 2] only, and BITPERFECT / LOW_LATENCY outputs do not support STRETCH. For
  * anything else the track goes on without sound, on the monotonic clock. Call it with the anchor up to date. */
 static void mp_update_rate_mute_locked_(LnvMediaPlayer *p)
 {
 #if defined(LNV_HAS_AUDIO)
-    bool mute = p->audio_output_bitperfect ? !mp_rate_is_1_(p) : p->playback_rate < 0.5f || p->playback_rate > 2.0f;
+    bool mute = p->audio_output_no_stretch ? !mp_rate_is_1_(p) : p->playback_rate < 0.5f || p->playback_rate > 2.0f;
     if (p->line->stream.id == 0u || mute == p->audio_muted_for_rate) return;
     p->audio_muted_for_rate = mute;
     if (mute) mp_last_drop_locked_(p); /* the clock without sound knows of one item only */
     mp_emit_simple_locked_(p, LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE, p->anchor_content_ns, LNV_OK, mute,
                            LNV_MEDIA_HW_FALLBACK_NONE,
                            !mute ? "audio restored" :
-                           p->audio_output_bitperfect ? "bitperfect output" : "rate outside [0.5, 2.0]");
+                           p->audio_output_bitperfect ? "bitperfect output" :
+                           p->audio_output_no_stretch ? "low-latency output" : "rate outside [0.5, 2.0]");
     /* The stream stopped where the sound went off; bring it to where the track is now. */
     if (!mute && p->line->phase != MP_AUDIO_DONE && !p->audio_restart) {
         mp_post_seek_locked_(p, p->anchor_content_ns, LNV_MEDIA_SEEK_EXACT, false);
@@ -2557,7 +2563,7 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
     /* 1. Check pending async seek (with SCRUB throttling). */
     lnv_mutex_lock(&p->mtx);
     idle = mp_worker_idle_locked_(p);
-    if (p->seek_pending && !idle && mp_seek_delay_locked_(p) == 0) {
+    if (p->seek_pending && !p->seek_device_lost && !idle && mp_seek_delay_locked_(p) == 0) {
         do_seek = true;
         seek_target = p->seek_target_ns;
         seek_seq = p->seek_seq;
@@ -2585,6 +2591,22 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             lnv_mutex_unlock(&p->mtx);
             if (out_did_work != NULL) *out_did_work = true;
             return LNV_OK;
+        }
+        if (r == LNV_ERR_DEVICE_LOST) {
+            /* Wait for application GPU recovery just like read_frame does; preserve seek target/announce (KI-2181). */
+            lnv_mutex_lock(&p->mtx);
+            p->seek_running = false;
+            if (!p->seek_pending) {
+                p->seek_target_ns = seek_target;
+                p->seek_mode = seek_mode;
+                p->seek_pending = true;
+                mp_set_anchor_locked_(p, seek_target);
+            }
+            p->seek_announce = p->seek_announce || announce;
+            p->seek_device_lost = true;
+            lnv_mutex_unlock(&p->mtx);
+            if (out_did_work != NULL) *out_did_work = false;
+            return r;
         }
         if (r != LNV_OK) {
             lnv_mutex_lock(&p->mtx);
@@ -2697,7 +2719,7 @@ static void mp_worker_thread_fn_(void *user)
             /* Look again under the lock, so that a broadcast in between is not lost. */
             due = r == LNV_OK && mp_video_next_locked_(p, &key_ns);
             if (p->line->flushing) wait_ns = LNV_MEDIA_FLUSH_POLL_MS * 1000000LL;
-            if (p->seek_pending && !mp_worker_idle_locked_(p)) {
+            if (p->seek_pending && !p->seek_device_lost && !mp_worker_idle_locked_(p)) {
                 int64_t delay_ns = mp_seek_delay_locked_(p);
                 if (delay_ns < wait_ns) wait_ns = delay_ns;
                 due = delay_ns == 0;
@@ -2793,7 +2815,7 @@ LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerDesc *des
     LnvMediaPlayer *p;
     LnvMediaPlayerDesc d;
     LnvResult r;
-    bool bitperfect;
+    bool bitperfect, no_stretch;
 
     if (out_player != NULL) *out_player = NULL;
     if (ctx == NULL || out_player == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -2823,7 +2845,7 @@ LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerDesc *des
         return LNV_ERR_UNSUPPORTED;
 #endif
     }
-    r = mp_output_check_(d.audio_output, &d.audio_bus, &bitperfect);
+    r = mp_output_check_(d.audio_output, &d.audio_bus, &bitperfect, &no_stretch);
     if (r != LNV_OK) return r;
 
     alloc = lnv_context_allocator(ctx);
@@ -2848,6 +2870,7 @@ LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerDesc *des
     p->audio_output = d.audio_output;
     p->audio_bus = d.audio_bus;
     p->audio_output_bitperfect = bitperfect;
+    p->audio_output_no_stretch = no_stretch;
     p->flags = d.flags;
     p->packet_queue_max_bytes = d.packet_queue_max_bytes != 0u ? d.packet_queue_max_bytes : LNV_MP_DEFAULT_PKT_BYTES;
     p->packet_queue_max_ns = d.packet_queue_max_ns > 0 ? d.packet_queue_max_ns : LNV_MP_DEFAULT_PKT_NS;
@@ -3189,6 +3212,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     player->seek_pending = false;
     player->seek_announce = false;
     player->seek_given_up = false;
+    player->seek_device_lost = false;
     player->first_frame_emitted = false;
     player->needs_reopen = false;
     player->video_eof = false;
@@ -3227,8 +3251,8 @@ void lnv_media_player_close(LnvMediaPlayer *player)
 #if defined(LNV_HAS_AUDIO)
 /* `was_running`: the worker is to run afterwards; it can be stopped already. `*out_again`: the next item has begun
  * meanwhile, and nothing has been changed. */
-static LnvResult mp_output_change_(LnvMediaPlayer *p, LnvAudioOutput *output, LnvAudioBus bus, bool bitperfect, bool was_running,
-                                   bool *out_again)
+static LnvResult mp_output_change_(LnvMediaPlayer *p, LnvAudioOutput *output, LnvAudioBus bus, bool bitperfect,
+                                   bool no_stretch, bool was_running, bool *out_again)
 {
     LnvAudioOutput *old_output = p->audio_output;
     const MpLine_ *line = p->line;
@@ -3297,6 +3321,7 @@ static LnvResult mp_output_change_(LnvMediaPlayer *p, LnvAudioOutput *output, Ln
         p->audio_output = output;
         p->audio_bus = bus;
         p->audio_output_bitperfect = bitperfect;
+        p->audio_output_no_stretch = no_stretch;
         mp_audio_use_stream_locked_(p, stream);
         if (dec.dec != NULL) {
             old = it->d;
@@ -3351,10 +3376,10 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
 {
     LnvMediaPlayer *p = player;
     LnvResult r;
-    bool bitperfect, changed;
+    bool bitperfect, no_stretch, changed;
     if (p == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(p)) return LNV_ERR_WRONG_THREAD;
-    r = mp_output_check_(output, &bus, &bitperfect);
+    r = mp_output_check_(output, &bus, &bitperfect, &no_stretch);
     if (r != LNV_OK) return r;
     if (output == p->audio_output && bus.id == p->audio_bus.id) return LNV_OK;
     lnv_mutex_lock(&p->mtx); /* the next item can fail at any time */
@@ -3367,7 +3392,7 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
         const bool was_running = p->worker_running;
         bool again;
         do {
-            r = mp_output_change_(p, output, bus, bitperfect, was_running, &again);
+            r = mp_output_change_(p, output, bus, bitperfect, no_stretch, was_running, &again);
         } while (r == LNV_OK && again);
         if (was_running && !p->worker_running && p->state != LNV_MEDIA_PLAYER_ERROR) { /* refused in the second turn */
             lnv_mutex_lock(&p->mtx);
@@ -4029,6 +4054,7 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     lnv_mutex_lock(&player->mtx);
     mp_video_q_clear_locked_(player);
     player->seek_pending = false;
+    player->seek_device_lost = false;
     mp_set_state_locked_(player, LNV_MEDIA_PLAYER_DEVICE_LOST, cns);
     mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED, cns, LNV_OK, true,
                            LNV_MEDIA_HW_FALLBACK_NONE, "GPU device lost");
@@ -4086,6 +4112,7 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
      * meantime has asked for a jump to the same place. */
     lnv_mutex_lock(&player->mtx);
     player->seek_pending = false;
+    player->seek_device_lost = false;
     lnv_mutex_unlock(&player->mtx);
     r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, player->seek_announce,
                              player->seek_seq);

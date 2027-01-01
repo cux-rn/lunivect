@@ -205,14 +205,23 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
     if (error == ERROR_DIRECTORY) {
         /* It wants a folder: the one of the file, or of the file that a link leads to. */
         wchar_t real[LNV_OS_PATH_CHARS_];
-        HANDLE h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-        const DWORD n = h != INVALID_HANDLE_VALUE ? GetFinalPathNameByHandleW(h, real, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0u;
-        error = GetLastError();
-        if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
-        if (n >= LNV_OS_PATH_CHARS_) return LNV_ERR_LIMIT_EXCEEDED;
-        if (n > 0u) {
-            wcsrchr(real, L'\\')[1] = 0;
+        HANDLE h = CreateFileW(os, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        uint32_t n = 0u, win_err = 0u;
+        LnvResult fr = LNV_ERR_IO;
+        if (h != INVALID_HANDLE_VALUE) {
+            fr = lnv_os_final_path_(h, real, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, &n, &win_err);
+            (void)CloseHandle(h);
+        } else {
+            win_err = GetLastError();
+        }
+        if (fr == LNV_ERR_LIMIT_EXCEEDED || fr == LNV_ERR_BUSY) return fr;
+        if (fr == LNV_OK && n > 0u) {
+            wchar_t *slash = wcsrchr(real, L'\\');
+            if (slash != NULL) slash[1] = 0;
             error = GetDiskFreeSpaceExW(real, &available, &total, NULL) ? 0u : GetLastError();
+        } else {
+            error = win_err;
         }
     }
     if (error != 0u) return lnv_os_result_(error);

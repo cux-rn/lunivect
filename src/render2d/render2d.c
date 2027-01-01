@@ -59,14 +59,14 @@ bool lnv_r2d_is_news_(LnvRender2D *r, const char *text)
     return true;
 }
 
-/* While a canvas is open, the same error may come in every frame: it is logged once. The last error of the context stays the first
- * one of the canvas. */
-static void r2d_report(LnvRender2D *r, LnvResult err, const char *text)
+/* While a canvas is open, the same error may come in every frame: it is logged once. For canvas commands the last
+ * error of the context stays the first one of the canvas; non-canvas Render2D failures still update it (KI-2232). */
+static void r2d_report(LnvRender2D *r, LnvResult err, const char *text, bool from_canvas)
 {
     bool news;
     if (r == NULL || r->ctx == NULL) return;
     news = !r->canvas_open || lnv_r2d_is_news_(r, text);
-    if (r->canvas_open && r->canvas.first_error != LNV_OK) {
+    if (from_canvas && r->canvas_open && r->canvas.first_error != LNV_OK) {
         if (news) lnv_context_log(r->ctx, LNV_LOG_ERROR, "render2d", __FILE__, __LINE__, "%s: %s", lnv_result_name(err), text);
     } else if (news) {
         (void)lnv_context_fail(r->ctx, err, "%s", text);
@@ -82,7 +82,7 @@ LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    r2d_report(r, err, buf);
+    r2d_report(r, err, buf, false);
     return err;
 }
 
@@ -97,7 +97,7 @@ void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
     va_end(ap);
-    r2d_report(c->r2d, err, buf);
+    r2d_report(c->r2d, err, buf, true);
     lnv_r2d_canvas_note_(c, err);
 }
 
@@ -162,7 +162,7 @@ static void r2d_guard_report(LnvCanvas *c, uint32_t n, const char *what)
     char buf[160];
     if (n == 0u) return;
     (void)snprintf(buf, sizeof(buf), "%.60s: %u %s", c->guard.who != NULL ? c->guard.who : "canvas", (unsigned)n, what);
-    r2d_report(c->r2d, LNV_ERR_PRECONDITION, buf);
+    r2d_report(c->r2d, LNV_ERR_PRECONDITION, buf, true);
     if (c->first_error == LNV_OK) c->first_error = LNV_ERR_PRECONDITION;   /* not `error`: everything is in order again */
 }
 
@@ -637,6 +637,93 @@ LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *vert
     if (verts != NULL) memcpy(r->path_verts + r->path_vert_count, verts, (size_t)count * sizeof(LnvR2dPathVertex_));
     r->path_vert_count += count;
     return LNV_OK;
+}
+
+/* KI-2233: shrink oversized reusable CPU buffers after consecutive low-usage passes so a one-off huge path does not hold
+ * hundreds of megabytes indefinitely. */
+#define R2D_BUF_SHRINK_FRAMES 60u
+#define R2D_PATH_VERT_BASE_CAP 16384u
+#define R2D_ITEM_BASE_CAP 4096u
+#define R2D_ARENA_SHRINK_THRESHOLD (4u * 1024u * 1024u)
+
+static uint32_t r2d_next_pow2_u32(uint32_t v, uint32_t floor_cap)
+{
+    uint32_t c = floor_cap;
+    while (c < v && c <= (UINT32_MAX / 2u)) c *= 2u;
+    return c < v ? v : c;
+}
+
+/* Updates per-GPU-frame high-water mark and returns a shrink target (> 0) after R2D_BUF_SHRINK_FRAMES
+ * consecutive GPU frames whose peak single-pass usage stayed <= cap / 4 (KI-2233). */
+static size_t r2d_idle_check(LnvR2dIdleTrack_ *tr, size_t used, size_t cap, size_t threshold,
+                             size_t floor_cap, bool new_frame, bool had_frame)
+{
+    size_t want = 0u;
+    if (used > tr->frame_peak) tr->frame_peak = used;
+    if (!new_frame) return 0u;
+    if (had_frame && cap > threshold && tr->frame_peak <= cap / 4u) {
+        if (tr->frame_peak > tr->idle_peak) tr->idle_peak = tr->frame_peak;
+        if (++tr->idle_frames >= R2D_BUF_SHRINK_FRAMES) {
+            want = tr->idle_peak * 2u;
+            if (want < floor_cap) want = floor_cap;
+            tr->idle_frames = 0u;
+            tr->idle_peak = 0u;
+        }
+    } else {
+        tr->idle_frames = 0u;
+        tr->idle_peak = 0u;
+    }
+    tr->frame_peak = 0u;
+    return want;
+}
+
+static void r2d_reclaim_array(const LnvAllocator *alloc, LnvR2dIdleTrack_ *tr, void **buf,
+                              uint32_t *cap, uint32_t used, uint32_t base_cap, size_t elem_size,
+                              size_t elem_align, bool new_frame, bool had_frame)
+{
+    size_t want_sz = r2d_idle_check(tr, (size_t)used, (size_t)(*cap), (size_t)base_cap, (size_t)base_cap,
+                                    new_frame, had_frame);
+    if (want_sz > 0u) {
+        uint32_t want = r2d_next_pow2_u32(want_sz > UINT32_MAX ? UINT32_MAX : (uint32_t)want_sz, base_cap);
+        if (want < *cap) {
+            void *shrunk = lnv_realloc(alloc, *buf, (size_t)(*cap) * elem_size, (size_t)want * elem_size, elem_align);
+            if (shrunk != NULL) {
+                *buf = shrunk;
+                *cap = want;
+            }
+        }
+    }
+}
+
+static void r2d_reclaim_idle_buffers(LnvRender2D *r)
+{
+    uint64_t cur_frame = lnv_gpu_current_frame(r->device);
+    bool new_frame = (cur_frame != r->reclaim_frame);
+    bool had_frame = (r->reclaim_frame != 0u);
+    void *buf;
+    size_t arena_want;
+
+    buf = r->path_verts;
+    r2d_reclaim_array(r->alloc, &r->path_vert_idle, &buf, &r->path_vert_capacity, r->path_vert_count,
+                      R2D_PATH_VERT_BASE_CAP, sizeof(LnvR2dPathVertex_), LNV_R2D_ALIGNOF(LnvR2dPathVertex_),
+                      new_frame, had_frame);
+    r->path_verts = (LnvR2dPathVertex_ *)buf;
+
+    buf = r->items;
+    r2d_reclaim_array(r->alloc, &r->item_idle, &buf, &r->item_capacity, r->item_count,
+                      R2D_ITEM_BASE_CAP, sizeof(LnvR2dDrawItem_), LNV_R2D_ALIGNOF(LnvR2dDrawItem_),
+                      new_frame, had_frame);
+    r->items = (LnvR2dDrawItem_ *)buf;
+
+    arena_want = r2d_idle_check(&r->arena_idle, lnv_arena_used(&r->frame_arena), lnv_arena_reserved(&r->frame_arena),
+                                R2D_ARENA_SHRINK_THRESHOLD, 65536u, new_frame, had_frame);
+    if (arena_want > 0u) {
+        if (arena_want > R2D_ARENA_SHRINK_THRESHOLD) arena_want = R2D_ARENA_SHRINK_THRESHOLD;
+        lnv_arena_destroy(&r->frame_arena);
+        lnv_arena_init(&r->frame_arena, r->alloc, arena_want, 0u);
+    }
+
+    if (new_frame) r->reclaim_frame = cur_frame;
 }
 
 /* ---- Size-bucketed offscreen layer texture pool & pass graph (T2-R2D-02, RFC-0007 §6) -------- */
@@ -1419,6 +1506,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     res = lnv_r2d_atlas_flush_uploads_(r, false, &r->pending_upload_bytes_for_pass);
     if (res != LNV_OK) return res;
 
+    r2d_reclaim_idle_buffers(r);
     lnv_arena_reset(&r->frame_arena);
     r->pass_items = NULL;
     r->pass_items_end = &r->pass_items;

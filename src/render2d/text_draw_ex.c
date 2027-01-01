@@ -186,7 +186,8 @@ static LnvResult r2d_tex_stroke(LnvCanvas *c, LnvTextEngine *engine, const LnvGl
     if (res != LNV_OK || path.verb_count == 0u) return res;
     stroke.width = 2.0f * width;
     stroke.align = LNV_STROKE_CENTER;
-    stroke.cap = LNV_STROKE_CAP_ROUND;
+    /* Glyph contours are closed; BUTT avoids drawing dots on 1-point font anchor marks (M x y Z, KI-2236). */
+    stroke.cap = LNV_STROKE_CAP_BUTT;
     stroke.join = LNV_STROKE_JOIN_ROUND;
     stroke.miter_limit = 0.0f;
     lnv_canvas_push_transform(c, &m);

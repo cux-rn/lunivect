@@ -466,13 +466,27 @@ float4 ps_main(VSOut i) : SV_Target
     else if (kind == KIND_ELLIPSE)
     {
         float2 r = max(hs, float2(1e-5, 1e-5));
-        float2 inv_r = 1.0 / r;
-        float2 inv_r2 = inv_r * inv_r;
-        float k0 = length(p * inv_r);
-        float2 grad_raw = p * inv_r2;
-        float k1 = length(grad_raw);
-        float d = (k0 < 1e-5) ? -min(r.x, r.y) : (k0 * (k0 - 1.0) / max(k1, 1e-6));
-        float2 g = (k1 > 1e-6) ? (grad_raw / k1) : float2(1.0, 0.0);
+        float len = length(p);
+        float d = len - r.x;
+        float2 g = (len > 1e-6) ? (p / len) : float2(1.0, 0.0);
+        float diff = r.x - r.y;
+        // Keep circles off the iterative ellipse projection (KI-2221).
+        [branch] if (abs(diff) > 1e-5 * r.x)
+        {
+            float2 inv_r = 1.0 / r;
+            float2 q = abs(p);
+            float2 ec = (diff * (r.x + r.y)) * float2(inv_r.x, -inv_r.y);
+            float2 t = float2(0.70703125, 0.70703125);
+            [loop]
+            for (int k = 0; k < 4; ++k)
+            {
+                float2 ev = ec * (t * t * t);
+                float2 rq = q - ev;
+                t = normalize(max((ev + rq * (length(r * t - ev) * rsqrt(max(dot(rq, rq), 1e-12)))) * inv_r, 1e-12));
+            }
+            d = length(q - r * t) * (length(q * inv_r) < 1.0 ? -1.0 : 1.0);
+            g = normalize(t * inv_r) * (p < 0.0 ? -1.0 : 1.0);
+        }
         float fw = local_px_width(g, Jx, Jy);
         if (stroke_w <= 0.0)
         {

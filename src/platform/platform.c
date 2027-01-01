@@ -1405,6 +1405,7 @@ uint32_t lnv_platform_window_id(const LnvPlatformWindow *window)
 LnvPlatformWindow *lnv_platform_window_from_id(LnvPlatform *platform, uint32_t id)
 {
     LNV_VERIFY_ARG_RET(platform != NULL, NULL);
+    if (lnv_platform_enter_(platform, "lnv_platform_window_from_id") != LNV_OK) return NULL;
     return id != 0 ? lnv_platform_find_window_(platform, id) : NULL;
 }
 
@@ -1840,7 +1841,12 @@ LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWin
 LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindow *window,
                                                         LnvScreenOrientation orientation)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_preferred_orientation");
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_preferred_orientation");
+    if (r != LNV_OK) return r;
     if (orientation > LNV_ORIENTATION_SENSOR_LANDSCAPE) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_platform_window_set_preferred_orientation: unknown orientation %u",
@@ -1852,7 +1858,12 @@ LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindow *windo
 
 LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapticKind kind)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_trigger_haptic");
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, "lnv_platform_window_trigger_haptic");
+    if (r != LNV_OK) return r;
     if (kind > LNV_HAPTIC_ERROR) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_platform_window_trigger_haptic: unknown haptic kind %u",
@@ -1941,7 +1952,12 @@ LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionC
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_cursor");
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_cursor");
+    if (r != LNV_OK) return r;
     if (cursor >= LNV_CURSOR_COUNT) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_set_cursor: unknown cursor %u",
                                   (unsigned)cursor);

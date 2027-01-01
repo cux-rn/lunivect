@@ -410,6 +410,10 @@ static HANDLE faulty_CreateFileW_(const wchar_t *path, DWORD access, DWORD share
     path = faulty_place_(path);
     if (changes) guard_path_(path, (flags & FILE_FLAG_OPEN_REPARSE_POINT) == 0u && how != CREATE_NEW, how != OPEN_EXISTING, false, "CreateFileW");
     if (faulty_fails_("CreateFileW")) return INVALID_HANDLE_VALUE;
+    if (files_faults.final_path_shut && files_faults.final_path_calls > 0 && access == FILE_READ_ATTRIBUTES) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
     if ((access & GENERIC_WRITE) != 0u && (flags & FILE_FLAG_WRITE_THROUGH) == 0u) files_faults.not_through = true;
     h = CreateFileW(path, access, share, security, how, flags, like);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_CANT_ACCESS_FILE && files_faults.marks_work) {
@@ -629,10 +633,18 @@ static BOOL faulty_FlushFileBuffers_(HANDLE h)
 
 static DWORD faulty_GetFinalPathNameByHandleW_(HANDLE h, wchar_t *out, DWORD cap, DWORD flags)
 {
+    ++files_faults.final_path_calls;
     if (faulty_fails_("GetFinalPathNameByHandleW")) return 0u;
     if (files_faults.final_path_need > 0u) {
         SetLastError(files_faults.final_path_error);
         return files_faults.final_path_need;
+    }
+    if (files_faults.final_path_bad != NULL && files_faults.final_path_bad_times > 0) {
+        const size_t n = wcslen(files_faults.final_path_bad);
+        --files_faults.final_path_bad_times;
+        if (n >= (size_t)cap) return (DWORD)(n + 1u);
+        memcpy(out, files_faults.final_path_bad, (n + 1u) * sizeof(wchar_t));
+        return (DWORD)n;
     }
     if (!files_faults.no_final_paths) return GetFinalPathNameByHandleW(h, out, cap, flags);
     out[0] = 0;

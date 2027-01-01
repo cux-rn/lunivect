@@ -2299,6 +2299,138 @@ static void test_follow_resampler_eos_short_lengths(void)
     }
 }
 
+/* KI-2005: exact seam handoff when (1) prev's ring runs dry while seam audio is still inside prev's
+ * stream DSPs, or (2) prev and next are routed to buses with different DSP latencies. */
+static void test_follow_dry_and_bus_latency(void)
+{
+    /* 1. Post-seam underrun inside stream limiter's hold window (48 kHz, 10 ms = 480 frames, prev_frame = 10000). */
+    {
+        static const uint32_t blocks[2] = { 100u, 256u };
+        uint32_t bi;
+        for (bi = 0u; bi < 2u; bi++) {
+            const uint32_t blk = blocks[bi];
+            const uint32_t frame = 10000u, held = 480u, at = frame + held;
+            LnvAudioStream p, n;
+            Fw_ w;
+            LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+            p = fw_stream_(&w, 48000u, 2u);
+            n = fw_stream_(&w, 48000u, 2u);
+            (void)fw_limiter_(&w, p, 10.0f);
+            /* Write 100 frames past the seam, then let ring run dry for 300 frames, then refill. */
+            fw_write_codes_(&w, p, 1u, 2u, 0u, 10100u);
+            fw_write_codes_(&w, n, 2u, 2u, 0u, 4000u);
+            LNV_CHECK_EQ_INT(fw_follow_(&w, n, p, frame, 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
+            while (w.n < 10400u) fw_render_(&w, blk, 1u);
+            LNV_CHECK(w.underruns > 0u);
+            fw_write_codes_(&w, p, 1u, 2u, 10100u, 2000u);
+            while (w.n < at + 1500u) fw_render_(&w, blk, 1u);
+            LNV_CHECK(fw_is_silent_(&w, 0u, held));
+            if (!fw_is_codes_(&w, held, 1u, 2u, 0u, frame)) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2005 case 1 (blk=%u): prev audio corrupted before seam", blk);
+            }
+            if (!fw_is_codes_(&w, at, 2u, 2u, 0u, 1200u)) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2005 case 1 (blk=%u): next did not begin at exact frame %u", blk, at);
+            }
+            fw_close_(&w);
+        }
+    }
+
+    /* 2. Mismatched bus DSP latencies: limiter on prev's bus, on next's bus, or both (with 0 / 10 ms overlap / EOS). */
+    {
+        uint32_t cfg, kind;
+        /* cfg 0: 10 ms bus limiter on prev only -> seam at 10480
+         * cfg 1: 10 ms bus limiter on next only -> seam at 10000 (next must start 480 frames early)
+         * cfg 2: 5 ms bus + 5 ms stream on prev, 10 ms bus + 2 ms stream on next -> seam at 10480 */
+        for (cfg = 0u; cfg < 3u; cfg++) for (kind = 0u; kind < 3u; kind++) {
+            const uint32_t frame = 10000u;
+            const uint32_t over = (kind == 2u) ? 480u : 0u;
+            const uint32_t prev_lat = (cfg == 1u) ? 0u : 480u;
+            const uint32_t at = frame + prev_lat;
+            LnvAudioBusDesc bd = lnv_audio_bus_desc_default();
+            LnvAudioBus bp = { 0u }, bn = { 0u };
+            LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+            LnvAudioStream p = { 0u }, n = { 0u };
+            LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+            LnvAudioDsp dsp = { 0u };
+            LnvAudioLimiterParams lp;
+            uint32_t i;
+            Fw_ w;
+            LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+            LNV_CHECK_EQ_INT(lnv_audio_bus_create(w.out, &bd, &bp), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_bus_create(w.out, &bd, &bn), LNV_OK);
+
+            sd.source_spec.sample_rate = 48000u;
+            sd.source_spec.channels = 2u;
+            sd.ring_capacity_frames = 1u << 17;
+            sd.bus = bp;
+            LNV_CHECK_EQ_INT(lnv_audio_stream_create(w.out, &sd, &p), LNV_OK);
+            sd.bus = bn;
+            LNV_CHECK_EQ_INT(lnv_audio_stream_create(w.out, &sd, &n), LNV_OK);
+
+            lp.ceiling_db = -0.3f;
+            lp.release_ms = 50.0f;
+            if (cfg == 0u) {
+                dd = lnv_audio_dsp_desc_default();
+                dd.kind = LNV_AUDIO_DSP_LIMITER;
+                dd.bus = bp;
+                lp.lookahead_ms = 10.0f;
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_create(w.out, &dd, &dsp), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(w.out, dsp, &lp), LNV_OK);
+            } else if (cfg == 1u) {
+                dd = lnv_audio_dsp_desc_default();
+                dd.kind = LNV_AUDIO_DSP_LIMITER;
+                dd.bus = bn;
+                lp.lookahead_ms = 10.0f;
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_create(w.out, &dd, &dsp), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(w.out, dsp, &lp), LNV_OK);
+            } else {
+                (void)fw_limiter_(&w, p, 5.0f);
+                (void)fw_limiter_(&w, n, 2.0f);
+                dd = lnv_audio_dsp_desc_default();
+                dd.kind = LNV_AUDIO_DSP_LIMITER;
+                dd.bus = bp;
+                lp.lookahead_ms = 5.0f;
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_create(w.out, &dd, &dsp), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(w.out, dsp, &lp), LNV_OK);
+                dd = lnv_audio_dsp_desc_default();
+                dd.kind = LNV_AUDIO_DSP_LIMITER;
+                dd.bus = bn;
+                lp.lookahead_ms = 10.0f;
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_create(w.out, &dd, &dsp), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(w.out, dsp, &lp), LNV_OK);
+            }
+
+            fw_write_codes_(&w, p, 1u, 2u, 0u, kind == 0u ? frame : 15000u);
+            fw_write_codes_(&w, n, 2u, 2u, 0u, 6000u);
+            if (kind == 0u) LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, p), LNV_OK);
+            LNV_CHECK_EQ_INT(fw_follow_(&w, n, p, kind == 0u ? UINT64_MAX : frame,
+                                        kind == 2u ? 10000000 : 0, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, p), LNV_OK);
+            while (w.n < at + over + 1600u) fw_render_(&w, 256u, 1u);
+
+            if (prev_lat > 0u) LNV_CHECK(fw_is_silent_(&w, 0u, prev_lat));
+            if (!fw_is_codes_(&w, prev_lat, 1u, 2u, 0u, frame)) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2005 case 2 (cfg=%u kind=%u): prev audio wrong before seam", cfg, kind);
+            }
+            for (i = 0u; i < over; i += 7u) {
+                double t = ((double)i + 0.5) / (double)over;
+                double want = t * (double)fw_code_(2u, i, 0u) + (1.0 - t) * (double)fw_code_(1u, frame + i, 0u);
+                if (fabs((double)w.heard[(at + i) * 2u] - want) > 1e-5) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-2005 case 2 (cfg=%u kind=%u): crossfade mismatch at +%u", cfg, kind, i);
+                    break;
+                }
+            }
+            if (!fw_is_codes_(&w, at + over, 2u, 2u, over, 1200u)) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2005 case 2 (cfg=%u kind=%u): next seam wrong at %u", cfg, kind, at + over);
+            }
+            LNV_CHECK_EQ_INT(w.underruns, 0u);
+            LNV_CHECK_EQ_INT(fw_state_(&w, p), LNV_AUDIO_STREAM_ENDED);
+            fw_close_(&w);
+        }
+    }
+}
+
 LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.seam_every_frame", test_follow_seam_every_frame },
     { "audio.follow.other_formats", test_follow_other_formats },
@@ -2336,5 +2468,6 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.while_rendering", test_follow_while_rendering },
     { "audio.follow.eos_snapshot_consistent", test_follow_eos_snapshot_consistent },
     { "audio.follow.resampler_eos_short_lengths", test_follow_resampler_eos_short_lengths },
+    { "audio.follow.dry_and_bus_latency", test_follow_dry_and_bus_latency },
 };
 LNV_TEST_SUITE_COUNT(audio_follow);

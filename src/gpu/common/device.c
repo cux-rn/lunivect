@@ -69,6 +69,16 @@ LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt,
     return lnv_context_fail(ctx, result, "%s", msg);
 }
 
+bool lnv_gpu_lost_(const LnvGpuDevice *dev)
+{
+    return lnv_atomic_load_u32(&dev->lost, LNV_ORDER_ACQUIRE) != 0u;
+}
+
+void lnv_gpu_set_lost_(LnvGpuDevice *dev, bool lost)
+{
+    lnv_atomic_store_u32(&dev->lost, lost ? 1u : 0u, LNV_ORDER_RELEASE);
+}
+
 void lnv_gpu_backend_begin_(const LnvGpuDevice *dev)
 {
     lnv_context_clear_error(dev->ctx);
@@ -78,7 +88,7 @@ LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *wh
 {
     const char *detail;
     if (r == LNV_OK) return LNV_OK;
-    if (r == LNV_ERR_DEVICE_LOST) dev->lost = true;
+    if (r == LNV_ERR_DEVICE_LOST) lnv_gpu_set_lost_(dev, true);
     detail = lnv_context_last_error(dev->ctx);
     if (detail[0] != '\0') {   /* the backend explained it (the slot was cleared before the call) */
         /* Copy first: failing rewrites the slot `detail` points into. Truncation is intended. */
@@ -97,7 +107,7 @@ LnvResult lnv_gpu_enter_(const LnvGpuDevice *dev, const char *fn)
     if (lnv_context_check_thread(dev->ctx) != LNV_OK) {
         return lnv_gpu_fail_(dev, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
     }
-    if (dev->lost) return lnv_gpu_fail_(dev, LNV_ERR_DEVICE_LOST, "%s: the device is lost", fn);
+    if (lnv_gpu_lost_(dev)) return lnv_gpu_fail_(dev, LNV_ERR_DEVICE_LOST, "%s: the device is lost", fn);
     return LNV_OK;
 }
 
@@ -143,7 +153,7 @@ void lnv_gpu_release_native_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNat
 void lnv_gpu_update_completed_(LnvGpuDevice *dev)
 {
     uint64_t c = dev->completed;
-    if (dev->lost) {
+    if (lnv_gpu_lost_(dev)) {
         c = dev->last_ended;   /* nothing will run any more */
     } else if (dev->be->completed_frame != NULL) {
         uint64_t b = dev->be->completed_frame(dev->be_self);
@@ -175,7 +185,7 @@ static void lnv_gpu_timing_harvest_(LnvGpuDevice *dev)
                 h->result.gpu_ns = 0;
                 h->result.scope_count = 0;
                 h->result.dropped_scopes = 0;
-            } else if (!dev->lost && dev->timing_allocated && dev->be->timing_read != NULL) {
+            } else if (!lnv_gpu_lost_(dev) && dev->timing_allocated && dev->be->timing_read != NULL) {
                 uint64_t ts[LNV_GPU_MAX_TIMESTAMPS];
                 uint32_t count = 2u + 2u * slot->scope_count;
                 bool valid = false;
@@ -266,7 +276,7 @@ LnvResult lnv_gpu_wait_frame_(LnvGpuDevice *dev, uint64_t frame)
 {
     LnvResult r;
     lnv_gpu_update_completed_(dev);
-    if (dev->completed >= frame || dev->lost) return LNV_OK;
+    if (dev->completed >= frame || lnv_gpu_lost_(dev)) return LNV_OK;
     if (dev->be->wait_frame == NULL) return LNV_ERR_BUSY;
     lnv_gpu_backend_begin_(dev);
     r = dev->be->wait_frame(dev->be_self, frame);
@@ -283,7 +293,7 @@ void lnv_gpu_retire_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNative nati
     e.frame = lnv_gpu_retire_frame_(dev);
     e.type = type;
     e.native = native;
-    if (e.frame <= dev->completed || dev->lost) {
+    if (e.frame <= dev->completed || lnv_gpu_lost_(dev)) {
         lnv_gpu_release_native_(dev, type, native);
         return;
     }
@@ -1131,7 +1141,7 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
             }
         }
         lnv_vec_clear(&device->pending);
-        if (!device->lost) {
+        if (!lnv_gpu_lost_(device)) {
             LnvGpuTimingSlot_ *tslot = &device->timing_slots[device->frame % device->frames_in_flight];
             if (device->frame_timing_active && tslot->executed && device->be->timing_end_frame != NULL) {
                 (void)device->be->timing_end_frame(device->be_self, device->frame);
@@ -1143,7 +1153,7 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
         device->in_frame = false;
         device->frame_timing_active = false;
     }
-    if (!device->lost && device->last_ended != 0) {
+    if (!lnv_gpu_lost_(device) && device->last_ended != 0) {
         /* Host-reported completion cannot be waited for: the host must be idle (05-context §4.1). */
         (void)lnv_gpu_wait_frame_(device, device->last_ended);
     }
@@ -1209,7 +1219,7 @@ LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device)
 
 bool lnv_gpu_device_is_lost(const LnvGpuDevice *device)
 {
-    return device != NULL && device->lost;
+    return device != NULL && lnv_gpu_lost_(device);
 }
 
 uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device)
@@ -1236,11 +1246,11 @@ LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device)
         return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: frame %llu is still open; call lnv_gpu_end_frame first", fn,
                              (unsigned long long)device->frame);
     }
-    if (device->lost) return LNV_OK;
+    if (lnv_gpu_lost_(device)) return LNV_OK;
     /* Unlike a real loss the device still works: let the GPU finish, so that releasing the natives
      * later cannot free objects it still uses (host-reported completion: the host must be idle). */
     if (device->last_ended != 0) (void)lnv_gpu_wait_frame_(device, device->last_ended);
-    device->lost = true;
+    lnv_gpu_set_lost_(device, true);
     memset(device->timing_slots, 0, sizeof(device->timing_slots));
     memset(device->timing_history, 0, sizeof(device->timing_history));
     LNV_LOG_INFOF(device->ctx, "gpu", "device loss simulated (lnv_gpu_device_simulate_loss)");
@@ -1290,7 +1300,7 @@ LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, LnvGpuFrame
     }
     if (frame == 0 || frame > device->frame) return LNV_ERR_NOT_FOUND;
     lnv_gpu_timing_harvest_(device);
-    if (device->lost) return LNV_ERR_NOT_FOUND;
+    if (lnv_gpu_lost_(device)) return LNV_ERR_NOT_FOUND;
     if (frame > device->completed) {
         const LnvGpuTimingSlot_ *slot = &device->timing_slots[frame % device->frames_in_flight];
         if (slot->frame == frame && slot->active) return LNV_ERR_BUSY;
@@ -1331,7 +1341,7 @@ LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info)
                                  (unsigned long long)oldest);
         }
         if (r != LNV_OK) return r;
-        if (device->lost) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_begin_frame: the device is lost");
+        if (lnv_gpu_lost_(device)) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_begin_frame: the device is lost");
     }
     lnv_gpu_collect_(device);
     lnv_gpu_upload_reset_slot_(device, &device->slots[next % device->frames_in_flight]);
@@ -1387,11 +1397,11 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
             discarded++;
         }
     }
-    if (!device->lost && device->pending.count != 0) {   /* updates with no later submit in this frame */
+    if (!lnv_gpu_lost_(device) && device->pending.count != 0) {   /* updates with no later submit in this frame */
         r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->pending.data, device->pending.count);
     }
     lnv_vec_clear(&device->pending);
-    if (!device->lost) {
+    if (!lnv_gpu_lost_(device)) {
         LnvGpuTimingSlot_ *tslot = &device->timing_slots[device->frame % device->frames_in_flight];
         LnvResult e;
         if (device->frame_timing_active && tslot->executed) {
@@ -1399,7 +1409,7 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
             e = lnv_gpu_backend_result_(device, device->be->timing_end_frame(device->be_self, device->frame), "timing_end_frame");
             if (r == LNV_OK) r = e;
         }
-        if (!device->lost) {
+        if (!lnv_gpu_lost_(device)) {
             if (r == LNV_OK) lnv_gpu_backend_begin_(device);   /* keep an earlier execute error's message */
             e = lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
             if (r == LNV_OK) r = e;
@@ -1409,7 +1419,7 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
     device->last_ended = device->frame;
     device->in_frame = false;
     device->frame_timing_active = false;
-    if (device->lost) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_end_frame: the device is lost");
+    if (lnv_gpu_lost_(device)) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_end_frame: the device is lost");
     if (discarded != 0 && r == LNV_OK) {
         r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_end_frame: %u command buffer(s) were not submitted and were discarded",
                           (unsigned)discarded);

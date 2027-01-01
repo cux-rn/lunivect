@@ -153,6 +153,7 @@ static void rw_select_(const uint32_t *rows, uint32_t count);
 static void rw_called_(uint32_t place)
 {
     if (rw_.odds != 0u) {
+        if (rw_.place < RW_PLACES && rw_.place != place) return;
         if (rw_.left == 0u || rw_rnd_(rw_.odds) != 0u) return;
         rw_.left--;
         rw_.done[place]++;
@@ -544,6 +545,7 @@ static void test_rows_change_at_random(void)
     for (kind = 0u; kind < RW_VIEWS; ++kind) {
         LNV_REQUIRE(rw_open_(kind));
         rw_.seed = 0x9E3779B97F4A7C15ull * (kind + 1u);
+        rw_.place = RW_PLACES;
         for (round = 0u; round < 400u; ++round) {
             const uint32_t rows[] = {rw_rnd_(4u), 4u + rw_rnd_(4u), 8u + rw_rnd_(3u)};
             const uint32_t what = rw_rnd_(RW_DO_SELECT);
@@ -1106,6 +1108,109 @@ static void test_rows_key_of_zero(void)
     }
 }
 
+/* KI-2095: multiple model mutations including RESET triggered from item_key during click
+ * must never select an unrelated third row. */
+static void test_rows_item_key_multi_change_reset(void)
+{
+    uint32_t round, wrong = 0u, fired = 0u;
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    rw_.seed = 0x2095C0DE12345678ull;
+
+    /* 1. Deterministic: INSERT then nested RESET inside item_key while clicking row 7. */
+    {
+        uint64_t old_key, clicked_key;
+        uint32_t sel_cnt, i;
+        LNV_CHECK_OK(lnv_node_set_enum(rw_.ui, rw_.view, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_SINGLE));
+        rw_go_to_(5u);
+        rw_rest_();
+        old_key = rw_.row[5].key;
+        clicked_key = rw_.row[7].key;
+        rw_.place = RW_KEY;
+        rw_.odds = 1u; /* fire on EVERY item_key call while left > 0 */
+        rw_.left = 2u;
+        rw_click_(7u, 0u);
+        rw_step_();
+        rw_rest_();
+        rw_.odds = 0u;
+        rw_.left = 0u;
+        sel_cnt = rw_selected_rows_(rw_is_);
+        for (i = 0u; i < sel_cnt; ++i) {
+            uint64_t k = rw_.row[rw_is_[i]].key;
+            if (k != old_key && k != clicked_key) wrong++;
+        }
+    }
+
+    /* 2. 600 random histories where item_key mutates 2..4 times (forced to include RESET). */
+    for (round = 0u; round < 600u; ++round) {
+        uint64_t old_key, clicked_key;
+        uint32_t sel_cnt, i;
+        bool bad = false;
+        LNV_CHECK_OK(lnv_node_set_enum(rw_.ui, rw_.view, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_SINGLE));
+        rw_go_to_(5u);
+        rw_rest_();
+        old_key = rw_.row[5].key;
+        clicked_key = rw_.row[7].key;
+        rw_.before = (round & 1u) != 0u;
+        rw_.place = RW_KEY;
+        rw_.odds = 1u + rw_rnd_(2u);
+        rw_.left = 2u + rw_rnd_(3u);
+        rw_.done[RW_KEY] = 0u;
+        rw_click_(7u, 0u);
+        rw_step_();
+        rw_rest_();
+        rw_.odds = 0u;
+        rw_.left = 0u;
+        if (rw_.done[RW_KEY] >= 2u) fired++;
+        sel_cnt = rw_selected_rows_(rw_is_);
+        for (i = 0u; i < sel_cnt; ++i) {
+            uint64_t k = rw_.row[rw_is_[i]].key;
+            if (k != old_key && k != clicked_key) bad = true;
+        }
+        if (bad) wrong++;
+    }
+    printf("  KI-2095 item_key multi-change: fired=%u wrong=%u / 600\n", (unsigned)fired, (unsigned)wrong);
+    LNV_CHECK(fired > 100u);
+    LNV_CHECK_EQ_U64(wrong, 0u);
+
+    /* 3. Same invariant under keyboard navigation (arrow down from row 5 -> row 6) and multi-select click. */
+    wrong = 0u;
+    fired = 0u;
+    for (round = 0u; round < 200u; ++round) {
+        uint64_t old_key, target_key;
+        uint32_t sel_cnt, i;
+        bool bad = false;
+        const bool multi = (round & 1u) != 0u;
+        LNV_CHECK_OK(lnv_node_set_enum(rw_.ui, rw_.view, LNV_PROP_SELECTION_MODE,
+                                       multi ? LNV_PROP_SELECTION_MODE_MULTIPLE : LNV_PROP_SELECTION_MODE_SINGLE));
+        rw_go_to_(5u);
+        rw_rest_();
+        old_key = rw_.row[5].key;
+        target_key = rw_.row[multi ? 7u : 6u].key;
+        rw_.before = (round & 2u) != 0u;
+        rw_.place = RW_KEY;
+        rw_.odds = 1u + rw_rnd_(2u);
+        rw_.left = 2u + rw_rnd_(3u);
+        rw_.done[RW_KEY] = 0u;
+        if (multi) rw_click_(7u, LNV_MOD_CTRL);
+        else rw_press_(LNV_KEY_DOWN, 0u);
+        rw_step_();
+        rw_rest_();
+        rw_.odds = 0u;
+        rw_.left = 0u;
+        if (rw_.done[RW_KEY] >= 2u) fired++;
+        sel_cnt = rw_selected_rows_(rw_is_);
+        for (i = 0u; i < sel_cnt; ++i) {
+            uint64_t k = rw_.row[rw_is_[i]].key;
+            if (k != old_key && k != target_key) bad = true;
+        }
+        if (bad) wrong++;
+    }
+    printf("  KI-2095 item_key multi-change (arrow/multi): fired=%u wrong=%u / 200\n", (unsigned)fired, (unsigned)wrong);
+    LNV_CHECK(fired > 30u);
+    LNV_CHECK_EQ_U64(wrong, 0u);
+    rw_close_();
+}
+
 LNV_TEST_SUITE(ui_widget_rows) = {
     {"ui.pro.rows_key_of_zero", test_rows_key_of_zero},
     {"ui.pro.rows_change_of_none", test_rows_change_of_none},
@@ -1119,5 +1224,6 @@ LNV_TEST_SUITE(ui_widget_rows) = {
     {"ui.pro.rows_more_than_keys", test_rows_more_than_keys},
     {"ui.pro.rows_come_back", test_rows_come_back},
     {"ui.pro.rows_anchor_goes_on", test_rows_anchor_goes_on},
+    {"ui.pro.rows_item_key_multi_change_reset", test_rows_item_key_multi_change_reset},
 };
 LNV_TEST_SUITE_COUNT(ui_widget_rows);

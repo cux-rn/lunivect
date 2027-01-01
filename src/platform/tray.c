@@ -297,10 +297,17 @@ LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *des
     }
     r = lnv_tray_validate_icon_(platform, fn, d.icon, &icon_bytes);
     if (r != LNV_OK) return r;
-    if (d.tooltip_utf8 != NULL && !lnv_tray_valid_text_(d.tooltip_utf8, LNV_TRAY_MAX_TOOLTIP_BYTES, true, &tip_len)) {
-        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
-                                  "%s: tooltip must be valid UTF-8 <= %u bytes without controls",
-                                  fn, (unsigned)LNV_TRAY_MAX_TOOLTIP_BYTES);
+    if (d.tooltip_utf8 != NULL) {
+        if (strlen(d.tooltip_utf8) > (size_t)LNV_TRAY_MAX_TOOLTIP_BYTES) {
+            return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: tooltip exceeds %u bytes",
+                                      fn, (unsigned)LNV_TRAY_MAX_TOOLTIP_BYTES);
+        }
+        if (!lnv_tray_valid_text_(d.tooltip_utf8, LNV_TRAY_MAX_TOOLTIP_BYTES, true, &tip_len)) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: tooltip must be valid UTF-8 <= %u bytes without controls",
+                                      fn, (unsigned)LNV_TRAY_MAX_TOOLTIP_BYTES);
+        }
     }
 
     tray = (LnvPlatformTray *)lnv_alloc(platform->allocator, sizeof(LnvPlatformTray), LNV_ALIGNOF(LnvPlatformTray));
