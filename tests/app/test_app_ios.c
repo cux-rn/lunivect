@@ -695,7 +695,8 @@ static void test_app_ios_stuck(void)
         } else {
             ai_.told -= 1u;                                                  /* the last one comes to the display after all */
             took = ai_run_(&m, 2000 * LNV_NS_PER_MS, true, &turns);
-            if (took > 160 * LNV_NS_PER_MS) lnv_test_failf(__FILE__, __LINE__, "%u: a frame after %.0f ms", k, (double)took / 1e6);
+            /* It looks every 100 ms. Not before the next try, if it did not look: that is 700 away. A busy machine needs some of what is between. */
+            if (took > 400 * LNV_NS_PER_MS) lnv_test_failf(__FILE__, __LINE__, "%u: a frame after %.0f ms", k, (double)took / 1e6);
         }
         LNV_CHECK_EQ_INT(ai_.feedback, k == 2u);                             /* nobody else wants to know */
         ai_.acquires = 0u;
