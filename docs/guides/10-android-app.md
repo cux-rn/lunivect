@@ -716,7 +716,7 @@ static bool on_event(void *user, LnvApp *app, const LnvEvent *event)
 | | 大小 |
 |---|---:|
 | 只有 `arm64-v8a`（`abiFilters` 里删掉 `'x86_64'`） | **5.3 MB** |
-| 照上面写的，多一份给模拟器的 `x86_64` | 9.9 MB |
+| 照上面写的，多一份给模拟器的 `x86_64` | 10.0 MB |
 
 5.3 MB 里 `liblunivect.so` 占 4.4 MB（装到手机上是 9.7 MB），你自己的代码和入口不到 0.1 MB，Java 和资源约 0.7 MB。
 
