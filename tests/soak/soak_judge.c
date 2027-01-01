@@ -90,6 +90,24 @@ SoakTrend soak_judge(SoakWhat what, const double *values, uint32_t rounds)
     return t;
 }
 
+/* A Mac gives the memory of pictures back when it likes: from one round to the next 100 MB go and come. Of a few numbers that only jump, enough are
+ * in order by chance; of 1 000 such runs of the shortest kind, how many would be called growing? */
+static uint32_t false_alarms(void)
+{
+    enum { RUNS = 1000 };
+    const uint32_t rounds = SOAK_ROUNDS_LEAST - soak_rounds_before_loss(SOAK_ROUNDS_LEAST, true, true);
+    uint32_t run, i, seed = 11u, alarms = 0u;
+    for (run = 0u; run < RUNS; ++run) {
+        double v[SOAK_ROUNDS_LEAST];
+        for (i = 0u; i < rounds; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            v[i] = 150e6 + 150e6 * (double)((seed >> 16) & 0x7FFFu) / 32767.0;
+        }
+        alarms += soak_judge(SOAK_PROCESS_BYTES, v, rounds).bad ? 1u : 0u;
+    }
+    return alarms;
+}
+
 int soak_test_judge(void)
 {
     enum { ROUNDS = 20 };
@@ -125,6 +143,12 @@ int soak_test_judge(void)
             printf("%u rounds: %u and %u are too few\n", (unsigned)i, (unsigned)before, (unsigned)after);
             ++wrong;
         }
+    }
+    i = false_alarms();
+    printf("%-42s %u of 1000\n", "called growing by chance, on a Mac", (unsigned)i);
+    if (i > 20u) {
+        printf("    wrong\n");
+        ++wrong;
     }
     if (soak_rounds_before_loss(30u, false, true) != 30u || soak_rounds_before_loss(30u, true, false) != 0u) {
         printf("only one kind of load: all rounds are one part\n");

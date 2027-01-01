@@ -1318,6 +1318,73 @@ static void test_upload_ring_reuse_and_growth(void)
     LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0);
 }
 
+static uint64_t upload_bytes(const Fx *f)
+{
+    uint64_t sum = 0;
+    uint32_t i;
+    for (i = 0; i < f->tb.count; ++i) {
+        if (f->tb.objects[i].alive && f->tb.objects[i].type == LNV_GPU_OBJECT_BUFFER) sum += f->tb.objects[i].size;
+    }
+    return sum - (1u << 20);                               /* the one that is written to */
+}
+
+static void upload_frames(Fx *f, LnvGpuBuffer dst, uint32_t frames, uint32_t bytes)
+{
+    static unsigned char data[1u << 20];
+    uint32_t i;
+    for (i = 0; i < frames; ++i) {
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+        if (bytes != 0) LNV_CHECK_OK(lnv_gpu_buffer_update(f->dev, dst, 0, data, bytes));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    }
+}
+
+/* KI-2307: what one large picture has needed is given back, and what comes again and again stays. */
+static void test_upload_memory_goes_down(void)
+{
+    enum { SMALL = 4096, LARGE = 1 << 20 };
+    LnvTrackingAllocator tracking;
+    LnvAllocStats before, after;
+    LnvGpuBuffer dst;
+    uint32_t k;
+    Fx f;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tracking, NULL) == LNV_OK);
+    LNV_REQUIRE(fx_init_ex(&f, 2, false, 2 * SMALL, &tracking.iface));
+    dst = mk_buffer(&f, LARGE, LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_GPU, "d");
+    upload_frames(&f, dst, 4, SMALL);
+    LNV_CHECK_EQ_U64(upload_bytes(&f), 2 * 2 * SMALL);
+
+    upload_frames(&f, dst, 2, LARGE);
+    upload_frames(&f, dst, 2, SMALL);
+    LNV_CHECK(upload_bytes(&f) >= 2 * (uint64_t)LARGE);
+    upload_frames(&f, dst, 200, SMALL);
+    LNV_CHECK_EQ_U64(upload_bytes(&f), 2 * 2 * SMALL);
+
+    /* So does one that is followed by frames that need nothing. */
+    upload_frames(&f, dst, 2, LARGE);
+    upload_frames(&f, dst, 200, 0);
+    LNV_CHECK(upload_bytes(&f) <= 2 * 2 * SMALL);
+
+    /* A film of 24 pictures a second on a display of 120 Hz: nothing is given back and asked for again. */
+    for (k = 0; k < 10; ++k) {
+        upload_frames(&f, dst, 1, LARGE);
+        upload_frames(&f, dst, 4, SMALL);
+    }
+    lnv_tracking_allocator_stats(&tracking, &before);
+    for (k = 0; k < 100; ++k) {
+        upload_frames(&f, dst, 1, LARGE);
+        upload_frames(&f, dst, 4, SMALL);
+        LNV_CHECK(upload_bytes(&f) >= 2 * (uint64_t)LARGE);
+    }
+    lnv_tracking_allocator_stats(&tracking, &after);
+    LNV_CHECK_EQ_U64(after.total_count, before.total_count);
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+    lnv_gpu_buffer_destroy(f.dev, dst);
+    fx_destroy(&f);
+    LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0);
+    lnv_tracking_allocator_destroy(&tracking);
+}
+
 /* RHI §11: no CPU heap allocation in steady-state frames. */
 static void test_steady_state_no_allocations(void)
 {
@@ -4609,6 +4676,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.frame_queries", test_frame_queries},
     {"gpu.frames.upload_and_readback", test_upload_and_readback},
     {"gpu.frames.upload_ring_reuse", test_upload_ring_reuse_and_growth},
+    {"gpu.frames.upload_memory_goes_down", test_upload_memory_goes_down},
     {"gpu.frames.steady_state_no_alloc", test_steady_state_no_allocations},
     {"gpu.frames.temp_textures_100k", test_temporary_textures_100k_frames},
     {"gpu.frames.device_lost", test_device_lost},
