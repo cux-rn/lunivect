@@ -245,9 +245,15 @@ static void lnv_cocoao_empty_(NSArray<NSURL *> *files)
     }
 }
 
+/* What has something in it by now is not ours: the application has not waited for `make_files`. */
 static void lnv_cocoao_over_(void)
 {
-    for (NSURL *u in g_lnv_cocoao_empty_) (void)(u.hasDirectoryPath ? rmdir(u.fileSystemRepresentation) : unlink(u.fileSystemRepresentation));
+    for (NSURL *u in g_lnv_cocoao_empty_) {
+        const char *path = u.fileSystemRepresentation;
+        struct stat st;
+        if (u.hasDirectoryPath) (void)rmdir(path);
+        else if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0) (void)unlink(path);
+    }
     [g_lnv_cocoao_empty_ release];
     g_lnv_cocoao_empty_ = nil;
 }
@@ -285,11 +291,16 @@ static void lnv_cocoao_released_(LnvPlatform *p, LnvDragPayload_ *payload, NSWin
     if (lnv_clip_offer_files_(p, payload->offer) != LNV_OK) (void)[session.draggingPasteboard clearContents];
 }
 
-static void lnv_cocoao_run_(LnvPlatform *p, const bool *ended)
+static void lnv_cocoao_run_(LnvPlatform *p, const bool *released, const bool *ended)
 {
+    /* Released before the system had begun, for example while the application made the list of the files: it only notices at the next event of
+     * the mouse, and until then the program would seem to hang. */
+    __block int up = 0;
     /* The first search for events only comes back when the button is released; timers go on. */
     NSTimer *frames = [NSTimer timerWithTimeInterval:0.008 repeats:YES block:^(NSTimer *t) {
         (void)t;
+        up = !*released && !*ended && [NSEvent pressedMouseButtons] == 0u ? up + 1 : 0;
+        if (up == 40) (void)p->be->cancel_drag(p, p->active_drag_id);
         lnv_platform_drag_frame_(p);
     }];
     [[NSRunLoop currentRunLoop] addTimer:frames forMode:NSRunLoopCommonModes];

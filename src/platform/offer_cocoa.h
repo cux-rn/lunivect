@@ -21,7 +21,7 @@ typedef struct LnvCocoaDragNew_ {
     /* The button has come up over `there` (nil: none of our windows), and nobody has the content yet: now the files are made. */
     void (*released)(LnvPlatform *p, LnvDragPayload_ *payload, NSWindow *there, NSDraggingSession *session);
     /* Returns when `*ended` is true. The windows are drawn meanwhile. */
-    void (*run)(LnvPlatform *p, const bool *ended);
+    void (*run)(LnvPlatform *p, const bool *released, const bool *ended);
     /* The drag has ended, or has not begun after all. */
     void (*over)(void);
 } LnvCocoaDragNew_;

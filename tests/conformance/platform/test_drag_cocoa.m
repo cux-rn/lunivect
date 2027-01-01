@@ -69,6 +69,8 @@ typedef struct DragFx {
     NSWindow *ns;
     Other other;
     bool gives;                        /* the other program */
+    bool writes_early;                 /* the application, a file that it shall make later */
+    bool slow;                         /* to name the files: the button is released by then */
     MacPath path;
     pthread_t hand;
     /* What comes in. */
@@ -135,6 +137,7 @@ static void dfx_live(void *user, LnvPlatform *p, uint32_t window_id)
     f->frames += 1u;
     if (f->last_frame_ns != 0 && now - f->last_frame_ns > f->longest_ns) f->longest_ns = now - f->last_frame_ns;
     f->last_frame_ns = now;
+    if (f->writes_early && f->frames == 10u) LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-1.txt", "early", 5u, LNV_FS_REPLACE));
     if (f->give_up_after != 0u && f->frames == f->give_up_after) LNV_CHECK_OK(lnv_platform_cancel_drag(p, f->drag_id));
 }
 
@@ -273,6 +276,7 @@ static void dfx_forget(DragFx *f)
     f->result = LNV_ERR_UNKNOWN_YET;
     f->started = LNV_ERR_UNKNOWN_YET;
     f->session = NULL;
+    f->writes_early = f->slow = false;
     f->path.esc = false;
     f->path.hold_ms = 150;
     memset(&f->end, 0, sizeof(f->end));
@@ -469,6 +473,8 @@ static LnvResult goods_provide(void *user, const char *type, LnvStrBuf *out)
         s = "own";
     } else {
         g->list += 1u;
+        atomic_store(&g->f->path.begun, true);
+        while (g->f->slow && !atomic_load(&g->f->path.done)) usleep(1000);
         s = "file:///tmp/lnv-made-1.txt\r\nfile:///tmp/lnv-made-2.txt\r\n";
     }
     return lnv_strbuf_append(out, lnv_str_make(s, strlen(s)));
@@ -671,7 +677,30 @@ static void test_cocoa_drag_out(void)
         dfx_drag(&f, 350, 420, 350, 200);
         LNV_CHECK(g.made == 0u && g.released == 1u && !f.end.accepted);
         LNV_CHECK(!is_there("/tmp/lnv-made-1.txt") && !is_there("/tmp/lnv-made-2.txt"));
+
+        /* A file that the application has written by itself meanwhile is its own. */
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);
+        f.want_drag = true;
+        f.path.esc = true;
+        f.writes_early = true;
+        dfx_drag(&f, 350, 420, 350, 200);
+        got = [NSString stringWithContentsOfFile:@"/tmp/lnv-made-1.txt" encoding:NSUTF8StringEncoding error:NULL];
+        LNV_CHECK([got isEqualToString:@"early"]);
+        LNV_CHECK(!is_there("/tmp/lnv-made-2.txt"));
+        (void)unlink("/tmp/lnv-made-1.txt");
     }
+
+    /* The button is released before the system has begun: it does not wait for the next event of the mouse. */
+    dfx_forget(&f);
+    o = goods_offer(&g, &f, files, 1u, true);
+    f.want_drag = true;
+    f.slow = true;
+    f.give_up_after = 300u;
+    dfx_drag(&f, 350, 420, 350, 200);
+    printf("  released too early: %u frames, %s, accepted %d\n", f.frames, lnv_result_name(f.started), f.end.accepted);
+    LNV_CHECK(f.frames < 200u && !f.end.accepted && f.ends == (f.started == LNV_OK ? 1u : 0u));
+    LNV_CHECK(g.made == 0u && g.released == 1u && !is_there("/tmp/lnv-made-1.txt"));
     dfx_done(&f);
 }
 
