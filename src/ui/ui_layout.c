@@ -1397,23 +1397,24 @@ static void lnv_grid_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
 /* ==== 4. Stack Layout (RFC-0011 §5.3) ======================================================== */
 
+/* The height, with its margin, of a child that gets as high as the slot as far as it may. */
+static float lnv_lay_filled_h_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h)
+{
+    const float my = cn->layout_cache.margin.top + cn->layout_cache.margin.bottom;
+    const float avail_h = fmaxf(0.0f, slot_h - my), scale = lnv_lay_scale_(ui), fs = cn->inherit_cache.font_size;
+    const float min_h = lnv_lay_min_len_(cn->layout_cache.min_height, avail_h, fs, scale);
+    const float max_h = lnv_lay_max_len_(cn->layout_cache.max_height, avail_h, fs, scale);
+    return lnv_lay_clamp_(avail_h, min_h, max_h) + my;
+}
+
 LNV_UI_NOINLINE_ float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
                                                  float child_measured_h, float child_baseline, bool center_if_smaller)
 {
     uint8_t va;
-    float my, avail_h, placed_h, spare;
+    float placed_h, spare;
     if (isnan(child_baseline) || cn == NULL) return child_baseline;
     va = cn->layout_cache.v_align;
-    my = cn->layout_cache.margin.top + cn->layout_cache.margin.bottom;
-    avail_h = fmaxf(0.0f, slot_h - my);
-    placed_h = child_measured_h;
-    if (cn->layout_cache.height.unit == LNV_UNIT_FILL) {
-        float scale = lnv_lay_scale_(ui);
-        float fs = cn->inherit_cache.font_size;
-        float min_h = lnv_lay_min_len_(cn->layout_cache.min_height, avail_h, fs, scale);
-        float max_h = lnv_lay_max_len_(cn->layout_cache.max_height, avail_h, fs, scale);
-        placed_h = lnv_lay_clamp_(avail_h, min_h, max_h) + my;
-    }
+    placed_h = cn->layout_cache.height.unit == LNV_UNIT_FILL ? lnv_lay_filled_h_(ui, cn, slot_h) : child_measured_h;
     spare = fmaxf(0.0f, slot_h - placed_h);
     if (va == 3u) return child_baseline + spare;
     if (va == 2u || (va == 0u && center_if_smaller && cn->layout_cache.height.unit != LNV_UNIT_FILL)) {
@@ -1449,6 +1450,12 @@ LnvMeasureResult lnv_stack_measure_first_(const LnvWidgetSelf *self, LnvConstrai
     }
     if (bl_node != NULL) {
         float slot_h = lnv_lay_clamp_(out.size.y, c.min_height, c.max_height);
+        const uint32_t unit = (uint32_t)bl_node->layout_cache.height.unit;
+        if (bl_h < slot_h && (unit == LNV_UNIT_FILL || (unit == LNV_UNIT_AUTO && bl_node->layout_cache.v_align == 0u))) {
+            cc.min_height = lnv_lay_filled_h_(ui, bl_node, slot_h);
+            /* It gets higher than it asked for, and a Button has its text in the middle of that. */
+            if (cc.min_height > bl_h) out.baseline = lnv_widget_measure_child(self, bl_node->self_handle, cc).baseline;
+        }
         out.baseline = lnv_uilay_child_baseline_(ui, bl_node, slot_h, bl_h, out.baseline, false);
     }
     return out;
