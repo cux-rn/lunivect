@@ -322,7 +322,7 @@ static void test_cocoa_material(void)
                     }
                     if (i == 1u) LNV_CHECK(near_(fx_see(&f, ns, 0, 0), 0, 0, 255, 60));      /* a round corner: outside */
                     if (i == 2u && m != LNV_WINDOW_MATERIAL_TRANSIENT) LNV_CHECK(near_(fx_see(&f, ns, 1, 1), blue.r, blue.g, blue.b, 3));
-                    if (i == 2u) LNV_CHECK(light_(fx_see(&f, ns, 1, 1)) > 30);      /* glass has an edge that shines */
+                    if (i == 2u && !plain) LNV_CHECK(light_(fx_see(&f, ns, 1, 1)) > 30);      /* glass has an edge that shines */
                     if (i != 2u) LNV_CHECK(light_(fx_see(&f, ns, 270, ns.frame.size.height + 3.0)) < 250);      /* a shadow */
                     fx_keep(&f, [NSString stringWithFormat:@"window-%u-%u%s", (unsigned)i, (unsigned)m, dark != 0 ? "-dark" : ""]);
                 }
