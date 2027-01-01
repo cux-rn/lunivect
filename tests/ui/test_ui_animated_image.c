@@ -935,6 +935,16 @@ static LnvResult ai_patches_next_(void *user, bool restart, LnvUiFrame *out)
     return LNV_OK;
 }
 
+/* A GPU may round a colour to the next number. Two frames have colours that are nowhere near. */
+static bool ai_same_colour_(const uint8_t *a, const uint8_t *b)
+{
+    uint32_t k;
+    for (k = 0u; k < 4u; ++k) {
+        if (abs((int)a[k] - (int)b[k]) > 1) return false;
+    }
+    return true;
+}
+
 /* Whatever frames are left out and however often the device goes, the last one that was given is seen, all of it. */
 static void test_what_is_seen(void)
 {
@@ -967,7 +977,9 @@ static void test_what_is_seen(void)
         }
         ai_gpu_draw_(&f, (int64_t)ai_rnd_(&seed, 60u));
         if (lost) ai_gpu_draw_(&f, 0);       /* it is there from the second one on */
-        for (y = 0u; y < AI_H; ++y) for (x = 0u; x < AI_W; ++x) bad += memcmp(&s->px[y][x * 4u], f.px + (size_t)y * AI_RT_PITCH + (size_t)x * 4u, 4u) != 0;
+        for (y = 0u; y < AI_H; ++y) {
+            for (x = 0u; x < AI_W; ++x) bad += ai_same_colour_(&s->px[y][x * 4u], f.px + (size_t)y * AI_RT_PITCH + (size_t)x * 4u) ? 0u : 1u;
+        }
         if (bad != 0u) lnv_test_failf(__FILE__, __LINE__, "picture %u: %u pixels are of another frame", (unsigned)i, (unsigned)bad);
     }
 

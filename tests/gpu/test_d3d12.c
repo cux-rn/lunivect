@@ -140,11 +140,12 @@ static void test_d3d12_device_and_caps(void)
     LnvGpuCaps caps;
     LnvGpuDevice *auto_dev = NULL;
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    const bool had_dcomp = GetModuleHandleW(L"dcomp.dll") != NULL; /* another test of this process has used it (KI-360) */
     LNV_REQUIRE(d12_fx_init_(&f));
     caps = lnv_gpu_caps_init();
     LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     /* RFC-0030: querying caps must NOT load dcomp.dll when no transparent swapchain is created. */
-    LNV_CHECK(GetModuleHandleW(L"dcomp.dll") == NULL);
+    LNV_CHECK(had_dcomp || GetModuleHandleW(L"dcomp.dll") == NULL);
     printf("  d3d12 device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version,
            caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D12);

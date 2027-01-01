@@ -6,7 +6,7 @@
  * orientation, custom bitmap icons, focus-scope preservation on mouse click & Tab entry,
  * real mouse/keyboard overflow menu & roving tabindex, RTL mirroring, high contrast theme,
  * command state tracking (disabled/checked/label), semantics & UIA role IDs, opt-in
- * StatusBar live-region announcements, priority collapse, and optional D3D11 software snapshots
+ * StatusBar live-region announcements, priority collapse, and optional snapshots
  * saved under LNV_WB03_SHOT_DIR when set (never inside the repository).
  */
 #include "lnv_test.h"
@@ -2011,8 +2011,7 @@ static void test_rv429_visual_pixels_and_no_icon(void)
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
 
     LNV_REQUIRE(rv_env_init_(&e));
-    gdd.backend = LNV_GPU_BACKEND_D3D11;
-    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    gdd = ui_test_gpu_desc();
     if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
         rv_env_done_(&e);
         return;
@@ -2189,8 +2188,7 @@ static void test_rv429_perf_4000_cmds(void)
     double ms_per_draw, ms_per_frame;
 
     LNV_REQUIRE(rv_env_init_(&e));
-    gdd.backend = LNV_GPU_BACKEND_D3D11;
-    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    gdd = ui_test_gpu_desc();
     if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
         rv_env_done_(&e);
         return;
@@ -2559,8 +2557,7 @@ static void test_rv429b_rtl_text_not_clipped(void)
     int mode_i;
 
     LNV_REQUIRE(rv_env_init_(&e));
-    gdd.backend = LNV_GPU_BACKEND_D3D11;
-    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    gdd = ui_test_gpu_desc();
     if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
         rv_env_done_(&e);
         return;
@@ -3284,8 +3281,7 @@ static void test_rv429b_nb11_narrow_progress_clamped(void)
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
 
     LNV_REQUIRE(rv_env_init_(&e));
-    gdd.backend = LNV_GPU_BACKEND_D3D11;
-    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    gdd = ui_test_gpu_desc();
     if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
         rv_env_done_(&e);
         return;
