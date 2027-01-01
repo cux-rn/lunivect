@@ -956,6 +956,31 @@ static bool on_generic_count_(void *user, const void *xevent)
     return true;
 }
 
+typedef struct EarlyReleaseCtx_ {
+    User *u;
+    void *sdl_dpy;
+    int (*ungrab_kbd)(void *, unsigned long);
+    int (*sync_sdl)(void *, int);
+    unsigned long other;
+    bool fired;
+} EarlyReleaseCtx_;
+
+static bool SDLCALL on_hotkey_press_release_early_(void *user, SDL_Event *event)
+{
+    EarlyReleaseCtx_ *const ctx = (EarlyReleaseCtx_ *)user;
+    if (!ctx->fired && event->type >= SDL_EVENT_USER) {
+        ctx->fired = true;
+        /* Drop our passive grab's active keyboard grab and release F9 before XISelectEvents runs
+         * so neither core KeyRelease nor XI_RawKeyRelease can reach us. */
+        (void)ctx->ungrab_kbd(ctx->sdl_dpy, 0ul);
+        (void)ctx->sync_sdl(ctx->sdl_dpy, 0);
+        (void)ctx->u->focus(ctx->u->dpy, ctx->other, 1, 0ul);
+        (void)ctx->u->sync(ctx->u->dpy, 0);
+        user_key(ctx->u, XK_F9, false);
+    }
+    return true;
+}
+
 /* Review-27 #2: XI_RawKeyRelease must only be selected while a registered hotkey is physically held
  * so unrelated typing never wakes an idle app. */
 static void test_x11_xi2_on_demand(void)
@@ -1032,6 +1057,39 @@ static void test_x11_xi2_on_demand(void)
     user_key(&u, XK_F9, false);
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 120), 0);
     LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+
+    /* 5. Race window: key released + focus lost inside KeyPress handling BEFORE XISelectEvents runs.
+     * XQueryKeymap after XISelectEvents + XSync must notice the key is already up, unselect XI2,
+     * and allow the next press immediately instead of treating it as auto-repeat. */
+    {
+        EarlyReleaseCtx_ early;
+        void *const x11_lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+        memset(&early, 0, sizeof(early));
+        early.u = &u;
+        early.sdl_dpy = sdl_dpy;
+        early.other = other;
+        LNV_REQUIRE(x11_lib != NULL &&
+                    sym(x11_lib, "XUngrabKeyboard", &early.ungrab_kbd) &&
+                    sym(x11_lib, "XSync", &early.sync_sdl));
+        (void)u.focus(u.dpy, ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+        LNV_CHECK(SDL_AddEventWatch(on_hotkey_press_release_early_, &early));
+        user_key(&u, XK_F9, true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+        SDL_RemoveEventWatch(on_hotkey_press_release_early_, &early);
+        LNV_CHECK(early.fired);
+        LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+        generic_seen = 0;
+        for (i = 0; i < 20; ++i) user_tap(&u, (unsigned long)('a' + (i % 20)));
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 150), 0);
+        LNV_CHECK_EQ_INT(generic_seen, 0);
+        user_key(&u, XK_F9, true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+        user_key(&u, XK_F9, false);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 120), 0);
+        LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+    }
 
     lnv_x11_hook_set_(LNV_X11_HOOK_DRAG_, NULL, NULL);
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));

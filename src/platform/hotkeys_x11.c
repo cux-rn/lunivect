@@ -80,6 +80,7 @@ typedef struct LnvX11HotkeyApi_ {
     int (*free_modifier_map)(LnvX11ModifierKeymap_ *map);
     int (*repeat_rate)(void *dpy, unsigned int device, unsigned int *out_delay_ms, unsigned int *out_interval_ms);
     int (*query_extension)(void *dpy, const char *name, int *major_opcode, int *first_event, int *first_error);
+    int (*query_keymap)(void *dpy, char keys_return[32]);
     int (*xfree)(void *data);
 } LnvX11HotkeyApi_;
 
@@ -488,7 +489,30 @@ static void lnv_x11_hotkeys_xi2_sync_(LnvX11Hotkeys_ *h)
                 h->xi2_avail = false;
                 h->xi2_listening = false;
             } else {
+                char keymap[32];
+                bool still_down = false;
                 h->xi2_listening = true;
+                /* Close the gap between KeyPress and XISelectEvents+XSync: if the key was already
+                 * released while focus moved away (so core KeyRelease went elsewhere), XQueryKeymap
+                 * catches it so we neither stay subscribed to XI_RawKeyRelease nor drop the next press. */
+                memset(keymap, 0, sizeof(keymap));
+                (void)h->api.query_keymap(h->dpy, keymap);
+                for (i = 0u; i < h->count; ++i) {
+                    if (!h->grabs[i].down) continue;
+                    if (h->grabs[i].code < 256u &&
+                        (((unsigned char)keymap[h->grabs[i].code >> 3]) &
+                         (unsigned char)(1u << (h->grabs[i].code & 7))) == 0u) {
+                        h->grabs[i].down = false;
+                        h->grabs[i].unsure = false;
+                    } else {
+                        still_down = true;
+                    }
+                }
+                if (!still_down) {
+                    lnv_x11_hotkeys_xi2_unselect_(h);
+                    (void)lnv_x11_hotkeys_trap_take_(h);
+                    h->xi2_listening = false;
+                }
             }
         } else {
             lnv_x11_hotkeys_xi2_unselect_(h);
@@ -574,7 +598,8 @@ static bool lnv_x11_hotkeys_load_(LnvX11HotkeyApi_ *a)
            lnv_x11_hotkeys_symbol_(lib, "XSync", &a->sync) && lnv_x11_hotkeys_symbol_(lib, "XKeysymToKeycode", &a->keysym_to_keycode) &&
            lnv_x11_hotkeys_symbol_(lib, "XSetErrorHandler", &a->set_error_handler) && lnv_x11_hotkeys_symbol_(lib, "XGetModifierMapping", &a->get_modifier_mapping) &&
            lnv_x11_hotkeys_symbol_(lib, "XFreeModifiermap", &a->free_modifier_map) && lnv_x11_hotkeys_symbol_(lib, "XkbGetAutoRepeatRate", &a->repeat_rate) &&
-           lnv_x11_hotkeys_symbol_(lib, "XQueryExtension", &a->query_extension) && lnv_x11_hotkeys_symbol_(lib, "XFree", &a->xfree);
+           lnv_x11_hotkeys_symbol_(lib, "XQueryExtension", &a->query_extension) && lnv_x11_hotkeys_symbol_(lib, "XQueryKeymap", &a->query_keymap) &&
+           lnv_x11_hotkeys_symbol_(lib, "XFree", &a->xfree);
 }
 
 LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state)
