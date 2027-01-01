@@ -1934,9 +1934,9 @@ void lnv_uiscroll_destroy_(LnvUi *ui);
 /* The wheel event `wheel` (NULL: a click beside the thumb) moves the content by `delta` DIP (positive = towards the end),
  * with the next step. False if it is going to the end of its range already: then the event is for the view around it. */
 bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
-/* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
+/* Send the content (`dx`, `dy`) DIP from where it is, smoothly. False if that is not possible: move it at once.
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
-bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, double dx, double dy, bool has_goal);
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
 /* For a ScrollArea only. halt: nothing moves axis `a` any more; true: something still moves the other one. follow:
  * asks scroll_range for a goal once, in the next step, also with reduced motion; false: out of memory. rested: tells the widget if
