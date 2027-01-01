@@ -214,6 +214,26 @@ void *lnv_sdl_wayland_drag_state_(const LnvPlatform *p)
     const char *drv = SDL_GetCurrentVideoDriver();
     return (s != NULL && drv != NULL && strcmp(drv, "wayland") == 0) ? s->drag_state : NULL;
 }
+
+bool lnv_sdl_window_hdr_props_(void *sdl_window, float *out_sdr_white_level, float *out_hdr_headroom,
+                               bool *out_hdr_enabled)
+{
+    SDL_Window *win = (SDL_Window *)sdl_window;
+    SDL_PropertiesID props;
+    if (win == NULL) return false;
+    props = SDL_GetWindowProperties(win);
+    if (props == 0u) return false;
+    if (out_sdr_white_level != NULL) {
+        *out_sdr_white_level = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f);
+    }
+    if (out_hdr_headroom != NULL) {
+        *out_hdr_headroom = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
+    }
+    if (out_hdr_enabled != NULL) {
+        *out_hdr_enabled = SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+    }
+    return true;
+}
 #endif
 
 static LnvResult lnv_sdl_fail_op_(const LnvPlatform *p, const char *op);
@@ -3066,6 +3086,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_opacity = lnv_wl_has_alpha_modifier_(wds);
         out->window_no_activate = false; /* RFC-0030 §4.2: requires wlr-layer-shell (not in 1.0) */
         out->window_materials = 0u;      /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
+        out->window_display_color = lnv_wl_has_color_manager_(wds);
     }
 #endif
 }

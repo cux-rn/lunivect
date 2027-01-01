@@ -5208,6 +5208,44 @@ static void test_gles3_transparent_swapchain_linux(void)
     (void)p_close(dpy);
     dlclose(lx);
 }
+
+/* RFC-0055 §10: Linux GLES3/GLX reports SRGB only and rejects Display P3 / scRGB linear. */
+static void test_gles3_color_spaces_linux(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    G3TestWin_ win;
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+    const uint32_t srgb_only = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+
+    if (getenv("DISPLAY") == NULL || getenv("DISPLAY")[0] == '\0') {
+        printf("  SKIP gpu.gles3.color_spaces_linux: DISPLAY not set\n");
+        return;
+    }
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    memset(&win, 0, sizeof(win));
+    LNV_REQUIRE(g3tw_create_(&win, 128u, 64u));
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface = g3tw_surface_(&win);
+    scd.width = 128u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(dev, &scd.surface), srgb_only);
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(dev, &scd.surface), srgb_only);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR),
+                     LNV_ERR_UNSUPPORTED);
+
+    lnv_gpu_swapchain_destroy(sc);
+    g3tw_destroy_(&win);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
 #endif
 
 LNV_TEST_SUITE(gpu_gles3) = {
@@ -5242,6 +5280,7 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.swapchain_wayland_compatible_surface", test_gles3_swapchain_wayland_compatible_surface},
     {"gpu.gles3.swapchain_x11_software_with_wayland_env", test_gles3_swapchain_x11_software_with_wayland_env},
     {"gpu.gles3.transparent_swapchain_linux", test_gles3_transparent_swapchain_linux},
+    {"gpu.gles3.color_spaces_linux", test_gles3_color_spaces_linux},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);

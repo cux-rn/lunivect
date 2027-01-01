@@ -181,6 +181,8 @@ typedef struct LnvWlClipOfferHooks_ {
 /* ---- Core helpers exported by drag_out_wayland.c -------------------------------------------- */
 bool lnv_wl_is_wayland_driver_(void);
 void *lnv_sdl_wayland_drag_state_(const LnvPlatform *p);
+bool lnv_sdl_window_hdr_props_(void *sdl_window, float *out_sdr_white_level, float *out_hdr_headroom,
+                               bool *out_hdr_enabled);
 
 const LnvWlApi_ *lnv_wl_core_api_(const LnvWlDragState_ *st);
 struct wl_display *lnv_wl_core_display_(const LnvWlDragState_ *st);
@@ -217,6 +219,7 @@ void lnv_wl_core_note_own_drop_(LnvWlDragState_ *st);
 LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w, const char *activation_token);
 bool lnv_wl_has_compositor_(const void *state);
 bool lnv_wl_has_alpha_modifier_(const void *state);
+bool lnv_wl_has_color_manager_(const void *state);
 LnvResult lnv_wl_window_set_click_through_(LnvPlatform *p, void *state, LnvPlatformWindow *w, bool enabled);
 void lnv_wl_window_commit_(void *state, LnvPlatformWindow *w);
 

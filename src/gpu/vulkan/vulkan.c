@@ -3391,6 +3391,15 @@ static uint32_t lnv_vk_surface_color_spaces(void *self, const LnvNativeSurface *
     LnvGpuFormat format;
     VkColorSpaceKHR space;
     if (!d->surface_color_spaces) return bits;
+#if defined(LNV_PLATFORM_LINUX)
+    {
+        const LnvNativeSurfaceKind sk =
+            swapchain != 0 ? LNV_VK_PTR(LnvVkSwapchain_, swapchain)->surface_kind
+                           : (surface != NULL ? surface->kind : LNV_NATIVE_SURFACE_NONE);
+        /* RFC-0055 §10: X11 has no swapchain color management; report SRGB only. */
+        if (sk == LNV_NATIVE_SURFACE_XLIB || sk == LNV_NATIVE_SURFACE_XCB) return bits;
+    }
+#endif
     if (swapchain != 0) {
         vk_surface = LNV_VK_PTR(LnvVkSwapchain_, swapchain)->surface;   /* a window can have only one on some systems */
     } else {
@@ -3415,6 +3424,10 @@ static LnvResult lnv_vk_swapchain_set_color_space(void *self, LnvGpuNative n, Ln
     VkColorSpaceKHR space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     LnvResult r = LNV_OK;
     if ((color_space != LNV_GPU_COLOR_SPACE_SRGB && !d->surface_color_spaces) ||
+#if defined(LNV_PLATFORM_LINUX)
+        (color_space != LNV_GPU_COLOR_SPACE_SRGB &&
+         (s->surface_kind == LNV_NATIVE_SURFACE_XLIB || s->surface_kind == LNV_NATIVE_SURFACE_XCB)) ||
+#endif
         !lnv_vk_pick_surface_format_(d, s->surface, format, color_space, &chosen, &space)) {
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface does not have color space %u", (unsigned)color_space);
     }

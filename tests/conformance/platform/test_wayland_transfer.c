@@ -13,6 +13,7 @@
 #include "lunivect/platform.h"
 #include "platform_internal.h"
 #include "drop_in.h"
+#include "window_color_wayland.h"
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
 
@@ -5255,6 +5256,168 @@ static void test_wayland_drag_out_offer_and_session(void)
     twl_srv_stop_(&srv);
 }
 
+/* ---- Wayland display color via SDL3 properties & SDL_EVENT_WINDOW_HDR_STATE_CHANGED (RFC-0055 §10) ---- */
+static struct {
+    bool has_cm;
+    float sdr_white;
+    float headroom;
+    bool hdr_enabled;
+    uint32_t props_calls;
+} g_twl_color_;
+
+static bool twl_color_has_cm_(const void *wl_state)
+{
+    LNV_UNUSED(wl_state);
+    return g_twl_color_.has_cm;
+}
+
+static bool twl_color_hdr_props_(void *sdl_window, float *out_sdr_white, float *out_headroom, bool *out_hdr_enabled)
+{
+    if (sdl_window == NULL) return false;
+    g_twl_color_.props_calls++;
+    *out_sdr_white = g_twl_color_.sdr_white;
+    *out_headroom = g_twl_color_.headroom;
+    *out_hdr_enabled = g_twl_color_.hdr_enabled;
+    return true;
+}
+
+static const LnvWaylandColorSystem_ g_twl_color_sys_ = {
+    twl_color_has_cm_,
+    twl_color_hdr_props_,
+};
+
+static void twl_push_hdr_changed_(const LnvPlatformWindow *w)
+{
+    SDL_Window *win = (SDL_Window *)lnv_sdl_window_handle_(w);
+    SDL_Event ev;
+    if (win == NULL) return;
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_WINDOW_HDR_STATE_CHANGED;
+    ev.window.windowID = SDL_GetWindowID(win);
+    (void)SDL_PushEvent(&ev);
+}
+
+static void test_wayland_display_color(void)
+{
+    TWlSrv srv;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvWindowDisplayColor c = lnv_window_display_color_init();
+    LnvEvent ev;
+    uint32_t wid;
+    uint32_t color_events = 0u;
+    int i;
+
+    if (!twl_srv_start_(&srv, false)) {
+        printf("  SKIP: libwayland-server.so.0 unavailable\n");
+        return;
+    }
+    twl_env_set_(&sv, &srv);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.title = "wl-color";
+    wd.width = 240;
+    wd.height = 160;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    wid = lnv_platform_window_id(w);
+    twl_pump_ms_(p, 30u);
+
+    /* 1. Without wp_color_manager_v1: caps_ex.window_display_color is false and query returns UNKNOWN. */
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.window_display_color);
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    LNV_CHECK_EQ_INT(c.kind, LNV_DISPLAY_COLOR_UNKNOWN);
+
+    /* 2. Swap in the test system table (simulating a compositor with color-management-v1):
+     *    SDL_EVENT_WINDOW_HDR_STATE_CHANGED triggers LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED. */
+    memset(&g_twl_color_, 0, sizeof(g_twl_color_));
+    g_twl_color_.has_cm = true;
+    g_twl_color_.sdr_white = 2.5f;
+    g_twl_color_.headroom = 4.0f;
+    g_twl_color_.hdr_enabled = true;
+    lnv_wayland_color_use_for_test_(&g_twl_color_sys_);
+
+    twl_push_hdr_changed_(w);
+    for (i = 0; i < 20 && color_events == 0u; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED && ev.window_id == wid) {
+                color_events++;
+            }
+        }
+        if (color_events == 0u) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(color_events, 1u);
+    LNV_CHECK(g_twl_color_.props_calls >= 1u);
+
+    c = lnv_window_display_color_init();
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    LNV_CHECK_EQ_INT(c.kind, LNV_DISPLAY_COLOR_HDR);
+    LNV_CHECK(fabsf(c.white - 2.5f) < 1e-4f);
+    LNV_CHECK(fabsf(c.white_nits - 200.0f) < 1e-2f);
+    LNV_CHECK(fabsf(c.headroom - 4.0f) < 1e-4f);
+
+    /* 3. Update headroom via another HDR_STATE_CHANGED -> second event + updated state. */
+    g_twl_color_.sdr_white = 3.0f;
+    g_twl_color_.headroom = 6.0f;
+    twl_push_hdr_changed_(w);
+    for (i = 0; i < 20 && color_events == 1u; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED && ev.window_id == wid) {
+                color_events++;
+            }
+        }
+        if (color_events == 1u) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(color_events, 2u);
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    LNV_CHECK(fabsf(c.white - 3.0f) < 1e-4f);
+    LNV_CHECK(fabsf(c.white_nits - 240.0f) < 1e-2f);
+    LNV_CHECK(fabsf(c.headroom - 6.0f) < 1e-4f);
+
+    /* 4. Unchanged HDR properties on event -> no duplicate LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED. */
+    twl_push_hdr_changed_(w);
+    for (i = 0; i < 10; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED && ev.window_id == wid) {
+                color_events++;
+            }
+        }
+        lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(color_events, 2u);
+
+    /* 5. Back to SDR -> event emitted and kind becomes SRGB. */
+    g_twl_color_.sdr_white = 1.0f;
+    g_twl_color_.headroom = 1.0f;
+    g_twl_color_.hdr_enabled = false;
+    twl_push_hdr_changed_(w);
+    for (i = 0; i < 20 && color_events == 2u; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED && ev.window_id == wid) {
+                color_events++;
+            }
+        }
+        if (color_events == 2u) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(color_events, 3u);
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    LNV_CHECK_EQ_INT(c.kind, LNV_DISPLAY_COLOR_SRGB);
+    LNV_CHECK(fabsf(c.headroom - 1.0f) < 1e-4f);
+
+    lnv_wayland_color_use_for_test_(NULL);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
 LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
     {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
@@ -5270,6 +5433,7 @@ LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.shift_move_and_no_oscillation", test_wayland_shift_move_and_no_oscillation},
     {"conformance.platform.wayland_transfer.overlay_windows", test_wayland_overlay_windows},
     {"conformance.platform.wayland_transfer.drag_out_offer_and_session", test_wayland_drag_out_offer_and_session},
+    {"conformance.platform.wayland_transfer.display_color", test_wayland_display_color},
 };
 LNV_TEST_SUITE_COUNT(wayland_transfer);
 

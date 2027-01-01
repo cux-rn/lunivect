@@ -274,6 +274,8 @@ struct LnvWlDragState_ {
     uint32_t activation_name;
     bool has_alpha_modifier;
     uint32_t alpha_modifier_name;
+    bool has_color_manager;
+    uint32_t color_manager_name;
 
     /* Platform-thread-only offers, clipboard sends, and unified incoming DnD state. */
     LnvWlOffer_ *pending_offers;
@@ -1537,6 +1539,12 @@ static void lnv_wl_reg_global_(void *data, struct wl_registry *reg, uint32_t nam
         /* SDL3 binds wp_alpha_modifier_v1 itself; we track availability for honest caps/errors. */
         st->has_alpha_modifier = true;
         st->alpha_modifier_name = name;
+    } else if ((strcmp(iface, "wp_color_manager_v1") == 0 ||
+                strcmp(iface, "frog_color_management_factory_v1") == 0) &&
+               !st->has_color_manager) {
+        /* SDL3 binds color-management-v1 / frog-color-management itself and populates window HDR props. */
+        st->has_color_manager = true;
+        st->color_manager_name = name;
     }
 }
 
@@ -1630,6 +1638,9 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
     } else if (st->has_alpha_modifier && name == st->alpha_modifier_name) {
         st->has_alpha_modifier = false;
         st->alpha_modifier_name = 0u;
+    } else if (st->has_color_manager && name == st->color_manager_name) {
+        st->has_color_manager = false;
+        st->color_manager_name = 0u;
     }
 }
 
@@ -2861,6 +2872,12 @@ bool lnv_wl_has_alpha_modifier_(const void *state)
 {
     const LnvWlDragState_ *st = (const LnvWlDragState_ *)state;
     return st != NULL && st->has_alpha_modifier;
+}
+
+bool lnv_wl_has_color_manager_(const void *state)
+{
+    const LnvWlDragState_ *st = (const LnvWlDragState_ *)state;
+    return st != NULL && st->has_color_manager;
 }
 
 LnvResult lnv_wl_window_set_click_through_(LnvPlatform *p, void *state, LnvPlatformWindow *w, bool enabled)

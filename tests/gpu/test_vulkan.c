@@ -1846,6 +1846,81 @@ static void test_vulkan_transparent_swapchain_linux(void)
     (void)p_close(dpy);
     dlclose(lx);
 }
+
+/* RFC-0055 §10: Linux Vulkan color spaces — X11 reports SRGB only and rejects non-sRGB swapchain spaces. */
+static void test_vulkan_color_spaces_linux(void)
+{
+    void *lx;
+    void *(*p_open)(const char *) = NULL;
+    int (*p_close)(void *) = NULL;
+    int (*p_scr)(void *) = NULL;
+    unsigned long (*p_root)(void *, int) = NULL;
+    unsigned long (*p_simple)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                              unsigned int, unsigned long, unsigned long) = NULL;
+    int (*p_destroy_win)(void *, unsigned long) = NULL;
+    int (*p_map)(void *, unsigned long) = NULL;
+    int (*p_sync)(void *, int) = NULL;
+    void *dpy;
+    unsigned long root, win;
+    RenderFx f;
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+    uint32_t before, after;
+    const uint32_t srgb_only = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    if (getenv("DISPLAY") == NULL || getenv("DISPLAY")[0] == '\0') {
+        printf("  SKIP gpu.vulkan.color_spaces_linux: DISPLAY not set\n");
+        return;
+    }
+    lx = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    LNV_REQUIRE(lx != NULL);
+    {
+        void *s;
+        s = dlsym(lx, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+        s = dlsym(lx, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+        s = dlsym(lx, "XDefaultScreen"); memcpy(&p_scr, &s, sizeof(s));
+        s = dlsym(lx, "XRootWindow"); memcpy(&p_root, &s, sizeof(s));
+        s = dlsym(lx, "XCreateSimpleWindow"); memcpy(&p_simple, &s, sizeof(s));
+        s = dlsym(lx, "XDestroyWindow"); memcpy(&p_destroy_win, &s, sizeof(s));
+        s = dlsym(lx, "XMapWindow"); memcpy(&p_map, &s, sizeof(s));
+        s = dlsym(lx, "XSync"); memcpy(&p_sync, &s, sizeof(s));
+    }
+    LNV_REQUIRE(p_open && p_close && p_scr && p_root && p_simple && p_destroy_win && p_map && p_sync);
+    dpy = p_open(NULL);
+    LNV_REQUIRE(dpy != NULL);
+    root = p_root(dpy, p_scr(dpy));
+    win = p_simple(dpy, root, 0, 0, 128u, 64u, 0u, 0ul, 0ul);
+    LNV_REQUIRE(win != 0ul);
+    (void)p_map(dpy, win);
+    (void)p_sync(dpy, 0);
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+    scd.surface.display = dpy;
+    scd.surface.window_id = (uint64_t)win;
+    scd.width = 128u;
+    scd.height = 64u;
+
+    before = lnv_gpu_surface_color_spaces(f.dev, &scd.surface);
+    LNV_CHECK_EQ_U64(before, srgb_only);
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &scd, &sc) == LNV_OK);
+    after = lnv_gpu_surface_color_spaces(f.dev, &scd.surface);
+    LNV_CHECK_EQ_U64(after, srgb_only);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+
+    lnv_gpu_swapchain_destroy(sc);
+    render_fx_destroy(&f, __LINE__);
+    (void)p_destroy_win(dpy, win);
+    (void)p_sync(dpy, 0);
+    (void)p_close(dpy);
+    dlclose(lx);
+}
 #endif
 
 LNV_TEST_SUITE(gpu_vulkan) = {
@@ -1869,6 +1944,7 @@ LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.pretransform_and_extent", test_vulkan_pretransform_and_extent},
 #if defined(LNV_PLATFORM_LINUX)
     {"gpu.vulkan.transparent_swapchain_linux", test_vulkan_transparent_swapchain_linux},
+    {"gpu.vulkan.color_spaces_linux", test_vulkan_color_spaces_linux},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_vulkan);
