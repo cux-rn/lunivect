@@ -297,7 +297,6 @@ static void test_cocoa_material(void)
     printf("  transparency is %s, %s\n", plain ? "off" : "on", look ? "the screen can be seen" : "the screen cannot be seen");
     for (i = 0u; i < LNV_ARRAY_COUNT(k_frames); ++i) {
         NSWindow *ns;
-        NSPoint was = NSZeroPoint;
         LnvPlatformWindow *w = fx_window(&f, k_frames[i] | LNV_PLATFORM_WINDOW_TRANSPARENT, &ns);
         LnvGpuSwapchain *sc;
         NSView *content;
