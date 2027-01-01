@@ -5,33 +5,10 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  sizes:
+  call:
     permissions:
       contents: read
-    runs-on: windows-11-arm
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [arm64, arm64_x64]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" ${{ matrix.target }} >nul && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
-          }
-      - shell: bash
-        run: |
-          extra=""; if [ "${{ matrix.target }}" = arm64_x64 ]; then extra="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64"; fi
-          cmake --preset win-msvc-release -DLNV_BUILD_TESTS=OFF $extra > c.log 2>&1 || { tail -40 c.log; exit 1; }
-          cmake --build --preset win-msvc-release --target hello-quad hello-ui > b.log 2>&1 || { grep -a 'error\|FAILED' b.log | head -20; tail -5 b.log; exit 1; }
-          cl 2>&1 | head -1
-          find build/win-msvc-release -name '*.exe' \( -name 'hello-*' -o -name 'lunivect-*' \) -printf "size ${{ matrix.target }} %f %s\n"
-      - shell: pwsh
-        run: |
-          Get-ChildItem build/win-msvc-release -Recurse -Include hello-ui.exe, hello-quad.exe | ForEach-Object { $_.Name; dumpbin /nologo /headers $_.FullName | Select-String 'machine \(|size of code|size of image$' ; dumpbin /nologo /summary $_.FullName | Select-String '\.' }
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      builds: win-msvc-release
+      some: 'lnv_soak --minutes 0.7 --only windows; lnv_soak --minutes 0.7 --only theme; lnv_soak --minutes 0.7 --only list; lnv_soak --minutes 0.7 --only text'

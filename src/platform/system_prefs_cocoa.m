@@ -19,6 +19,7 @@
 #import <Foundation/Foundation.h>
 #import <SDL3/SDL.h>
 
+#include <signal.h>
 #include <string.h>
 
 typedef struct LnvCocoaSysPrefs_ {
@@ -29,6 +30,7 @@ typedef struct LnvCocoaSysPrefs_ {
     id holder;
     id ws_observer;
     id color_observer;
+    dispatch_source_t signals[2];       /* SIGTERM, SIGINT */
 } LnvCocoaSysPrefs_;
 
 @interface LnvCocoaSysPrefsHolder_ : NSObject {
@@ -99,6 +101,23 @@ static void lnv_cocoa_sysprefs_mark_dirty_(LnvCocoaSysPrefs_ *st)
 }
 @end
 
+/*
+ * KI-2305: SDL notes SIGTERM and SIGINT in a flag that it looks at when it next pumps. Linux comes back from a wait when there is a signal;
+ * AppKit does not, so `kill` did not end a program that had nothing to do. This only ends the wait: SDL still makes the event.
+ */
+static dispatch_source_t lnv_cocoa_wake_at_signal_(int sig, LnvCocoaSysPrefsHolder_ *holder)
+{
+    dispatch_queue_t main_q = dispatch_get_main_queue();
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)sig, 0u, main_q);
+    if (source == NULL) return NULL;
+    dispatch_source_set_event_handler(source, ^{
+        /* A little later: SDL's handler may be running on another thread just now. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_MSEC)), main_q, ^{ [holder markDirty]; });
+    });
+    dispatch_resume(source);
+    return source;
+}
+
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
 {
     LnvCocoaSysPrefs_ *st;
@@ -143,6 +162,8 @@ void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
                                      }];
             if (obs != nil) st->color_observer = [obs retain];
         }
+        st->signals[0] = lnv_cocoa_wake_at_signal_(SIGTERM, holder);
+        st->signals[1] = lnv_cocoa_wake_at_signal_(SIGINT, holder);
     }
     [pool drain];
     return st;
@@ -152,8 +173,14 @@ void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
 {
     LnvCocoaSysPrefs_ *st = (LnvCocoaSysPrefs_ *)state;
     NSAutoreleasePool *pool;
+    size_t i;
     if (st == NULL) return;
 
+    for (i = 0u; i < sizeof(st->signals) / sizeof(st->signals[0]); ++i) {
+        if (st->signals[i] == NULL) continue;
+        dispatch_source_cancel(st->signals[i]);
+        dispatch_release(st->signals[i]);
+    }
     lnv_mutex_lock(&st->mu);
     st->alive = false;
     st->wake_type = 0u;
