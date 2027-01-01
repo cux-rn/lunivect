@@ -65,6 +65,54 @@ void lnv_ios_files_end_(void)
     }
 }
 
+/* ---- What another program opens with this one -------------------------------------------------- */
+
+static NSMutableArray<NSURL *> *g_iosf_opened_;      /* before there is a platform; the main thread's */
+static int64_t g_iosf_opened_ns_;
+
+void lnv_ios_files_opened_(LnvPlatform *p, NSArray<NSURL *> *urls, int64_t ns)
+{
+    const uint32_t n = (uint32_t)urls.count;
+    const char **strings;
+    uint32_t i = 2u;
+    LnvEvent ev;
+    if (n == 0u) return;
+    if (p == NULL) {
+        if (g_iosf_opened_ == nil) g_iosf_opened_ = [[NSMutableArray alloc] init];
+        [g_iosf_opened_ addObjectsFromArray:urls];
+        g_iosf_opened_ns_ = ns;
+        return;
+    }
+    strings = (const char **)lnv_alloc_array(p->allocator, (size_t)n + 2u, sizeof(*strings), LNV_ALIGNOF(const char *));
+    if (strings == NULL) {
+        (void)lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "LNV_EVENT_OPEN_FILES: %u files", (unsigned)n);
+        return;
+    }
+    strings[0] = "";                                 /* there is no folder to start from, and no token */
+    strings[1] = "";
+    @autoreleasepool {
+        for (NSURL *url in urls) {
+            NSString *text = url.absoluteString;
+            if (url.fileURL) lnv_iosf_keep_(url, text);
+            strings[i++] = text.UTF8String;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_OPEN_FILES;
+        ev.timestamp_ns = ns;
+        ev.u.open_files.count = n;
+        (void)lnv_platform_queue_event_(p, &ev, strings, n + 2u);
+    }
+    lnv_free(p->allocator, (void *)strings, ((size_t)n + 2u) * sizeof(*strings), LNV_ALIGNOF(const char *));
+}
+
+void lnv_ios_files_begin_(LnvPlatform *p)
+{
+    NSArray<NSURL *> *urls = g_iosf_opened_;
+    g_iosf_opened_ = nil;
+    if (urls != nil) lnv_ios_files_opened_(p, urls, g_iosf_opened_ns_);
+    [urls release];
+}
+
 static LnvResult lnv_iosf_error_(NSError *error)
 {
     NSError *under;
