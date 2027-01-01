@@ -148,29 +148,19 @@ static LnvX11Xid_ lnv_x11_win_xid_(const LnvPlatformWindow *w)
 
 bool lnv_x11_has_compositor_(void)
 {
-    static void *cached_dpy = NULL;
-    static int cached_screen = -1;
-    static LnvX11Xid_ cached_root = 0ul;
-    static LnvX11CAtom_ cached_cm_atom = 0ul;
     const LnvX11CApi_ *api;
     void *dpy;
     int screen;
-    LnvX11Xid_ root;
+    char atom_name[32];
+    LnvX11CAtom_ cm_atom;
     if (!lnv_x11c_is_x11_driver_()) return false;
     api = lnv_x11c_api_();
     dpy = lnv_x11c_sdl_display_();
     if (api == NULL || dpy == NULL) return false;
     screen = api->default_screen(dpy);
-    root = api->root_window(dpy, screen);
-    if (dpy != cached_dpy || screen != cached_screen || root != cached_root || cached_cm_atom == 0ul) {
-        char atom_name[32];
-        (void)snprintf(atom_name, sizeof(atom_name), "_NET_WM_CM_S%d", screen);
-        cached_cm_atom = api->intern_atom(dpy, atom_name, 0);
-        cached_dpy = dpy;
-        cached_screen = screen;
-        cached_root = root;
-    }
-    return cached_cm_atom != 0ul && api->get_selection_owner(dpy, cached_cm_atom) != 0ul;
+    (void)snprintf(atom_name, sizeof(atom_name), "_NET_WM_CM_S%d", screen);
+    cm_atom = api->intern_atom(dpy, atom_name, 1);
+    return cm_atom != 0ul && api->get_selection_owner(dpy, cm_atom) != 0ul;
 }
 
 static bool lnv_x11_pick_argb32_visual_(void *dpy, const LnvX11CApi_ *api, const LnvX11OvX11Api_ *ov,
@@ -401,26 +391,14 @@ void lnv_x11_destroy_argb32_window_(void *dpy, unsigned long win, unsigned long 
 
 bool lnv_x11_has_shape_ext_(void)
 {
-    static void *cached_dpy = NULL;
-    static LnvX11Xid_ cached_root = 0ul;
-    static bool cached_has = false;
-    const LnvX11CApi_ *api;
     const LnvX11ShapeApi_ *sapi;
     void *dpy;
-    LnvX11Xid_ root;
+    int ev_base = 0, err_base = 0;
     if (!lnv_x11c_is_x11_driver_()) return false;
-    api = lnv_x11c_api_();
     sapi = lnv_x11_shape_api_();
     dpy = lnv_x11c_sdl_display_();
-    if (api == NULL || sapi == NULL || dpy == NULL) return false;
-    root = api->root_window(dpy, api->default_screen(dpy));
-    if (dpy != cached_dpy || root != cached_root) {
-        int ev_base = 0, err_base = 0;
-        cached_has = (sapi->query_extension(dpy, &ev_base, &err_base) != 0);
-        cached_dpy = dpy;
-        cached_root = root;
-    }
-    return cached_has;
+    if (sapi == NULL || dpy == NULL) return false;
+    return sapi->query_extension(dpy, &ev_base, &err_base) != 0;
 }
 
 bool lnv_x11_window_has_depth32_(const LnvPlatformWindow *w)
