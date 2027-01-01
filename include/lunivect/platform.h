@@ -1297,10 +1297,10 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  * LNV_ERR_PRECONDITION. If `provide` fails, or makes more than LNV_TRANSFER_MAX_BYTES, nobody gets that type; only after
  * LNV_ERR_OUT_OF_MEMORY it is called again. If `make_files` fails, nothing was dropped, and LnvDragOutEventData.result says why. What
  * the other fields have for a type comes first. `offer->release` runs when nobody can ask any more, before LNV_EVENT_DRAG_OUT_COMPLETE.
- * On macOS there is an empty file in the place of each that `make_files` shall make, from the beginning of the drag on, because the Finder and
- * others do not take the name of a file that is not there. They are gone before `make_files` is called, and when the drag ends without it. Their
- * folder has to be there already. `make_files` runs whenever the button is released outside of the windows of this platform: the system does
- * not tell whether anybody takes them.
+ * On macOS there is an empty file in the place of each that `make_files` shall make, from the beginning of the drag on, because the Finder
+ * and others do not take the name of a file that is not there. They are gone before `make_files` is called, and when the drag ends without
+ * it, except those that have something in them by then. Their folder has to be there already. `make_files` runs whenever the button is
+ * released outside of the windows of this platform: the system does not tell whether anybody takes them.
  *
  * LnvDragOutEventData.remove_source is true on Windows if the source has to delete the original. With files (`file_paths_utf8`, or
  * "text/uri-list" in `mime_items` or `offer`) the other program has to say so in both ways which Windows has for that: what DoDragDrop
