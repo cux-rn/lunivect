@@ -176,10 +176,13 @@ static float lnv_sdl_coords_per_dip_(SDL_Window *win)
 {
     float scale, density;
 #if defined(__linux__) && !defined(__ANDROID__)
-    /* On Wayland with SDL_WINDOW_HIGH_PIXEL_DENSITY, SDL window and pointer coordinates are 1:1
-     * surface-local DIP; computing scale / (pixel_w / window_w) drifts on odd widths under
-     * fractional scaling (e.g. 101 DIP * 1.5 -> 152 px => 1.5 / (152/101) != 1.0). */
-    if (lnv_wl_is_wayland_driver_()) return 1.0f;
+    /* On Wayland with SDL_WINDOW_HIGH_PIXEL_DENSITY (when SCALE_TO_DISPLAY is off), SDL window and
+     * pointer coordinates are 1:1 surface-local DIP; computing scale / (pixel_w / window_w) drifts
+     * on odd widths under fractional scaling (e.g. 101 DIP * 1.5 -> 152 px => 1.5 / (152/101) != 1.0). */
+    if (lnv_wl_is_wayland_driver_() &&
+        !SDL_GetHintBoolean(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, false)) {
+        return 1.0f;
+    }
 #endif
     scale = SDL_GetWindowDisplayScale(win);
     density = SDL_GetWindowPixelDensity(win);
