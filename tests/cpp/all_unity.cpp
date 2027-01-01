@@ -54,6 +54,7 @@
 #include "../../src/platform/drag_out.c"
 #include "../../src/platform/app_menu.c"
 #include "../../src/platform/clipboard_bmp.c"
+#include "../../src/platform/transfer_unix.c"
 #include "../../src/platform/fs_watch.c"
 #include "../../src/platform/folders.c"
 #include "../../src/platform/trash.c"

@@ -45,6 +45,7 @@ TARGETS = [
     "clipboard_bmp",
     "clip_html",
     "drop_hdrop",
+    "xdnd_messages",
     "locale_tag",
     "single_instance_ipc",
     "fs_watch_queue",
