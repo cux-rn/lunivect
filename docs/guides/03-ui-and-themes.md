@@ -414,7 +414,7 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 
 ### 拖文字
 
-打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字（自己程序里在所有系统上都可以，和别的程序之间目前只有 Windows）：
+打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字（自己程序里在所有系统上都可以，和别的程序之间目前是 Windows 和 macOS）：
 
 - **拖出来**：按住选中的文字拖走。同一个框里和自己程序的别的框之间是移动，按住 Ctrl（macOS 是 Option）是复制。拖到别的程序总是复制，原来的不动。按下后没有拖就松开，和平常一样取消选择。
 - **拖进来**：插入符跟着鼠标走，松手插在那里，规则和粘贴一样（`maxLength`、单行框去掉换行）。每个框各记一步撤销。有一部分放不下时，原来的文字留着，不会丢。
@@ -440,7 +440,7 @@ static void on_address_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* TextFie
 
 ### 从别的程序拖进来
 
-**目前只有 Windows。** 打开了 `lnv_app_enable_drag_drop`，`dropTypes` 里写了的类型就能从资源管理器、浏览器拖进来，走的是同一个 `onDrop`；不要的一律拒绝，光标如实显示。
+**目前是 Windows 和 macOS。** 打开了 `lnv_app_enable_drag_drop`，`dropTypes` 里写了的类型就能从资源管理器、访达、浏览器拖进来，走的是同一个 `onDrop`；不要的一律拒绝，光标如实显示。
 
 ```c
 static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，dropTypes = "text/uri-list" */
@@ -464,7 +464,7 @@ static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，
 
 ### 拖到别的窗口和别的程序
 
-**目前只有 Windows。** 打开了 `lnv_app_enable_drag_drop` 就有，不用另写：鼠标离开窗口，拖动就交给系统；回到自己的任何一个窗口，控件收到的还是 `local` 那个对象。用触摸和笔，或者在其他系统上，拖动留在窗口里。
+**目前是 Windows 和 macOS。** 打开了 `lnv_app_enable_drag_drop` 就有，不用另写：鼠标离开窗口，拖动就交给系统；回到自己的任何一个窗口，控件收到的还是 `local` 那个对象。用触摸和笔，或者在其他系统上，拖动留在窗口里。
 
 给别的程序的是 `text`、`files`，或者用到时才生成的 `offer`：
 
@@ -496,13 +496,13 @@ static void on_song_drag_out(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrag
 - **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：别的程序默认只能复制，所以一首歌拖到记事本，歌还在。
 - **`allowed` 里的“移动”只管自己的窗口。** 别的程序也可以把它搬走时，加 `d.flags = LNV_UI_DRAG_MOVE_OUT`：文字编辑器里选中的文字、文件管理器里的文件，用户本来就这么期待。加了以后，资源管理器在同一个盘里会直接搬走文件（`remove_source` 是假，没有东西要你删），写字板会把文字“移动”过去（`remove_source` 是真，由你删）。拿不准就不加。只允许“移动”又没有这个标志的，别的程序什么也得不到。
 - **没人收下时**：按了 Esc 是 `a->cancelled`；在没人要的地方松了手，`a->action` 是 `LNV_DRAG_ACTION_NONE`，`a->cancelled` 是假。松在自己所有窗口之外时 `a->outside` 为真，`a->position` 是松开的位置（以来源所在的窗口为准），可以在那里开一个新窗口。
-- **文件要现造的**（解压、下载附件）写 `offer.make_files`：`provide` 只给出文件名，文件可以还不存在；真的放下时才调用 `make_files`，返回时文件必须都在。不要在 `provide` 里造：鼠标经过资源管理器它就会来要文件名，那时造就卡住了。
+- **文件要现造的**（解压、下载附件）写 `offer.make_files`：`provide` 只给出文件名，文件可以还不存在；真的放下时才调用 `make_files`，返回时文件必须都在。不要在 `provide` 里造：鼠标经过资源管理器它就会来要文件名，那时造就卡住了。文件所在的文件夹要先建好：macOS 上访达不收还不存在的文件，所以拖动期间那里会有同名的空文件，调用 `make_files` 之前就没有了。
 - 只在窗口里有意义的东西，加 `LNV_UI_DRAG_STAY_INSIDE`，就不会交给系统。
-- 拖动期间 Windows 占着界面线程，界面照常出帧。关掉来源所在的窗口，或者调用 `lnv_app_quit`，拖动就取消。
+- 拖动期间系统占着界面线程，界面照常出帧。关掉来源所在的窗口，或者调用 `lnv_app_quit`，拖动就取消。
 - 鼠标下是盖在上面的别的窗口时，下面那个看不见的控件不会收到东西，拖动留在窗口里（`LNV_UI_DRAG_STAY_INSIDE`、触摸）时也一样。
 - 别的程序正在拖东西时 Windows 不让第二个拖动开始：你的拖动先留在窗口里，过一会儿自动再试。
 - 预览图不超过 256×256 像素；鼠标一按下就冲出窗口时可能还没画好，那次就没有图。
-- 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了。
+- 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上、以及 macOS 上带 `offer` 或 `session` 时要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了。
 
 标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
 
@@ -656,9 +656,9 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 - **`provide` 在界面线程上跑**，这时别的程序在等（Windows 上最多 30 秒）。要算几秒的内容，复制时就交给工作线程先算。里面不能用剪贴板、不能取事件、不能销毁平台，也不要改界面。
 - **`provide` 失败**时对方什么也得不到，剪贴板不变，下次还会来问。
 - **退出后内容还在**：`lnv_platform_destroy` 会先把没有生成的都生成好。用别的办法结束进程之前，先调用 `lnv_platform_clipboard_flush`。
-- **真的等到粘贴才生成，目前只有 Windows。** 其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
-- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢、iOS 正在问用户“允许粘贴吗”时照常出帧。目前是 Windows 和 iOS 这样，其他系统在回答你的那次取事件里读，可能要等。
-- Windows 上 `text/html`、`text/uri-list` 会和系统的 `HTML Format`、文件列表互相转换，所以能和浏览器、Office、资源管理器互相复制粘贴。
+- **真的等到粘贴才生成，目前是 Windows 和 macOS。** macOS 上文件例外：系统复制时就要知道文件在哪里，`make_files` 当场调用。其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
+- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢、iOS 正在问用户“允许粘贴吗”时照常出帧。目前是 Windows 和 iOS 这样，其他系统在回答你的那次取事件里读，可能要等（macOS 上系统不让别的线程读）。
+- Windows 和 macOS 上 `text/html`、`text/uri-list` 会和系统自己的网页格式、文件列表互相转换，所以能和浏览器、办公软件、资源管理器、访达互相复制粘贴。
 
 ## 3.10 触摸和手势
 
@@ -1384,7 +1384,7 @@ if (lnv_node_create(ui, LNV_WIDGET_GLASS_VIEW, &card) == LNV_OK) {
 
 用户在系统里打开“减少透明效果”、主题是高对比度，或者程序编译时关掉了滤镜时，每一块变成不透明的 `color.surface`，加 1 DIP 的边框，不连，不用另外处理。
 
-## 3.19 窗口材质（Windows 11 的云母和亚克力）
+## 3.19 窗口材质
 
 窗口的底可以交给系统画：主窗口带一点桌面壁纸的颜色，临时的面板能看到后面模糊的东西。用 `LnvApp` 时写一行：
 
@@ -1398,13 +1398,13 @@ static LnvResult open_main_window(LnvApp *app, LnvWindow **out)
 }
 ```
 
-| 写什么 | 给什么窗口 | Windows 11 上是 |
-|---|---|---|
-| `LNV_WINDOW_MATERIAL_MAIN` | 主窗口 | 云母（Mica） |
-| `LNV_WINDOW_MATERIAL_TABBED` | 标题栏里有标签页的 | 颜色重一点的云母（Mica Alt） |
-| `LNV_WINDOW_MATERIAL_TRANSIENT` | 打开一会儿就关的面板 | 亚克力（Acrylic） |
+| 写什么 | 给什么窗口 | Windows 11 上是 | macOS 上是 |
+|---|---|---|---|
+| `LNV_WINDOW_MATERIAL_MAIN` | 主窗口 | 云母（Mica） | 窗口底的毛玻璃，很淡 |
+| `LNV_WINDOW_MATERIAL_TABBED` | 标题栏里有标签页的 | 颜色重一点的云母（Mica Alt） | 标题栏的毛玻璃 |
+| `LNV_WINDOW_MATERIAL_TRANSIENT` | 打开一会儿就关的面板 | 亚克力（Acrylic） | macOS 26 是液态玻璃，以前是弹出面板的毛玻璃 |
 
-- 要 Windows 11 22H2（22621）以后，用 D3D11 或 D3D12。别的系统和 Vulkan 上是普通窗口，**不算错误**；`lnv_window_material(window)` 说真正在用哪一种。
+- 要 Windows 11 22H2（22621）以后，用 D3D11 或 D3D12；或者 macOS。别的系统和 Vulkan 上是普通窗口，**不算错误**；`lnv_window_material(window)` 说真正在用哪一种。
 - 界面照常写，只是根控件不画主题的底色。你给根控件写了 `background`，就照画。上面放面板时用半透明的颜色，材质能透出来：深色主题用白色、不透明度 6% 左右，浅色主题用白色、60% 左右。
 - 深浅跟着主题的 `window.background`，不跟着系统；标题栏一起跟着变。换成高对比度主题时，窗口变成不透明的底，换回来又有。
 - 换一种：`lnv_window_set_material`，下一帧生效。创建时没有写材质的窗口以后不能加，返回 `LNV_ERR_PRECONDITION`。

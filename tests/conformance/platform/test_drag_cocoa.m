@@ -67,6 +67,7 @@ typedef struct DragFx {
     LnvPlatformWindow *w;
     NSWindow *ns;
     Other other;
+    bool gives;                        /* the other program */
     MacPath path;
     pthread_t hand;
     /* What comes in. */
@@ -195,6 +196,7 @@ static void dfx_end_other(DragFx *f)
 {
     Other *o = &f->other;
     int status;
+    f->gives = false;
     if (o->pid <= 0) return;
     (void)close(o->in);
     dfx_run(f, 100);
@@ -226,14 +228,21 @@ static const char *dfx_ask_other(DragFx *f, const char *mode, const char *what)
 /* Our window is at 200..500 x 320..520, that of the other program at 560..760 x 320..520. */
 static void dfx_drag(DragFx *f, double x0, double y0, double x1, double y1)
 {
+    int i;
     f->path.x0 = x0;
     f->path.y0 = y0;
     f->path.x1 = x1;
     f->path.y1 = y1;
     LNV_CHECK(pthread_create(&f->hand, NULL, mac_hand, &f->path) == 0);
-    dfx_run(f, 1200 + f->path.hold_ms + (f->path.esc ? 1000 : 0));
+    dfx_run(f, 700 + f->path.hold_ms + (f->path.esc ? 1000 : 0));
     (void)pthread_join(f->hand, NULL);
-    dfx_run(f, 900);
+    /* Until the source has heard of the end: that other program, or we. */
+    for (i = 0; i < 300 && (f->gives ? strstr(f->other.said, "end ") == NULL : f->ends == 0u); ++i) {
+        dfx_run(f, 10);
+        other_hear(&f->other);
+    }
+    LNV_CHECK(i < 300);
+    dfx_run(f, 200);
 }
 
 static void dfx_forget(DragFx *f)
@@ -315,6 +324,7 @@ static bool dfx_other(DragFx *f, const char *a, const char *b, const char *c, co
     args[3] = d;
     args[4] = NULL;
     dfx_forget(f);
+    f->gives = strcmp(a, "give") == 0;
     if (dfx_start_other(f, args) && dfx_wait_other(f, "ready")) {
         if (strcmp(a, "take") == 0) dfx_click(f, 250, 500);        /* SDL keeps the click for itself that brings a window to the front */
         return true;
