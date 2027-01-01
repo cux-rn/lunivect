@@ -152,7 +152,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | Runner | 配置 | GPU |
 |---|---|---|
 | Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe（Vulkan，注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`） |
-| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
+| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz。写代码时只想跑几组测试（含窗口测试，也能在 ASan、TSan 下跑），手动运行 `linux.yml`，几分钟出结果，用法在文件开头 | lavapipe |
 | macOS arm64 | `macos.yml`：AppleClang Debug、Release，MSL 编译。**不在 PR 上运行**：每周在 `main` 上跑一次；改到 macOS 代码的分支、每个大进度之后和发布之前手动运行 `gh workflow run macos.yml --ref <分支>`（`docs/decisions/2026-12-23-macos-not-on-pull-requests.md`） | Metal（Apple Paravirtual device） |
 | Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64 Debug/Release（Release 含 `liblunivect.so`），主机上运行 `shared.exports`；设备测试在开发机上用 `ctest --preset android-arm64-*` 运行（§1.5），尚无自托管设备 runner | 设备 GPU |
 | 自托管 Windows（RTX 4070 Laptop） | 夜间真实 GPU Golden + 基准 | NVIDIA |
