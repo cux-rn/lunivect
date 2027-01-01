@@ -559,6 +559,15 @@ if(TARGET Lunivect::GPU)
         target_link_libraries(lnv_metal_probe PRIVATE
             "-framework Metal" "-framework QuartzCore" "-framework AppKit" "-framework Foundation")
         lnv_apply_defaults(lnv_metal_probe)
+
+        # What macOS does where the documentation says nothing. It moves the mouse: started by hand only (macos.yml, `some`).
+        add_executable(lnv_macos_facts EXCLUDE_FROM_ALL platform/macos_facts.m)
+        target_link_libraries(lnv_macos_facts PRIVATE
+            "-framework AppKit" "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework ApplicationServices")
+        if(TARGET SDL3::SDL3-static)
+            target_compile_definitions(lnv_macos_facts PRIVATE LNV_FACTS_SDL3=1)
+            target_link_libraries(lnv_macos_facts PRIVATE SDL3::SDL3-static)
+        endif()
     endif()
 endif()
 
