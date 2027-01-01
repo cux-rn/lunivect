@@ -58,6 +58,7 @@ typedef struct LnvSdlWindow_ {
     SDL_MetalView metal_view;          /* macOS */
 #if defined(__APPLE__)
     void *nswindow;
+    void *back;                        /* lnv_cocoa_back_watch_ */
     LnvCocoaGround_ ground;            /* of a window that is seen through (RFC-0030, RFC-0054) */
     void *panel;                       /* the same window as nswindow, if Platform has made it: NO_ACTIVATE */
     bool panel_after_parent;           /* as destroy_owned_after_parent */
@@ -1741,6 +1742,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
 #elif defined(__APPLE__)
     props = SDL_GetWindowProperties(sw->win);
     sw->nswindow = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+    if (sw->nswindow != NULL) sw->back = lnv_cocoa_back_watch_(sw->nswindow);
     if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     if (want_custom_chrome) {
         if (SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
@@ -1896,6 +1898,8 @@ static void lnv_sdl_teardown_native_hooks_(LnvPlatform *p, LnvSdlWindow_ *sw)
     sw->hwnd = NULL;
 #endif
 #if defined(__APPLE__)
+    lnv_cocoa_back_free_(sw->back);
+    sw->back = NULL;
     if (sw->metal_view != NULL) {
         SDL_Metal_DestroyView(sw->metal_view);
         sw->metal_view = NULL;
@@ -1999,6 +2003,9 @@ static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t 
         }
         return LNV_OK;
     }
+#endif
+#if defined(__APPLE__)
+    lnv_cocoa_back_forget_(sw->back);
 #endif
     if (!SDL_SetWindowSize(win, (int)((float)width * f + 0.5f), (int)((float)height * f + 0.5f))) {
         return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetWindowSize");
@@ -3094,6 +3101,9 @@ static LnvResult lnv_sdl_window_set_position(LnvPlatform *p, LnvPlatformWindow *
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_set_position: global window position is unsupported on this SDL3 video driver");
     }
+#if defined(__APPLE__)
+    lnv_cocoa_back_forget_(lnv_sdl_win_(w)->back);
+#endif
     if (!SDL_SetWindowPosition(lnv_sdl_win_(w)->win, (int)x, (int)y)) {
         return lnv_sdl_fail_op_(p, "SDL_SetWindowPosition");
     }

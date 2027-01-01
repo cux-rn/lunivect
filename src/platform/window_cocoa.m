@@ -139,6 +139,65 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
     }
 }
 
+/* ==== back from full screen (KI-2303) ============================================================ */
+
+@interface LnvCocoaBack_ : NSObject {
+  @public
+    NSRect frame;
+    BOOL known;
+}
+@end
+
+@implementation LnvCocoaBack_
+- (void)enters:(NSNotification *)note
+{
+    frame = ((NSWindow *)note.object).frame;
+    known = YES;
+}
+
+/* SDL has heard of it before: it has put back the style, and what it was told meanwhile. */
+- (void)left:(NSNotification *)note
+{
+    NSWindow *w = (NSWindow *)note.object;
+    const BOOL put = known && !NSEqualRects(w.frame, frame);
+    known = NO;
+    if (!put) return;
+    for (NSScreen *s in NSScreen.screens) {
+        if (!NSIntersectsRect(s.visibleFrame, frame)) continue;       /* that screen may have gone */
+        [w setFrame:frame display:YES];
+        return;
+    }
+}
+
+- (void)dealloc
+{
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [super dealloc];
+}
+@end
+
+void *lnv_cocoa_back_watch_(void *nswindow)
+{
+    @autoreleasepool {
+        NSNotificationCenter *c = NSNotificationCenter.defaultCenter;
+        LnvCocoaBack_ *b = [[LnvCocoaBack_ alloc] init];
+        if (b == nil) return NULL;
+        [c addObserver:b selector:@selector(enters:) name:NSWindowWillEnterFullScreenNotification object:(NSWindow *)nswindow];
+        [c addObserver:b selector:@selector(left:) name:NSWindowDidExitFullScreenNotification object:(NSWindow *)nswindow];
+        return b;
+    }
+}
+
+void lnv_cocoa_back_forget_(void *watch)
+{
+    if (watch != NULL) ((LnvCocoaBack_ *)watch)->known = NO;
+}
+
+void lnv_cocoa_back_free_(void *watch)
+{
+    [(LnvCocoaBack_ *)watch release];
+}
+
 /* ==== the ground of a window, and its border (KI-301) ============================================ */
 
 void lnv_cocoa_layer_ground_(void *layer, LnvColor8 color)

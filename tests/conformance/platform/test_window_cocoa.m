@@ -297,6 +297,7 @@ static void test_cocoa_material(void)
     printf("  transparency is %s, %s\n", plain ? "off" : "on", look ? "the screen can be seen" : "the screen cannot be seen");
     for (i = 0u; i < LNV_ARRAY_COUNT(k_frames); ++i) {
         NSWindow *ns;
+        NSPoint was = NSZeroPoint;
         LnvPlatformWindow *w = fx_window(&f, k_frames[i] | LNV_PLATFORM_WINDOW_TRANSPARENT, &ns);
         LnvGpuSwapchain *sc;
         NSView *content;
@@ -405,6 +406,7 @@ static void test_cocoa_fullscreen(void)
     LNV_REQUIRE(fx_init(&f));
     for (i = 0u; i < LNV_ARRAY_COUNT(k_frames); ++i) {
         NSWindow *ns;
+        NSPoint was = NSZeroPoint;
         LnvPlatformWindow *w = fx_window(&f, k_frames[i] | LNV_PLATFORM_WINDOW_TRANSPARENT, &ns);
         int k, turn;
         LNV_REQUIRE(w != NULL);
@@ -412,9 +414,11 @@ static void test_cocoa_fullscreen(void)
         LNV_CHECK(ns.hasShadow && ns.titlebarAppearsTransparent == (i == 0u));
         LNV_CHECK((ns.contentView.layer.cornerRadius > 0.0) == (i == 1u));
         LNV_CHECK_OK(lnv_platform_window_set_size(w, 340, 230));
-        fx_run(&f, 200);
+        fx_run(&f, i == 0u ? 200 : 2000);
         for (turn = 0; turn < 2; ++turn) {
             const bool full = turn == 0;
+            if (i == 1u && !full) LNV_CHECK_OK(lnv_platform_window_set_size(w, 360, 250));      /* this one counts */
+            was = full ? ns.frame.origin : was;
             size_log(w, ns, full ? "before full screen" : "before it goes back");
             LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, full));
             for (k = 0; k < 50 && (((ns.styleMask & NSWindowStyleMaskFullScreen) != 0) != full || (full && ns.frame.size.width < 800.0)); ++k) fx_run(&f, 100);
@@ -424,7 +428,8 @@ static void test_cocoa_fullscreen(void)
                 break;
             }
             size_log(w, ns, full ? "full screen" : "back");
-            LNV_CHECK(full || (ns.contentView.bounds.size.width == 340.0 && ns.contentView.bounds.size.height == 230.0));
+            LNV_CHECK(full || (ns.contentView.bounds.size.width == (i == 0u ? 340.0 : 360.0) && ns.contentView.bounds.size.height == (i == 0u ? 230.0 : 250.0)));
+            LNV_CHECK(full || i == 1u || NSEqualPoints(ns.frame.origin, was));
             LNV_CHECK(ns.hasShadow == !full);
             LNV_CHECK(ns.titlebarAppearsTransparent == (i == 0u && !full));
             LNV_CHECK((ns.contentView.layer.cornerRadius > 0.0) == (i == 1u && !full));

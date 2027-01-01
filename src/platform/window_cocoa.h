@@ -39,6 +39,10 @@ void lnv_cocoa_click_through_(void *nswindow, bool enabled);
 /* The CAMetalLayer of a window. Where nothing has been drawn it shows `color`; a == 0 is black, as SDL has it. A picture of another size
  * stays at the left and the top, and is not stretched. */
 void lnv_cocoa_layer_ground_(void *layer, LnvColor8 color);
+/* From full screen the window comes back as it was before, also where the system remembers an older frame (KI-2303). NULL: no memory. */
+void *lnv_cocoa_back_watch_(void *nswindow);
+void lnv_cocoa_back_forget_(void *watch);    /* it gets another place or size while it is in full screen */
+void lnv_cocoa_back_free_(void *watch);
 /* In the events of SDL. True while the user pulls at the border of the window; what is drawn then goes to the screen together with the border
  * (presentsWithTransaction). `on` is whether that is so now. */
 bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on);
