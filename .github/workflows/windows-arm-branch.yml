@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+name: Windows ARM64 (branch)
+on:
+  push:
+    branches: [claude/win-arm64-ci]
+permissions: {}
+jobs:
+  call:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      builds: 'win-msvc-release'
