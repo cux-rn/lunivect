@@ -16,11 +16,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define LNV_X11_SUBSTRUCT_NOTIFY_MASK_   (1L << 19)
 #define LNV_X11_SUBSTRUCT_REDIRECT_MASK_ (1L << 20)
 #define LNV_X11_XA_ATOM_                 4UL
 #define LNV_X11_XA_CARDINAL_             6UL
+#define LNV_X11_XA_STRING_               31UL
 #define LNV_X11_TRUE_COLOR_              4
 #define LNV_X11_INPUT_OUTPUT_            1U
 #define LNV_X11_ALLOC_NONE_              0
@@ -146,19 +148,29 @@ static LnvX11Xid_ lnv_x11_win_xid_(const LnvPlatformWindow *w)
 
 bool lnv_x11_has_compositor_(void)
 {
+    static void *cached_dpy = NULL;
+    static int cached_screen = -1;
+    static LnvX11Xid_ cached_root = 0ul;
+    static LnvX11CAtom_ cached_cm_atom = 0ul;
     const LnvX11CApi_ *api;
     void *dpy;
     int screen;
-    char atom_name[32];
-    LnvX11CAtom_ cm_atom;
+    LnvX11Xid_ root;
     if (!lnv_x11c_is_x11_driver_()) return false;
     api = lnv_x11c_api_();
     dpy = lnv_x11c_sdl_display_();
     if (api == NULL || dpy == NULL) return false;
     screen = api->default_screen(dpy);
-    (void)snprintf(atom_name, sizeof(atom_name), "_NET_WM_CM_S%d", screen);
-    cm_atom = api->intern_atom(dpy, atom_name, 1);
-    return cm_atom != 0ul && api->get_selection_owner(dpy, cm_atom) != 0ul;
+    root = api->root_window(dpy, screen);
+    if (dpy != cached_dpy || screen != cached_screen || root != cached_root || cached_cm_atom == 0ul) {
+        char atom_name[32];
+        (void)snprintf(atom_name, sizeof(atom_name), "_NET_WM_CM_S%d", screen);
+        cached_cm_atom = api->intern_atom(dpy, atom_name, 0);
+        cached_dpy = dpy;
+        cached_screen = screen;
+        cached_root = root;
+    }
+    return cached_cm_atom != 0ul && api->get_selection_owner(dpy, cached_cm_atom) != 0ul;
 }
 
 static bool lnv_x11_pick_argb32_visual_(void *dpy, const LnvX11CApi_ *api, const LnvX11OvX11Api_ *ov,
@@ -210,7 +222,114 @@ unsigned long lnv_x11_find_argb32_visual_(void)
     return vi.visualid;
 }
 
-bool lnv_x11_create_argb32_window_(int width, int height, void **out_dpy,
+/* Set ICCCM/EWMH metadata properties skipped by SDL3's X11_CreateWindow when wrapping an external
+ * 32-bit ARGB window (WM_CLASS, WM_CLIENT_MACHINE, _NET_WM_PID, WM_PROTOCOLS with _NET_WM_PING,
+ * _NET_WM_WINDOW_TYPE, WM_HINTS.input, and never setting _NET_WM_BYPASS_COMPOSITOR = 1). */
+static void lnv_x11_init_argb32_wm_props_(const LnvX11CApi_ *api, void *dpy, LnvX11Xid_ win, uint32_t win_flags)
+{
+    LnvX11CAtom_ a_proto, a_cls, a_mach, a_pid, a_wtype, a_bypass, a_wm_hints;
+    LnvX11CAtom_ protos[2];
+    int nproto = 0;
+
+    /* Ensure _MOTIF_WM_HINTS exists so SDL_SetWindowBordered writes it instead of falling back to
+     * XSetTransientForHint(root) on WM-less servers. */
+    (void)api->intern_atom(dpy, "_MOTIF_WM_HINTS", 0);
+
+    a_proto = api->intern_atom(dpy, "WM_PROTOCOLS", 0);
+    protos[nproto] = api->intern_atom(dpy, "WM_DELETE_WINDOW", 0);
+    if (protos[nproto] != 0ul) ++nproto;
+    protos[nproto] = api->intern_atom(dpy, "_NET_WM_PING", 0);
+    if (protos[nproto] != 0ul) ++nproto;
+    if (a_proto != 0ul && nproto > 0) {
+        (void)api->change_property(dpy, win, a_proto, LNV_X11_XA_ATOM_, 32,
+                                   LNV_X11C_PROP_REPLACE_, (const unsigned char *)protos, nproto);
+    }
+
+    a_cls = api->intern_atom(dpy, "WM_CLASS", 0);
+    if (a_cls != 0ul) {
+        char exe_buf[512];
+        char cls_buf[1024];
+        const char *app_id = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
+        const char *res_name = NULL;
+        const char *res_class;
+        ssize_t rlen = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1u);
+        size_t n1, n2;
+        if (rlen > 0) {
+            const char *slash;
+            exe_buf[(size_t)rlen] = '\0';
+            slash = strrchr(exe_buf, '/');
+            res_name = (slash != NULL && slash[1] != '\0') ? (slash + 1) : exe_buf;
+        }
+        if (res_name == NULL || res_name[0] == '\0') {
+            res_name = (app_id != NULL && app_id[0] != '\0') ? app_id : "SDL_App";
+        }
+        res_class = (app_id != NULL && app_id[0] != '\0') ? app_id : res_name;
+        n1 = strlen(res_name);
+        n2 = strlen(res_class);
+        if (n1 + 1u + n2 + 1u <= sizeof(cls_buf)) {
+            memcpy(cls_buf, res_name, n1 + 1u);
+            memcpy(cls_buf + n1 + 1u, res_class, n2 + 1u);
+            (void)api->change_property(dpy, win, a_cls, LNV_X11_XA_STRING_, 8,
+                                       LNV_X11C_PROP_REPLACE_,
+                                       (const unsigned char *)cls_buf, (int)(n1 + 1u + n2 + 1u));
+        }
+    }
+
+    a_mach = api->intern_atom(dpy, "WM_CLIENT_MACHINE", 0);
+    if (a_mach != 0ul) {
+        char host_buf[256];
+        if (gethostname(host_buf, sizeof(host_buf) - 1u) == 0) {
+            host_buf[sizeof(host_buf) - 1u] = '\0';
+            if (host_buf[0] != '\0') {
+                (void)api->change_property(dpy, win, a_mach, LNV_X11_XA_STRING_, 8,
+                                           LNV_X11C_PROP_REPLACE_,
+                                           (const unsigned char *)host_buf, (int)strlen(host_buf));
+            }
+        }
+    }
+
+    a_pid = api->intern_atom(dpy, "_NET_WM_PID", 0);
+    if (a_pid != 0ul) {
+        long pid = (long)getpid();
+        if (pid > 0L) {
+            (void)api->change_property(dpy, win, a_pid, LNV_X11_XA_CARDINAL_, 32,
+                                       LNV_X11C_PROP_REPLACE_, (const unsigned char *)&pid, 1);
+        }
+    }
+
+    a_wtype = api->intern_atom(dpy, "_NET_WM_WINDOW_TYPE", 0);
+    if (a_wtype != 0ul) {
+        LnvX11CAtom_ wtype = api->intern_atom(
+            dpy,
+            (win_flags & LNV_PLATFORM_WINDOW_UTILITY) != 0u ? "_NET_WM_WINDOW_TYPE_UTILITY"
+                                                            : "_NET_WM_WINDOW_TYPE_NORMAL",
+            0);
+        if (wtype != 0ul) {
+            (void)api->change_property(dpy, win, a_wtype, LNV_X11_XA_ATOM_, 32,
+                                       LNV_X11C_PROP_REPLACE_, (const unsigned char *)&wtype, 1);
+        }
+    }
+
+    /* Value 2 asks EWMH compositors never to bypass compositing on a 32-bit ARGB window. */
+    a_bypass = api->intern_atom(dpy, "_NET_WM_BYPASS_COMPOSITOR", 0);
+    if (a_bypass != 0ul) {
+        long keep_composited = 2L;
+        (void)api->change_property(dpy, win, a_bypass, LNV_X11_XA_CARDINAL_, 32,
+                                   LNV_X11C_PROP_REPLACE_, (const unsigned char *)&keep_composited, 1);
+    }
+
+    a_wm_hints = api->intern_atom(dpy, "WM_HINTS", 0);
+    if (a_wm_hints != 0ul) {
+        long hints[9];
+        memset(hints, 0, sizeof(hints));
+        hints[0] = 1L; /* InputHint */
+        hints[1] = (win_flags & LNV_PLATFORM_WINDOW_NO_ACTIVATE) != 0u ? 0L : 1L;
+        (void)api->change_property(dpy, win, a_wm_hints, a_wm_hints, 32,
+                                   LNV_X11C_PROP_REPLACE_, (const unsigned char *)hints, 9);
+    }
+}
+
+bool lnv_x11_create_argb32_window_(int width, int height, uint32_t win_flags, void **out_dpy,
                                    unsigned long *out_win, unsigned long *out_cmap)
 {
     const LnvX11CApi_ *api;
@@ -251,12 +370,7 @@ bool lnv_x11_create_argb32_window_(int width, int height, void **out_dpy,
                              LNV_X11_CW_BACK_PIXEL_ | LNV_X11_CW_BORDER_PIXEL_ | LNV_X11_CW_COLORMAP_,
                              &attr);
     if (win != 0ul) {
-        LnvX11CAtom_ a_proto = api->intern_atom(dpy, "WM_PROTOCOLS", 0);
-        LnvX11CAtom_ a_del = api->intern_atom(dpy, "WM_DELETE_WINDOW", 0);
-        if (a_proto != 0ul && a_del != 0ul) {
-            (void)api->change_property(dpy, win, a_proto, LNV_X11_XA_ATOM_, 32,
-                                       LNV_X11C_PROP_REPLACE_, (const unsigned char *)&a_del, 1);
-        }
+        lnv_x11_init_argb32_wm_props_(api, dpy, win, win_flags);
     }
     err = lnv_x11c_trap_end_(api, dpy, prev);
     if (err || win == 0ul) {
@@ -287,14 +401,26 @@ void lnv_x11_destroy_argb32_window_(void *dpy, unsigned long win, unsigned long 
 
 bool lnv_x11_has_shape_ext_(void)
 {
+    static void *cached_dpy = NULL;
+    static LnvX11Xid_ cached_root = 0ul;
+    static bool cached_has = false;
+    const LnvX11CApi_ *api;
     const LnvX11ShapeApi_ *sapi;
     void *dpy;
-    int ev_base = 0, err_base = 0;
+    LnvX11Xid_ root;
     if (!lnv_x11c_is_x11_driver_()) return false;
+    api = lnv_x11c_api_();
     sapi = lnv_x11_shape_api_();
     dpy = lnv_x11c_sdl_display_();
-    if (sapi == NULL || dpy == NULL) return false;
-    return sapi->query_extension(dpy, &ev_base, &err_base) != 0;
+    if (api == NULL || sapi == NULL || dpy == NULL) return false;
+    root = api->root_window(dpy, api->default_screen(dpy));
+    if (dpy != cached_dpy || root != cached_root) {
+        int ev_base = 0, err_base = 0;
+        cached_has = (sapi->query_extension(dpy, &ev_base, &err_base) != 0);
+        cached_dpy = dpy;
+        cached_root = root;
+    }
+    return cached_has;
 }
 
 bool lnv_x11_window_has_depth32_(const LnvPlatformWindow *w)

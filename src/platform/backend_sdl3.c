@@ -1797,8 +1797,11 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         /* Lunivect builds SDL3 without OpenGL/EGL, so X11_CreateWindow ignores SDL_WINDOW_TRANSPARENT
          * and SDL_HINT_VIDEO_X11_WINDOW_VISUALID (SDL_x11window.c:601). Create the 32-bit ARGB window
          * on SDL's Display* and wrap it via SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER (RFC-0030 §4.2). */
+        const bool want_borderless = want_custom_chrome || (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u;
+        const bool want_resizable = (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) != 0u;
+        const bool want_on_top = (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u;
         SDL_PropertiesID wp;
-        if (!lnv_x11_create_argb32_window_(desc->width, desc->height,
+        if (!lnv_x11_create_argb32_window_(desc->width, desc->height, desc->flags,
                                            &sw->owned_x11_dpy, &sw->owned_x11_win, &sw->owned_x11_cmap)) {
             lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
             return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
@@ -1814,15 +1817,16 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         (void)SDL_SetNumberProperty(wp, SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER, (Sint64)sw->owned_x11_win);
         (void)SDL_SetStringProperty(wp, SDL_PROP_WINDOW_CREATE_TITLE_STRING, w->title);
         (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
         (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, true);
-        if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) {
-            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
-        }
-        if (want_custom_chrome || (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS)) {
-            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
-        }
-        if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) {
-            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, true);
+        /* Seed BORDERLESS/RESIZABLE/ALWAYS_ON_TOP inverted so the post-create SDL_SetWindow* calls
+         * always see want != have and write _MOTIF_WM_HINTS, WM_NORMAL_HINTS, and _NET_WM_STATE
+         * (SDL3's X11_CreateWindow skips property setup when wrapping an external X11 window). */
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, !want_borderless);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !want_resizable);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, !want_on_top);
+        if (desc->flags & LNV_PLATFORM_WINDOW_UTILITY) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true);
         }
         if (want_no_activate) {
             (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
@@ -1835,15 +1839,9 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
             return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindowWithProperties(X11 ARGB32)");
         }
         (void)SDL_SetWindowTitle(sw->win, w->title);
-        if (want_custom_chrome || (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS)) {
-            (void)SDL_SetWindowBordered(sw->win, false);
-        }
-        if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) {
-            (void)SDL_SetWindowResizable(sw->win, true);
-        }
-        if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) {
-            (void)SDL_SetWindowAlwaysOnTop(sw->win, true);
-        }
+        (void)SDL_SetWindowBordered(sw->win, !want_borderless);
+        (void)SDL_SetWindowResizable(sw->win, want_resizable);
+        (void)SDL_SetWindowAlwaysOnTop(sw->win, want_on_top);
     } else {
         sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
     }

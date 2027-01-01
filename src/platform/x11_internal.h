@@ -310,7 +310,7 @@ LnvResult lnv_x11_clip_offer_flush_(LnvPlatform *p, uint32_t timeout_ms, const c
 /* X11 overlay windows (activation_x11.c; RFC-0030 §4.2 Linux · X11) */
 bool lnv_x11_has_compositor_(void);
 unsigned long lnv_x11_find_argb32_visual_(void);
-bool lnv_x11_create_argb32_window_(int width, int height, void **out_dpy,
+bool lnv_x11_create_argb32_window_(int width, int height, uint32_t win_flags, void **out_dpy,
                                    unsigned long *out_win, unsigned long *out_cmap);
 void lnv_x11_destroy_argb32_window_(void *dpy, unsigned long win, unsigned long cmap);
 bool lnv_x11_has_shape_ext_(void);

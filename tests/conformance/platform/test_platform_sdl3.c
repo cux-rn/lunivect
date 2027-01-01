@@ -7632,6 +7632,90 @@ static void x11_ov_pump_(LnvPlatform *p, int ms, uint64_t id_a, uint32_t *down_a
     }
 }
 
+static bool x11_ov_prop_has_atom_(const X11OvApi_ *xa, void *dpy, unsigned long win,
+                                  unsigned long prop, unsigned long needle)
+{
+    unsigned long at = 0ul, nitems = 0ul, after = 0ul, i;
+    int af = 0;
+    unsigned char *raw = NULL;
+    bool found = false;
+    if (xa->get_window_property(dpy, win, prop, 0L, 64L, 0, 0ul,
+                                &at, &af, &nitems, &after, &raw) != 0 || raw == NULL) {
+        return false;
+    }
+    if (af == 32) {
+        const unsigned long *atoms = (const unsigned long *)(const void *)raw;
+        for (i = 0ul; i < nitems; ++i) {
+            if (atoms[i] == needle) {
+                found = true;
+                break;
+            }
+        }
+    }
+    (void)xa->xfree(raw);
+    return found;
+}
+
+static bool x11_ov_prop_bytes_eq_(const X11OvApi_ *xa, void *dpy, unsigned long w1, unsigned long w2,
+                                  unsigned long prop)
+{
+    unsigned long at1 = 0ul, n1 = 0ul, after1 = 0ul;
+    unsigned long at2 = 0ul, n2 = 0ul, after2 = 0ul;
+    int af1 = 0, af2 = 0;
+    unsigned char *raw1 = NULL, *raw2 = NULL;
+    bool ok = false;
+    if (xa->get_window_property(dpy, w1, prop, 0L, 256L, 0, 0ul, &at1, &af1, &n1, &after1, &raw1) == 0 &&
+        xa->get_window_property(dpy, w2, prop, 0L, 256L, 0, 0ul, &at2, &af2, &n2, &after2, &raw2) == 0 &&
+        raw1 != NULL && raw2 != NULL && af1 == 8 && af2 == 8 && n1 > 0ul && n1 == n2 && at1 == at2) {
+        ok = (memcmp(raw1, raw2, (size_t)n1) == 0);
+    }
+    if (raw1 != NULL) (void)xa->xfree(raw1);
+    if (raw2 != NULL) (void)xa->xfree(raw2);
+    return ok;
+}
+
+static bool x11_ov_read_mwm_decor_(const X11OvApi_ *xa, void *dpy, unsigned long win,
+                                   unsigned long a_mwm, unsigned long *out_flags, unsigned long *out_decor)
+{
+    unsigned long at = 0ul, nitems = 0ul, after = 0ul;
+    int af = 0;
+    unsigned char *raw = NULL;
+    bool ok = false;
+    if (xa->get_window_property(dpy, win, a_mwm, 0L, 16L, 0, 0ul,
+                                &at, &af, &nitems, &after, &raw) == 0 && raw != NULL) {
+        if (af == 32 && nitems >= 3ul) {
+            const unsigned long *v = (const unsigned long *)(const void *)raw;
+            *out_flags = v[0];
+            *out_decor = v[2];
+            ok = true;
+        }
+        (void)xa->xfree(raw);
+    }
+    return ok;
+}
+
+static bool x11_ov_read_normal_hints_(const X11OvApi_ *xa, void *dpy, unsigned long win,
+                                      unsigned long a_nh, long out_hints[18], unsigned long *out_n)
+{
+    unsigned long at = 0ul, nitems = 0ul, after = 0ul;
+    int af = 0;
+    unsigned char *raw = NULL;
+    bool ok = false;
+    memset(out_hints, 0, 18u * sizeof(long));
+    *out_n = 0ul;
+    if (xa->get_window_property(dpy, win, a_nh, 0L, 32L, 0, 0ul,
+                                &at, &af, &nitems, &after, &raw) == 0 && raw != NULL) {
+        if (af == 32 && nitems >= 1ul) {
+            unsigned long copy = nitems < 18ul ? nitems : 18ul;
+            memcpy(out_hints, raw, (size_t)copy * sizeof(long));
+            *out_n = nitems;
+            ok = true;
+        }
+        (void)xa->xfree(raw);
+    }
+    return ok;
+}
+
 /* RFC-0030 §4.2 Linux · X11 overlay windows: no-compositor gating, in-process fake compositor
  * (_NET_WM_CM_S0 + XComposite ARGB pixel readback), _NET_WM_WINDOW_OPACITY, XShape click-through
  * + XTEST + CUSTOM_CHROME restore, and NO_ACTIVATE (WM_HINTS.input=False, _NET_WM_USER_TIME=0,
@@ -7710,6 +7794,133 @@ static void test_x11_overlay_sdl3(void)
     LNV_CHECK(cx.window_click_through);
     LNV_CHECK(cx.window_no_activate);
     LNV_CHECK_EQ_U64(cx.window_materials, 0u);
+
+    /* 2b. Verify WM properties on 32-bit ARGB windows match normal SDL windows with the same flags
+     * (_MOTIF_WM_HINTS decorations, _NET_WM_STATE, WM_NORMAL_HINTS, WM_CLASS, _NET_WM_PID,
+     * WM_CLIENT_MACHINE, WM_PROTOCOLS _NET_WM_PING, no _NET_WM_BYPASS_COMPOSITOR=1, and post-create
+     * setters still transition cleanly). */
+    {
+        unsigned long a_mwm = xa.intern_atom(dpy2, "_MOTIF_WM_HINTS", 0);
+        unsigned long a_state = xa.intern_atom(dpy2, "_NET_WM_STATE", 0);
+        unsigned long a_above = xa.intern_atom(dpy2, "_NET_WM_STATE_ABOVE", 0);
+        unsigned long a_skip_tb = xa.intern_atom(dpy2, "_NET_WM_STATE_SKIP_TASKBAR", 0);
+        unsigned long a_skip_pg = xa.intern_atom(dpy2, "_NET_WM_STATE_SKIP_PAGER", 0);
+        unsigned long a_nh = xa.intern_atom(dpy2, "WM_NORMAL_HINTS", 0);
+        unsigned long a_cls = xa.intern_atom(dpy2, "WM_CLASS", 0);
+        unsigned long a_pid = xa.intern_atom(dpy2, "_NET_WM_PID", 0);
+        unsigned long a_mach = xa.intern_atom(dpy2, "WM_CLIENT_MACHINE", 0);
+        unsigned long a_proto = xa.intern_atom(dpy2, "WM_PROTOCOLS", 0);
+        unsigned long a_del = xa.intern_atom(dpy2, "WM_DELETE_WINDOW", 0);
+        unsigned long a_ping = xa.intern_atom(dpy2, "_NET_WM_PING", 0);
+        unsigned long a_bypass = xa.intern_atom(dpy2, "_NET_WM_BYPASS_COMPOSITOR", 0);
+        LnvPlatformWindow *ref_a = NULL, *tr_a = NULL, *ref_b = NULL, *tr_b = NULL;
+        unsigned long ref_ax, tr_ax, ref_bx, tr_bx;
+        unsigned long rf_f = 0ul, rf_d = 0ul, tr_f = 0ul, tr_d = 0ul;
+        long rh[18], th[18];
+        unsigned long rn = 0ul, tn = 0ul;
+
+        /* Case A: borderless + always-on-top + utility + fixed-size (210x130). */
+        wd = lnv_platform_window_desc_default();
+        wd.width = 210; wd.height = 130; wd.title = "RefA";
+        wd.flags = LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP |
+                   LNV_PLATFORM_WINDOW_UTILITY | LNV_PLATFORM_WINDOW_HIDDEN;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &ref_a) == LNV_OK);
+        wd.title = "TrA";
+        wd.flags |= LNV_PLATFORM_WINDOW_TRANSPARENT;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &tr_a) == LNV_OK);
+        ref_ax = (unsigned long)ref_a->surface.window_id;
+        tr_ax = (unsigned long)tr_a->surface.window_id;
+        (void)xa.sync(dpy2, 0);
+
+        LNV_CHECK(x11_ov_read_mwm_decor_(&xa, dpy2, ref_ax, a_mwm, &rf_f, &rf_d));
+        LNV_CHECK(x11_ov_read_mwm_decor_(&xa, dpy2, tr_ax, a_mwm, &tr_f, &tr_d));
+        LNV_CHECK((rf_f & 2ul) != 0ul && rf_d == 0ul);
+        LNV_CHECK((tr_f & 2ul) != 0ul && tr_d == rf_d);
+
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, ref_ax, a_state, a_above));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_state, a_above));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, ref_ax, a_state, a_skip_tb));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_state, a_skip_tb));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, ref_ax, a_state, a_skip_pg));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_state, a_skip_pg));
+
+        LNV_CHECK(x11_ov_read_normal_hints_(&xa, dpy2, ref_ax, a_nh, rh, &rn));
+        LNV_CHECK(x11_ov_read_normal_hints_(&xa, dpy2, tr_ax, a_nh, th, &tn));
+        LNV_CHECK(rn >= 9ul && tn >= 9ul);
+        LNV_CHECK((rh[0] & 0x30L) == 0x30L); /* PMinSize (1<<4) | PMaxSize (1<<5) */
+        LNV_CHECK((th[0] & 0x30L) == 0x30L);
+        LNV_CHECK_EQ_INT((int)th[5], (int)rh[5]); /* min_width */
+        LNV_CHECK_EQ_INT((int)th[6], (int)rh[6]); /* min_height */
+        LNV_CHECK_EQ_INT((int)th[7], (int)rh[7]); /* max_width */
+        LNV_CHECK_EQ_INT((int)th[8], (int)rh[8]); /* max_height */
+
+        LNV_CHECK(x11_ov_prop_bytes_eq_(&xa, dpy2, ref_ax, tr_ax, a_cls));
+        LNV_CHECK(x11_ov_prop_bytes_eq_(&xa, dpy2, ref_ax, tr_ax, a_mach));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_proto, a_del));
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_proto, a_ping));
+        {
+            unsigned long at1 = 0ul, n1 = 0ul, aftr1 = 0ul, at2 = 0ul, n2 = 0ul, aftr2 = 0ul;
+            int af1 = 0, af2 = 0;
+            unsigned char *r1 = NULL, *r2 = NULL;
+            LNV_CHECK(xa.get_window_property(dpy2, ref_ax, a_pid, 0L, 4L, 0, 0ul, &at1, &af1, &n1, &aftr1, &r1) == 0);
+            LNV_CHECK(xa.get_window_property(dpy2, tr_ax, a_pid, 0L, 4L, 0, 0ul, &at2, &af2, &n2, &aftr2, &r2) == 0);
+            LNV_CHECK(r1 != NULL && r2 != NULL && af1 == 32 && af2 == 32 && n1 == 1ul && n2 == 1ul);
+            if (r1 != NULL && r2 != NULL && af1 == 32 && af2 == 32 && n1 == 1ul && n2 == 1ul) {
+                LNV_CHECK(*(const long *)(const void *)r1 == *(const long *)(const void *)r2);
+            }
+            if (r1 != NULL) (void)xa.xfree(r1);
+            if (r2 != NULL) (void)xa.xfree(r2);
+            r1 = NULL; at1 = 0ul; n1 = 0ul; af1 = 0;
+            if (xa.get_window_property(dpy2, tr_ax, a_bypass, 0L, 4L, 0, 0ul, &at1, &af1, &n1, &aftr1, &r1) == 0 &&
+                r1 != NULL) {
+                if (af1 == 32 && n1 >= 1ul) LNV_CHECK(*(const long *)(const void *)r1 != 1L);
+                (void)xa.xfree(r1);
+            }
+        }
+        /* Post-create set_always_on_top toggle works cleanly on transparent window. */
+        LNV_CHECK_OK(lnv_platform_window_set_always_on_top(tr_a, false));
+        (void)xa.sync(dpy2, 0);
+        LNV_CHECK(!x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_state, a_above));
+        LNV_CHECK_OK(lnv_platform_window_set_always_on_top(tr_a, true));
+        (void)xa.sync(dpy2, 0);
+        LNV_CHECK(x11_ov_prop_has_atom_(&xa, dpy2, tr_ax, a_state, a_above));
+
+        /* Case B: bordered + resizable (240x150), plus post-create min/max size setters. */
+        wd = lnv_platform_window_desc_default();
+        wd.width = 240; wd.height = 150; wd.title = "RefB";
+        wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &ref_b) == LNV_OK);
+        wd.title = "TrB";
+        wd.flags |= LNV_PLATFORM_WINDOW_TRANSPARENT;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &tr_b) == LNV_OK);
+        ref_bx = (unsigned long)ref_b->surface.window_id;
+        tr_bx = (unsigned long)tr_b->surface.window_id;
+        (void)xa.sync(dpy2, 0);
+
+        LNV_CHECK(x11_ov_read_mwm_decor_(&xa, dpy2, ref_bx, a_mwm, &rf_f, &rf_d));
+        LNV_CHECK(x11_ov_read_mwm_decor_(&xa, dpy2, tr_bx, a_mwm, &tr_f, &tr_d));
+        LNV_CHECK((rf_f & 2ul) != 0ul && rf_d == 1ul);
+        LNV_CHECK((tr_f & 2ul) != 0ul && tr_d == rf_d);
+        LNV_CHECK(!x11_ov_prop_has_atom_(&xa, dpy2, tr_bx, a_state, a_above));
+        LNV_CHECK(x11_ov_read_normal_hints_(&xa, dpy2, tr_bx, a_nh, th, &tn));
+        LNV_CHECK((th[0] & 0x30L) == 0L);
+
+        LNV_CHECK_OK(lnv_platform_window_set_min_size(tr_b, 120, 80));
+        LNV_CHECK_OK(lnv_platform_window_set_max_size(tr_b, 500, 400));
+        (void)xa.sync(tr_b->surface.display, 0);
+        (void)xa.sync(dpy2, 0);
+        LNV_CHECK(x11_ov_read_normal_hints_(&xa, dpy2, tr_bx, a_nh, th, &tn));
+        LNV_CHECK(tn >= 9ul && (th[0] & 0x30L) == 0x30L);
+        LNV_CHECK_EQ_INT((int)th[5], 120);
+        LNV_CHECK_EQ_INT((int)th[6], 80);
+        LNV_CHECK_EQ_INT((int)th[7], 500);
+        LNV_CHECK_EQ_INT((int)th[8], 400);
+
+        lnv_platform_window_destroy(tr_b);
+        lnv_platform_window_destroy(ref_b);
+        lnv_platform_window_destroy(tr_a);
+        lnv_platform_window_destroy(ref_a);
+    }
 
     /* Create bottom window and a transparent + no-activate + custom-chrome overlay on top of it. */
     wd = lnv_platform_window_desc_default();

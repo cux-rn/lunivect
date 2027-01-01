@@ -217,7 +217,9 @@ struct LnvApp {
     LnvAppPrefsFlags prefs_flags;
     LnvSystemPrefs sys_prefs;
     bool has_sys_prefs;
-    bool platform_has_bg;        /* LnvPlatformCapsEx::window_background */
+    bool platform_has_bg;              /* LnvPlatformCapsEx::window_background */
+    bool platform_has_window_position; /* LnvPlatformCapsEx::window_position */
+    bool platform_has_back_intercept;  /* LnvPlatformCapsEx::back_intercept */
     LnvAppCallbacks cb;
     LnvWindow *windows;
     uint32_t focused_window_id;  /* last known focused window ID (0 = none; RFC-0026 §7.1) */
@@ -712,13 +714,10 @@ static void lnv_app_sync_window_insets_(LnvWindow *w)
 
 static void lnv_app_sync_back_intercept_(LnvApp *app)
 {
-    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvWindow *main_w = NULL;
     LnvWindow *it;
     bool want;
-    if (app == NULL || app->platform == NULL) return;
-    (void)lnv_platform_caps_ex(app->platform, &cx);
-    if (!cx.back_intercept) return;
+    if (app == NULL || app->platform == NULL || !app->platform_has_back_intercept) return;
     for (it = app->windows; it != NULL; it = it->next) {
         if (!it->dead && !it->is_floating_aux && it->pw != NULL) {
             main_w = it;
@@ -1284,11 +1283,9 @@ static bool lnv_app_window_desktop_origin_(const LnvPlatformWindow *pw, float *o
 static void lnv_app_tell_place_(LnvApp *app, const LnvWindow *w)
 {
     const LnvWindow *owner = w->is_floating_aux ? w->owner_window : w;
-    LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
     float x = 0.0f, y = 0.0f, units = 1.0f;
     int32_t dw = 0, dh = 0;
-    if (owner == NULL || owner->dead || owner->ui == NULL || w->pw == NULL || lnv_platform_caps_ex(app->platform, &caps_ex) != LNV_OK ||
-        !caps_ex.window_position) {
+    if (owner == NULL || owner->dead || owner->ui == NULL || w->pw == NULL || !app->platform_has_window_position) {
         return;
     }
     lnv_platform_window_size(w->pw, &dw, &dh);
@@ -3529,6 +3526,8 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         LnvGpuCaps gc = lnv_gpu_caps_init();
         (void)lnv_platform_caps_ex(app->platform, &cx);
         app->platform_has_bg = cx.window_background;
+        app->platform_has_window_position = cx.window_position;
+        app->platform_has_back_intercept = cx.back_intercept;
         /* Only DXGI swapchains can be larger than their window; the others follow its real size. */
         if (cx.resize_ahead && lnv_gpu_device_caps(app->device, &gc) == LNV_OK &&
             (gc.backend == LNV_GPU_BACKEND_D3D11 || gc.backend == LNV_GPU_BACKEND_D3D12)) {
