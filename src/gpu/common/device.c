@@ -379,7 +379,22 @@ static void lnv_gpu_upload_reset_slot_(LnvGpuDevice *dev, LnvGpuUploadSlot_ *slo
     if (n == 0) return;
     if (n == 1u) {
         LnvGpuUploadChunk_ *c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, 0);
+        const uint64_t used = c->used;
         c->used = c->flushed = 0;
+        if (c->capacity <= dev->ring_size || used > c->capacity / 4u) {
+            slot->quiet = 0;
+            slot->quiet_most = 0;
+            return;
+        }
+        /* One picture needed that much, and nothing since: it would stay as long as the program (KI-2307). */
+        if (used > slot->quiet_most) slot->quiet_most = used;
+        if (++slot->quiet < LNV_GPU_UPLOAD_QUIET_FRAMES) return;
+        lnv_gpu_upload_release_chunk_(dev, c);
+        lnv_vec_clear(&slot->chunks);
+        slot->next_capacity = lnv_gpu_next_pow2_u64_(slot->quiet_most);
+        if (slot->next_capacity < dev->ring_size) slot->next_capacity = dev->ring_size;
+        slot->quiet = 0;
+        slot->quiet_most = 0;
         return;
     }
     /* The frame outgrew one chunk: replace the chunks by one large enough for that demand. */
@@ -392,6 +407,8 @@ static void lnv_gpu_upload_reset_slot_(LnvGpuDevice *dev, LnvGpuUploadSlot_ *slo
     total = lnv_gpu_next_pow2_u64_(total);
     if (total > LNV_GPU_UPLOAD_MAX_ALLOC) total = LNV_GPU_UPLOAD_MAX_ALLOC;
     if (total > slot->next_capacity) slot->next_capacity = total;
+    slot->quiet = 0;
+    slot->quiet_most = 0;
 }
 
 LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align, LnvGpuUploadChunk_ **out_chunk,

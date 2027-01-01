@@ -39,7 +39,7 @@
 - **帧编号**：设备维护单调递增的 `submit_frame` 与 `completed_frame`（通过 fence/timeline semaphore/`MTLCommandBuffer` 完成回调获得）。
 - **延迟销毁**：`lnv_gpu_*_destroy` 把底层对象放入 `retire_queue[submit_frame]`；当 `completed_frame >= 该帧` 时真正释放。
 - **多帧并行**：默认 2 帧在途（可配 1–3）。每帧的上传缓冲/常量环形缓冲按帧分区，只在该帧完成后复用。
-- **上传**：小块数据走每帧线性"暂存环"；大纹理走独立暂存缓冲 + 拷贝命令，完成后归还。
+- **上传**：小块数据走每帧线性"暂存环"；大纹理走独立暂存缓冲 + 拷贝命令，完成后归还。暂存环不够时换成放得下那一帧的，连续 30 次用不到四分之一再换回小的。
 - **借用资源**（Embedded 导入）：标记 `LNV_GPU_RESOURCE_BORROWED`，延迟销毁只释放包装，不释放原生对象。
 - **设备丢失**：每个 GPU 资源保留重建描述（`desc` + 初始数据来源：CPU 副本 / 可重新加载的 URI / 由所有者回调重建）。默认**不保留**大纹理 CPU 副本；改为在重建时回调所有者（Render2D 图集可从字形缓存重新光栅化，图片可从 URI 重新解码）。无法重建的资源被标记为失效，并向应用发送 `LNV_EVENT_GPU_RESOURCES_LOST` 事件。
   - **Phase 1 实现（RFC-0001）**：
