@@ -5,10 +5,27 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  call:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/windows-arm.yml
-    with:
-      builds: win-msvc-release
-      some: 'lnv_a11y_win32_tests a11y.win32.'
+  sdk:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-arm64
+        with:
+          graphics: 'no'
+      - shell: bash
+        run: |
+          echo "pkgconf==3.0.7.post0 --hash=sha256:3716a2a2b2dca3466589b371e5bfa88bb5a4e84e4e7a3771ce14b112a0965f05" > "$RUNNER_TEMP/pkgconf.txt"
+          python -m pip install -q --require-hashes -r "$RUNNER_TEMP/pkgconf.txt"
+          python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
+      - shell: pwsh
+        run: |
+          cmake --preset win-msvc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_TESTS=OFF
+          cmake --build --preset win-msvc-release
+          $t = Get-Date
+          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          $code = $LASTEXITCODE
+          "the check took $([int]((Get-Date) - $t).TotalSeconds) s, and ended with $code"
+          exit $code
