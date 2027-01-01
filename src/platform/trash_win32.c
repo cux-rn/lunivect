@@ -180,13 +180,7 @@ LnvResult lnv_trash_(const char *path)
     if (r == LNV_OK) r = lnv_fs_stat(path, 0u, &job.info);
     if (r != LNV_OK) return r;
     if (trash_is_cut_(os) || trash_is_off_(os)) return LNV_ERR_UNSUPPORTED;
-    job.path = os;
-    if (wcsncmp(os, L"\\\\?\\UNC\\", 8u) == 0) {
-        os[6] = L'\\';          /* "\\server\share\a" */
-        job.path = os + 6;
-    } else if (wcsncmp(os, L"\\\\?\\", 4u) == 0) {
-        job.path = os + 4;
-    }
+    job.path = wcsncmp(os, L"\\\\?\\", 4u) == 0 ? os + 4 : os;       /* not "\\?\UNC\...": trash_is_off_ has said no, a share is on no volume */
     job.result = LNV_ERR_IO;
     r = lnv_thread_create(NULL, trash_thread_, &job, "lnv trash", &thread);
     if (r != LNV_OK) return r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_IO;
