@@ -5149,7 +5149,17 @@ static void test_queue_out_of_memory(void)
             r = tq_queue_(&q, 1u);
             LNV_CHECK_OK(lnv_media_player_play(q.g.player));
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
-            else lnv_sleep_ns(40000000ULL);
+            else {
+                /* Until the thread that reads has run out of it, and not for a fixed time: on a busy machine it has not even begun by then. Once
+                 * it gets by with what there is, this waits to the end. */
+                int i;
+                for (i = 0; i < 500; ++i) {
+                    lnv_tracking_allocator_stats(&tracker, &st);
+                    if (st.failed_count != 0u) break;
+                    lnv_sleep_ns(1000000ULL);
+                }
+                lnv_sleep_ns(40000000ULL);
+            }
             lnv_tracking_allocator_fail_after(&tracker, -1);
             tq_run_(&q, 900);
             there = q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED] == 1u;
