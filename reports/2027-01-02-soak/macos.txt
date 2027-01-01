@@ -1,0 +1,36 @@
+lnv_soak on macos-latest (Apple M1, virtual, Metal), commit 7c32d152a
+https://github.com/cux-rn/lunivect/actions/runs/53190303548 - what the program printed
+
+==== lnv_soak --minutes 4
+20 rounds of 8 loads, 1.4 s for each load, on Apple Paravirtual device
+   1  heap   8943.3 KB in   4686  process   159.2 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.51 ms, p99  10.59, of 684
+   2  heap   8943.2 KB in   4684  process   303.1 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.53 ms, p99   2.03, of 684
+   3  heap   8943.4 KB in   4684  process   290.7 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.53 ms, p99   2.28, of 684
+   4  heap   8943.4 KB in   4684  process   318.3 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.54 ms, p99   2.39, of 684
+   5  heap   8943.4 KB in   4684  process   317.8 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.55 ms, p99   4.68, of 683
+   6  heap   8943.4 KB in   4684  process   331.4 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.57 ms, p99   4.93, of 668
+   7  heap   8943.4 KB in   4684  process   323.6 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.56 ms, p99   4.67, of 684
+   8  heap   8943.4 KB in   4684  process   313.3 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.53 ms, p99   3.98, of 684
+   9  heap   8943.4 KB in   4684  process   338.8 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.53 ms, p99   2.81, of 683
+  10  heap   8943.4 KB in   4684  process   338.2 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.53 ms, p99   3.88, of 684
+  11  heap   8943.4 KB in   4684  process   296.3 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.55 ms, p99   2.73, of 684
+  12  heap   8943.4 KB in   4684  process   210.3 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.55 ms, p99   3.99, of 684
+  13  heap   8943.4 KB in   4684  process   209.7 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.58 ms, p99   3.53, of 684
+  14  heap   8943.4 KB in   4684  process   216.3 MB  gpu     0.0 MB  handles    11  threads   7  frame   0.61 ms, p99   3.86, of 683
+  15  heap   8943.4 KB in   4684  process   294.4 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.58 ms, p99   2.99, of 683
+  16  heap   8943.4 KB in   4684  process   217.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.53 ms, p99   2.35, of 684
+  17  heap   8943.4 KB in   4684  process   324.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.55 ms, p99   2.82, of 684
+  18  heap   8943.4 KB in   4684  process   343.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.53 ms, p99   2.82, of 684
+  19  heap   8943.4 KB in   4684  process   349.6 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.56 ms, p99   2.67, of 684
+  20  heap   8943.4 KB in   4684  process   327.6 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.54 ms, p99   2.75, of 683
+the device was lost 40 times and came back 40 times, 400 pictures
+rounds 6 to 20:
+  heap bytes     level        9158069  each round         +0.0  growth             +0 of        91581  rising 0.50
+  heap blocks    level           4684  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level      339364672  each round    +496981.3  growth       +6957739 of     16968234  rising 0.53
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level             11  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level              7  each round         +0.1  growth             +1 of            2  rising 0.76
+  frame us       level            551  each round         +0.3  growth             +4 of          300  rising 0.53
+  frame p99 us   level           2992  each round       -135.6  growth          -1898 of            0  rising 0.22
+passed

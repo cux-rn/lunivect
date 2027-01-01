@@ -51,6 +51,7 @@
 #    include <fcntl.h>
 #    include <poll.h>
 #    include <signal.h>
+#    include <sys/stat.h>
 #    include <sys/wait.h>
 #    include <unistd.h>
 #  endif
@@ -6884,9 +6885,18 @@ static void test_media_controls_sdl3(void)
         const char *req_env = getenv("LNV_TEST_REQUIRE_DBUS");
         bool req_dbus = (req_env != NULL && strcmp(req_env, "1") == 0);
         if (bus_addr == NULL || bus_addr[0] == '\0') {
-            LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);
+            /* A session of systemd has its bus in XDG_RUNTIME_DIR, and then it is used without the variable too. */
+            const char *runtime = getenv("XDG_RUNTIME_DIR");
+            char socket_path[512];
+            struct stat st;
+            const int n = runtime != NULL ? snprintf(socket_path, sizeof(socket_path), "%s/bus", runtime) : -1;
+            const bool bus_there = n > 0 && (size_t)n < sizeof(socket_path) && stat(socket_path, &st) == 0 && S_ISSOCK(st.st_mode);
+            const LnvResult rc = lnv_media_controls_create(f.p, NULL, &md, &mc);
+            LNV_CHECK(rc == LNV_ERR_UNSUPPORTED || (bus_there && rc == LNV_OK));
+            lnv_media_controls_destroy(mc);
+            mc = NULL;
             LNV_REQUIRE(!req_dbus);
-            printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (verified UNSUPPORTED)\n");
+            printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (%s)\n", lnv_result_name(rc));
         } else {
             char bus_name[280];
             char dest_arg[300];

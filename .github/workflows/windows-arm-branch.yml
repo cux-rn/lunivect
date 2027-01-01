@@ -10,4 +10,5 @@ jobs:
       contents: read
     uses: ./.github/workflows/windows-arm.yml
     with:
-      builds: 'all'
+      builds: win-msvc-release
+      some: 'lnv_soak --minutes 4 --leak device'

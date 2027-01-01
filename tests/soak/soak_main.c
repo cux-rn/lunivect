@@ -2,7 +2,7 @@
  * Lunivect soak test (T7-COMPAT-01): the same work again and again for minutes or hours, and whether anything grows or gets slower.
  * SPDX-License-Identifier: MIT
  *
- *   lnv_soak [--minutes 3] [--only list,text] [--software] [--own-desktop] [--leak memory|handle|window] [--test-judge]
+ *   lnv_soak [--minutes 3] [--only list,text] [--software] [--own-desktop] [--leak memory|handle|window|device] [--test-judge]
  *
  * It opens windows: on a computer that somebody is working with only with --own-desktop (Windows), where nobody sees them. No sound is made: the
  * audio is mixed by the engine without a device. It is not one of the default tests: .github/workflows/weekly.yml runs it for a few minutes,
@@ -577,7 +577,7 @@ static uint32_t soak_frame_times(const Soak *s, int64_t since_ns, double out[SOA
     return k;
 }
 
-typedef enum SoakLeak { SOAK_LEAK_NONE, SOAK_LEAK_MEMORY, SOAK_LEAK_HANDLE, SOAK_LEAK_WINDOW } SoakLeak;
+typedef enum SoakLeak { SOAK_LEAK_NONE, SOAK_LEAK_MEMORY, SOAK_LEAK_HANDLE, SOAK_LEAK_WINDOW, SOAK_LEAK_DEVICE } SoakLeak;
 
 /* To see that a leak is found: a little of it in each round. */
 static void soak_leak(Soak *s, SoakLeak leak)
@@ -598,11 +598,22 @@ static void soak_leak(Soak *s, SoakLeak leak)
         d.ui = true;
         d.flags |= LNV_PLATFORM_WINDOW_HIDDEN;
         (void)lnv_window_create(s->app, &d, &w);
+    } else if (leak == SOAK_LEAK_DEVICE) {
+        /* 2 MB that the driver has: they are gone when the device is lost. */
+        static const uint32_t pixels[1024 * 512] = { 0u };
+        LnvGpuTextureDesc d = lnv_gpu_texture_desc_default();
+        const LnvGpuTextureData data = { pixels, 1024u * 4u };
+        LnvGpuTexture t = { 0u };
+        d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        d.width = 1024u;
+        d.height = 512u;
+        d.usage = LNV_GPU_TEXTURE_SAMPLED;
+        soak_must(s, lnv_gpu_texture_create(lnv_app_device(s->app), &d, &data, &t), "a texture to forget");
     }
 }
 
-static const SoakLeak g_leaks[] = { SOAK_LEAK_MEMORY, SOAK_LEAK_HANDLE, SOAK_LEAK_WINDOW };
-static const char *const g_leak_names[] = { "memory", "handle", "window" };
+static const SoakLeak g_leaks[] = { SOAK_LEAK_MEMORY, SOAK_LEAK_HANDLE, SOAK_LEAK_WINDOW, SOAK_LEAK_DEVICE };
+static const char *const g_leak_names[] = { "memory", "handle", "window", "device" };
 
 int main(int argc, char **argv)
 {
@@ -627,7 +638,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[a], "--only") == 0 && a + 1 < argc) only = argv[++a];
         else if (strcmp(argv[a], "--leak") == 0 && a + 1 < argc) {
             ++a;
-            for (i = 0u; i < 3u; ++i) leak = strcmp(argv[a], g_leak_names[i]) == 0 ? g_leaks[i] : leak;
+            for (i = 0u; i < 4u; ++i) leak = strcmp(argv[a], g_leak_names[i]) == 0 ? g_leaks[i] : leak;
         } else {
             fprintf(stderr, "lnv_soak: what is \"%s\"?\n", argv[a]);
             return 2;

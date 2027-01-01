@@ -47,6 +47,8 @@ UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
 
 # Shared closed-status markers (same rule as tools/release/check_release.py).
 CLOSED_MARKERS = ("已解决", "fixed", "mitigated", "closed")
+# Everything else that a status may begin with: written, but not tried everywhere, is still open.
+OPEN_MARKERS = ("open", "partial", "implemented", "in progress", "not started", "blocked")
 
 _META_FIELDS = ("影响", "状态", "登记")
 
@@ -81,6 +83,12 @@ def is_closed_status(status: str) -> bool:
     """Return True if a KI status starts with a closed/mitigated marker."""
     lead = re.sub(r"^[\*\s`]+", "", status.lower())
     return any(lead.startswith(tok) for tok in CLOSED_MARKERS)
+
+
+def is_known_status(status: str) -> bool:
+    """Return True if a KI status starts with one of the words that say whether it is closed."""
+    lead = re.sub(r"^[\*\s`]+", "", status.lower())
+    return any(re.match(re.escape(tok) + r"(?![a-z])", lead) for tok in CLOSED_MARKERS + OPEN_MARKERS)
 
 
 def unescape_table_cell(cell: str) -> str:
@@ -337,6 +345,10 @@ def check_known_issues(
     """Validate docs/known-issues/ and verify every ID in KNOWN_ISSUES.md has an entry file."""
     entries, errors = load_entries(ki_dir, repo_root=repo_root)
     entry_ids = {e.id for e in entries}
+    for entry in entries:
+        if not is_known_status(entry.status):
+            label = entry.source.relative_to(repo_root).as_posix() if repo_root and repo_root in entry.source.parents else entry.source.as_posix()
+            errors.append(f"{label}: status '{_one_line_preview(entry.status, 40)}' must begin with one of: {', '.join(CLOSED_MARKERS + OPEN_MARKERS)}")
 
     if table_path is not None and table_path.is_file():
         t_label = (
