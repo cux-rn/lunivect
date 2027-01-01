@@ -5,10 +5,38 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  call:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/windows-arm.yml
-    with:
-      builds: win-msvc-release
-      some: 'lnv_soak --minutes 0.7 --only images; lnv_soak --minutes 0.7 --only audio; lnv_soak --minutes 0.7 --only lost; lnv_soak --minutes 0.7 --only resize'
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [process, task]
+    steps:
+      - if: matrix.how == 'process'
+        shell: pwsh
+        run: |
+          $p = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0'" `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\layers.log" -RedirectStandardError "$env:RUNNER_TEMP\layers.err"
+          "pid $($p.Id)"; $p.Id > "$env:RUNNER_TEMP\pid"
+      - if: matrix.how == 'task'
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\layers.log"
+          $a = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c dism /online /add-capability /capabilityname:Tools.Graphics.DirectX~~~~0.0.1.0 /norestart > `"$log`" 2>&1"
+          Register-ScheduledTask -TaskName lnv-layers -Action $a -User SYSTEM -RunLevel Highest -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -Priority 4) | Out-Null
+          Start-ScheduledTask lnv-layers
+          (Get-ScheduledTask lnv-layers).State
+      - shell: pwsh
+        run: |
+          $t = Get-Date
+          for ($i = 0; $i -lt 60; $i++) {
+            $alive = if (Test-Path "$env:RUNNER_TEMP\pid") { [bool](Get-Process -Id (Get-Content "$env:RUNNER_TEMP\pid") -ErrorAction SilentlyContinue) } else { (Get-ScheduledTask lnv-layers).State }
+            $files = (Test-Path "$env:SystemRoot\System32\d3d11_3SDKLayers.dll"), (Test-Path "$env:SystemRoot\System32\d3d12SDKLayers.dll")
+            $busy = (Get-Process TiWorker, DismHost, TrustedInstaller -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$([int]$_.CPU)" }) -join ' '
+            "{0,4:n0} s alive={1} files={2} {3}" -f ((Get-Date) - $t).TotalSeconds, $alive, ($files -join ','), $busy
+            if ($files[0] -and $files[1] -and "$alive" -notin 'True', 'Running') { break }
+            Start-Sleep 15
+          }
+          Get-Content "$env:RUNNER_TEMP\layers.log", "$env:RUNNER_TEMP\layers.err" -ErrorAction SilentlyContinue | Select-Object -Last 15
+          (Get-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0').State
