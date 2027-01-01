@@ -16,6 +16,8 @@ LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn fn, voi
     }
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
     if (platform->kind != LNV_PLATFORM_BACKEND_HOST) return lnv_win32_set_drop_handler_(platform, fn, user, name);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    if (platform->kind != LNV_PLATFORM_BACKEND_HOST) return lnv_x11_set_drop_handler_(platform, fn, user, name);
 #endif
     LNV_UNUSED(user);
     return fn == NULL ? LNV_OK : LNV_ERR_UNSUPPORTED;      /* App asks everywhere: no error for the log */

@@ -76,6 +76,10 @@
 #if defined(LNV_UNITY_SDL3)
 #  include "../../src/platform/backend_sdl3.c"
 #  if defined(__linux__) && !defined(__ANDROID__)
+#    include "../../src/platform/x11_common.c"
+#    include "../../src/platform/clipboard_x11.c"
+#    include "../../src/platform/clipboard_offer_x11.c"
+#    include "../../src/platform/drop_in_x11.c"
 #    include "../../src/platform/drag_out_x11.c"
 #    include "../../src/platform/drag_out_wayland.c"
 #  endif

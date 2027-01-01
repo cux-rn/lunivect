@@ -29,6 +29,9 @@ LNV_DECLARE_SUITE(ios_files)
 #if defined(LNV_TEST_PLATFORM_SDL3)
 LNV_DECLARE_SUITE(platform_sdl3)
 LNV_DECLARE_SUITE(platform_hotkeys_sdl3)
+#  if defined(__linux__) && !defined(__ANDROID__)
+LNV_DECLARE_SUITE(x11_transfer)
+#  endif
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -55,6 +58,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_PLATFORM_SDL3)
     LNV_SUITE_REF(platform_sdl3),
     LNV_SUITE_REF(platform_hotkeys_sdl3),
+#  if defined(__linux__) && !defined(__ANDROID__)
+    LNV_SUITE_REF(x11_transfer),
+#  endif
 #endif
 };
 

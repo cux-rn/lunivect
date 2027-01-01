@@ -437,6 +437,12 @@ struct LnvPlatform {
     void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
     const LnvWin32DragForTest_ *win32_drag_for_test;   /* NULL: the real ones */
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    void *x11_clip;                    /* lazy native X11 CLIPBOARD state (clipboard_x11.c) */
+    void (*drop_in_pump)(LnvPlatform *p);
+    void (*drop_in_end)(LnvPlatform *p);
+    bool (*drop_in_busy)(const LnvPlatform *p);
+#endif
 };
 
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */

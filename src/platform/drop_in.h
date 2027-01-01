@@ -20,6 +20,9 @@ void lnv_win32_drop_clear_fn_for_test_(LnvPlatform *p);
 /* backend_sdl3.c */
 float lnv_sdl_win32_pixels_per_dip_(const LnvPlatformWindow *w);
 void lnv_sdl_win32_accept_drops_(bool on);
+#elif defined(__linux__) && !defined(__ANDROID__)
+LnvResult lnv_x11_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, const char *name);
+unsigned long lnv_sdl_x11_drag_owner_win_(const LnvPlatform *p);
 #endif
 
 LNV_EXTERN_C_END

@@ -79,8 +79,8 @@ LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char
 
 #endif
 
-#if defined(_WIN32) || defined(LNV_PLATFORM_HAS_IOS)
-/* Reading on another thread, where the system can: Windows (clipboard_offer_win32.c) and iOS (ios_clipboard.m). */
+#if defined(_WIN32) || defined(LNV_PLATFORM_HAS_IOS) || (defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3))
+/* Reading asynchronously where the system can: Windows (clipboard_offer_win32.c), iOS (ios_clipboard.m), Linux X11 (clipboard_offer_x11.c). */
 #define LNV_CLIP_ASIDE_ 1
 LnvResult lnv_clip_aside_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read);
 void lnv_clip_aside_forget_(LnvClipReads_ *reads, uint64_t id);
