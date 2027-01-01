@@ -44,22 +44,30 @@ typedef struct LnvFswRoot_ {
 } LnvFswRoot_;
 
 typedef struct LnvFswPending_ {
-    bool alive;
-    bool live;                  /* in the hash map: later events for this path may still be merged into it */
-    LnvFsWatchId watch_id;
-    LnvFsWatchKind kind;
-    uint32_t is_dir;            /* 0, 1 or LNV_FSW_DIR_UNKNOWN_ */
     int64_t last_ns;
     int64_t deadline_ns;        /* never earlier than that of the entry before it */
     char *path;
-    size_t path_len;
-    size_t path_alloc;
     char *old_path;
-    size_t old_path_len;
-    size_t old_path_alloc;
+    LnvFsWatchId watch_id;
+    LnvFsWatchKind kind;
+    uint32_t path_len;
+    uint32_t old_path_len;
     uint32_t prev;
     uint32_t next;
     uint32_t hash_next;
+    uint32_t seq;               /* monotonic append order for FIFO tie-breaks */
+    /* Intrusive RB-trees ordered by (watch_id, path / old_path, seq) for entries below a directory (KI-367). */
+    uint32_t pt_left;
+    uint32_t pt_right;
+    uint32_t pt_parent;
+    uint32_t ot_left;
+    uint32_t ot_right;
+    uint32_t ot_parent;
+    uint32_t path_head4;        /* big-endian first 4 bytes of path to skip pointer chase during tree walk */
+    uint8_t alive;
+    uint8_t live;               /* in the hash map: later events for this path may still be merged into it */
+    uint8_t is_dir;             /* 0, 1 or LNV_FSW_DIR_UNKNOWN_ */
+    uint8_t tree_flags;         /* bit 0: in path tree, 1: path red, 2: in old tree, 3: old red */
 } LnvFswPending_;
 
 typedef struct LnvFswRead_ {
@@ -88,8 +96,11 @@ typedef struct LnvFswTestHooks_ {
     LnvAtomicU32 fail_list_err; /* next mid-listing FindNextFileW/readdir call fails with this error (KI-388) */
     LnvAtomicU32 place_verify_calls; /* Windows: count of slow reopen-verify calls in lnv_fsw_win_moved_ (KI-2055) */
     LnvAtomicU32 mangle_place_once;  /* Windows: simulate one mangled VOLUME_NAME_NONE answer in lnv_fsw_win_moved_ */
+    uint64_t dir_scan_steps;         /* queue entries visited while finding descendants of a dir (KI-367) */
     void (*on_list)(void *user); /* called by the worker at three points of listing a directory, without the lock */
     void *on_list_user;
+    void (*on_mount_stat)(const char *path, void *user); /* Linux: called before mountinfo lstat without lock (KI-2404) */
+    void *on_mount_stat_user;
 } LnvFswTestHooks_;
 
 struct LnvFsWatch {
@@ -117,8 +128,10 @@ struct LnvFsWatch {
     uint32_t free_head;
     uint32_t fifo_head;
     uint32_t fifo_tail;
+    uint32_t next_seq;
     uint32_t *buckets;
     uint32_t bucket_count;
+    uint32_t path_tree_root;
     size_t string_bytes;
 
     /* Scratch string buffer holding strings returned by the last poll(). */
@@ -129,11 +142,14 @@ struct LnvFsWatch {
 
     /* The backend reports renames, so reads of the application have to be told apart from later changes. */
     bool has_renames;
+    bool path_tree_built;       /* path RB-tree is populated for the current non-empty queue burst */
+    bool old_tree_built;        /* old_path RB-tree is populated for the current non-empty queue burst */
     LnvFswReads_ *reads;
     uint32_t barrier_req;
     uint32_t barrier_done;
 
     LnvAtomicU32 bad_name;      /* 1 = a name that is not valid UTF-8 was skipped, 2 = and logged */
+    uint32_t old_tree_root;
 
     /* Diagnostic counter for idle zero-wakeup tests (atomic). */
     LnvAtomicU64 worker_wake_count;
@@ -196,6 +212,8 @@ void lnv_fsw_win_parse_for_test_(LnvFsWatch *w, LnvFsWatchId id, const void *rec
 #if defined(LNV_PLATFORM_LINUX)
 /* Returns the number of active inotify watches currently tracked for root `id`. */
 uint32_t lnv_fsw_lin_watched_count_for_test_(LnvFsWatch *w, LnvFsWatchId id);
+/* Triggers a mountinfo scan on the worker thread without requiring root/mount namespaces (KI-2404). */
+void lnv_fsw_lin_trigger_mountinfo_for_test_(LnvFsWatch *w);
 #endif
 
 /* Platform backend hooks implemented by fs_watch_win32.c / fs_watch_linux.c / fs_watch_macos.c / fs_watch_stub.c. */

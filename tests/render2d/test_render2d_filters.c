@@ -4810,9 +4810,383 @@ static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend)
     f.rt = rt_old;
     ft_destroy(&f);
 }
+
+/* ---- KI-2243: huge zoomed layer with REPEAT Gaussian blur must not allocate the whole extent ---- */
+
+typedef struct Ki2243Case_ {
+    LnvRect bounds;
+    LnvFilterOp ops[2];
+    uint32_t op_count;
+} Ki2243Case_;
+
+static void ki2243_draw_(LnvCanvas *c, void *user)
+{
+    const Ki2243Case_ *k = (const Ki2243Case_ *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint base = lnv_paint_solid(lnv_color8(20u, 40u, 200u, 255u));
+    LnvPaint right_edge = lnv_paint_solid(lnv_color8(240u, 20u, 20u, 255u));
+    LnvPaint bot_edge = lnv_paint_solid(lnv_color8(20u, 240u, 20u, 255u));
+    LnvPaint corner = lnv_paint_solid(lnv_color8(240u, 240u, 20u, 255u));
+    LnvPaint left_edge = lnv_paint_solid(lnv_color8(240u, 20u, 240u, 255u));
+    LnvPaint top_edge = lnv_paint_solid(lnv_color8(20u, 240u, 240u, 255u));
+    const float bx = k->bounds.x, by = k->bounds.y, bw = k->bounds.w, bh = k->bounds.h;
+    l.bounds = k->bounds;
+    l.filters = k->ops;
+    l.filter_count = k->op_count;
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, k->bounds, &base);
+    lnv_canvas_fill_rect(c, lnv_rect(bx, by, 100.0f, bh), &left_edge);
+    lnv_canvas_fill_rect(c, lnv_rect(bx, by, bw, 100.0f), &top_edge);
+    lnv_canvas_fill_rect(c, lnv_rect(bx + bw - 100.0f, by, 100.0f, bh), &right_edge);
+    lnv_canvas_fill_rect(c, lnv_rect(bx, by + bh - 100.0f, bw, 100.0f), &bot_edge);
+    lnv_canvas_fill_rect(c, lnv_rect(bx + bw - 100.0f, by + bh - 100.0f, 100.0f, 100.0f), &corner);
+    lnv_canvas_pop(c);
+}
+
+static void ki2243_draw_interior_(LnvCanvas *c, void *user)
+{
+    const Ki2243Case_ *k = (const Ki2243Case_ *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint green = lnv_paint_solid(lnv_color8(20u, 200u, 60u, 255u));
+    LnvPaint red = lnv_paint_solid(lnv_color8(240u, 20u, 20u, 255u));
+    l.bounds = k->bounds;
+    l.filters = k->ops;
+    l.filter_count = k->op_count;
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, k->bounds, &green);
+    lnv_canvas_fill_rect(c, lnv_rect(k->bounds.x + k->bounds.w - 60.0f, k->bounds.y, 60.0f, k->bounds.h), &red);
+    lnv_canvas_pop(c);
+}
+
+static uint64_t ki2243_pool_bytes_(const LnvRender2D *r)
+{
+    uint64_t bytes = 0u;
+    uint32_t i;
+    for (i = 0u; i < r->layer_pool_count; ++i) {
+        bytes += (uint64_t)r->layer_pool[i].width * r->layer_pool[i].height * 4u;
+    }
+    return bytes;
+}
+
+static void run_ki2243_blur_repeat_memory(LnvGpuBackend backend)
+{
+    int sub;
+    for (sub = 0; sub < 5; ++sub) {
+        FtFx f;
+        Ki2243Case_ k;
+        uint64_t bytes;
+        uint32_t saved_max;
+        if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+        saved_max = f.r2d->caps.max_texture_2d;
+        /* Cap max_texture_2d to 4096 so unfixed code stays fast (~64 MiB) instead of allocating 256 MiB. */
+        if (f.r2d->caps.max_texture_2d > 4096u) f.r2d->caps.max_texture_2d = 4096u;
+        memset(&k, 0, sizeof(k));
+        k.ops[0] = lnv_filter_blur(12.0f);
+        k.ops[0].u.blur.tile_mode = LNV_FILTER_TILE_REPEAT;
+        k.op_count = 1u;
+
+        if (sub == 0) {
+            /* Subcase 0: interior of a huge 6000x6000 layer, far from all 4 edges. */
+            k.bounds = lnv_rect(-3000.0f, -3000.0f, 6000.0f, 6000.0f);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki2243_draw_interior_, &k));
+            bytes = ki2243_pool_bytes_(f.r2d);
+            if (bytes > 4u * 1024u * 1024u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 interior pool bytes=%u KiB (want <= 4096 KiB)",
+                               (unsigned)(bytes >> 10));
+            }
+            ft_read(&f);
+            {
+                const unsigned char *mid = f.px + (size_t)60 * FT_PITCH + (size_t)80 * 4u;
+                const unsigned char *tl = f.px + (size_t)2 * FT_PITCH + (size_t)2 * 4u;
+                LNV_CHECK(mid[0] == 20u && mid[1] == 200u && mid[2] == 60u);
+                LNV_CHECK(tl[0] == 20u && tl[1] == 200u && tl[2] == 60u);
+            }
+        } else if (sub == 1) {
+            /* Subcase 1: top-left corner of 6000x6000 layer; left edge wraps to far-right RED, top wraps to far-bottom GREEN. */
+            const unsigned char *left_px, *top_px, *inside_px;
+            k.bounds = lnv_rect(0.0f, 0.0f, 6000.0f, 6000.0f);
+            /* Use base blue + distinct far-right red and far-bottom green (left/top edge stay blue at y=110/x=140). */
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki2243_draw_, &k));
+            bytes = ki2243_pool_bytes_(f.r2d);
+            if (bytes > 4u * 1024u * 1024u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 top-left pool bytes=%u KiB (want <= 4096 KiB)",
+                               (unsigned)(bytes >> 10));
+            }
+            ft_read(&f);
+            /* At (0, 110): right side x>=0 is left_edge (240,20,240), wrapped x<0 is right_edge (240,20,20):
+             * B drops from 240 to ~130 (unfixed without right edge would read blue/missing).
+             * At (140, 0): below y>=0 is top_edge (20,240,240), wrapped y<0 is bot_edge (20,240,20):
+             * B drops from 240 to ~130! */
+            left_px = f.px + (size_t)110 * FT_PITCH + (size_t)0 * 4u;
+            top_px = f.px + (size_t)0 * FT_PITCH + (size_t)140 * 4u;
+            inside_px = f.px + (size_t)115 * FT_PITCH + (size_t)150 * 4u;
+            if (left_px[0] < 200u || left_px[2] > 180u || left_px[2] < 80u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 top-left x=0 wrap got (%u,%u,%u), want R~240 B~130",
+                               (unsigned)left_px[0], (unsigned)left_px[1], (unsigned)left_px[2]);
+            }
+            if (top_px[1] < 200u || top_px[2] > 180u || top_px[2] < 80u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 top-left y=0 wrap got (%u,%u,%u), want G~240 B~130",
+                               (unsigned)top_px[0], (unsigned)top_px[1], (unsigned)top_px[2]);
+            }
+            LNV_CHECK(inside_px[2] >= 180u);
+        } else if (sub == 2) {
+            /* Subcase 2: bottom-right corner of 6000x6000 layer (bounds at -5840, -5880). */
+            const unsigned char *right_px, *bot_px;
+            k.bounds = lnv_rect(-5840.0f, -5880.0f, 6000.0f, 6000.0f);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki2243_draw_, &k));
+            bytes = ki2243_pool_bytes_(f.r2d);
+            if (bytes > 4u * 1024u * 1024u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 bottom-right pool bytes=%u KiB (want <= 4096 KiB)",
+                               (unsigned)(bytes >> 10));
+            }
+            ft_read(&f);
+            /* At (159, 5): x<160 is right_edge (240,20,20), wrapped x>=160 is left_edge (240,20,240) -> B~130. */
+            right_px = f.px + (size_t)5 * FT_PITCH + (size_t)159 * 4u;
+            /* At (5, 119): y<120 is bot_edge (20,240,20), wrapped y>=120 is top_edge (20,240,240) -> B~130. */
+            bot_px = f.px + (size_t)119 * FT_PITCH + (size_t)5 * 4u;
+            if (right_px[0] < 200u || right_px[2] < 80u || right_px[2] > 180u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 bottom-right x=159 wrap got (%u,%u,%u), want R~240 B~130",
+                               (unsigned)right_px[0], (unsigned)right_px[1], (unsigned)right_px[2]);
+            }
+            if (bot_px[1] < 200u || bot_px[2] < 80u || bot_px[2] > 180u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 bottom-right y=119 wrap got (%u,%u,%u), want G~240 B~130",
+                               (unsigned)bot_px[0], (unsigned)bot_px[1], (unsigned)bot_px[2]);
+            }
+        } else if (sub == 3) {
+            /* Subcase 3: exact pixel-for-pixel match between a 6000x6000 strip-wrapped layer and a 320x240 reference
+             * layer that has the exact same border bands within reach of the top-left corner. */
+            unsigned char *ref_px = (unsigned char *)malloc((size_t)FT_PITCH * FT_H);
+            LNV_REQUIRE(ref_px != NULL);
+            k.bounds = lnv_rect(0.0f, 0.0f, 320.0f, 240.0f);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki2243_draw_, &k));
+            ft_read(&f);
+            memcpy(ref_px, f.px, (size_t)FT_PITCH * FT_H);
+
+            k.bounds = lnv_rect(0.0f, 0.0f, 6000.0f, 6000.0f);
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki2243_draw_, &k));
+            ft_read(&f);
+            {
+                int x, y, worst = 0;
+                for (y = 0; y < 80; ++y) {
+                    for (x = 0; x < 80; ++x) {
+                        int ch;
+                        const unsigned char *a = f.px + (size_t)y * FT_PITCH + (size_t)x * 4u;
+                        const unsigned char *b = ref_px + (size_t)y * FT_PITCH + (size_t)x * 4u;
+                        for (ch = 0; ch < 4; ++ch) {
+                            int d = (int)a[ch] - (int)b[ch];
+                            if (d < 0) d = -d;
+                            if (d > worst) worst = d;
+                        }
+                    }
+                }
+                if (worst > 2) {
+                    lnv_test_failf(__FILE__, __LINE__, "ki2243 6000x6000 vs 320x240 corner max diff=%d (want <= 2)", worst);
+                }
+            }
+            free(ref_px);
+        } else {
+            /* Subcase 4: multi-step [COLOR_MATRIX(swap R<->G), BLUR(REPEAT)] on 6000x6000 stays low-memory and wraps. */
+            static const float swap_rg[20] = {
+                0, 1, 0, 0, 0,
+                1, 0, 0, 0, 0,
+                0, 0, 1, 0, 0,
+                0, 0, 0, 1, 0
+            };
+            const unsigned char *left_px;
+            k.bounds = lnv_rect(0.0f, 0.0f, 6000.0f, 6000.0f);
+            k.ops[0] = lnv_filter_color_matrix(swap_rg);
+            k.ops[1] = lnv_filter_blur(12.0f);
+            k.ops[1].u.blur.tile_mode = LNV_FILTER_TILE_REPEAT;
+            k.op_count = 2u;
+            LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki2243_draw_, &k));
+            bytes = ki2243_pool_bytes_(f.r2d);
+            if (bytes > 4u * 1024u * 1024u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 chain pool bytes=%u KiB (want <= 4096 KiB)",
+                               (unsigned)(bytes >> 10));
+            }
+            ft_read(&f);
+            left_px = f.px + (size_t)110 * FT_PITCH + (size_t)0 * 4u;
+            if (left_px[1] < 200u || left_px[2] > 180u || left_px[2] < 80u) {
+                lnv_test_failf(__FILE__, __LINE__, "ki2243 chain x=0 wrap got (%u,%u,%u), want G~240 B~130",
+                               (unsigned)left_px[0], (unsigned)left_px[1], (unsigned)left_px[2]);
+            }
+        }
+        f.r2d->caps.max_texture_2d = saved_max;
+        ft_destroy(&f);
+    }
+}
+
+/* ---- KI-306: CLAMP/MIRROR/REPEAT blur must not darken edges when width + 2*reach > max_texture_2d ---- */
+
+typedef struct Ki306Case_ {
+    LnvFilterOp op;
+    uint32_t w, h;
+    bool split_colors;
+    bool backdrop;
+} Ki306Case_;
+
+static void ki306_draw_(LnvCanvas *c, void *user)
+{
+    const Ki306Case_ *k = (const Ki306Case_ *)user;
+    LnvPaint green = lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u));
+    LnvPaint red = lnv_paint_solid(lnv_color8(240u, 0u, 0u, 255u));
+    LnvPaint blue = lnv_paint_solid(lnv_color8(0u, 0u, 240u, 255u));
+    if (k->backdrop) {
+        LnvCanvasBackdrop bd = lnv_canvas_backdrop_default();
+        if (k->split_colors) {
+            lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)k->w * 0.5f, (float)k->h), &red);
+            lnv_canvas_fill_rect(c, lnv_rect((float)k->w * 0.5f, 0.0f, (float)k->w * 0.5f, (float)k->h), &blue);
+        } else {
+            lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)k->w, (float)k->h), &green);
+        }
+        bd.rect = lnv_rect(0.0f, 0.0f, (float)k->w, (float)k->h);
+        bd.filters = &k->op;
+        bd.filter_count = 1u;
+        lnv_canvas_draw_backdrop(c, &bd);
+    } else {
+        LnvCanvasLayer l = lnv_canvas_layer_default();
+        l.bounds = lnv_rect(0.0f, 0.0f, (float)k->w, (float)k->h);
+        l.filters = &k->op;
+        l.filter_count = 1u;
+        lnv_canvas_push_layer(c, &l);
+        if (k->split_colors) {
+            lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)k->w * 0.5f, (float)k->h), &red);
+            lnv_canvas_fill_rect(c, lnv_rect((float)k->w * 0.5f, 0.0f, (float)k->w * 0.5f, (float)k->h), &blue);
+        } else {
+            lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, (float)k->w, (float)k->h), &green);
+        }
+        lnv_canvas_pop(c);
+    }
+}
+
+static void ki306_readback_(FtFx *f, LnvGpuTexture rt, LnvGpuBuffer rb, uint32_t w, uint32_t h, uint32_t pitch,
+                            unsigned char *px)
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = w;
+    reg.height = h;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+    LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, rb, 0u, px, (uint64_t)pitch * h));
+}
+
+static void run_ki306_blur_edge_at_max_tex(LnvGpuBackend backend)
+{
+    static const float sigmas[3] = {4.0f, 32.0f, 64.0f};
+    const uint32_t w = 512u, h = 128u, pitch = 512u * 4u;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt_old, rt;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0u};
+    unsigned char *px, *ref_px;
+    FtFx f;
+    uint32_t saved_max, si, bi;
+    LnvFilterTileMode mode;
+    if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    rt_old = f.rt;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = w;
+    td.height = h;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
+    px = (unsigned char *)calloc(pitch, h);
+    ref_px = (unsigned char *)calloc(pitch, h);
+    LNV_REQUIRE(px != NULL && ref_px != NULL);
+    f.rt = rt;
+    saved_max = f.r2d->caps.max_texture_2d;
+
+    for (bi = 0u; bi < 2u; ++bi) {
+        for (mode = LNV_FILTER_TILE_CLAMP; mode <= LNV_FILTER_TILE_REPEAT; ++mode) {
+            for (si = 0u; si < 3u; ++si) {
+                Ki306Case_ k;
+                const unsigned char *left, *right, *top, *bot;
+                memset(&k, 0, sizeof(k));
+                k.op = lnv_filter_blur(sigmas[si]);
+                k.op.u.blur.tile_mode = mode;
+                k.w = w;
+                k.h = h;
+                k.backdrop = bi != 0u;
+
+                /* Part A: solid opaque green must stay (0, 255, 0, 255) at all four edges when capped at max_texture_2d = w. */
+                k.split_colors = false;
+                f.r2d->caps.max_texture_2d = w;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki306_draw_, &k));
+                f.r2d->caps.max_texture_2d = saved_max;
+                ki306_readback_(&f, rt, rb, w, h, pitch, px);
+                left = px + (size_t)64 * pitch + (size_t)0 * 4u;
+                right = px + (size_t)64 * pitch + (size_t)(w - 1u) * 4u;
+                top = px + (size_t)0 * pitch + (size_t)256 * 4u;
+                bot = px + (size_t)(h - 1u) * pitch + (size_t)256 * 4u;
+                if (left[1] < 252u || right[1] < 252u || top[1] < 252u || bot[1] < 252u) {
+                    lnv_test_failf(__FILE__, __LINE__,
+                                   "ki306 %s mode=%u sigma=%.0f darkened edge: L=%u R=%u T=%u B=%u (want >= 252)",
+                                   k.backdrop ? "backdrop" : "layer", (unsigned)mode, (double)sigmas[si],
+                                   (unsigned)left[1], (unsigned)right[1], (unsigned)top[1], (unsigned)bot[1]);
+                }
+
+                /* Part B: split red/blue must match the uncapped max_texture_2d reference across the entire canvas. */
+                k.split_colors = true;
+                f.r2d->caps.max_texture_2d = saved_max;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki306_draw_, &k));
+                ki306_readback_(&f, rt, rb, w, h, pitch, ref_px);
+
+                f.r2d->caps.max_texture_2d = w;
+                LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), ki306_draw_, &k));
+                f.r2d->caps.max_texture_2d = saved_max;
+                ki306_readback_(&f, rt, rb, w, h, pitch, px);
+                {
+                    uint32_t x, y;
+                    int worst = 0;
+                    for (y = 0u; y < h; ++y) {
+                        for (x = 0u; x < w; ++x) {
+                            int ch;
+                            const unsigned char *a = px + (size_t)y * pitch + (size_t)x * 4u;
+                            const unsigned char *b = ref_px + (size_t)y * pitch + (size_t)x * 4u;
+                            for (ch = 0; ch < 4; ++ch) {
+                                int d = (int)a[ch] - (int)b[ch];
+                                if (d < 0) d = -d;
+                                if (d > worst) worst = d;
+                            }
+                        }
+                    }
+                    if (worst > 2) {
+                        lnv_test_failf(__FILE__, __LINE__,
+                                       "ki306 %s mode=%u sigma=%.0f capped vs uncapped max diff=%d (want <= 2)",
+                                       k.backdrop ? "backdrop" : "layer", (unsigned)mode, (double)sigmas[si], worst);
+                    }
+                }
+            }
+        }
+    }
+
+    free(ref_px);
+    free(px);
+    lnv_gpu_buffer_destroy(f.dev, rb);
+    lnv_gpu_texture_destroy(f.dev, rt);
+    f.rt = rt_old;
+    ft_destroy(&f);
+}
 #else
 static void run_ki308_huge_shadow_offset(LnvGpuBackend backend) { LNV_UNUSED(backend); }
 static void run_ki304_inner_outline_at_max_tex(LnvGpuBackend backend) { LNV_UNUSED(backend); }
+static void run_ki2243_blur_repeat_memory(LnvGpuBackend backend) { LNV_UNUSED(backend); }
+static void run_ki306_blur_edge_at_max_tex(LnvGpuBackend backend) { LNV_UNUSED(backend); }
 #endif
 
 /* ---- rv425 & rv418b missing regression coverage ----------------------------------------------------- */
@@ -6571,6 +6945,8 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
     static void ft_##name##_ki309(void) { run_ki309_float_layer_alpha_gt1(backend_enum); }           \
     static void ft_##name##_ki308(void) { run_ki308_huge_shadow_offset(backend_enum); }              \
     static void ft_##name##_ki304(void) { run_ki304_inner_outline_at_max_tex(backend_enum); }        \
+    static void ft_##name##_ki2243(void) { run_ki2243_blur_repeat_memory(backend_enum); }            \
+    static void ft_##name##_ki306(void) { run_ki306_blur_edge_at_max_tex(backend_enum); }            \
     static void ft_##name##_gl_rv425(void) { run_glass_rv425(backend_enum); }                        \
     static void ft_##name##_bd_rv418b(void) { run_backdrop_rv418b(backend_enum); }                   \
     LNV_TEST_SUITE(render2d_filters_##name) = {                                                      \
@@ -6627,6 +7003,8 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
         {"render2d." #name ".ki309_float_layer_alpha_gt1", ft_##name##_ki309},                       \
         {"render2d." #name ".ki308_huge_shadow_offset", ft_##name##_ki308},                          \
         {"render2d." #name ".ki304_inner_outline_at_max_tex", ft_##name##_ki304},                    \
+        {"render2d." #name ".ki2243_blur_repeat_memory", ft_##name##_ki2243},                        \
+        {"render2d." #name ".ki306_blur_edge_at_max_tex", ft_##name##_ki306},                        \
         {"render2d." #name ".glass_rv425", ft_##name##_gl_rv425},                                    \
         {"render2d." #name ".backdrop_rv418b", ft_##name##_bd_rv418b},                               \
     };                                                                                               \

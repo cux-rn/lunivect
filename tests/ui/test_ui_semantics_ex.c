@@ -5,6 +5,8 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -2358,6 +2360,212 @@ static void test_focus_action_destroyed_returns_stale(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-351: LNV_SEM_FLAG_CHECKABLE on ToolBar, overflow menu, MenuItem (prop/command/MenuBar), and custom widgets. */
+static void ki351_cmd_toggle_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    bool *state = (bool *)user;
+    if (state != NULL) {
+        *state = !(*state);
+        (void)lnv_ui_command_set_checked(ui, cmd, *state);
+    }
+}
+
+static LnvResult ki351_custom_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self);
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    io_info->base.role = LNV_ROLE_BUTTON;
+    io_info->base.name = "Custom Toggle";
+    io_info->flags |= LNV_SEM_FLAG_CHECKABLE;
+    return LNV_OK;
+}
+
+static void test_checkable_flag(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode root, tb, menu, mi_plain, mi_prop, mi_cmd, custom_btn, cb, sw;
+    LnvCommand c_save = {0u}, c_wrap = {0u}, c_over = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi[3];
+    bool wrap_on = false, over_on = false;
+    LnvSemanticId kids[16];
+    uint32_t nkids, i;
+    bool saw_save = false, saw_wrap = false, saw_more = false;
+    LnvSemanticInfo info;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    cd = lnv_command_desc_default();
+    cd.name = "ki351.save";
+    cd.label = "Save";
+    cd.execute = ki351_cmd_toggle_;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &c_save) == LNV_OK);
+
+    cd = lnv_command_desc_default();
+    cd.name = "ki351.wrap";
+    cd.label = "Word Wrap";
+    cd.checkable = true;
+    cd.checked = false;
+    cd.execute = ki351_cmd_toggle_;
+    cd.user = &wrap_on;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &c_wrap) == LNV_OK);
+
+    cd = lnv_command_desc_default();
+    cd.name = "ki351.over";
+    cd.label = "Hidden Option";
+    cd.checkable = true;
+    cd.checked = false;
+    cd.execute = ki351_cmd_toggle_;
+    cd.user = &over_on;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &c_over) == LNV_OK);
+
+    /* ToolBar narrow enough so the 3rd command overflows into the overflow menu. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tb, LNV_PROP_WIDTH, lnv_length_dp(190.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tb));
+    tbi[0] = lnv_tool_bar_item_desc_default();
+    tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[0].command_name = "ki351.save";
+    tbi[1] = lnv_tool_bar_item_desc_default();
+    tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[1].command_name = "ki351.wrap";
+    tbi[2] = lnv_tool_bar_item_desc_default();
+    tbi[2].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[2].command_name = "ki351.over";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(ui, tb, tbi, 3u));
+
+    /* Standalone Menu with plain, LNV_PROP_CHECKABLE, and checkable LNV_PROP_COMMAND MenuItems. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &menu) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi_plain) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, mi_plain, LNV_PROP_TEXT, "Plain"));
+    LNV_CHECK_OK(lnv_node_append(ui, menu, mi_plain));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi_prop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, mi_prop, LNV_PROP_TEXT, "Grid"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, mi_prop, LNV_PROP_CHECKABLE, true));
+    LNV_CHECK_OK(lnv_node_append(ui, menu, mi_prop));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi_cmd) == LNV_OK);
+    {
+        LnvValue cv;
+        memset(&cv, 0, sizeof(cv));
+        cv.type = LNV_VALUE_COMMAND;
+        cv.u.command = c_wrap;
+        LNV_CHECK_OK(lnv_node_set(ui, mi_cmd, LNV_PROP_COMMAND, &cv));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, menu, mi_cmd));
+
+    /* Custom widget setting LNV_SEM_FLAG_CHECKABLE. */
+    {
+        static LnvWidgetCallbacks cb_tbl;
+        LnvWidgetClassDesc wcd;
+        LnvWidgetClassId cid = 0u;
+        memset(&cb_tbl, 0, sizeof(cb_tbl));
+        cb_tbl.size = (uint32_t)sizeof(cb_tbl);
+        cb_tbl.semantic_info = ki351_custom_sem_info_;
+        memset(&wcd, 0, sizeof(wcd));
+        wcd.size = (uint32_t)sizeof(wcd);
+        wcd.name = "Ki351ToggleBtn";
+        wcd.semantic_role = LNV_ROLE_BUTTON;
+        wcd.callbacks = &cb_tbl;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wcd, &cid) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, cid, &custom_btn) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, root, custom_btn));
+    }
+
+    /* CheckBox and Switch need not set LNV_SEM_FLAG_CHECKABLE. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_CHECK_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, cb));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SWITCH, &sw) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, sw));
+
+    semex_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    /* ToolBar virtual children: Save not checkable, Word Wrap checkable even while unchecked. */
+    nkids = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), kids, 16u);
+    LNV_REQUIRE(nkids >= 3u);
+    for (i = 0u; i < nkids; ++i) {
+        info = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(ui, kids[i], &info));
+        if (info.base.name != NULL && strcmp(info.base.name, "Save") == 0) {
+            saw_save = true;
+            LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) == 0u);
+        } else if (info.base.name != NULL && strcmp(info.base.name, "Word Wrap") == 0) {
+            saw_wrap = true;
+            LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) != 0u);
+            LNV_CHECK((info.base.states & LNV_SEM_STATE_CHECKED) == 0u);
+        } else if (kids[i].sub_id == LNV_TOOLBAR_MAX_ITEMS + 1u) {
+            saw_more = true;
+            LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) == 0u);
+            /* Open overflow menu and verify the overflowed checkable item carries LNV_SEM_FLAG_CHECKABLE. */
+            LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, kids[i], LNV_SEM_ACTION_CLICK, NULL));
+        }
+    }
+    LNV_CHECK(saw_save && saw_wrap && saw_more);
+
+    /* Find overflow menu popup under root semantic children. */
+    {
+        LnvSemanticId rkids[16], mkids[8];
+        uint32_t nr = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(root), rkids, 16u);
+        bool saw_over_item = false;
+        for (i = 0u; i < nr; ++i) {
+            info = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, rkids[i], &info) == LNV_OK && info.base.role == LNV_ROLE_MENU) {
+                uint32_t nm = lnv_ui_semantic_children_ex(ui, rkids[i], mkids, 8u);
+                uint32_t j;
+                for (j = 0u; j < nm; ++j) {
+                    LnvSemanticInfo minfo = lnv_semantic_info_init();
+                    LNV_CHECK_OK(lnv_ui_semantic_info(ui, mkids[j], &minfo));
+                    if (minfo.base.name != NULL && strcmp(minfo.base.name, "Hidden Option") == 0) {
+                        saw_over_item = true;
+                        LNV_CHECK((minfo.flags & LNV_SEM_FLAG_CHECKABLE) != 0u);
+                        LNV_CHECK((minfo.base.states & LNV_SEM_STATE_CHECKED) == 0u);
+                    }
+                }
+            }
+        }
+        LNV_CHECK(saw_over_item);
+    }
+
+    /* Standalone MenuItems */
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(mi_plain), &info));
+    LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) == 0u);
+
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(mi_prop), &info));
+    LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) != 0u);
+    LNV_CHECK((info.base.states & LNV_SEM_STATE_CHECKED) == 0u);
+
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(mi_cmd), &info));
+    LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) != 0u);
+    LNV_CHECK((info.base.states & LNV_SEM_STATE_CHECKED) == 0u);
+
+    /* Custom widget preserves LNV_SEM_FLAG_CHECKABLE */
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(custom_btn), &info));
+    LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) != 0u);
+
+    /* CheckBox and Switch need not set LNV_SEM_FLAG_CHECKABLE */
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(cb), &info));
+    LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) == 0u);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(sw), &info));
+    LNV_CHECK((info.flags & LNV_SEM_FLAG_CHECKABLE) == 0u);
+
+    lnv_node_destroy(ui, menu);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -2380,5 +2588,6 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.popup_root_visibility_notifies_structure", test_popup_root_visibility_notifies_structure},
     {"ui.semantics.ex.observer_announce_flood_safe", test_observer_announce_flood_safe},
     {"ui.semantics.ex.focus_action_destroyed_returns_stale", test_focus_action_destroyed_returns_stale},
+    {"ui.semantics.ex.checkable_flag", test_checkable_flag},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

@@ -82,7 +82,8 @@ bool lnv_unix_mime_matches_wildcard_(const char *canon, const char *want_canon);
 const LnvUnixTypeEntry_ *lnv_unix_types_find_(const LnvUnixTypeList_ *list, const char *want_canon);
 /* Finds the highest-ranked plain text entry (UTF8_STRING > text/plain;charset=utf-8 > text/plain > STRING > TEXT). */
 const LnvUnixTypeEntry_ *lnv_unix_types_best_text_(const LnvUnixTypeList_ *list);
-/* Decodes untrusted text bytes: stops at first NUL, transcodes Latin-1 (STRING) to UTF-8, sanitizes invalid UTF-8. */
+/* Decodes untrusted text bytes: stops at first NUL, transcodes Latin-1 (STRING) to UTF-8, sanitizes invalid UTF-8.
+ * A zero byte follows the `*out_len` bytes, so that the result is a C string as well; `*out_cap` counts it. */
 LnvResult lnv_unix_decode_text_(const LnvAllocator *alloc, LnvUnixTypeKind_ kind,
                                 const uint8_t *raw, size_t raw_len,
                                 uint8_t **out_data, size_t *out_len, size_t *out_cap);

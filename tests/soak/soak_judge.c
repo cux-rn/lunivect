@@ -8,8 +8,8 @@
  *   - over the rounds that count it has grown by more than the limit. The slope is the median of the slopes of all pairs (Theil and Sen), which one
  *     round that is far off does not move.
  *
- * The limits are four times the largest growth seen in runs without a leak (docs/performance/04-soak.md has the numbers), and at least what
- * a few objects of that kind are. With more rounds the same limit finds a smaller leak.
+ * The limits are at least three times the largest growth seen in runs without a leak (docs/performance/04-soak.md has the numbers), and no less
+ * than a few objects of that kind. With more rounds the same limit finds a smaller leak.
  */
 #include "soak.h"
 

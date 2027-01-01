@@ -9533,6 +9533,211 @@ static void test_leaving_other_stream_not_replayed(void)
     free(wa);
 }
 
+/* KI-2282: seeking while playing must not trigger spurious audio underruns while the worker
+ * decodes post-seek audio; covers clock hold/resume, paused seek, rapid scrubbing, past/near EOF, and looping. */
+static void test_seek_no_underrun_and_clock(void)
+{
+    /* 1. Real worker thread + delayed post-seek read: 0 underruns, clock holds at target then resumes smoothly. */
+    {
+        static TpRig_ g;
+        TpDesc_ d = {0};
+        uint32_t underruns = 0u;
+        int64_t t_resumed;
+        int i;
+        d.frames = 48000u * 2u; /* 2.0 s */
+        d.div = 8u;
+        d.latency_ns = TP_MS(20);
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        for (i = 0; i < 200 && g.peak == 0.0f; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK(g.peak > 0.0f);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        g.out->desc.on_event = tp_count_underruns_;
+        g.out->desc.user = &underruns;
+
+        /* Hold worker right after seek target so RT renders several blocks before post-seek audio arrives. */
+        lnv_atomic_store_u32(&g.mem.hold_at, 44u + 4u * 28800u, LNV_ORDER_RELEASE); /* 600 ms */
+        LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(600), LNV_MEDIA_SEEK_EXACT));
+        for (i = 0; i < 1000 && g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED] == 0u; ++i) {
+            tp_drain_(&g);
+            (void)tp_pos_(&g);
+            lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK_EQ_U64(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 1u);
+        for (i = 0; i < 8; ++i) {
+            tp_tick_(&g);
+            LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, TP_MS(600));
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        /* Release worker: audio resumes smoothly from 600 ms WITHOUT calling poll_event again first. */
+        lnv_atomic_store_u32(&g.mem.hold_at, 0u, LNV_ORDER_RELEASE);
+        g.peak = 0.0f;
+        for (i = 0; i < 500 && g.peak == 0.0f; ++i) {
+            uint32_t n = g.out_rate / 100u;
+            uint32_t k;
+            LNV_CHECK_OK(lnv_audio_output_render_offline(g.out, g.block, n));
+            for (k = 0u; k < n; ++k) {
+                float a = g.block[k * 2u] < 0.0f ? -g.block[k * 2u] : g.block[k * 2u];
+                if (a > g.peak) g.peak = a;
+            }
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK(g.peak > 0.0f);
+        t_resumed = tp_pos_(&g).content_ns;
+        LNV_CHECK(t_resumed >= TP_MS(600) && t_resumed <= TP_MS(640));
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        /* 2. Paused state: seek stays paused & silent, clock holds at 300 ms, then play() resumes cleanly. */
+        LNV_CHECK_OK(lnv_media_player_pause(g.player));
+        tp_run_(&g, 40);
+        g.peak = 0.0f;
+        LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(300), LNV_MEDIA_SEEK_EXACT));
+        for (i = 0; i < 500 && g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED] < 2u; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK_EQ_U64(g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED], 2u);
+        g.peak = 0.0f;
+        tp_run_(&g, 80);
+        LNV_CHECK(g.peak == 0.0f);
+        LNV_CHECK_EQ_INT(tp_pos_(&g).state, LNV_MEDIA_PLAYER_PAUSED);
+        LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, TP_MS(300));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        for (i = 0; i < 200 && g.peak == 0.0f; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK(g.peak > 0.0f);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        /* 3. Rapid consecutive seeks (scrubbing): 0 underruns across 8 rapid jumps. */
+        for (i = 0; i < 8; ++i) {
+            int64_t dst = TP_MS(150 + (i * 170) % 1500);
+            LNV_CHECK_OK(lnv_media_player_seek(g.player, dst, i < 7 ? LNV_MEDIA_SEEK_SCRUB : LNV_MEDIA_SEEK_EXACT));
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        for (i = 0; i < 500 && (tp_pos_(&g).content_ns < TP_MS(400) || g.peak == 0.0f); ++i) {
+            if (i == 0) g.peak = 0.0f;
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK(g.peak > 0.0f);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        /* 4. Seek near EOF (< 1 block left) and past EOF: ends cleanly with 0 underruns. */
+        LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(1997), LNV_MEDIA_SEEK_EXACT));
+        for (i = 0; i < 500 && g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK_EQ_U64(g.ev[LNV_MEDIA_EVENT_ENDED], 1u);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        tp_run_(&g, 40);
+        LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(2500), LNV_MEDIA_SEEK_EXACT));
+        for (i = 0; i < 500 && g.ev[LNV_MEDIA_EVENT_ENDED] < 2u; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK_EQ_U64(g.ev[LNV_MEDIA_EVENT_ENDED], 2u);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        g.out->desc.on_event = NULL;
+        tp_close_(&g);
+    }
+
+    /* 5. Looping: seek near end with LOOP wraps seamlessly back to 0 with 0 underruns. */
+    {
+        static TpRig_ g;
+        TpDesc_ d = {0};
+        uint32_t underruns = 0u;
+        uint32_t gen0;
+        int i;
+        d.frames = 48000u; /* 1.0 s */
+        d.div = 8u;
+        d.flags = LNV_MEDIA_PLAYER_LOOP;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        for (i = 0; i < 200 && g.peak == 0.0f; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        g.out->desc.on_event = tp_count_underruns_;
+        g.out->desc.user = &underruns;
+        LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(950), LNV_MEDIA_SEEK_EXACT));
+        for (i = 0; i < 500 && g.ev[LNV_MEDIA_EVENT_SEEK_COMPLETED] == 0u; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        gen0 = tp_pos_(&g).generation;
+        for (i = 0; i < 400 && tp_pos_(&g).generation == gen0; ++i) {
+            tp_tick_(&g);
+            lnv_sleep_ns(2000000ULL);
+        }
+        LNV_CHECK(tp_pos_(&g).generation > gen0);
+        LNV_CHECK_EQ_U64(g.ev[LNV_MEDIA_EVENT_ENDED], 0u);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+        g.out->desc.on_event = NULL;
+        tp_close_(&g);
+    }
+
+    /* 6. Manual mode: after seek_reset with 0 audio decoded, stream waits cleanly with 0 underruns
+     *    and steady clock at 500 ms; once decoded it plays immediately from 500 ms with 0 underruns. */
+    {
+        static TpRig_ g;
+        TpDesc_ d = {0};
+        uint32_t underruns = 0u;
+        int i;
+        d.frames = 48000u; /* 1.0 s */
+        d.div = 8u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tp_open_(&g, &d));
+        g.out->desc.on_event = tp_count_underruns_;
+        g.out->desc.user = &underruns;
+        LNV_CHECK_OK(lnv_media_player_play(g.player));
+        tp_run_(&g, 80);
+        LNV_CHECK(g.peak > 0.0f);
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        LNV_CHECK_OK(lnv_media_player_seek(g.player, TP_MS(500), LNV_MEDIA_SEEK_EXACT));
+        /* Execute seek only (0 audio frames decoded yet): 0 underruns, clock holds at 500 ms. */
+        LNV_CHECK_OK(lnv_media_player_step_manual(g.player, 0u, 0u));
+        for (i = 0; i < 3; ++i) {
+            LNV_CHECK_OK(lnv_audio_output_render_offline(g.out, g.block, 480u));
+            LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, TP_MS(500));
+        }
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        /* Decode full post-seek block: plays immediately from 500 ms with 0 underruns. */
+        LNV_CHECK_OK(lnv_media_player_step_manual(g.player, 0u, 1200u));
+        LNV_CHECK_OK(lnv_audio_output_render_offline(g.out, g.block, 480u));
+        LNV_CHECK_NEAR(tp_heard_ns_(&g), TP_MS(500), TP_MS(1));
+        LNV_CHECK(tp_pos_(&g).content_ns > TP_MS(500));
+        LNV_CHECK_OK(lnv_audio_output_poll(g.out));
+        LNV_CHECK_EQ_U64(underruns, 0u);
+
+        g.out->desc.on_event = NULL;
+        tp_close_(&g);
+    }
+}
+
 /* Without an audio output, queuing a next item with overlap_ns after duration - overlap_ns
  * (or seeking past that point) must start the next item from 0, not mid-track (KI-1251). */
 static void test_late_queue_overlap_without_output_starts_at_zero(void)
@@ -9880,6 +10085,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.leaving_other_stream_not_replayed", test_leaving_other_stream_not_replayed},
     {"media.player.late_queue_overlap_without_output_starts_at_zero", test_late_queue_overlap_without_output_starts_at_zero},
     {"media.player.low_latency_rate", test_low_latency_rate},
+    {"media.player.seek_no_underrun_and_clock", test_seek_no_underrun_and_clock},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},

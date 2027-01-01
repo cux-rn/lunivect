@@ -168,6 +168,7 @@ static void lnv_x11a_finish_(LnvClipReader_ *rd, LnvResult r)
         lnv_unix_recv_free_(&rd->buf);
     }
     rd->p->woken = true;
+    if (rd->p->be != NULL && rd->p->be->wake != NULL) rd->p->be->wake(rd->p);
 }
 
 static void lnv_x11a_handle_targets_(LnvClipReader_ *rd, const uint8_t *raw, size_t len, LnvX11CAtom_ at, int af)

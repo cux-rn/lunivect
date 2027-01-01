@@ -116,18 +116,19 @@ static uint64_t r2d_p_scan(const LnvR2dScan_ *scan, const LnvR2dScanPart_ *part,
         if (n > 1u) qsort(cross, n, sizeof(*cross), r2d_p_cmp_cross);
         for (i = 0u; i + 1u < n; ++i) {
             uint32_t a, b;
+            uint64_t k;
             winding += edges[cross[i].edge].dir;
             if (rule == LNV_FILL_EVEN_ODD ? (winding & 1) == 0 : winding == 0) continue;
             a = r2d_p_line(cross[i].x, scan->x0, s);
             b = r2d_p_line(cross[i + 1u].x, scan->x0, s);
-            for (; a < b && *io_written < max; ++a) {
-                LnvParticleHome *h;
-                if (total++ % every != 0u) continue;
-                h = &out[(*io_written)++];
-                h->at = lnv_vec2((float)(scan->x0 + ((double)a + 0.5) * s), (float)y);
+            if (a >= b) continue;
+            /* From one that is taken to the next: there can be 2^32 of them. */
+            for (k = (every - total % every) % every; k < b - a && *io_written < max; k += every) {
+                LnvParticleHome *h = &out[(*io_written)++];
+                h->at = lnv_vec2((float)(scan->x0 + ((double)(a + k) + 0.5) * s), (float)y);
                 h->color = part->color;
             }
-            if (b > a) total += b - a;
+            total += b - a;
         }
     }
     return total;

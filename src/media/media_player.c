@@ -2287,10 +2287,26 @@ static LnvResult mp_worker_pump_line_(LnvMediaPlayer *p, MpLine_ *l, uint64_t du
     } else if (!there) {
         r = mp_decoder_go_(&d, frame);
     } else {
-        r = lnv_media_audio_decoder_read_frames(d.dec, d.buf, n, &got);
-        d.pos += got;
+        /* KI-2282: on the first post-open/post-seek write, accumulate at least one ~40 ms block (up to n)
+         * or EOF before publishing to the ring so small-packet decoders do not play a half-block and underrun. */
+        const size_t fbytes = (size_t)d.dec->output_spec.channels * lnv_media_bytes_per_sample_(d.dec->output_spec.format);
+        uint32_t want_min = 1u;
+        if (!l->fed && !silent) {
+            want_min = d.dec->output_spec.sample_rate / 25u;
+            if (want_min < 1u) want_min = 1u;
+            if (want_min > n) want_min = n;
+        }
+        while (got < want_min) {
+            uint32_t step = 0u;
+            r = lnv_media_audio_decoder_read_frames(d.dec, d.buf + (size_t)got * fbytes, n - got, &step);
+            if (r != LNV_OK || step == 0u) break;
+            got += step;
+            d.pos += step;
+        }
         if (r != LNV_OK && mp_source_goes_back_(it->source)) d.pos = UINT64_MAX;
-        if (r == LNV_OK && !raw) mp_to_floats_(d.buf, got * d.dec->output_spec.channels, d.dec->output_spec.format, it->gain);
+        if (r == LNV_OK && !raw && got > 0u) {
+            mp_to_floats_(d.buf, got * d.dec->output_spec.channels, d.dec->output_spec.format, it->gain);
+        }
     }
     lnv_mutex_lock(&p->mtx);
     p->busy = NULL;

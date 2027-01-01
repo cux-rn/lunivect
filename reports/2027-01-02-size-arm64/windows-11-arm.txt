@@ -1,0 +1,49 @@
+hello-quad and hello-ui, win-msvc-release without tests, by one compiler (MSVC 19.52.37032) for both processors, commit fcfecb3ce
+https://github.com/cux-rn/lunivect/actions/runs/53180009223
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37032 for x64
+size arm64_x64 hello-quad.exe 4232704
+size arm64_x64 hello-ui.exe 4299264
+hello-quad.exe
+            8664 machine (x64)
+          29D200 size of code
+          411000 size of image
+        A000 .data
+       24000 .pdata
+      140000 .rdata
+        3000 .reloc
+        1000 .rsrc
+      29E000 .text
+hello-ui.exe
+            8664 machine (x64)
+          2AB400 size of code
+          421000 size of image
+        A000 .data
+       25000 .pdata
+      141000 .rdata
+        3000 .reloc
+        1000 .rsrc
+      2AC000 .text
+Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37032 for ARM64
+size arm64 hello-quad.exe 4064768
+size arm64 hello-ui.exe 4121600
+hello-quad.exe
+            AA64 machine (ARM64)
+          28A800 size of code
+          3E8000 size of image
+        A000 .data
+       16000 .pdata
+      138000 .rdata
+        3000 .reloc
+        1000 .rsrc
+      28B000 .text
+hello-ui.exe
+            AA64 machine (ARM64)
+          296800 size of code
+          3F5000 size of image
+        A000 .data
+       16000 .pdata
+      139000 .rdata
+        3000 .reloc
+        1000 .rsrc
+      297000 .text

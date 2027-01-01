@@ -47,7 +47,9 @@
                                       IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | \
                                       IN_DELETE_SELF | IN_MOVE_SELF | \
                                       IN_DONT_FOLLOW | IN_EXCL_UNLINK | IN_ONLYDIR)
-#define LNV_FSW_LIN_PARENT_MASK_     (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | \
+/* Only events that can unlink or replace the watched root name while an open fd delays IN_DELETE_SELF
+ * on lr->top (IN_DELETE / IN_MOVED_TO), plus the parent itself moving/disappearing (KI-2404). */
+#define LNV_FSW_LIN_PARENT_MASK_     (IN_DELETE | IN_MOVED_TO | \
                                       IN_DELETE_SELF | IN_MOVE_SELF | \
                                       IN_DONT_FOLLOW | IN_ONLYDIR | IN_MASK_ADD)
 #define LNV_FSW_LIN_ANC_MASK_        (IN_DELETE_SELF | IN_MOVE_SELF | \
@@ -143,7 +145,7 @@ typedef struct LnvFswLinRoot_ {
 typedef struct LnvFswLinState_ {
     int wake_efd;
     int mountinfo_fd;                    /* /proc/self/mountinfo polled with POLLPRI (KI-371), -1 if unavailable */
-    bool mountinfo_dirty;
+    LnvAtomicU32 mountinfo_dirty;        /* set by worker POLLPRI or test hook (KI-2404) */
     LnvThread *thread;
     bool thread_started;
     uint8_t *buf;                        /* worker only: events, or names while it lists a directory */
@@ -1160,8 +1162,8 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
     /* Ancestor and immediate-parent watches (KI-371) are handled before subtree move/wd checks. */
     if (lr->parent_wd >= 0 && ev->wd == lr->parent_wd) {
         bool check_root = (mask & (IN_MOVE_SELF | IN_DELETE_SELF | IN_UNMOUNT | IN_IGNORED)) != 0u;
-        if (!check_root && (mask & (IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE)) != 0u &&
-            ev->len > 0u && lr->root_base != NULL) {
+        if (!check_root && (mask & (IN_DELETE | IN_MOVED_TO)) != 0u &&
+            (mask & IN_ISDIR) != 0u && ev->len > 0u && lr->root_base != NULL) {
             size_t nlen = strnlen(ev->name, (size_t)ev->len);
             if (nlen == lr->root_base_len && memcmp(ev->name, lr->root_base, nlen) == 0) check_root = true;
         }
@@ -1299,11 +1301,13 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
 /* ==== Worker thread ========================================================================= */
 
 /* Re-reads /proc/self/mountinfo to EOF (clearing POLLPRI) and re-lists any watched directory whose
- * underlying device/inode changed due to a mount (KI-371). Called unlocked by the worker thread. */
+ * underlying device/inode changed due to a mount (KI-371). Performs all lstat calls outside w->mu
+ * and re-verifies root/directory identity under lock afterwards so slow mounts never block poll() (KI-2404). */
 static void lnv_fsw_lin_check_mountinfo_(LnvFsWatch *w, LnvFswLinState_ *st)
 {
     char chunk[4096];
     char line[LNV_FSW_MAX_PATH_BYTES_ + 1024u];
+    bool root_checked[LNV_FS_WATCH_MAX_ROOTS];
     size_t line_len = 0u;
     bool line_overflow = false;
     ssize_t n;
@@ -1311,6 +1315,7 @@ static void lnv_fsw_lin_check_mountinfo_(LnvFsWatch *w, LnvFswLinState_ *st)
 
     if (st->mountinfo_fd < 0) return;
     if (lseek(st->mountinfo_fd, 0, SEEK_SET) < 0) return;
+    memset(root_checked, 0, sizeof(root_checked));
     for (;;) {
         size_t ci;
         n = read(st->mountinfo_fd, chunk, sizeof(chunk));
@@ -1335,49 +1340,124 @@ static void lnv_fsw_lin_check_mountinfo_(LnvFsWatch *w, LnvFswLinState_ *st)
                         size_t mp_len = lnv_fsw_lin_unescape_mount_(line + f_start, f_end - f_start, mp, sizeof(mp));
                         if (mp_len > 0u && mp[0] == '/') {
                             uint32_t ri;
-                            lnv_mutex_lock(&w->mu);
-                            for (ri = 0u; ri < LNV_FS_WATCH_MAX_ROOTS && !w->stopping; ++ri) {
-                                LnvFswRoot_ *root = &w->roots[ri];
-                                LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
-                                if (lr == NULL || lr->fd < 0 || lr->top == NULL) continue;
-                                /* The root itself, or a directory above it, which covers the root as well. */
-                                if (mp_len <= lr->path_len && memcmp(mp, lr->path, mp_len) == 0 &&
-                                    (mp_len == lr->path_len || mp_len == 1u || lr->path[mp_len] == '/')) {
-                                    if (!lnv_fsw_lin_root_still_same_(lr)) {
-                                        lnv_fsw_lin_root_gone_(w, root);
-                                    }
-                                    continue;
-                                }
-                                if ((lr->flags & LNV_FS_WATCH_RECURSIVE) == 0u) continue;
-                                if (mp_len > lr->path_len && memcmp(mp, lr->path, lr->path_len) == 0 &&
-                                    (lr->path_len == 1u || mp[lr->path_len] == '/')) {
-                                    const char *rel = mp + (lr->path_len == 1u ? 1u : lr->path_len + 1u);
-                                    size_t rel_len = strlen(rel);
-                                    LnvFswLinDir_ *d = lr->top;
-                                    const char *p = rel;
-                                    while (d != NULL && *p != '\0') {
-                                        const char *sl = strchr(p, '/');
-                                        size_t seg = sl != NULL ? (size_t)(sl - p) : strlen(p);
-                                        if (seg > 0u) d = lnv_fsw_lin_find_child_(d, p, seg);
-                                        p = sl != NULL ? sl + 1 : p + seg;
-                                    }
-                                    if (d != NULL && d != lr->top && d->has_id) {
-                                        struct stat sb;
-                                        if (lstat(mp, &sb) == 0 && S_ISDIR(sb.st_mode) &&
-                                            (sb.st_dev != d->dev || sb.st_ino != d->ino)) {
-                                            (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, 1u, false,
-                                                                             rel, rel_len, NULL, 0u, now_ns);
-                                            lnv_fsw_lin_drop_(w, lr, d, false);
-                                            lnv_fsw_lin_unwatch_(lr, d);
-                                            d->has_id = false;
-                                            d->announce = true;
-                                            d->tried = lr->pass - 1u;
-                                            lnv_fsw_lin_todo_add_(lr, d);
+                            for (ri = 0u; ri < LNV_FS_WATCH_MAX_ROOTS; ++ri) {
+                                LnvFsWatchId snap_id = 0u;
+                                char check_path[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+                                char rel_copy[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+                                size_t rel_len = 0u;
+                                dev_t expect_dev = 0;
+                                ino_t expect_ino = 0;
+                                bool check_root = false, check_sub = false, stopping = false;
+
+                                lnv_mutex_lock(&w->mu);
+                                stopping = w->stopping;
+                                if (!stopping) {
+                                    LnvFswRoot_ *root = &w->roots[ri];
+                                    LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+                                    if (lr != NULL && lr->fd >= 0 && lr->top != NULL) {
+                                        /* The root itself, or a directory above it, which covers the root as well. */
+                                        if (mp_len <= lr->path_len && memcmp(mp, lr->path, mp_len) == 0 &&
+                                            (mp_len == lr->path_len || mp_len == 1u || lr->path[mp_len] == '/')) {
+                                            if (!root_checked[ri] && lr->has_root_id &&
+                                                lr->path_len <= LNV_FSW_MAX_PATH_BYTES_) {
+                                                root_checked[ri] = true;
+                                                snap_id = lr->id;
+                                                memcpy(check_path, lr->path, lr->path_len + 1u);
+                                                expect_dev = lr->root_dev;
+                                                expect_ino = lr->root_ino;
+                                                check_root = true;
+                                            }
+                                        } else if ((lr->flags & LNV_FS_WATCH_RECURSIVE) != 0u &&
+                                                   mp_len > lr->path_len &&
+                                                   memcmp(mp, lr->path, lr->path_len) == 0 &&
+                                                   (lr->path_len == 1u || mp[lr->path_len] == '/')) {
+                                            const char *rel = mp + (lr->path_len == 1u ? 1u : lr->path_len + 1u);
+                                            LnvFswLinDir_ *d = lr->top;
+                                            const char *p = rel;
+                                            while (d != NULL && *p != '\0') {
+                                                const char *sl = strchr(p, '/');
+                                                size_t seg = sl != NULL ? (size_t)(sl - p) : strlen(p);
+                                                if (seg > 0u) d = lnv_fsw_lin_find_child_(d, p, seg);
+                                                p = sl != NULL ? sl + 1 : p + seg;
+                                            }
+                                            if (d != NULL && d != lr->top && d->has_id) {
+                                                rel_len = strlen(rel);
+                                                if (rel_len <= LNV_FSW_MAX_PATH_BYTES_) {
+                                                    snap_id = lr->id;
+                                                    memcpy(check_path, mp, mp_len + 1u);
+                                                    memcpy(rel_copy, rel, rel_len + 1u);
+                                                    expect_dev = d->dev;
+                                                    expect_ino = d->ino;
+                                                    check_sub = true;
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                lnv_mutex_unlock(&w->mu);
+                                if (stopping) return;
+
+                                if (check_root) {
+                                    struct stat sb;
+                                    int rc;
+                                    if (w->test.on_mount_stat != NULL) {
+                                        w->test.on_mount_stat(check_path, w->test.on_mount_stat_user);
+                                    }
+                                    rc = lstat(check_path, &sb);
+                                    if (rc != 0 || !S_ISDIR(sb.st_mode) ||
+                                        sb.st_dev != expect_dev || sb.st_ino != expect_ino) {
+                                        lnv_mutex_lock(&w->mu);
+                                        if (!w->stopping) {
+                                            LnvFswRoot_ *root = lnv_fsw_find_root_locked_(w, snap_id);
+                                            LnvFswLinRoot_ *lr = root != NULL ? (LnvFswLinRoot_ *)root->be_root : NULL;
+                                            if (lr != NULL && lr->fd >= 0 && lr->top != NULL && lr->has_root_id &&
+                                                lr->root_dev == expect_dev && lr->root_ino == expect_ino) {
+                                                lnv_fsw_lin_root_gone_(w, root);
+                                            }
+                                        }
+                                        lnv_mutex_unlock(&w->mu);
+                                    }
+                                } else if (check_sub) {
+                                    struct stat sb;
+                                    int rc;
+                                    if (w->test.on_mount_stat != NULL) {
+                                        w->test.on_mount_stat(check_path, w->test.on_mount_stat_user);
+                                    }
+                                    rc = lstat(check_path, &sb);
+                                    if (rc == 0 && S_ISDIR(sb.st_mode) &&
+                                        (sb.st_dev != expect_dev || sb.st_ino != expect_ino)) {
+                                        lnv_mutex_lock(&w->mu);
+                                        if (!w->stopping) {
+                                            LnvFswRoot_ *root = lnv_fsw_find_root_locked_(w, snap_id);
+                                            LnvFswLinRoot_ *lr = root != NULL ? (LnvFswLinRoot_ *)root->be_root : NULL;
+                                            if (lr != NULL && lr->fd >= 0 && lr->top != NULL &&
+                                                (lr->flags & LNV_FS_WATCH_RECURSIVE) != 0u) {
+                                                LnvFswLinDir_ *d = lr->top;
+                                                const char *p = rel_copy;
+                                                while (d != NULL && *p != '\0') {
+                                                    const char *sl = strchr(p, '/');
+                                                    size_t seg = sl != NULL ? (size_t)(sl - p) : strlen(p);
+                                                    if (seg > 0u) d = lnv_fsw_lin_find_child_(d, p, seg);
+                                                    p = sl != NULL ? sl + 1 : p + seg;
+                                                }
+                                                if (d != NULL && d != lr->top && d->has_id &&
+                                                    (sb.st_dev != d->dev || sb.st_ino != d->ino)) {
+                                                    (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED,
+                                                                                     1u, false, rel_copy, rel_len,
+                                                                                     NULL, 0u, now_ns);
+                                                    lnv_fsw_lin_drop_(w, lr, d, false);
+                                                    lnv_fsw_lin_unwatch_(lr, d);
+                                                    d->has_id = false;
+                                                    d->announce = true;
+                                                    d->tried = lr->pass - 1u;
+                                                    lnv_fsw_lin_todo_add_(lr, d);
+                                                }
+                                            }
+                                        }
+                                        lnv_mutex_unlock(&w->mu);
+                                    }
+                                }
                             }
-                            lnv_mutex_unlock(&w->mu);
                         }
                     }
                 }
@@ -1480,8 +1560,7 @@ static void lnv_fsw_lin_worker_(void *user)
         int timeout_ms, pr;
         bool wake, barrier, wait_for_move = false;
 
-        if (st->mountinfo_dirty) {
-            st->mountinfo_dirty = false;
+        if (lnv_atomic_exchange_u32(&st->mountinfo_dirty, 0u, LNV_ORDER_ACQ_REL) != 0u) {
             lnv_fsw_lin_check_mountinfo_(w, st);
         }
 
@@ -1567,7 +1646,7 @@ static void lnv_fsw_lin_worker_(void *user)
         if (pr <= 0) continue;
         if ((pfds[0].revents & POLLIN) != 0) lnv_fsw_lin_drain_efd_(st->wake_efd);
         if (mi_slot >= 0 && (pfds[mi_slot].revents & (POLLPRI | POLLERR)) != 0) {
-            st->mountinfo_dirty = true;
+            lnv_atomic_store_u32(&st->mountinfo_dirty, 1u, LNV_ORDER_RELEASE);
         }
         lnv_mutex_lock(&w->mu);
         for (i = 1u; i < (uint32_t)n; ++i) {
@@ -1740,6 +1819,14 @@ uint32_t lnv_fsw_lin_watched_count_for_test_(LnvFsWatch *w, LnvFsWatchId id)
     }
     lnv_mutex_unlock(&w->mu);
     return count;
+}
+
+void lnv_fsw_lin_trigger_mountinfo_for_test_(LnvFsWatch *w)
+{
+    LnvFswLinState_ *st = (LnvFswLinState_ *)w->be;
+    if (st == NULL || st->mountinfo_fd < 0) return;
+    lnv_atomic_store_u32(&st->mountinfo_dirty, 1u, LNV_ORDER_RELEASE);
+    lnv_fsw_be_kick_(w);
 }
 
 #endif /* LNV_PLATFORM_LINUX */

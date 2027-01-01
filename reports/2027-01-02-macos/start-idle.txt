@@ -1,0 +1,15 @@
+macos.yml numbers on macos-latest (Apple M1, virtual), Release, commit 89c8c7ca7
+https://github.com/cux-rn/lunivect/actions/runs/53181209789
+
+hello-quad cold start to the end of one frame: median  3907.0 ms, 3482.6 to 6508.9, the middle half within 13 %
+hello-quad warm start to the end of one frame: median   536.9 ms, 362.7 to 804.7, the middle half within 36 %
+hello-quad idle for 60 s: 0.015 % of one processor, 0.45 wake-ups a second, 16.5 MB, frames in the whole run: 1
+hello-ui   cold start to the end of one frame: median  2741.9 ms, 2119.4 to 5502.5, the middle half within 42 %
+hello-ui   warm start to the end of one frame: median   487.7 ms, 385.7 to 724.9, the middle half within 24 %
+hello-ui   idle for 60 s: 0.015 % of one processor, 0.47 wake-ups a second, 24.0 MB, frames in the whole run: None
+
+The run before it, commit 27a64f326, https://github.com/cux-rn/lunivect/actions/runs/53178208420 (it ended before hello-ui was idle)
+
+hello-quad cold start to the end of one frame: median  3176.1 ms, 2423.6 to 5124.1, the middle half within 45 %
+hello-quad warm start to the end of one frame: median   569.1 ms, 345.8 to 688.6, the middle half within 40 %
+hello-quad idle for 60 s: 0.015 % of one processor, 0.40 wake-ups a second, 16.2 MB, frames in the whole run: 1

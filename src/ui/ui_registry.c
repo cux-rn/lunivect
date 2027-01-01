@@ -394,6 +394,12 @@ void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
     if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->touch_part = touch_part;
 }
 
+void lnv_uireg_set_child_sem_(LnvUi *ui, LnvWidgetClassId id, const LnvUiChildSemHooks_ *child_sem)
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
+    if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->child_sem = child_sem;
+}
+
 void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id)
 {
     const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
@@ -747,6 +753,10 @@ static LnvResult lnv_uireg_add_class_default_(LnvUi *ui, LnvUiClassEntry_ *c, co
     c->prop_defaults[c->prop_default_count].prop_id = prev->id;
     c->prop_defaults[c->prop_default_count].value = sv;
     c->prop_default_count++;
+    if (prev->id == LNV_PROP_ACCESSIBLE_HIDDEN && sv.type == LNV_VALUE_ENUM &&
+        sv.u.bits != LNV_PROP_ACCESSIBLE_HIDDEN_NONE) {
+        ui->sem_any_hidden = true;
+    }
     return LNV_OK;
 }
 
@@ -1040,6 +1050,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
         cls.pinches = base->pinches;
         cls.project = base->project;
         cls.ground = base->ground;
+        cls.child_sem = base->child_sem;
         cls.uses_builtin_strs = base->uses_builtin_strs;
         cls.uses_date_style = base->uses_date_style;
         if (state_size == 0u) {
@@ -1259,6 +1270,7 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
         cls->pinches = base->pinches;
         cls->project = base->project;
         cls->ground = base->ground;
+        cls->child_sem = base->child_sem;
         cls->uses_builtin_strs = base->uses_builtin_strs;
         cls->uses_date_style = base->uses_date_style;
         if (desc->state_size == 0u) {

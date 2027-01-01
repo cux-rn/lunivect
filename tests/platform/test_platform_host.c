@@ -6162,7 +6162,7 @@ static void test_host_single_instance_and_open_files(void)
         bad[0] ^= 0xFFu;
         LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, bad, wire_len, &msg), LNV_ERR_INVALID_DATA);
         memcpy(bad, wire, wire_len);
-        bad[4] = 2u;
+        bad[4] = 3u; /* unsupported version (v1 and v2 are valid; KI-1101) */
         LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, bad, wire_len, &msg), LNV_ERR_INVALID_DATA);
         LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, wire, wire_len - 1u, &msg), LNV_ERR_INVALID_DATA);
         memcpy(bad, wire, wire_len);
@@ -6458,8 +6458,8 @@ static void test_host_single_instance_and_open_files(void)
                 }
             }
         }
-        LNV_CHECK_EQ_U64(batch_events, 3u); /* 64 + 35 + 1 */
-        LNV_CHECK_EQ_U64(total_got, 100u);  /* 99 batched + 1 after huge arg */
+        LNV_CHECK_EQ_U64(batch_events, 2u); /* 1 merged 99-arg v2 event + 1 single-arg event */
+        LNV_CHECK_EQ_U64(total_got, 100u);  /* 99 merged + 1 after huge arg */
 
         LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
         lnv_single_instance_destroy(primary);
@@ -7214,6 +7214,11 @@ static void test_host_b4_platform_fixes(void)
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
 #  include "dbus_linux_internal.h"
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <sys/socket.h>
+#  include <sys/stat.h>
+#  include <sys/un.h>
 #  include <unistd.h>
 typedef struct FakePortalCase_ {
     int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang, 4=sleep */
@@ -7679,6 +7684,428 @@ static void test_host_linux_dbus_disconnect_and_name(void)
 
     lnv_platform_destroy(f.p);
     lnv_context_destroy(f.ctx);
+}
+
+typedef struct DBusMockSrv_ {
+    int listen_fd;
+    int mode; /* 0 = accept & silent, 1 = SASL ok then stall on Hello, 2 = full SASL + Hello reply */
+    LnvAtomicU32 stop;
+    LnvAtomicU32 accepted;
+    LnvAtomicU32 saw_begin;
+    LnvAtomicU32 replied_hello;
+} DBusMockSrv_;
+
+static void dbus_mock_write_all_(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t n = write(fd, p + off, len - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+}
+
+static bool dbus_mock_read_line_(int fd, DBusMockSrv_ *s, char *out, size_t cap)
+{
+    size_t len = 0u;
+    while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        struct pollfd pfd;
+        char ch = 0;
+        ssize_t n;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1u, 20) <= 0) continue;
+        n = read(fd, &ch, 1u);
+        if (n <= 0) return false;
+        if (ch == '\0' && len == 0u) continue; /* skip D-Bus credentials leading NUL byte */
+        if (ch == '\n') {
+            if (len > 0u && out[len - 1u] == '\r') len--;
+            out[len] = '\0';
+            return true;
+        }
+        if (len + 1u < cap) out[len++] = ch;
+    }
+    return false;
+}
+
+static bool dbus_mock_read_exact_(int fd, DBusMockSrv_ *s, uint8_t *out, size_t want)
+{
+    size_t got = 0u;
+    while (got < want && lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        struct pollfd pfd;
+        ssize_t n;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1u, 20) <= 0) continue;
+        n = read(fd, out + got, want - got);
+        if (n <= 0) return false;
+        got += (size_t)n;
+    }
+    return got == want;
+}
+
+static void dbus_mock_srv_fn_(void *arg)
+{
+    DBusMockSrv_ *s = (DBusMockSrv_ *)arg;
+    int cfd = -1;
+    while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        struct pollfd pfd;
+        pfd.fd = s->listen_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1u, 20) > 0 && (pfd.revents & POLLIN) != 0) {
+            cfd = accept(s->listen_fd, NULL, NULL);
+            if (cfd >= 0) {
+                lnv_atomic_store_u32(&s->accepted, 1u, LNV_ORDER_RELEASE);
+                break;
+            }
+        }
+    }
+    if (cfd < 0) return;
+
+    if (s->mode == 0) {
+        /* Accept-and-hang: never read or write until test stops us. */
+        while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        close(cfd);
+        return;
+    }
+
+    /* Mode 1 & Mode 2: complete SASL handshake. */
+    for (;;) {
+        char line[256];
+        if (!dbus_mock_read_line_(cfd, s, line, sizeof(line))) {
+            close(cfd);
+            return;
+        }
+        if (strncmp(line, "AUTH", 4u) == 0) {
+            static const char ok[] = "OK 0123456789abcdef0123456789abcdef\r\n";
+            dbus_mock_write_all_(cfd, ok, sizeof(ok) - 1u);
+        } else if (strncmp(line, "NEGOTIATE_UNIX_FD", 17u) == 0) {
+            static const char agree[] = "AGREE_UNIX_FD\r\n";
+            dbus_mock_write_all_(cfd, agree, sizeof(agree) - 1u);
+        } else if (strncmp(line, "BEGIN", 5u) == 0) {
+            lnv_atomic_store_u32(&s->saw_begin, 1u, LNV_ORDER_RELEASE);
+            break;
+        }
+    }
+
+    if (s->mode == 1) {
+        /* Stall right after SASL BEGIN (never answer org.freedesktop.DBus.Hello). */
+        while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        close(cfd);
+        return;
+    }
+
+    /* Mode 2: read incoming Hello header, send valid D-Bus v1 METHOD_RETURN ":1.42". */
+    {
+        uint8_t hdr[16];
+        if (dbus_mock_read_exact_(cfd, s, hdr, sizeof(hdr))) {
+            uint32_t body_len = 0u, req_serial = 1u, flen = 0u, pad_flen;
+            size_t skip;
+            uint8_t reply[42];
+            memcpy(&body_len, hdr + 4, 4u);
+            memcpy(&req_serial, hdr + 8, 4u);
+            memcpy(&flen, hdr + 12, 4u);
+            pad_flen = (flen + 7u) & ~7u;
+            skip = (size_t)pad_flen + (size_t)body_len;
+            while (skip > 0u) {
+                uint8_t drain[256];
+                size_t chunk = skip < sizeof(drain) ? skip : sizeof(drain);
+                if (!dbus_mock_read_exact_(cfd, s, drain, chunk)) break;
+                skip -= chunk;
+            }
+            memset(reply, 0, sizeof(reply));
+            reply[0] = (uint8_t)'l';
+            reply[1] = 2u; /* METHOD_RETURN */
+            reply[2] = 1u; /* NO_REPLY_EXPECTED */
+            reply[3] = 1u; /* protocol v1 */
+            {
+                uint32_t bl = 10u, ser = 1u, alen = 15u, slen = 5u;
+                memcpy(reply + 4, &bl, 4u);
+                memcpy(reply + 8, &ser, 4u);
+                memcpy(reply + 12, &alen, 4u);
+                reply[16] = 5u; reply[17] = 1u; reply[18] = (uint8_t)'u'; reply[19] = 0u;
+                memcpy(reply + 20, &req_serial, 4u);
+                reply[24] = 8u; reply[25] = 1u; reply[26] = (uint8_t)'g'; reply[27] = 0u;
+                reply[28] = 1u; reply[29] = (uint8_t)'s'; reply[30] = 0u;
+                reply[31] = 0u; /* pad header to 32 bytes */
+                memcpy(reply + 32, &slen, 4u);
+                memcpy(reply + 36, ":1.42", 6u);
+            }
+            dbus_mock_write_all_(cfd, reply, sizeof(reply));
+            lnv_atomic_store_u32(&s->replied_hello, 1u, LNV_ORDER_RELEASE);
+        }
+    }
+    while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+    close(cfd);
+}
+
+typedef struct DBusCapCtx_ {
+    LnvAtomicU32 *ran;
+    LnvAtomicU32 *freed;
+} DBusCapCtx_;
+
+static void dbus_cap_life_fn_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    DBusCapCtx_ *c = (DBusCapCtx_ *)ctx;
+    LNV_UNUSED(bus);
+    if (c != NULL && c->ran != NULL) (void)lnv_atomic_fetch_add_u32(c->ran, 1u, LNV_ORDER_RELAXED);
+}
+
+static void dbus_cap_snap_fn_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    DBusCapCtx_ *c = (DBusCapCtx_ *)ctx;
+    LNV_UNUSED(bus);
+    if (c != NULL && c->ran != NULL) (void)lnv_atomic_fetch_add_u32(c->ran, 1u, LNV_ORDER_RELAXED);
+}
+
+static void dbus_cap_other_fn_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    LNV_UNUSED(bus);
+    LNV_UNUSED(ctx);
+}
+
+static void dbus_cap_free_fn_(const LnvAllocator *a, void *ctx)
+{
+    DBusCapCtx_ *c = (DBusCapCtx_ *)ctx;
+    if (c != NULL) {
+        if (c->freed != NULL) (void)lnv_atomic_fetch_add_u32(c->freed, 1u, LNV_ORDER_RELAXED);
+        lnv_free(a, c, sizeof(*c), LNV_ALIGNOF(DBusCapCtx_));
+    }
+}
+
+static void dbus_cap_warn_sink_(void *user, const LnvLogRecord *rec)
+{
+    LnvAtomicU32 *warns = (LnvAtomicU32 *)user;
+    if (rec != NULL && rec->level == LNV_LOG_WARN && rec->message != NULL &&
+        strstr(rec->message, "pending task queue") != NULL) {
+        (void)lnv_atomic_fetch_add_u32(warns, 1u, LNV_ORDER_RELAXED);
+    }
+}
+
+static int dbus_mock_make_listener_(const char *sock_path)
+{
+    struct sockaddr_un addr;
+    int fd;
+    size_t plen = strlen(sock_path);
+    if (plen >= sizeof(addr.sun_path)) return -1;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, sock_path, plen + 1u);
+    (void)unlink(sock_path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 4) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void test_host_linux_dbus_handshake_and_queue_cap(void)
+{
+    /* A. Task queue cap (256): oldest same-fn evicted, different lifecycle fn preserved,
+     *    unrelated fn rejected with LNV_ERR_BUSY when full, single warning emitted. */
+    {
+        LnvTrackingAllocator tr;
+        LnvAllocStats ast;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvLogSink sink = lnv_log_sink_init();
+        LnvContext *ctx = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatform *p = NULL;
+        LnvDBusApi_ api;
+        DiscFakeConn_ dc;
+        LnvLinuxDBus_ *bus;
+        LnvAtomicU32 warns, life_freed, snap_freed, other_freed;
+        uint32_t i;
+
+        lnv_tracking_allocator_init(&tr, NULL);
+        lnv_atomic_store_u32(&warns, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&life_freed, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&snap_freed, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&other_freed, 0u, LNV_ORDER_RELAXED);
+        sink.write = dbus_cap_warn_sink_;
+        sink.user = &warns;
+        sink.min_level = LNV_LOG_WARN;
+        cd.allocator = &tr.iface;
+        cd.log = &sink;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        memset(&api, 0, sizeof(api));
+        api.conn_read_write = disc_rw_;
+        api.conn_pop_message = disc_pop_;
+        api.conn_get_unix_fd = disc_get_fd_;
+        memset(&dc, 0, sizeof(dc));
+        dc.fake_fd = -1;
+        bus = lnv_linux_dbus_create_fake_for_test_(p, &api, (LnvDBusConnection_ *)&dc, 200, false);
+        LNV_REQUIRE(bus != NULL);
+
+        /* Enqueue 1 lifecycle task + 255 snapshot tasks (= 256 cap). */
+        {
+            DBusCapCtx_ *lc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*lc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(lc != NULL);
+            lc->ran = NULL; lc->freed = &life_freed;
+            LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_life_fn_, dbus_cap_free_fn_, lc));
+        }
+        for (i = 0u; i < 255u; ++i) {
+            DBusCapCtx_ *sc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*sc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(sc != NULL);
+            sc->ran = NULL; sc->freed = &snap_freed;
+            LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_snap_fn_, dbus_cap_free_fn_, sc));
+        }
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&warns, LNV_ORDER_RELAXED), 0u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&snap_freed, LNV_ORDER_RELAXED), 0u);
+
+        /* 44 more snapshot tasks evict oldest snapshot tasks, preserve lifecycle task, warn ONCE. */
+        for (i = 0u; i < 44u; ++i) {
+            DBusCapCtx_ *sc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*sc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(sc != NULL);
+            sc->ran = NULL; sc->freed = &snap_freed;
+            LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_snap_fn_, dbus_cap_free_fn_, sc));
+        }
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&life_freed, LNV_ORDER_RELAXED), 0u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&snap_freed, LNV_ORDER_RELAXED), 44u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&warns, LNV_ORDER_RELAXED), 1u);
+
+        /* Unrelated task kind when full -> rejected with LNV_ERR_BUSY, freed immediately, still 1 warning. */
+        {
+            DBusCapCtx_ *oc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*oc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(oc != NULL);
+            oc->ran = NULL; oc->freed = &other_freed;
+            LNV_CHECK_EQ_INT(lnv_linux_dbus_post_task_(bus, dbus_cap_other_fn_, dbus_cap_free_fn_, oc), LNV_ERR_BUSY);
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&other_freed, LNV_ORDER_RELAXED), 1u);
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&warns, LNV_ORDER_RELAXED), 1u);
+        }
+
+        lnv_linux_dbus_destroy_(p, bus);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&life_freed, LNV_ORDER_RELAXED), 1u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&snap_freed, LNV_ORDER_RELAXED), 299u);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+
+    /* B. Real private Unix socket + libdbus: silent accept, half-handshake stall, and full Hello. */
+    {
+        static uint32_t seq = 0u;
+        const char *old_bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+        const char *old_xdg = getenv("XDG_RUNTIME_DIR");
+        char *saved_bus = old_bus != NULL ? strdup(old_bus) : NULL;
+        char *saved_xdg = old_xdg != NULL ? strdup(old_xdg) : NULL;
+        char dir[128], sock[160], addr[200];
+        int mode;
+
+        snprintf(dir, sizeof(dir), "/tmp/lnv-dbus-ki1109-%d-%u", (int)getpid(), ++seq);
+        (void)mkdir(dir, 0700);
+        snprintf(sock, sizeof(sock), "%s/bus", dir);
+        snprintf(addr, sizeof(addr), "unix:path=%s", sock);
+
+        for (mode = 0; mode <= 2; ++mode) {
+            HostFx f;
+            DBusMockSrv_ srv;
+            LnvThread *sth = NULL;
+            LnvLinuxDBus_ *bus;
+            int64_t t0, elapsed_ms;
+            int tries;
+
+            memset(&srv, 0, sizeof(srv));
+            srv.mode = mode;
+            srv.listen_fd = dbus_mock_make_listener_(sock);
+            LNV_REQUIRE(srv.listen_fd >= 0);
+            LNV_REQUIRE(hfx_init(&f, false));
+            LNV_REQUIRE(lnv_thread_create(NULL, dbus_mock_srv_fn_, &srv, "dbus-mock", &sth) == LNV_OK);
+
+            if (mode == 1) {
+                /* Exercise libdbus-compatible XDG_RUNTIME_DIR/bus fallback when DBUS_SESSION_BUS_ADDRESS is unset. */
+                unsetenv("DBUS_SESSION_BUS_ADDRESS");
+                setenv("XDG_RUNTIME_DIR", dir, 1);
+            } else {
+                setenv("DBUS_SESSION_BUS_ADDRESS", addr, 1);
+            }
+
+            bus = lnv_linux_dbus_create_(f.p, 0u);
+            if (bus == NULL) {
+                /* libdbus-1.so.3 unavailable in minimal container: skip real-socket check cleanly. */
+                lnv_atomic_store_u32(&srv.stop, 1u, LNV_ORDER_RELEASE);
+                lnv_thread_join(sth);
+                close(srv.listen_fd);
+                (void)unlink(sock);
+                lnv_platform_destroy(f.p);
+                lnv_context_destroy(f.ctx);
+                break;
+            }
+
+            for (tries = 0; tries < 100 && lnv_atomic_load_u32(&srv.accepted, LNV_ORDER_ACQUIRE) == 0u; ++tries) {
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&srv.accepted, LNV_ORDER_ACQUIRE), 1u);
+
+            if (mode == 0) {
+                /* Silent accept: worker must stay in CONNECTING (non-blocking) and destroy in < 500 ms. */
+                lnv_sleep_ns(30 * LNV_NS_PER_MS);
+                LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_CONNECTING_);
+            } else if (mode == 1) {
+                /* Half-handshake: SASL completes (saw BEGIN), then Hello stalls; destroy in < 500 ms. */
+                for (tries = 0; tries < 100 && lnv_atomic_load_u32(&srv.saw_begin, LNV_ORDER_ACQUIRE) == 0u; ++tries) {
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&srv.saw_begin, LNV_ORDER_ACQUIRE), 1u);
+                lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_CONNECTING_);
+            } else {
+                /* Normal bus: SASL + Hello succeeds -> READY, queued task executes! */
+                LnvAtomicU32 ran, freed;
+                DBusCapCtx_ *tc;
+                lnv_atomic_store_u32(&ran, 0u, LNV_ORDER_RELAXED);
+                lnv_atomic_store_u32(&freed, 0u, LNV_ORDER_RELAXED);
+                for (tries = 0; tries < 200 && lnv_linux_dbus_state_(bus) != LNV_DBUS_STATE_READY_; ++tries) {
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&srv.replied_hello, LNV_ORDER_ACQUIRE), 1u);
+                LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_READY_);
+                tc = (DBusCapCtx_ *)lnv_alloc(f.p->allocator, sizeof(*tc), LNV_ALIGNOF(DBusCapCtx_));
+                LNV_REQUIRE(tc != NULL);
+                tc->ran = &ran; tc->freed = &freed;
+                LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_life_fn_, dbus_cap_free_fn_, tc));
+                for (tries = 0; tries < 100 && lnv_atomic_load_u32(&ran, LNV_ORDER_ACQUIRE) == 0u; ++tries) {
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&ran, LNV_ORDER_ACQUIRE), 1u);
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&freed, LNV_ORDER_ACQUIRE), 1u);
+            }
+
+            t0 = lnv_time_now_ns();
+            lnv_linux_dbus_destroy_(f.p, bus);
+            elapsed_ms = (lnv_time_now_ns() - t0) / LNV_NS_PER_MS;
+            LNV_CHECK(elapsed_ms < 500);
+
+            lnv_atomic_store_u32(&srv.stop, 1u, LNV_ORDER_RELEASE);
+            lnv_thread_join(sth);
+            close(srv.listen_fd);
+            (void)unlink(sock);
+            lnv_platform_destroy(f.p);
+            lnv_context_destroy(f.ctx);
+        }
+
+        (void)rmdir(dir);
+        if (saved_bus != NULL) { setenv("DBUS_SESSION_BUS_ADDRESS", saved_bus, 1); free(saved_bus); }
+        else unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        if (saved_xdg != NULL) { setenv("XDG_RUNTIME_DIR", saved_xdg, 1); free(saved_xdg); }
+        else unsetenv("XDG_RUNTIME_DIR");
+    }
 }
 #endif
 
@@ -8539,6 +8966,558 @@ static void test_host_event_time(void)
     LNV_CHECK_EQ_INT(lnv_platform_event_time_(1015, 530, 529, &last), 1015);     /* and never later than now */
 }
 
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+typedef struct SiBatchSender_ {
+    const char *app_id;
+    char prefix;
+    uint32_t count;
+    LnvAtomicU32 *go;
+    LnvAtomicU32 *ready;
+    LnvResult res;
+    bool is_primary;
+} SiBatchSender_;
+
+static void si_batch_sender_fn_(void *arg)
+{
+    SiBatchSender_ *s = (SiBatchSender_ *)arg;
+    LnvContext *sctx = NULL;
+    LnvSingleInstance *sec = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    char bufs[101][32];
+    const char *av[101];
+    uint32_t i;
+    av[0] = "ignored-prog";
+    for (i = 0u; i < s->count && i < 100u; ++i) {
+        snprintf(bufs[i + 1u], sizeof(bufs[i + 1u]), "%c-%03u.dat", s->prefix, (unsigned)i);
+        av[i + 1u] = bufs[i + 1u];
+    }
+    s->is_primary = true;
+    if (lnv_context_create(NULL, &sctx) != LNV_OK) { s->res = LNV_ERR_IO; return; }
+    sd.app_id = s->app_id;
+    sd.argc = (int)(s->count + 1u);
+    sd.argv = av;
+    sd.working_dir = "/concurrent";
+    sd.forward_timeout_ms = 3000u;
+    (void)lnv_atomic_fetch_add_u32(s->ready, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(s->go, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_sleep_ns(100 * 1000ll);
+    }
+    s->res = lnv_single_instance_acquire(sctx, &sd, &sec, &s->is_primary);
+    if (sec != NULL) lnv_single_instance_destroy(sec);
+    lnv_context_destroy(sctx);
+}
+
+typedef struct SiV1MockPeer_ {
+    const LnvAllocator *alloc;
+    uint32_t v2_rejected;
+    uint32_t v1_accepted;
+    uint32_t total_args;
+    bool order_ok;
+} SiV1MockPeer_;
+
+static LnvResult si_v1_mock_send_(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns)
+{
+    SiV1MockPeer_ *m = (SiV1MockPeer_ *)user;
+    uint32_t ver = 0u;
+    LnvSiMsg_ msg;
+    uint32_t i;
+    LNV_UNUSED(deadline_ns);
+    if (wire_len < 16u) return LNV_ERR_IO;
+    ver = (uint32_t)wire[4] | ((uint32_t)wire[5] << 8u) | ((uint32_t)wire[6] << 16u) | ((uint32_t)wire[7] << 24u);
+    if (ver != 1u) {
+        /* Simulate an older v1 primary disconnecting without ACK on version != 1. */
+        m->v2_rejected++;
+        return LNV_ERR_NOT_FOUND;
+    }
+    if (lnv_si_decode_msg_(m->alloc, wire, wire_len, &msg) != LNV_OK) return LNV_ERR_IO;
+    for (i = 0u; i < msg.argc; ++i) {
+        char exp[24];
+        snprintf(exp, sizeof(exp), "c-%03u.txt", (unsigned)(m->total_args + i));
+        if (strcmp(msg.argv[i], exp) != 0) m->order_ok = false;
+    }
+    m->total_args += msg.argc;
+    m->v1_accepted++;
+    lnv_si_msg_free_(m->alloc, &msg);
+    return LNV_OK;
+}
+#endif
+
+/* KI-1101: batched v2 wire protocol merges multi-chunk forwards into one LNV_EVENT_OPEN_FILES,
+ * keeps concurrent multi-chunk senders un-interleaved, and remains v1-compatible without drops. */
+static void test_host_single_instance_batch_v2_and_compat(void)
+{
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvSingleInstance *primary = NULL;
+    LnvSingleInstance *sec = NULL;
+    bool is_primary = false;
+    char app_id[64];
+    LnvAllocStats st;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 0. v2 wire codec roundtrip and rejection of invalid version / batch metadata. */
+    {
+        static const char *const k_v2_args[] = {"one.txt", "two.txt"};
+        uint8_t *wire = NULL;
+        size_t wire_len = 0u;
+        LnvSiMsg_ msg;
+        LNV_CHECK_OK(lnv_si_encode_msg_v2_(&tr.iface, 777u, 0x1122334455667788ull, 1u, 3u,
+                                           2, k_v2_args, "/v2", "tok-v2", &wire, &wire_len));
+        LNV_REQUIRE(wire != NULL && wire_len > 44u);
+        LNV_CHECK_OK(lnv_si_decode_msg_(&tr.iface, wire, wire_len, &msg));
+        LNV_CHECK_EQ_U64(msg.sender_pid, 777u);
+        LNV_CHECK_EQ_U64(msg.batch_id, 0x1122334455667788ull);
+        LNV_CHECK_EQ_U64(msg.batch_index, 1u);
+        LNV_CHECK_EQ_U64(msg.batch_count, 3u);
+        LNV_CHECK_EQ_U64(msg.argc, 2u);
+        LNV_CHECK(strcmp(msg.argv[1], "two.txt") == 0);
+        lnv_si_msg_free_(&tr.iface, &msg);
+
+        wire[4] = 3u; /* unsupported version 3 */
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, wire, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        wire[4] = 2u;
+        memset(wire + 16u, 0, 8u); /* batch_id == 0 */
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, wire, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        wire[16] = 1u;
+        wire[24] = 3u; /* batch_index == batch_count (out of range) */
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, wire, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        wire[24] = 0u;
+        wire[28] = 65u; /* batch_count > 64 */
+        LNV_CHECK_EQ_INT(lnv_si_decode_msg_(&tr.iface, wire, wire_len, &msg), LNV_ERR_INVALID_DATA);
+        lnv_free(&tr.iface, wire, wire_len, 1u);
+
+        LNV_CHECK_EQ_INT(lnv_si_encode_msg_v2_(&tr.iface, 1u, 0ull, 0u, 2u, 0, NULL, NULL, NULL, &wire, &wire_len),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_si_encode_msg_v2_(&tr.iface, 1u, 1ull, 2u, 2u, 0, NULL, NULL, NULL, &wire, &wire_len),
+                         LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* 0b. Mixed-version v2 secondary -> old v1 primary falls back to v1 without dropping any args. */
+    {
+        char bufs[100][24];
+        const char *av[100];
+        SiV1MockPeer_ peer;
+        bool sent_any = false;
+        uint32_t i;
+        av[0] = "ignored-prog";
+        for (i = 0u; i < 99u; ++i) {
+            snprintf(bufs[i + 1u], sizeof(bufs[i + 1u]), "c-%03u.txt", (unsigned)i);
+            av[i + 1u] = bufs[i + 1u];
+        }
+        memset(&peer, 0, sizeof(peer));
+        peer.alloc = &tr.iface;
+        peer.order_ok = true;
+        LNV_CHECK_OK(lnv_si_forward_batched_for_test_(ctx, &tr.iface, 1234u, 100, av, "/compat", "tok-c",
+                                                      lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS,
+                                                      si_v1_mock_send_, &peer, &sent_any));
+        LNV_CHECK_EQ_U64(peer.v2_rejected, 1u);
+        LNV_CHECK_EQ_U64(peer.v1_accepted, 2u); /* 64 + 35 in v1 fallback */
+        LNV_CHECK_EQ_U64(peer.total_args, 99u);
+        LNV_CHECK(peer.order_ok);
+    }
+
+    snprintf(app_id, sizeof(app_id), "lnv.si.v2.%llu.%lu",
+             (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+             (unsigned long)(uintptr_t)&sd);
+    sd.app_id = app_id;
+    sd.forward_timeout_ms = 3000u;
+    LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+    LNV_REQUIRE(is_primary && primary != NULL);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_single_instance_attach_platform(primary, p) == LNV_OK);
+
+    /* 1. Single 150-arg forward (3 wire batches: 64 + 64 + 22) must arrive as ONE OPEN_FILES event. */
+    {
+        char bufs[151][24];
+        const char *av[151];
+        uint32_t i, ev_count = 0u, got_args = 0u;
+        int64_t end;
+        av[0] = "ignored-prog";
+        for (i = 0u; i < 150u; ++i) {
+            snprintf(bufs[i + 1u], sizeof(bufs[i + 1u]), "m-%03u.mkv", (unsigned)i);
+            av[i + 1u] = bufs[i + 1u];
+        }
+        sd.argc = 151;
+        sd.argv = av;
+        sd.working_dir = "/merged-150";
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &sec, &is_primary));
+        LNV_CHECK(!is_primary && sec == NULL);
+
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (ev_count == 0u && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES) {
+                    ev_count++;
+                    got_args += ev.u.open_files.count;
+                    LNV_CHECK(ev.u.open_files.working_dir != NULL &&
+                              strcmp(ev.u.open_files.working_dir, "/merged-150") == 0);
+                    for (i = 0u; i < ev.u.open_files.count; ++i) {
+                        char exp[24];
+                        snprintf(exp, sizeof(exp), "m-%03u.mkv", (unsigned)i);
+                        LNV_CHECK(strcmp(ev.u.open_files.paths[i], exp) == 0);
+                    }
+                }
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        /* Wait briefly to confirm no stray extra split events arrive. */
+        lnv_sleep_ns(50 * LNV_NS_PER_MS);
+        {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES) { ev_count++; got_args += ev.u.open_files.count; }
+            }
+        }
+        LNV_CHECK_EQ_U64(ev_count, 1u);
+        LNV_CHECK_EQ_U64(got_args, 150u);
+    }
+
+    /* 2. Two concurrent 100-arg senders must produce 2 un-interleaved events of 100 paths each. */
+    {
+        SiBatchSender_ sa, sb;
+        LnvThread *ta = NULL, *tb = NULL;
+        LnvAtomicU32 go, ready;
+        uint32_t got_a = 0u, got_b = 0u, ev_count = 0u;
+        int64_t end;
+        lnv_atomic_store_u32(&go, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&ready, 0u, LNV_ORDER_RELAXED);
+        memset(&sa, 0, sizeof(sa));
+        memset(&sb, 0, sizeof(sb));
+        sa.app_id = app_id; sa.prefix = 'A'; sa.count = 100u; sa.go = &go; sa.ready = &ready;
+        sb.app_id = app_id; sb.prefix = 'B'; sb.count = 100u; sb.go = &go; sb.ready = &ready;
+        LNV_REQUIRE(lnv_thread_create(NULL, si_batch_sender_fn_, &sa, "si-ba", &ta) == LNV_OK);
+        LNV_REQUIRE(lnv_thread_create(NULL, si_batch_sender_fn_, &sb, "si-bb", &tb) == LNV_OK);
+        while (lnv_atomic_load_u32(&ready, LNV_ORDER_ACQUIRE) < 2u) lnv_sleep_ns(100 * 1000ll);
+        lnv_atomic_store_u32(&go, 1u, LNV_ORDER_RELEASE);
+        lnv_thread_join(ta);
+        lnv_thread_join(tb);
+        LNV_CHECK_OK(sa.res);
+        LNV_CHECK_OK(sb.res);
+        LNV_CHECK(!sa.is_primary && !sb.is_primary);
+
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (ev_count < 2u && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES) {
+                    uint32_t k;
+                    char pfx = (ev.u.open_files.count > 0u) ? ev.u.open_files.paths[0][0] : '?';
+                    ev_count++;
+                    LNV_CHECK_EQ_U64(ev.u.open_files.count, 100u);
+                    for (k = 0u; k < ev.u.open_files.count; ++k) {
+                        char exp[32];
+                        snprintf(exp, sizeof(exp), "%c-%03u.dat", pfx, (unsigned)k);
+                        LNV_CHECK(strcmp(ev.u.open_files.paths[k], exp) == 0);
+                    }
+                    if (pfx == 'A') got_a++;
+                    else if (pfx == 'B') got_b++;
+                }
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_U64(ev_count, 2u);
+        LNV_CHECK_EQ_U64(got_a, 1u);
+        LNV_CHECK_EQ_U64(got_b, 1u);
+    }
+
+    LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
+    lnv_single_instance_destroy(primary);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    lnv_tracking_allocator_destroy(&tr);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+#endif
+}
+
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+static void si_warn_sink_write_(void *user, const LnvLogRecord *rec)
+{
+    if (rec != NULL && rec->level == LNV_LOG_WARN) {
+        (void)lnv_atomic_fetch_add_u32((LnvAtomicU32 *)user, 1u, LNV_ORDER_RELAXED);
+    }
+}
+
+static bool si_send_raw_wire_(const char *ep, const uint8_t *wire, size_t wire_len)
+{
+#if defined(_WIN32)
+    WCHAR ep_w[128];
+    size_t i;
+    HANDLE cp = INVALID_HANDLE_VALUE;
+    DWORD wr = 0u, rd = 0u;
+    uint8_t ack[4];
+    for (i = 0u; ep[i] != '\0' && i < 127u; ++i) ep_w[i] = (WCHAR)(unsigned char)ep[i];
+    ep_w[i] = L'\0';
+    for (i = 0u; i < 40u; ++i) {
+        cp = CreateFileW(ep_w, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                         SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+        if (cp != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() == ERROR_PIPE_BUSY) (void)WaitNamedPipeW(ep_w, 50u);
+        else lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    if (cp == INVALID_HANDLE_VALUE) return false;
+    if (!WriteFile(cp, wire, (DWORD)wire_len, &wr, NULL) || wr != (DWORD)wire_len) {
+        CloseHandle(cp);
+        return false;
+    }
+    if (!ReadFile(cp, ack, sizeof(ack), &rd, NULL) || rd != sizeof(ack)) {
+        CloseHandle(cp);
+        return false;
+    }
+    CloseHandle(cp);
+    return ack[0] == 'O' && ack[1] == 'K';
+#else
+    struct sockaddr_un addr;
+    int fd;
+    size_t sent = 0u, got = 0u;
+    uint8_t ack[4];
+    if (strlen(ep) >= sizeof(addr.sun_path)) return false;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, ep, strlen(ep) + 1u);
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    if (connect(fd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
+        close(fd);
+        return false;
+    }
+    while (sent < wire_len) {
+        ssize_t n = send(fd, wire + sent, wire_len - sent, 0);
+        if (n <= 0) { close(fd); return false; }
+        sent += (size_t)n;
+    }
+    while (got < sizeof(ack)) {
+        ssize_t n = recv(fd, ack + got, sizeof(ack) - got, 0);
+        if (n <= 0) { close(fd); return false; }
+        got += (size_t)n;
+    }
+    close(fd);
+    return ack[0] == 'O' && ack[1] == 'K';
+#endif
+}
+#endif
+
+/* KI-1101 review: incomplete v2 batches must never be ACK'd and silently dropped — timeouts wake
+ * the listener on their own and deliver merged partial chunks with a warning, slot evictions
+ * deliver the evicted partial batch with a warning, and slot/merge OOM delivers chunks directly. */
+static void test_host_single_instance_partial_batch_delivery(void)
+{
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+    LnvTrackingAllocator tr;
+    LnvAtomicU32 warn_count;
+    LnvLogSink sink;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    LnvSingleInstance *primary = NULL;
+    bool is_primary = false;
+    char app_id[64], ep[128];
+    LnvAllocStats st;
+
+    lnv_atomic_store_u32(&warn_count, 0u, LNV_ORDER_RELAXED);
+    memset(&sink, 0, sizeof(sink));
+    sink.size = sizeof(sink);
+    sink.write = si_warn_sink_write_;
+    sink.user = &warn_count;
+    sink.min_level = LNV_LOG_WARN;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    snprintf(app_id, sizeof(app_id), "lnv.si.part.%llu.%lu",
+             (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+             (unsigned long)(uintptr_t)&sd);
+    sd.app_id = app_id;
+    sd.forward_timeout_ms = 3000u;
+    lnv_si_set_assembly_timeout_for_test_(120u);
+    LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+    LNV_REQUIRE(is_primary && primary != NULL);
+    LNV_REQUIRE(lnv_si_get_endpoint_for_test_(primary, ep, sizeof(ep)));
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_single_instance_attach_platform(primary, p) == LNV_OK);
+
+    /* 1. Incomplete batch times out without any subsequent message: listener wakes itself,
+     *    merges chunks 0 and 2, delivers one OPEN_FILES event, and logs a warning. */
+    {
+        static const char *const k_c0[] = {"to-0.txt"};
+        static const char *const k_c2[] = {"to-2.txt"};
+        uint8_t *w0 = NULL, *w2 = NULL;
+        size_t l0 = 0u, l2 = 0u;
+        uint32_t w_before = lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED);
+        LnvEvent ev;
+        bool got = false;
+        LNV_REQUIRE(lnv_si_encode_msg_v2_(&tr.iface, 4001u, 0xA001ull, 0u, 3u, 1, k_c0, "/to", NULL, &w0, &l0) == LNV_OK);
+        LNV_REQUIRE(lnv_si_encode_msg_v2_(&tr.iface, 4001u, 0xA001ull, 2u, 3u, 1, k_c2, "/to", NULL, &w2, &l2) == LNV_OK);
+        LNV_CHECK(si_send_raw_wire_(ep, w0, l0));
+        LNV_CHECK(si_send_raw_wire_(ep, w2, l2));
+        lnv_free(&tr.iface, w0, l0, 1u);
+        lnv_free(&tr.iface, w2, l2, 1u);
+
+        /* Wait without sending anything else; listener must wake on its own after ~120ms. */
+        if (lnv_platform_wait_event(p, 1200 * LNV_NS_PER_MS, &ev) && ev.type == LNV_EVENT_OPEN_FILES) {
+            got = true;
+            LNV_CHECK_EQ_U64(ev.u.open_files.count, 2u);
+            if (ev.u.open_files.count == 2u) {
+                LNV_CHECK(strcmp(ev.u.open_files.paths[0], "to-0.txt") == 0);
+                LNV_CHECK(strcmp(ev.u.open_files.paths[1], "to-2.txt") == 0);
+            }
+        }
+        LNV_CHECK(got);
+        LNV_CHECK(lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED) > w_before);
+    }
+
+    /* 2. Evicting the oldest of 8 incomplete slots delivers its partial chunks merged + warns. */
+    lnv_si_set_assembly_timeout_for_test_(5000u);
+    {
+        static const char *const k_e0[] = {"ev-a.txt"};
+        static const char *const k_e1[] = {"ev-b.txt"};
+        uint8_t *wire = NULL;
+        size_t wlen = 0u;
+        uint32_t k, w_before = lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED);
+        bool got_evicted = false;
+        int64_t end;
+
+        LNV_REQUIRE(lnv_si_encode_msg_v2_(&tr.iface, 4002u, 0xB000ull, 0u, 3u, 1, k_e0, "/ev", NULL, &wire, &wlen) == LNV_OK);
+        LNV_CHECK(si_send_raw_wire_(ep, wire, wlen));
+        lnv_free(&tr.iface, wire, wlen, 1u);
+        LNV_REQUIRE(lnv_si_encode_msg_v2_(&tr.iface, 4002u, 0xB000ull, 1u, 3u, 1, k_e1, "/ev", NULL, &wire, &wlen) == LNV_OK);
+        LNV_CHECK(si_send_raw_wire_(ep, wire, wlen));
+        lnv_free(&tr.iface, wire, wlen, 1u);
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+
+        for (k = 1u; k <= 8u; ++k) {
+            char name[32];
+            const char *av[1];
+            snprintf(name, sizeof(name), "fill-%u.txt", (unsigned)k);
+            av[0] = name;
+            LNV_REQUIRE(lnv_si_encode_msg_v2_(&tr.iface, 4002u, 0xB000ull + (uint64_t)k, 0u, 2u, 1, av, "/fill", NULL, &wire, &wlen) == LNV_OK);
+            LNV_CHECK(si_send_raw_wire_(ep, wire, wlen));
+            lnv_free(&tr.iface, wire, wlen, 1u);
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+
+        end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (!got_evicted && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 2u &&
+                    strcmp(ev.u.open_files.paths[0], "ev-a.txt") == 0 &&
+                    strcmp(ev.u.open_files.paths[1], "ev-b.txt") == 0) {
+                    got_evicted = true;
+                }
+            }
+            if (!got_evicted) lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(got_evicted);
+        LNV_CHECK(lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED) > w_before);
+    }
+
+    /* 3. Slot allocation OOM and merge allocation OOM both deliver chunks directly (zero drop). */
+    lnv_si_set_assembly_timeout_for_test_(0u);
+    LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
+    lnv_single_instance_destroy(primary);
+    primary = NULL;
+    {
+        /* Fresh primary with idle listener so main thread can drive lnv_si_ingest_for_test_ deterministically. */
+        LnvSingleInstance *oom_pri = NULL;
+        bool oom_is_pri = false;
+        char oom_id[64];
+        snprintf(oom_id, sizeof(oom_id), "lnv.si.oom.%llu.%lu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+                 (unsigned long)(uintptr_t)&oom_id);
+        sd.app_id = oom_id;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &oom_pri, &oom_is_pri) == LNV_OK && oom_is_pri);
+
+        /* 3a. Slot allocation OOM: chunk delivered directly. */
+        {
+            static const char *const k_s0[] = {"slot-oom.txt"};
+            uint8_t *wire = NULL;
+            size_t wlen = 0u;
+            LnvSiMsg_ msg;
+            uint32_t w_before = lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED);
+            LnvEvent ev;
+            bool got = false;
+            LNV_REQUIRE(lnv_si_encode_msg_v2_(lnv_context_allocator(ctx), 5001u, 0xC001ull, 0u, 2u, 1, k_s0, "/soom", NULL, &wire, &wlen) == LNV_OK);
+            LNV_REQUIRE(lnv_si_decode_msg_(lnv_context_allocator(ctx), wire, wlen, &msg) == LNV_OK);
+            lnv_free(lnv_context_allocator(ctx), wire, wlen, 1u);
+
+            lnv_tracking_allocator_fail_after(&tr, 0);
+            lnv_si_ingest_for_test_(oom_pri, &msg);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+
+            LNV_CHECK_OK(lnv_single_instance_attach_platform(oom_pri, p));
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 1u &&
+                    strcmp(ev.u.open_files.paths[0], "slot-oom.txt") == 0) {
+                    got = true;
+                }
+            }
+            LNV_CHECK(got);
+            LNV_CHECK(lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED) > w_before);
+            LNV_CHECK_OK(lnv_single_instance_attach_platform(oom_pri, NULL));
+        }
+
+        /* 3b. Merge allocation OOM: both chunks delivered separately, none lost. */
+        {
+            static const char *const k_m0[] = {"merge-oom-0.txt"};
+            static const char *const k_m1[] = {"merge-oom-1.txt"};
+            uint8_t *w0 = NULL, *w1 = NULL;
+            size_t l0 = 0u, l1 = 0u;
+            LnvSiMsg_ m0, m1;
+            uint32_t w_before = lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED);
+            LnvEvent ev;
+            bool got0 = false, got1 = false;
+            LNV_REQUIRE(lnv_si_encode_msg_v2_(lnv_context_allocator(ctx), 5002u, 0xC002ull, 0u, 2u, 1, k_m0, "/moom", NULL, &w0, &l0) == LNV_OK);
+            LNV_REQUIRE(lnv_si_encode_msg_v2_(lnv_context_allocator(ctx), 5002u, 0xC002ull, 1u, 2u, 1, k_m1, "/moom", NULL, &w1, &l1) == LNV_OK);
+            LNV_REQUIRE(lnv_si_decode_msg_(lnv_context_allocator(ctx), w0, l0, &m0) == LNV_OK);
+            LNV_REQUIRE(lnv_si_decode_msg_(lnv_context_allocator(ctx), w1, l1, &m1) == LNV_OK);
+            lnv_free(lnv_context_allocator(ctx), w0, l0, 1u);
+            lnv_free(lnv_context_allocator(ctx), w1, l1, 1u);
+
+            lnv_si_ingest_for_test_(oom_pri, &m0);
+            lnv_tracking_allocator_fail_after(&tr, 0);
+            lnv_si_ingest_for_test_(oom_pri, &m1);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+
+            LNV_CHECK_OK(lnv_single_instance_attach_platform(oom_pri, p));
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 1u) {
+                    if (strcmp(ev.u.open_files.paths[0], "merge-oom-0.txt") == 0) got0 = true;
+                    if (strcmp(ev.u.open_files.paths[0], "merge-oom-1.txt") == 0) got1 = true;
+                }
+            }
+            LNV_CHECK(got0 && got1);
+            LNV_CHECK(lnv_atomic_load_u32(&warn_count, LNV_ORDER_RELAXED) > w_before);
+            LNV_CHECK_OK(lnv_single_instance_attach_platform(oom_pri, NULL));
+        }
+
+        lnv_single_instance_destroy(oom_pri);
+    }
+
+    lnv_si_set_assembly_timeout_for_test_(0u);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    lnv_tracking_allocator_destroy(&tr);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+#endif
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -8582,6 +9561,8 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
     {"platform.host.single_instance_and_open_files", test_host_single_instance_and_open_files},
+    {"platform.host.single_instance_batch_v2_and_compat", test_host_single_instance_batch_v2_and_compat},
+    {"platform.host.single_instance_partial_batch_delivery", test_host_single_instance_partial_batch_delivery},
     {"platform.host.destroy_in_live_resize", test_host_destroy_in_live_resize},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
@@ -8595,6 +9576,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
     {"platform.host.linux_dbus_flood_during_a_call", test_host_linux_dbus_flood_during_a_call},
+    {"platform.host.linux_dbus_handshake_and_queue_cap", test_host_linux_dbus_handshake_and_queue_cap},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);

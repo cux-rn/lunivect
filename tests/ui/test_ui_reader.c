@@ -757,6 +757,119 @@ static void test_a_table(void)
     rd_close(&r);
 }
 
+static LnvResult rtc_create(LnvUi *ui, uint32_t column, void *user, LnvNode *out)
+{
+    LnvNode row = {0u}, child = {0u};
+    LnvResult r;
+    LNV_UNUSED(user);
+    r = lnv_node_create(ui, LNV_WIDGET_ROW, &row);
+    if (r != LNV_OK) return r;
+    if (column == 0u) {
+        r = lnv_node_create(ui, LNV_WIDGET_TEXT, &child);
+        if (r == LNV_OK) r = lnv_node_append(ui, row, child);
+    } else if (column == 1u) {
+        LnvNode btn = {0u};
+        r = lnv_node_create(ui, LNV_WIDGET_TEXT, &child);
+        if (r == LNV_OK) r = lnv_node_append(ui, row, child);
+        if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn);
+        if (r == LNV_OK) r = lnv_node_append(ui, row, btn);
+    } else {
+        r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &child);
+        if (r == LNV_OK) r = lnv_node_append(ui, row, child);
+    }
+    if (r != LNV_OK) {
+        lnv_node_destroy(ui, row);
+        return r;
+    }
+    *out = row;
+    return LNV_OK;
+}
+
+static void rtc_bind(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row, uint32_t column, void *user)
+{
+    char text[32];
+    uint32_t key = ((const RdModel *)m)->key[row];
+    LnvNode first = lnv_node_first_child(ui, cell);
+    LNV_UNUSED(user);
+    if (column == 0u) {
+        (void)snprintf(text, sizeof(text), "Name%u", (unsigned)key);
+        (void)lnv_node_set_string(ui, first, LNV_PROP_TEXT, text);
+    } else if (column == 1u) {
+        LnvNode second = lnv_node_next_sibling(ui, first);
+        (void)snprintf(text, sizeof(text), "State%u", (unsigned)key);
+        (void)lnv_node_set_string(ui, first, LNV_PROP_TEXT, text);
+        (void)snprintf(text, sizeof(text), "Edit%u", (unsigned)key);
+        (void)lnv_node_set_string(ui, second, LNV_PROP_TEXT, text);
+    } else {
+        (void)snprintf(text, sizeof(text), "Note%u", (unsigned)key);
+        (void)lnv_node_set_string(ui, first, LNV_PROP_PLACEHOLDER, text);
+    }
+}
+
+/* KI-1075: TableView rows already read their cells; plain Row cells (role TABLE_CELL) must not stop
+ * separately, while interactive controls inside those cells still stop. */
+static void test_table_cell_containers(void)
+{
+    static RdModel m;
+    static const char *const k_titles[3] = {"Name", "Action", "Input"};
+    LnvTableCellDelegate del = lnv_table_cell_delegate_default();
+    LnvTableColumnDesc cols[3];
+    LnvNode table = {0u};
+    LnvWidgetClassDesc d_tbl = lnv_widget_class_desc_default();
+    LnvWidgetClassDesc d_row = lnv_widget_class_desc_default();
+    LnvWidgetClassDesc d_cell = lnv_widget_class_desc_default();
+    LnvWidgetClassId cid_tbl = 0u, cid_row = 0u, cid_cell = 0u;
+    uint32_t i;
+    Rd r;
+    if (!rd_open(&r)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(r.f.ui, LNV_WIDGETS_PRO));
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &k_rm;
+    m.count = 2u;
+    m.key[0] = 1u;
+    m.key[1] = 2u;
+    for (i = 0u; i < 3u; ++i) {
+        cols[i] = lnv_table_column_desc_default();
+        cols[i].column_id = i;
+        cols[i].title_utf8 = k_titles[i];
+    }
+    del.create_cell = rtc_create;
+    del.bind_cell = rtc_bind;
+    LNV_CHECK_OK(lnv_node_create(r.f.ui, LNV_WIDGET_TABLE_VIEW, &table));
+    LNV_CHECK_OK(lnv_node_set_length(r.f.ui, table, LNV_PROP_WIDTH, lnv_length_dp(580.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(r.f.ui, table, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_append(r.f.ui, rd_root(&r), table));
+    LNV_CHECK_OK(lnv_table_view_set_columns(r.f.ui, table, cols, 3u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(r.f.ui, table, &del));
+    LNV_CHECK_OK(lnv_table_view_set_model(r.f.ui, table, &m.base));
+    for (i = 0u; i < 3u; ++i) rd_update(&r);
+    RD_EXPECT(&r, "34 Name|34 Action|34 Input|32 Name1, State1|32 Name2, State2|5 Edit1|11 Note1|5 Edit2|11 Note2|");
+
+    /* A custom table without self-reading virtual rows still stops on its TABLE_CELL nodes. */
+    lnv_node_destroy(r.f.ui, table);
+    d_tbl.name = "RdCustomTbl";
+    d_tbl.content = LNV_CONTENT_MULTIPLE;
+    d_tbl.semantic_role = LNV_ROLE_TABLE;
+    d_row.name = "RdCustomRow";
+    d_row.content = LNV_CONTENT_MULTIPLE;
+    d_row.semantic_role = LNV_ROLE_TABLE_ROW;
+    d_cell.name = "RdCustomCell";
+    d_cell.content = LNV_CONTENT_MULTIPLE;
+    d_cell.semantic_role = LNV_ROLE_TABLE_CELL;
+    LNV_CHECK_OK(lnv_ui_register_widget(r.f.ui, &d_tbl, &cid_tbl));
+    LNV_CHECK_OK(lnv_ui_register_widget(r.f.ui, &d_row, &cid_row));
+    LNV_CHECK_OK(lnv_ui_register_widget(r.f.ui, &d_cell, &cid_cell));
+    {
+        LnvNode ct = rd_add(&r, cid_tbl, rd_root(&r), NULL);
+        LnvNode cr = rd_add(&r, cid_row, ct, NULL);
+        LnvNode cc = rd_add(&r, cid_cell, cr, NULL);
+        rd_add(&r, LNV_WIDGET_TEXT, cc, "ManualCell");
+    }
+    rd_update(&r);
+    RD_EXPECT(&r, "33 ManualCell|");
+    rd_close(&r);
+}
+
 /* ==== What has happened ====================================================================== */
 
 static void test_news(void)
@@ -1141,6 +1254,7 @@ LNV_TEST_SUITE(ui_reader) = {
     {"ui.reader.rows_are_used_again", test_rows_are_used_again},
     {"ui.reader.the_row_goes", test_the_row_goes},
     {"ui.reader.a_table", test_a_table},
+    {"ui.reader.table_cell_containers", test_table_cell_containers},
     {"ui.reader.news", test_news},
     {"ui.reader.an_edited_field", test_an_edited_field},
     {"ui.reader.notes", test_notes},

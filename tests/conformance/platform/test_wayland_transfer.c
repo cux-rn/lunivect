@@ -1,0 +1,4374 @@
+/*
+ * Conformance tests: Linux Wayland native CLIPBOARD & incoming DnD (RFC-0040 PR #7),
+ * using an in-process libwayland-server.so.0 mini-compositor (real wl_seat, wl_keyboard,
+ * wl_pointer, wl_data_device_manager v3, xdg_wm_base, strict protocol-error checker) and
+ * a second independent libwayland-client.so.0 connection acting as another program.
+ * SPDX-License-Identifier: MIT
+ */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1
+#endif
+#include "lnv_test.h"
+#include "lunivect/core.h"
+#include "lunivect/platform.h"
+#include "platform_internal.h"
+#include "drop_in.h"
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
+
+#include <SDL3/SDL.h>
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/* ==== Minimal frozen Wayland server + client ABI (zero Wayland headers required) ============== */
+
+struct wl_display;
+struct wl_event_loop;
+struct wl_client;
+struct wl_global;
+struct wl_resource;
+struct wl_proxy;
+struct wl_event_queue;
+struct wl_registry;
+struct wl_seat;
+struct wl_data_device_manager;
+struct wl_data_device;
+struct wl_data_source;
+struct wl_data_offer;
+struct wl_surface;
+
+typedef struct TWlArray {
+    size_t size;
+    size_t alloc;
+    void *data;
+} TWlArray;
+
+typedef struct TWlMessage {
+    const char *name;
+    const char *signature;
+    const struct TWlInterface **types;
+} TWlMessage;
+
+typedef struct TWlInterface {
+    const char *name;
+    int version;
+    int method_count;
+    const TWlMessage *methods;
+    int event_count;
+    const TWlMessage *events;
+} TWlInterface;
+
+typedef int32_t twl_fixed_t;
+
+typedef struct TWlSrvApi {
+    struct wl_display *(*display_create)(void);
+    void (*display_destroy)(struct wl_display *dpy);
+    int (*display_add_socket)(struct wl_display *dpy, const char *name);
+    struct wl_event_loop *(*display_get_event_loop)(struct wl_display *dpy);
+    void (*display_flush_clients)(struct wl_display *dpy);
+    uint32_t (*display_next_serial)(struct wl_display *dpy);
+    int (*event_loop_get_fd)(struct wl_event_loop *loop);
+    int (*event_loop_dispatch)(struct wl_event_loop *loop, int timeout);
+    struct wl_global *(*global_create)(struct wl_display *dpy, const TWlInterface *iface, int version,
+                                       void *data, void (*bind)(struct wl_client *, void *, uint32_t, uint32_t));
+    void (*global_destroy)(struct wl_global *g);
+    struct wl_resource *(*resource_create)(struct wl_client *client, const TWlInterface *iface, int version, uint32_t id);
+    void (*resource_set_implementation)(struct wl_resource *res, const void *impl, void *data,
+                                        void (*destroy)(struct wl_resource *));
+    void (*resource_destroy)(struct wl_resource *res);
+    void (*resource_post_event)(struct wl_resource *res, uint32_t opcode, ...);
+    void (*resource_post_error)(struct wl_resource *res, uint32_t code, const char *msg, ...);
+    struct wl_client *(*resource_get_client)(struct wl_resource *res);
+    void *(*resource_get_user_data)(struct wl_resource *res);
+    int (*resource_get_version)(struct wl_resource *res);
+    uint32_t (*resource_get_id)(struct wl_resource *res);
+
+    const TWlInterface *compositor_iface;
+    const TWlInterface *surface_iface;
+    const TWlInterface *region_iface;
+    const TWlInterface *callback_iface;
+    const TWlInterface *shm_iface;
+    const TWlInterface *shm_pool_iface;
+    const TWlInterface *buffer_iface;
+    const TWlInterface *output_iface;
+    const TWlInterface *seat_iface;
+    const TWlInterface *pointer_iface;
+    const TWlInterface *keyboard_iface;
+    const TWlInterface *touch_iface;
+    const TWlInterface *ddm_iface;
+    const TWlInterface *dd_iface;
+    const TWlInterface *ds_iface;
+    const TWlInterface *do_iface;
+} TWlSrvApi;
+
+typedef struct TWlCliApi {
+    struct wl_display *(*display_connect)(const char *name);
+    void (*display_disconnect)(struct wl_display *dpy);
+    int (*display_roundtrip)(struct wl_display *dpy);
+    int (*display_dispatch_pending)(struct wl_display *dpy);
+    int (*display_flush)(struct wl_display *dpy);
+    int (*display_get_fd)(struct wl_display *dpy);
+    int (*display_prepare_read)(struct wl_display *dpy);
+    int (*display_read_events)(struct wl_display *dpy);
+    void (*display_cancel_read)(struct wl_display *dpy);
+    int (*proxy_add_listener)(struct wl_proxy *p, void (**impl)(void), void *data);
+    void (*proxy_destroy)(struct wl_proxy *p);
+    uint32_t (*proxy_get_version)(struct wl_proxy *p);
+    void (*proxy_marshal)(struct wl_proxy *p, uint32_t opcode, ...);
+    struct wl_proxy *(*proxy_marshal_constructor_versioned)(struct wl_proxy *p, uint32_t opcode,
+                                                            const TWlInterface *iface, uint32_t ver, ...);
+    const TWlInterface *registry_iface;
+    const TWlInterface *seat_iface;
+    const TWlInterface *ddm_iface;
+    const TWlInterface *dd_iface;
+    const TWlInterface *ds_iface;
+    const TWlInterface *do_iface;
+} TWlCliApi;
+
+/* A full pipe wakes the other side as well: nothing to do about a failed write. */
+static void twl_wake_(int fd)
+{
+    const char b = 1;
+    ssize_t n = write(fd, &b, 1u);
+    LNV_UNUSED(n);
+}
+
+static bool twl_sym_(void *lib, const char *name, void *out)
+{
+    void *s = dlsym(lib, name);
+    if (s == NULL) return false;
+    memcpy(out, &s, sizeof(s));
+    return true;
+}
+
+static bool twl_load_srv_api_(TWlSrvApi *a)
+{
+    void *lib = dlopen("libwayland-server.so.0", RTLD_LAZY | RTLD_LOCAL);
+    memset(a, 0, sizeof(*a));
+    if (lib == NULL) return false;
+    return twl_sym_(lib, "wl_display_create", &a->display_create) &&
+           twl_sym_(lib, "wl_display_destroy", &a->display_destroy) &&
+           twl_sym_(lib, "wl_display_add_socket", &a->display_add_socket) &&
+           twl_sym_(lib, "wl_display_get_event_loop", &a->display_get_event_loop) &&
+           twl_sym_(lib, "wl_display_flush_clients", &a->display_flush_clients) &&
+           twl_sym_(lib, "wl_display_next_serial", &a->display_next_serial) &&
+           twl_sym_(lib, "wl_event_loop_get_fd", &a->event_loop_get_fd) &&
+           twl_sym_(lib, "wl_event_loop_dispatch", &a->event_loop_dispatch) &&
+           twl_sym_(lib, "wl_global_create", &a->global_create) &&
+           twl_sym_(lib, "wl_global_destroy", &a->global_destroy) &&
+           twl_sym_(lib, "wl_resource_create", &a->resource_create) &&
+           twl_sym_(lib, "wl_resource_set_implementation", &a->resource_set_implementation) &&
+           twl_sym_(lib, "wl_resource_destroy", &a->resource_destroy) &&
+           twl_sym_(lib, "wl_resource_post_event", &a->resource_post_event) &&
+           twl_sym_(lib, "wl_resource_post_error", &a->resource_post_error) &&
+           twl_sym_(lib, "wl_resource_get_client", &a->resource_get_client) &&
+           twl_sym_(lib, "wl_resource_get_user_data", &a->resource_get_user_data) &&
+           twl_sym_(lib, "wl_resource_get_version", &a->resource_get_version) &&
+           twl_sym_(lib, "wl_resource_get_id", &a->resource_get_id) &&
+           twl_sym_(lib, "wl_compositor_interface", &a->compositor_iface) &&
+           twl_sym_(lib, "wl_surface_interface", &a->surface_iface) &&
+           twl_sym_(lib, "wl_region_interface", &a->region_iface) &&
+           twl_sym_(lib, "wl_callback_interface", &a->callback_iface) &&
+           twl_sym_(lib, "wl_shm_interface", &a->shm_iface) &&
+           twl_sym_(lib, "wl_shm_pool_interface", &a->shm_pool_iface) &&
+           twl_sym_(lib, "wl_buffer_interface", &a->buffer_iface) &&
+           twl_sym_(lib, "wl_output_interface", &a->output_iface) &&
+           twl_sym_(lib, "wl_seat_interface", &a->seat_iface) &&
+           twl_sym_(lib, "wl_pointer_interface", &a->pointer_iface) &&
+           twl_sym_(lib, "wl_keyboard_interface", &a->keyboard_iface) &&
+           twl_sym_(lib, "wl_touch_interface", &a->touch_iface) &&
+           twl_sym_(lib, "wl_data_device_manager_interface", &a->ddm_iface) &&
+           twl_sym_(lib, "wl_data_device_interface", &a->dd_iface) &&
+           twl_sym_(lib, "wl_data_source_interface", &a->ds_iface) &&
+           twl_sym_(lib, "wl_data_offer_interface", &a->do_iface);
+}
+
+static bool twl_load_cli_api_(TWlCliApi *a)
+{
+    void *lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL);
+    memset(a, 0, sizeof(*a));
+    if (lib == NULL) return false;
+    return twl_sym_(lib, "wl_display_connect", &a->display_connect) &&
+           twl_sym_(lib, "wl_display_disconnect", &a->display_disconnect) &&
+           twl_sym_(lib, "wl_display_roundtrip", &a->display_roundtrip) &&
+           twl_sym_(lib, "wl_display_dispatch_pending", &a->display_dispatch_pending) &&
+           twl_sym_(lib, "wl_display_flush", &a->display_flush) &&
+           twl_sym_(lib, "wl_display_get_fd", &a->display_get_fd) &&
+           twl_sym_(lib, "wl_display_prepare_read", &a->display_prepare_read) &&
+           twl_sym_(lib, "wl_display_read_events", &a->display_read_events) &&
+           twl_sym_(lib, "wl_display_cancel_read", &a->display_cancel_read) &&
+           twl_sym_(lib, "wl_proxy_add_listener", &a->proxy_add_listener) &&
+           twl_sym_(lib, "wl_proxy_destroy", &a->proxy_destroy) &&
+           twl_sym_(lib, "wl_proxy_get_version", &a->proxy_get_version) &&
+           twl_sym_(lib, "wl_proxy_marshal", &a->proxy_marshal) &&
+           twl_sym_(lib, "wl_proxy_marshal_constructor_versioned", &a->proxy_marshal_constructor_versioned) &&
+           twl_sym_(lib, "wl_registry_interface", &a->registry_iface) &&
+           twl_sym_(lib, "wl_seat_interface", &a->seat_iface) &&
+           twl_sym_(lib, "wl_data_device_manager_interface", &a->ddm_iface) &&
+           twl_sym_(lib, "wl_data_device_interface", &a->dd_iface) &&
+           twl_sym_(lib, "wl_data_source_interface", &a->ds_iface) &&
+           twl_sym_(lib, "wl_data_offer_interface", &a->do_iface);
+}
+
+/* ---- Minimal xdg-shell v2 protocol interfaces (enough for SDL3 window creation) --------------- */
+
+static const TWlInterface twl_xdg_positioner_iface_;
+static const TWlInterface twl_xdg_surface_iface_;
+static const TWlInterface twl_xdg_toplevel_iface_;
+static const TWlInterface twl_xdg_popup_iface_;
+static const TWlInterface *twl_null_types_[6] = {NULL, NULL, NULL, NULL, NULL, NULL};
+static const TWlInterface *twl_xdg_create_pos_types_[1] = {&twl_xdg_positioner_iface_};
+static const TWlInterface *twl_xdg_get_surf_types_[2] = {&twl_xdg_surface_iface_, NULL};
+static const TWlInterface *twl_xdg_get_top_types_[1] = {&twl_xdg_toplevel_iface_};
+static const TWlInterface *twl_xdg_get_pop_types_[3] = {&twl_xdg_popup_iface_, &twl_xdg_surface_iface_, &twl_xdg_positioner_iface_};
+static const TWlInterface *twl_xdg_set_parent_types_[1] = {&twl_xdg_toplevel_iface_};
+
+static const TWlMessage twl_xdg_wm_base_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"create_positioner", "n", twl_xdg_create_pos_types_},
+    {"get_xdg_surface", "no", twl_xdg_get_surf_types_},
+    {"pong", "u", twl_null_types_},
+};
+static const TWlMessage twl_xdg_wm_base_evs_[] = {
+    {"ping", "u", twl_null_types_},
+};
+static const TWlInterface twl_xdg_wm_base_iface_ = {
+    "xdg_wm_base", 2, 4, twl_xdg_wm_base_reqs_, 1, twl_xdg_wm_base_evs_
+};
+
+static const TWlMessage twl_xdg_pos_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"set_size", "ii", twl_null_types_},
+    {"set_anchor_rect", "iiii", twl_null_types_},
+    {"set_anchor", "u", twl_null_types_},
+    {"set_gravity", "u", twl_null_types_},
+    {"set_constraint_adjustment", "u", twl_null_types_},
+    {"set_offset", "ii", twl_null_types_},
+};
+static const TWlInterface twl_xdg_positioner_iface_ = {
+    "xdg_positioner", 2, 7, twl_xdg_pos_reqs_, 0, NULL
+};
+
+static const TWlMessage twl_xdg_surf_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"get_toplevel", "n", twl_xdg_get_top_types_},
+    {"get_popup", "n?oo", twl_xdg_get_pop_types_},
+    {"set_window_geometry", "iiii", twl_null_types_},
+    {"ack_configure", "u", twl_null_types_},
+};
+static const TWlMessage twl_xdg_surf_evs_[] = {
+    {"configure", "u", twl_null_types_},
+};
+static const TWlInterface twl_xdg_surface_iface_ = {
+    "xdg_surface", 2, 5, twl_xdg_surf_reqs_, 1, twl_xdg_surf_evs_
+};
+
+static const TWlMessage twl_xdg_top_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"set_parent", "?o", twl_xdg_set_parent_types_},
+    {"set_title", "s", twl_null_types_},
+    {"set_app_id", "s", twl_null_types_},
+    {"show_window_menu", "ouii", twl_null_types_},
+    {"move", "ou", twl_null_types_},
+    {"resize", "ouu", twl_null_types_},
+    {"set_max_size", "ii", twl_null_types_},
+    {"set_min_size", "ii", twl_null_types_},
+    {"set_maximized", "", twl_null_types_},
+    {"unset_maximized", "", twl_null_types_},
+    {"set_fullscreen", "?o", twl_null_types_},
+    {"unset_fullscreen", "", twl_null_types_},
+    {"set_minimized", "", twl_null_types_},
+};
+static const TWlMessage twl_xdg_top_evs_[] = {
+    {"configure", "iia", twl_null_types_},
+    {"close", "", twl_null_types_},
+};
+static const TWlInterface twl_xdg_toplevel_iface_ = {
+    "xdg_toplevel", 2, 14, twl_xdg_top_reqs_, 2, twl_xdg_top_evs_
+};
+
+static const TWlMessage twl_xdg_pop_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"grab", "ou", twl_null_types_},
+};
+static const TWlMessage twl_xdg_pop_evs_[] = {
+    {"configure", "iiii", twl_null_types_},
+    {"popup_done", "", twl_null_types_},
+};
+static const TWlInterface twl_xdg_popup_iface_ = {
+    "xdg_popup", 2, 2, twl_xdg_pop_reqs_, 2, twl_xdg_pop_evs_
+};
+
+/* ==== In-process Wayland mini-compositor ====================================================== */
+
+#define TWL_MAX_RES_ 64
+#define TWL_MAX_MIMES_ 384
+
+typedef struct TWlSrvSource {
+    struct wl_resource *res;
+    struct wl_client *client;
+    uint32_t actions;
+    uint32_t mime_count;
+    char *mimes[TWL_MAX_MIMES_];
+    bool alive;
+} TWlSrvSource;
+
+typedef struct TWlSrvOffer {
+    struct wl_resource *res;
+    struct wl_resource *dd_res;
+    TWlSrvSource *source;     /* NULL if source vanished */
+    bool is_dnd;
+    bool accepted_valid;
+    bool finished;
+    bool destroyed;
+    uint32_t chosen_actions;
+    uint32_t pref_action;
+    uint32_t negotiated_action;
+    char accepted_mime[160];
+} TWlSrvOffer;
+
+typedef struct TWlSrvSurf {
+    struct wl_resource *surf_res;
+    struct wl_resource *xdg_surf_res;
+    struct wl_resource *xdg_top_res;
+    bool configured;
+} TWlSrvSurf;
+
+typedef enum TWlDndMode {
+    TWL_DND_MODE_ALL_OLDEST_FIRST = 0,
+    TWL_DND_MODE_LATEST_ONLY = 1,               /* GNOME / Weston */
+    TWL_DND_MODE_ALL_NEWEST_FIRST_CANCEL = 2,   /* wlroots / sway */
+    TWL_DND_MODE_ALL_OLDEST_FIRST_FINISH_FREE = 3 /* KDE */
+} TWlDndMode;
+
+typedef enum TWlSrvCmdKind {
+    TWL_CMD_NONE = 0,
+    TWL_CMD_FOCUS_SURFACE,
+    TWL_CMD_UNFOCUS,
+    TWL_CMD_SEND_KEY,
+    TWL_CMD_POINTER_PRESS,
+    TWL_CMD_DND_ENTER,
+    TWL_CMD_DND_MOTION,
+    TWL_CMD_DND_SET_ACTION,
+    TWL_CMD_DND_MOD_ACTION,
+    TWL_CMD_DND_DROP,
+    TWL_CMD_DND_DROP_DEAD_SOURCE,
+    TWL_CMD_DND_LEAVE,
+    TWL_CMD_DND_LATE_AFTER_FINISH,
+    TWL_CMD_CLEAR_SELECTION_OFFER,
+    TWL_CMD_FINISH_OUTGOING_DRAG
+} TWlSrvCmdKind;
+
+typedef struct TWlSrvCmd {
+    TWlSrvCmdKind kind;
+    int32_t x, y;
+    uint32_t actions;
+    uint32_t action;
+    uint32_t dnd_source_idx;
+} TWlSrvCmd;
+
+typedef struct TWlSrv {
+    TWlSrvApi api;
+    struct wl_display *dpy;
+    char sock_name[128];
+    char runtime_dir[256];
+    bool no_seat;
+    pthread_t th;
+    LnvAtomicU32 running;
+    int wake_pipe[2];
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+
+    struct wl_resource *dds[TWL_MAX_RES_];
+    uint32_t dd_count;
+    struct wl_resource *kbds[TWL_MAX_RES_];
+    uint32_t kbd_count;
+    struct wl_resource *ptrs[TWL_MAX_RES_];
+    uint32_t ptr_count;
+    TWlSrvSurf surfs[TWL_MAX_RES_];
+    uint32_t surf_count;
+
+    TWlSrvSource *sources[TWL_MAX_RES_];
+    uint32_t source_count;
+    TWlSrvSource *sel_source;
+    TWlSrvSource *active_drag_source;
+
+    TWlSrvOffer *offers[TWL_MAX_RES_ * 4];
+    uint32_t offer_count;
+    TWlSrvOffer *active_dnd_offers[TWL_MAX_RES_];
+    uint32_t active_dnd_count;
+    TWlDndMode dnd_mode;
+    bool dnd_dropped;
+
+    struct wl_client *focused_client;
+    struct wl_resource *focused_surface;
+    struct wl_resource *pointer_surface;    /* where the pointer has entered; SDL counts, so no leave without an enter */
+    bool pointer_down;
+    uint32_t valid_serials[32];
+    uint32_t valid_serial_count;
+    bool reject_next_selection;
+    bool allow_peer_set_selection_any_serial;
+    struct wl_client *peer_client;
+
+    /* Regression #5 probe: compositor injects wl_data_source.send during set_selection roundtrip. */
+    bool probe_send_on_set_selection;
+    char probe_send_mime[128];
+    int probe_send_read_fd;
+
+    /* Outgoing drag probe pipe read end (for TSan test). */
+    int drag_send_read_fd;
+
+    /* Diagnostics observed by tests */
+    uint32_t protocol_errors;
+    uint32_t set_selection_calls;
+    uint32_t set_selection_rejected;
+    uint32_t dnd_accept_count;
+    uint32_t dnd_set_actions_count;
+    uint32_t dnd_force_action;
+    char last_dnd_accept_mime[160];
+    uint32_t last_dnd_actions;
+    uint32_t last_dnd_pref;
+    uint32_t dnd_finish_count;
+    uint32_t dnd_drop_sent;
+    uint32_t start_drag_calls;
+    /* xdg_activation_v1 diagnostics */
+    bool advertise_activation;
+    uint32_t act_token_requests;
+    char last_act_app_id[160];
+    uint32_t act_activate_calls;
+    char last_act_token[280];
+    struct wl_resource *last_act_surface;
+
+    /* Pending command from test thread */
+    TWlSrvCmd cmd;
+    bool cmd_pending;
+} TWlSrv;
+
+static TWlSrv *g_twl_srv_ = NULL;
+
+static void twl_srv_note_serial_(TWlSrv *s, uint32_t serial)
+{
+    if (s->valid_serial_count < 32u) {
+        s->valid_serials[s->valid_serial_count++] = serial;
+    } else {
+        memmove(&s->valid_serials[0], &s->valid_serials[1], 31u * sizeof(uint32_t));
+        s->valid_serials[31] = serial;
+    }
+}
+
+static bool twl_srv_is_serial_valid_(const TWlSrv *s, uint32_t serial)
+{
+    uint32_t i;
+    for (i = 0u; i < s->valid_serial_count; ++i) {
+        if (s->valid_serials[i] == serial) return true;
+    }
+    return false;
+}
+
+static void twl_srv_post_proto_err_(TWlSrv *s, struct wl_resource *res, uint32_t code, const char *msg)
+{
+    s->protocol_errors++;
+    s->api.resource_post_error(res, code, "%s", msg);
+}
+
+/* ---- wl_data_offer server implementation (with strict protocol-error validation) ------------- */
+
+static void twl_srv_do_destroy_cb_(struct wl_resource *res)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvOffer *o = (TWlSrvOffer *)s->api.resource_get_user_data(res);
+    if (o != NULL) {
+        o->destroyed = true;
+        o->res = NULL;
+        if (o->is_dnd && !o->finished && o->source != NULL && o->source->alive && o->source->res != NULL) {
+            if (s->dnd_mode == TWL_DND_MODE_ALL_NEWEST_FIRST_CANCEL) {
+                /* wlroots/sway: destroying a DnD offer without finish cancels the drag source. */
+                TWlSrvSource *src = o->source;
+                uint32_t i;
+                src->alive = false;
+                s->api.resource_post_event(src->res, 2u /* cancelled */);
+                for (i = 0u; i < s->offer_count; ++i) {
+                    if (s->offers[i] != NULL && s->offers[i]->source == src) s->offers[i]->source = NULL;
+                }
+                for (i = 0u; i < s->active_dnd_count; ++i) {
+                    TWlSrvOffer *ao = s->active_dnd_offers[i];
+                    if (ao != NULL && ao != o && ao->dd_res != NULL && !ao->destroyed) {
+                        s->api.resource_post_event(ao->dd_res, 2u /* leave */);
+                    }
+                }
+                s->api.display_flush_clients(s->dpy);
+            } else if (s->dnd_mode == TWL_DND_MODE_ALL_OLDEST_FIRST_FINISH_FREE && s->dnd_dropped) {
+                /* KDE: destroying an offer after drop notifies source with dnd_finished -> peer frees source. */
+                s->api.resource_post_event(o->source->res, 4u /* dnd_finished */);
+                s->api.display_flush_clients(s->dpy);
+            }
+        }
+    }
+}
+
+static void twl_srv_do_accept_(struct wl_client *c, struct wl_resource *res, uint32_t serial, const char *mime)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvOffer *o = (TWlSrvOffer *)s->api.resource_get_user_data(res);
+    (void)c; (void)serial;
+    if (o == NULL) return;
+    if (o->finished) {
+        twl_srv_post_proto_err_(s, res, 3u, "accept after finish");
+        return;
+    }
+    o->accepted_valid = (mime != NULL);
+    o->accepted_mime[0] = '\0';
+    if (mime != NULL) {
+        size_t l = strlen(mime);
+        if (l >= sizeof(o->accepted_mime)) l = sizeof(o->accepted_mime) - 1u;
+        memcpy(o->accepted_mime, mime, l);
+        o->accepted_mime[l] = '\0';
+    }
+    if (o->is_dnd) {
+        s->dnd_accept_count++;
+        memcpy(s->last_dnd_accept_mime, o->accepted_mime, sizeof(s->last_dnd_accept_mime));
+    }
+    if (o->source != NULL && o->source->alive && o->source->res != NULL) {
+        s->api.resource_post_event(o->source->res, 0u /* target */, mime);
+    }
+}
+
+static void twl_srv_do_receive_(struct wl_client *c, struct wl_resource *res, const char *mime, int32_t fd)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvOffer *o = (TWlSrvOffer *)s->api.resource_get_user_data(res);
+    (void)c;
+    if (o == NULL) { close(fd); return; }
+    if (o->finished) {
+        close(fd);
+        twl_srv_post_proto_err_(s, res, 3u, "receive after finish");
+        return;
+    }
+    if (o->source != NULL && o->source->alive && o->source->res != NULL && mime != NULL) {
+        s->api.resource_post_event(o->source->res, 1u /* send */, mime, fd);
+        s->api.display_flush_clients(s->dpy);
+    }
+    close(fd);
+}
+
+static void twl_srv_do_destroy_(struct wl_client *c, struct wl_resource *res)
+{
+    (void)c;
+    g_twl_srv_->api.resource_destroy(res);
+}
+
+static void twl_srv_do_finish_(struct wl_client *c, struct wl_resource *res)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvOffer *o = (TWlSrvOffer *)s->api.resource_get_user_data(res);
+    (void)c;
+    if (o == NULL) return;
+    if (o->finished || !o->is_dnd || !o->accepted_valid || o->negotiated_action == 0u) {
+        twl_srv_post_proto_err_(s, res, 0u /* INVALID_FINISH */, "invalid wl_data_offer.finish");
+        return;
+    }
+    o->finished = true;
+    s->dnd_finish_count++;
+    if (o->source != NULL && o->source->alive && o->source->res != NULL) {
+        s->api.resource_post_event(o->source->res, 4u /* dnd_finished */);
+    }
+}
+
+static void twl_srv_do_set_actions_(struct wl_client *c, struct wl_resource *res,
+                                    uint32_t dnd_actions, uint32_t preferred_action)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvOffer *o = (TWlSrvOffer *)s->api.resource_get_user_data(res);
+    uint32_t src_acts, common, chosen = 0u;
+    (void)c;
+    if (o == NULL) return;
+    if (o->finished) {
+        twl_srv_post_proto_err_(s, res, 3u, "set_actions after finish");
+        return;
+    }
+    o->chosen_actions = dnd_actions;
+    o->pref_action = preferred_action;
+    if (o->is_dnd) {
+        s->dnd_set_actions_count++;
+        s->last_dnd_actions = dnd_actions;
+        s->last_dnd_pref = preferred_action;
+    }
+    src_acts = (o->source != NULL && o->source->actions != 0u) ? o->source->actions : 1u;
+    common = dnd_actions & src_acts;
+    if (s->dnd_force_action != 0u && (common & s->dnd_force_action) != 0u) chosen = s->dnd_force_action;
+    else if ((common & preferred_action) != 0u) chosen = preferred_action;
+    else if ((common & 1u) != 0u) chosen = 1u;
+    else if ((common & 2u) != 0u) chosen = 2u;
+    o->negotiated_action = chosen;
+    if (s->api.resource_get_version(res) >= 3) {
+        s->api.resource_post_event(res, 2u /* action */, chosen);
+    }
+    if (o->source != NULL && o->source->alive && o->source->res != NULL &&
+        s->api.resource_get_version(o->source->res) >= 3) {
+        s->api.resource_post_event(o->source->res, 5u /* action */, chosen);
+    }
+}
+
+typedef struct TWlSrvDoImpl {
+    void (*accept)(struct wl_client *, struct wl_resource *, uint32_t, const char *);
+    void (*receive)(struct wl_client *, struct wl_resource *, const char *, int32_t);
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*finish)(struct wl_client *, struct wl_resource *);
+    void (*set_actions)(struct wl_client *, struct wl_resource *, uint32_t, uint32_t);
+} TWlSrvDoImpl;
+
+static const TWlSrvDoImpl twl_srv_do_impl_ = {
+    twl_srv_do_accept_, twl_srv_do_receive_, twl_srv_do_destroy_, twl_srv_do_finish_, twl_srv_do_set_actions_
+};
+
+static TWlSrvOffer *twl_srv_create_offer_for_dd_(TWlSrv *s, struct wl_resource *dd_res,
+                                                 TWlSrvSource *src, bool is_dnd)
+{
+    struct wl_client *client = s->api.resource_get_client(dd_res);
+    int ver = s->api.resource_get_version(dd_res);
+    struct wl_resource *ores;
+    TWlSrvOffer *o;
+    uint32_t i;
+    if (s->offer_count >= TWL_MAX_RES_ * 4u) return NULL;
+    o = (TWlSrvOffer *)calloc(1u, sizeof(TWlSrvOffer));
+    if (o == NULL) return NULL;
+    ores = s->api.resource_create(client, s->api.do_iface, ver, 0u);
+    if (ores == NULL) { free(o); return NULL; }
+    o->res = ores;
+    o->dd_res = dd_res;
+    o->source = src;
+    o->is_dnd = is_dnd;
+    s->api.resource_set_implementation(ores, &twl_srv_do_impl_, o, twl_srv_do_destroy_cb_);
+    s->offers[s->offer_count++] = o;
+    s->api.resource_post_event(dd_res, 0u /* data_offer */, ores);
+    if (src != NULL) {
+        for (i = 0u; i < src->mime_count; ++i) {
+            s->api.resource_post_event(ores, 0u /* offer */, src->mimes[i]);
+        }
+        if (is_dnd && ver >= 3) {
+            s->api.resource_post_event(ores, 1u /* source_actions */, src->actions != 0u ? src->actions : 1u);
+        }
+    }
+    return o;
+}
+
+static void twl_srv_broadcast_selection_to_client_(TWlSrv *s, struct wl_client *target_client)
+{
+    uint32_t i;
+    for (i = 0u; i < s->dd_count; ++i) {
+        struct wl_resource *dd = s->dds[i];
+        if (dd == NULL) continue;
+        if (target_client != NULL && s->api.resource_get_client(dd) != target_client) continue;
+        if (s->sel_source != NULL && s->sel_source->alive) {
+            TWlSrvOffer *o = twl_srv_create_offer_for_dd_(s, dd, s->sel_source, false);
+            if (o != NULL) s->api.resource_post_event(dd, 5u /* selection */, o->res);
+        } else {
+            s->api.resource_post_event(dd, 5u /* selection */, NULL);
+        }
+    }
+}
+
+/* ---- wl_data_source / wl_data_device / wl_data_device_manager -------------------------------- */
+
+static void twl_srv_ds_destroy_cb_(struct wl_resource *res)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvSource *src = (TWlSrvSource *)s->api.resource_get_user_data(res);
+    uint32_t i;
+    if (src == NULL) return;
+    src->alive = false;
+    src->res = NULL;
+    if (s->active_drag_source == src) s->active_drag_source = NULL;
+    if (s->sel_source == src) {
+        s->sel_source = NULL;
+        twl_srv_broadcast_selection_to_client_(s, NULL);
+    }
+    for (i = 0u; i < s->offer_count; ++i) {
+        if (s->offers[i] != NULL && s->offers[i]->source == src) s->offers[i]->source = NULL;
+    }
+}
+
+static void twl_srv_ds_offer_(struct wl_client *c, struct wl_resource *res, const char *mime)
+{
+    TWlSrvSource *src = (TWlSrvSource *)g_twl_srv_->api.resource_get_user_data(res);
+    (void)c;
+    if (src == NULL || mime == NULL || src->mime_count >= TWL_MAX_MIMES_) return;
+    src->mimes[src->mime_count] = strdup(mime);
+    if (src->mimes[src->mime_count] != NULL) src->mime_count++;
+}
+
+static void twl_srv_ds_destroy_(struct wl_client *c, struct wl_resource *res)
+{
+    (void)c;
+    g_twl_srv_->api.resource_destroy(res);
+}
+
+static void twl_srv_ds_set_actions_(struct wl_client *c, struct wl_resource *res, uint32_t actions)
+{
+    TWlSrvSource *src = (TWlSrvSource *)g_twl_srv_->api.resource_get_user_data(res);
+    (void)c;
+    if (src != NULL) src->actions = actions;
+}
+
+typedef struct TWlSrvDsImpl {
+    void (*offer)(struct wl_client *, struct wl_resource *, const char *);
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*set_actions)(struct wl_client *, struct wl_resource *, uint32_t);
+} TWlSrvDsImpl;
+
+static const TWlSrvDsImpl twl_srv_ds_impl_ = {
+    twl_srv_ds_offer_, twl_srv_ds_destroy_, twl_srv_ds_set_actions_
+};
+
+static void twl_srv_dd_destroy_cb_(struct wl_resource *res)
+{
+    TWlSrv *s = g_twl_srv_;
+    uint32_t i;
+    for (i = 0u; i < s->dd_count; ++i) {
+        if (s->dds[i] == res) s->dds[i] = NULL;
+    }
+}
+
+static void twl_srv_dd_start_drag_(struct wl_client *c, struct wl_resource *res,
+                                   struct wl_resource *src_res, struct wl_resource *origin,
+                                   struct wl_resource *icon, uint32_t serial)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvSource *src = (src_res != NULL) ? (TWlSrvSource *)s->api.resource_get_user_data(src_res) : NULL;
+    (void)c; (void)res; (void)origin; (void)icon; (void)serial;
+    s->start_drag_calls++;
+    s->active_drag_source = src;
+    if (src != NULL && src->alive && src->res != NULL) {
+        s->api.resource_post_event(src->res, 0u /* target */, "text/plain");
+        if (s->api.resource_get_version(src->res) >= 3) {
+            s->api.resource_post_event(src->res, 5u /* action */, 1u /* COPY */);
+        }
+        s->api.display_flush_clients(s->dpy);
+    }
+}
+
+static void twl_srv_dd_set_selection_(struct wl_client *c, struct wl_resource *res,
+                                      struct wl_resource *src_res, uint32_t serial)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvSource *src = (src_res != NULL) ? (TWlSrvSource *)s->api.resource_get_user_data(src_res) : NULL;
+    bool is_peer = (s->peer_client != NULL && c == s->peer_client);
+    (void)res;
+    s->set_selection_calls++;
+
+    if (!is_peer || !s->allow_peer_set_selection_any_serial) {
+        bool reject = s->reject_next_selection || s->focused_client != c || !twl_srv_is_serial_valid_(s, serial);
+        if (s->reject_next_selection) s->reject_next_selection = false;
+        if (reject) {
+            s->set_selection_rejected++;
+            if (src_res != NULL) s->api.resource_post_event(src_res, 2u /* cancelled */);
+            return;
+        }
+    }
+
+    if (s->sel_source != NULL && s->sel_source != src && s->sel_source->alive && s->sel_source->res != NULL) {
+        s->api.resource_post_event(s->sel_source->res, 2u /* cancelled */);
+    }
+    s->sel_source = src;
+    twl_srv_broadcast_selection_to_client_(s, NULL);
+    if (!is_peer && src_res != NULL && s->probe_send_on_set_selection) {
+        int fds[2];
+        s->probe_send_on_set_selection = false;
+        if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
+            if (s->probe_send_read_fd >= 0) close(s->probe_send_read_fd);
+            s->probe_send_read_fd = fds[0];
+            s->api.resource_post_event(src_res, 1u /* send */,
+                                       s->probe_send_mime[0] != '\0' ? s->probe_send_mime : "text/plain",
+                                       fds[1]);
+            close(fds[1]);
+        }
+    }
+}
+
+static void twl_srv_dd_release_(struct wl_client *c, struct wl_resource *res)
+{
+    (void)c;
+    g_twl_srv_->api.resource_destroy(res);
+}
+
+typedef struct TWlSrvDdImpl {
+    void (*start_drag)(struct wl_client *, struct wl_resource *, struct wl_resource *, struct wl_resource *, struct wl_resource *, uint32_t);
+    void (*set_selection)(struct wl_client *, struct wl_resource *, struct wl_resource *, uint32_t);
+    void (*release)(struct wl_client *, struct wl_resource *);
+} TWlSrvDdImpl;
+
+static const TWlSrvDdImpl twl_srv_dd_impl_ = {
+    twl_srv_dd_start_drag_, twl_srv_dd_set_selection_, twl_srv_dd_release_
+};
+
+static void twl_srv_ddm_create_source_(struct wl_client *c, struct wl_resource *res, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    TWlSrvSource *src;
+    struct wl_resource *sr;
+    if (s->source_count >= TWL_MAX_RES_) return;
+    src = (TWlSrvSource *)calloc(1u, sizeof(TWlSrvSource));
+    if (src == NULL) return;
+    sr = s->api.resource_create(c, s->api.ds_iface, s->api.resource_get_version(res), id);
+    if (sr == NULL) { free(src); return; }
+    src->res = sr;
+    src->client = c;
+    src->alive = true;
+    s->api.resource_set_implementation(sr, &twl_srv_ds_impl_, src, twl_srv_ds_destroy_cb_);
+    s->sources[s->source_count++] = src;
+}
+
+static void twl_srv_ddm_get_dd_(struct wl_client *c, struct wl_resource *res, uint32_t id, struct wl_resource *seat)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *dd;
+    (void)seat;
+    dd = s->api.resource_create(c, s->api.dd_iface, s->api.resource_get_version(res), id);
+    if (dd == NULL) return;
+    s->api.resource_set_implementation(dd, &twl_srv_dd_impl_, s, twl_srv_dd_destroy_cb_);
+    if (s->dd_count < TWL_MAX_RES_) s->dds[s->dd_count++] = dd;
+    if (s->sel_source != NULL && s->sel_source->alive && (s->focused_client == c || s->peer_client == c)) {
+        TWlSrvOffer *o = twl_srv_create_offer_for_dd_(s, dd, s->sel_source, false);
+        if (o != NULL) s->api.resource_post_event(dd, 5u /* selection */, o->res);
+    }
+}
+
+typedef struct TWlSrvDdmImpl {
+    void (*create_source)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*get_dd)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+} TWlSrvDdmImpl;
+
+static const TWlSrvDdmImpl twl_srv_ddm_impl_ = { twl_srv_ddm_create_source_, twl_srv_ddm_get_dd_ };
+
+static void twl_srv_bind_ddm_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, s->api.ddm_iface, (int)(ver < 3u ? ver : 3u), id);
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_ddm_impl_, s, NULL);
+}
+
+/* ---- wl_seat / wl_pointer / wl_keyboard / wl_touch ------------------------------------------- */
+
+static void twl_srv_ptr_set_cursor_(struct wl_client *c, struct wl_resource *r, uint32_t ser,
+                                    struct wl_resource *s, int32_t hx, int32_t hy)
+{ (void)c; (void)r; (void)ser; (void)s; (void)hx; (void)hy; }
+static void twl_srv_res_release_(struct wl_client *c, struct wl_resource *r)
+{ (void)c; g_twl_srv_->api.resource_destroy(r); }
+
+static void twl_srv_ptr_destroy_cb_(struct wl_resource *res)
+{
+    uint32_t i;
+    for (i = 0u; i < g_twl_srv_->ptr_count; ++i) if (g_twl_srv_->ptrs[i] == res) g_twl_srv_->ptrs[i] = NULL;
+}
+static void twl_srv_kbd_destroy_cb_(struct wl_resource *res)
+{
+    uint32_t i;
+    for (i = 0u; i < g_twl_srv_->kbd_count; ++i) if (g_twl_srv_->kbds[i] == res) g_twl_srv_->kbds[i] = NULL;
+}
+
+typedef struct TWlSrvPtrImpl {
+    void (*set_cursor)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *, int32_t, int32_t);
+    void (*release)(struct wl_client *, struct wl_resource *);
+} TWlSrvPtrImpl;
+typedef struct TWlSrvRelImpl { void (*release)(struct wl_client *, struct wl_resource *); } TWlSrvRelImpl;
+
+static const TWlSrvPtrImpl twl_srv_ptr_impl_ = { twl_srv_ptr_set_cursor_, twl_srv_res_release_ };
+static const TWlSrvRelImpl twl_srv_rel_impl_ = { twl_srv_res_release_ };
+
+static void twl_srv_seat_get_ptr_(struct wl_client *c, struct wl_resource *res, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *r = s->api.resource_create(c, s->api.pointer_iface, s->api.resource_get_version(res), id);
+    if (r == NULL) return;
+    s->api.resource_set_implementation(r, &twl_srv_ptr_impl_, s, twl_srv_ptr_destroy_cb_);
+    if (s->ptr_count < TWL_MAX_RES_) s->ptrs[s->ptr_count++] = r;
+}
+
+static void twl_srv_seat_get_kbd_(struct wl_client *c, struct wl_resource *res, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *r = s->api.resource_create(c, s->api.keyboard_iface, s->api.resource_get_version(res), id);
+    int kfd;
+    if (r == NULL) return;
+    s->api.resource_set_implementation(r, &twl_srv_rel_impl_, s, twl_srv_kbd_destroy_cb_);
+    if (s->kbd_count < TWL_MAX_RES_) s->kbds[s->kbd_count++] = r;
+    /* Send format=0 (NO_KEYMAP) with a dummy 1-byte pipe fd so both SDL3 and our listener test close(fd). */
+    kfd = open("/dev/null", O_RDONLY);
+    if (kfd >= 0) {
+        s->api.resource_post_event(r, 0u /* keymap */, 0u /* NO_KEYMAP */, kfd, 0u);
+        close(kfd);
+    }
+}
+
+static void twl_srv_seat_get_touch_(struct wl_client *c, struct wl_resource *res, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *r = s->api.resource_create(c, s->api.touch_iface, s->api.resource_get_version(res), id);
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_rel_impl_, s, NULL);
+}
+
+typedef struct TWlSrvSeatImpl {
+    void (*get_pointer)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*get_keyboard)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*get_touch)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*release)(struct wl_client *, struct wl_resource *);
+} TWlSrvSeatImpl;
+
+static const TWlSrvSeatImpl twl_srv_seat_impl_ = {
+    twl_srv_seat_get_ptr_, twl_srv_seat_get_kbd_, twl_srv_seat_get_touch_, twl_srv_res_release_
+};
+
+static void twl_srv_bind_seat_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    int v = (int)(ver < 5u ? ver : 5u);
+    struct wl_resource *r = s->api.resource_create(c, s->api.seat_iface, v, id);
+    if (r == NULL) return;
+    s->api.resource_set_implementation(r, &twl_srv_seat_impl_, s, NULL);
+    s->api.resource_post_event(r, 0u /* capabilities */, 1u | 2u | 4u /* ptr|kbd|touch */);
+    if (v >= 2) s->api.resource_post_event(r, 1u /* name */, "seat0");
+}
+
+/* ---- wl_compositor / wl_surface / wl_shm / wl_output / xdg_wm_base --------------------------- */
+
+static void twl_srv_noop_destroy_(struct wl_client *c, struct wl_resource *r)
+{ (void)c; g_twl_srv_->api.resource_destroy(r); }
+static void twl_srv_noop_4i_(struct wl_client *c, struct wl_resource *r, int32_t a, int32_t b, int32_t d, int32_t e)
+{ (void)c; (void)r; (void)a; (void)b; (void)d; (void)e; }
+static void twl_srv_noop_2i_(struct wl_client *c, struct wl_resource *r, int32_t a, int32_t b)
+{ (void)c; (void)r; (void)a; (void)b; }
+static void twl_srv_noop_1u_(struct wl_client *c, struct wl_resource *r, uint32_t a)
+{ (void)c; (void)r; (void)a; }
+static void twl_srv_noop_1i_(struct wl_client *c, struct wl_resource *r, int32_t a)
+{ (void)c; (void)r; (void)a; }
+static void twl_srv_noop_1s_(struct wl_client *c, struct wl_resource *r, const char *s)
+{ (void)c; (void)r; (void)s; }
+static void twl_srv_noop_1o_(struct wl_client *c, struct wl_resource *r, struct wl_resource *o)
+{ (void)c; (void)r; (void)o; }
+static void twl_srv_noop_0_(struct wl_client *c, struct wl_resource *r)
+{ (void)c; (void)r; }
+static void twl_srv_noop_ou_(struct wl_client *c, struct wl_resource *r, struct wl_resource *o, uint32_t u)
+{ (void)c; (void)r; (void)o; (void)u; }
+static void twl_srv_noop_ouu_(struct wl_client *c, struct wl_resource *r, struct wl_resource *o, uint32_t u1, uint32_t u2)
+{ (void)c; (void)r; (void)o; (void)u1; (void)u2; }
+static void twl_srv_noop_ouii_(struct wl_client *c, struct wl_resource *r, struct wl_resource *o, uint32_t u, int32_t x, int32_t y)
+{ (void)c; (void)r; (void)o; (void)u; (void)x; (void)y; }
+
+static void twl_srv_surf_attach_(struct wl_client *c, struct wl_resource *r, struct wl_resource *b, int32_t x, int32_t y)
+{ (void)c; (void)r; (void)b; (void)x; (void)y; }
+static void twl_srv_surf_frame_(struct wl_client *c, struct wl_resource *r, uint32_t cb_id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *cb = s->api.resource_create(c, s->api.callback_iface, 1, cb_id);
+    (void)r;
+    if (cb != NULL) {
+        s->api.resource_post_event(cb, 0u /* done */, 1u);
+        s->api.resource_destroy(cb);
+    }
+}
+static void twl_srv_surf_commit_(struct wl_client *c, struct wl_resource *res)
+{
+    TWlSrv *s = g_twl_srv_;
+    uint32_t i;
+    (void)c;
+    for (i = 0u; i < s->surf_count; ++i) {
+        if (s->surfs[i].surf_res == res && s->surfs[i].xdg_surf_res != NULL && !s->surfs[i].configured) {
+            TWlArray states = {0u, 0u, NULL};
+            uint32_t ser = s->api.display_next_serial(s->dpy);
+            s->surfs[i].configured = true;
+            if (s->surfs[i].xdg_top_res != NULL) {
+                s->api.resource_post_event(s->surfs[i].xdg_top_res, 0u /* configure */, 320, 200, &states);
+            }
+            s->api.resource_post_event(s->surfs[i].xdg_surf_res, 0u /* configure */, ser);
+        }
+    }
+}
+static void twl_srv_surf_destroy_cb_(struct wl_resource *res)
+{
+    uint32_t i;
+    for (i = 0u; i < g_twl_srv_->surf_count; ++i) {
+        if (g_twl_srv_->surfs[i].surf_res == res) memset(&g_twl_srv_->surfs[i], 0, sizeof(g_twl_srv_->surfs[i]));
+    }
+    if (g_twl_srv_->pointer_surface == res) {
+        g_twl_srv_->pointer_surface = NULL;
+        g_twl_srv_->pointer_down = false;
+    }
+    if (g_twl_srv_->focused_surface == res) {
+        g_twl_srv_->focused_surface = NULL;
+        g_twl_srv_->focused_client = NULL;
+    }
+}
+
+typedef struct TWlSrvSurfImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*attach)(struct wl_client *, struct wl_resource *, struct wl_resource *, int32_t, int32_t);
+    void (*damage)(struct wl_client *, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+    void (*frame)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*set_opaque)(struct wl_client *, struct wl_resource *, struct wl_resource *);
+    void (*set_input)(struct wl_client *, struct wl_resource *, struct wl_resource *);
+    void (*commit)(struct wl_client *, struct wl_resource *);
+    void (*set_transform)(struct wl_client *, struct wl_resource *, int32_t);
+    void (*set_scale)(struct wl_client *, struct wl_resource *, int32_t);
+    void (*damage_buf)(struct wl_client *, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+} TWlSrvSurfImpl;
+
+static const TWlSrvSurfImpl twl_srv_surf_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_surf_attach_, twl_srv_noop_4i_, twl_srv_surf_frame_,
+    twl_srv_noop_1o_, twl_srv_noop_1o_, twl_srv_surf_commit_, twl_srv_noop_1i_,
+    twl_srv_noop_1i_, twl_srv_noop_4i_
+};
+
+typedef struct TWlSrvRegImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*add)(struct wl_client *, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+    void (*sub)(struct wl_client *, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+} TWlSrvRegImpl;
+static const TWlSrvRegImpl twl_srv_reg_impl_ = { twl_srv_noop_destroy_, twl_srv_noop_4i_, twl_srv_noop_4i_ };
+
+static void twl_srv_comp_create_surf_(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *sr = s->api.resource_create(c, s->api.surface_iface, s->api.resource_get_version(r), id);
+    if (sr == NULL) return;
+    s->api.resource_set_implementation(sr, &twl_srv_surf_impl_, s, twl_srv_surf_destroy_cb_);
+    if (s->surf_count < TWL_MAX_RES_) {
+        memset(&s->surfs[s->surf_count], 0, sizeof(s->surfs[s->surf_count]));
+        s->surfs[s->surf_count].surf_res = sr;
+        s->surf_count++;
+    }
+}
+static void twl_srv_comp_create_reg_(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *rr = s->api.resource_create(c, s->api.region_iface, 1, id);
+    (void)r;
+    if (rr != NULL) s->api.resource_set_implementation(rr, &twl_srv_reg_impl_, s, NULL);
+}
+typedef struct TWlSrvCompImpl {
+    void (*create_surface)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*create_region)(struct wl_client *, struct wl_resource *, uint32_t);
+} TWlSrvCompImpl;
+static const TWlSrvCompImpl twl_srv_comp_impl_ = { twl_srv_comp_create_surf_, twl_srv_comp_create_reg_ };
+
+static void twl_srv_bind_comp_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, s->api.compositor_iface, (int)(ver < 4u ? ver : 4u), id);
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_comp_impl_, s, NULL);
+}
+
+static const TWlSrvRelImpl twl_srv_buf_impl_ = { twl_srv_noop_destroy_ };
+static void twl_srv_pool_create_buf_(struct wl_client *c, struct wl_resource *r, uint32_t id,
+                                     int32_t off, int32_t w, int32_t h, int32_t st, uint32_t fmt)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *br = s->api.resource_create(c, s->api.buffer_iface, 1, id);
+    (void)r; (void)off; (void)w; (void)h; (void)st; (void)fmt;
+    if (br != NULL) s->api.resource_set_implementation(br, &twl_srv_buf_impl_, s, NULL);
+}
+typedef struct TWlSrvPoolImpl {
+    void (*create_buf)(struct wl_client *, struct wl_resource *, uint32_t, int32_t, int32_t, int32_t, int32_t, uint32_t);
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*resize)(struct wl_client *, struct wl_resource *, int32_t);
+} TWlSrvPoolImpl;
+static const TWlSrvPoolImpl twl_srv_pool_impl_ = { twl_srv_pool_create_buf_, twl_srv_noop_destroy_, twl_srv_noop_1i_ };
+
+static void twl_srv_shm_create_pool_(struct wl_client *c, struct wl_resource *r, uint32_t id, int32_t fd, int32_t sz)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *pr = s->api.resource_create(c, s->api.shm_pool_iface, 1, id);
+    (void)r; (void)sz;
+    if (fd >= 0) close(fd);
+    if (pr != NULL) s->api.resource_set_implementation(pr, &twl_srv_pool_impl_, s, NULL);
+}
+typedef struct TWlSrvShmImpl {
+    void (*create_pool)(struct wl_client *, struct wl_resource *, uint32_t, int32_t, int32_t);
+} TWlSrvShmImpl;
+static const TWlSrvShmImpl twl_srv_shm_impl_ = { twl_srv_shm_create_pool_ };
+
+static void twl_srv_bind_shm_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, s->api.shm_iface, 1, id);
+    (void)ver;
+    if (r == NULL) return;
+    s->api.resource_set_implementation(r, &twl_srv_shm_impl_, s, NULL);
+    s->api.resource_post_event(r, 0u /* format */, 0u /* ARGB8888 */);
+    s->api.resource_post_event(r, 0u /* format */, 1u /* XRGB8888 */);
+}
+
+static void twl_srv_bind_output_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    int v = (int)(ver < 2u ? ver : 2u);
+    struct wl_resource *r = s->api.resource_create(c, s->api.output_iface, v, id);
+    if (r == NULL) return;
+    s->api.resource_post_event(r, 0u /* geometry */, 0, 0, 300, 200, 0, "lnv", "test", 0);
+    s->api.resource_post_event(r, 1u /* mode */, 3u, 1280, 800, 60000);
+    if (v >= 2) {
+        s->api.resource_post_event(r, 3u /* scale */, 1);
+        s->api.resource_post_event(r, 2u /* done */);
+    }
+}
+
+typedef struct TWlSrvXdgTopImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*set_parent)(struct wl_client *, struct wl_resource *, struct wl_resource *);
+    void (*set_title)(struct wl_client *, struct wl_resource *, const char *);
+    void (*set_app_id)(struct wl_client *, struct wl_resource *, const char *);
+    void (*show_menu)(struct wl_client *, struct wl_resource *, struct wl_resource *, uint32_t, int32_t, int32_t);
+    void (*move)(struct wl_client *, struct wl_resource *, struct wl_resource *, uint32_t);
+    void (*resize)(struct wl_client *, struct wl_resource *, struct wl_resource *, uint32_t, uint32_t);
+    void (*set_max)(struct wl_client *, struct wl_resource *, int32_t, int32_t);
+    void (*set_min)(struct wl_client *, struct wl_resource *, int32_t, int32_t);
+    void (*set_maxd)(struct wl_client *, struct wl_resource *);
+    void (*unset_maxd)(struct wl_client *, struct wl_resource *);
+    void (*set_fs)(struct wl_client *, struct wl_resource *, struct wl_resource *);
+    void (*unset_fs)(struct wl_client *, struct wl_resource *);
+    void (*set_minzd)(struct wl_client *, struct wl_resource *);
+} TWlSrvXdgTopImpl;
+static const TWlSrvXdgTopImpl twl_srv_xdg_top_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_noop_1o_, twl_srv_noop_1s_, twl_srv_noop_1s_,
+    twl_srv_noop_ouii_, twl_srv_noop_ou_, twl_srv_noop_ouu_, twl_srv_noop_2i_, twl_srv_noop_2i_,
+    twl_srv_noop_0_, twl_srv_noop_0_, twl_srv_noop_1o_, twl_srv_noop_0_, twl_srv_noop_0_
+};
+
+typedef struct TWlSrvXdgPosImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*set_size)(struct wl_client *, struct wl_resource *, int32_t, int32_t);
+    void (*set_anchor_rect)(struct wl_client *, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+    void (*set_anchor)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*set_gravity)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*set_ca)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*set_off)(struct wl_client *, struct wl_resource *, int32_t, int32_t);
+} TWlSrvXdgPosImpl;
+static const TWlSrvXdgPosImpl twl_srv_xdg_pos_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_noop_2i_, twl_srv_noop_4i_,
+    twl_srv_noop_1u_, twl_srv_noop_1u_, twl_srv_noop_1u_, twl_srv_noop_2i_
+};
+
+typedef struct TWlSrvXdgPopImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*grab)(struct wl_client *, struct wl_resource *, struct wl_resource *, uint32_t);
+} TWlSrvXdgPopImpl;
+static const TWlSrvXdgPopImpl twl_srv_xdg_pop_impl_ = { twl_srv_noop_destroy_, twl_srv_noop_ou_ };
+
+static void twl_srv_xdg_surf_get_top_(struct wl_client *c, struct wl_resource *res, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *tr = s->api.resource_create(c, &twl_xdg_toplevel_iface_, s->api.resource_get_version(res), id);
+    uint32_t i;
+    if (tr == NULL) return;
+    s->api.resource_set_implementation(tr, &twl_srv_xdg_top_impl_, s, NULL);
+    for (i = 0u; i < s->surf_count; ++i) {
+        if (s->surfs[i].xdg_surf_res == res) s->surfs[i].xdg_top_res = tr;
+    }
+}
+static void twl_srv_xdg_surf_get_pop_(struct wl_client *c, struct wl_resource *res, uint32_t id,
+                                      struct wl_resource *par, struct wl_resource *pos)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *pr = s->api.resource_create(c, &twl_xdg_popup_iface_, s->api.resource_get_version(res), id);
+    (void)par; (void)pos;
+    if (pr != NULL) s->api.resource_set_implementation(pr, &twl_srv_xdg_pop_impl_, s, NULL);
+}
+typedef struct TWlSrvXdgSurfImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*get_toplevel)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*get_popup)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *, struct wl_resource *);
+    void (*set_geom)(struct wl_client *, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+    void (*ack)(struct wl_client *, struct wl_resource *, uint32_t);
+} TWlSrvXdgSurfImpl;
+static const TWlSrvXdgSurfImpl twl_srv_xdg_surf_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_xdg_surf_get_top_, twl_srv_xdg_surf_get_pop_,
+    twl_srv_noop_4i_, twl_srv_noop_1u_
+};
+
+static void twl_srv_xdg_create_pos_(struct wl_client *c, struct wl_resource *res, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *pr = s->api.resource_create(c, &twl_xdg_positioner_iface_, s->api.resource_get_version(res), id);
+    if (pr != NULL) s->api.resource_set_implementation(pr, &twl_srv_xdg_pos_impl_, s, NULL);
+}
+static void twl_srv_xdg_get_surf_(struct wl_client *c, struct wl_resource *res, uint32_t id, struct wl_resource *surf)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *xr = s->api.resource_create(c, &twl_xdg_surface_iface_, s->api.resource_get_version(res), id);
+    uint32_t i;
+    if (xr == NULL) return;
+    s->api.resource_set_implementation(xr, &twl_srv_xdg_surf_impl_, s, NULL);
+    for (i = 0u; i < s->surf_count; ++i) {
+        if (s->surfs[i].surf_res == surf) s->surfs[i].xdg_surf_res = xr;
+    }
+}
+typedef struct TWlSrvXdgBaseImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*create_pos)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*get_surf)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+    void (*pong)(struct wl_client *, struct wl_resource *, uint32_t);
+} TWlSrvXdgBaseImpl;
+static const TWlSrvXdgBaseImpl twl_srv_xdg_base_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_xdg_create_pos_, twl_srv_xdg_get_surf_, twl_srv_noop_1u_
+};
+
+static void twl_srv_bind_xdg_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, &twl_xdg_wm_base_iface_, (int)(ver < 2u ? ver : 2u), id);
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_xdg_base_impl_, s, NULL);
+}
+
+/* ---- xdg_activation_v1 server implementation (KI-1096) --------------------------------------- */
+
+static const TWlInterface twl_xdg_act_tok_iface_;
+static const TWlInterface *twl_xdg_act_get_tok_types_[1] = {&twl_xdg_act_tok_iface_};
+static const TWlInterface *twl_xdg_act_activate_types_[2] = {NULL, NULL}; /* [1] filled with wl_surface_iface */
+static const TWlInterface *twl_xdg_tok_serial_types_[2] = {NULL, NULL};   /* [1] filled with wl_seat_iface */
+static const TWlInterface *twl_xdg_tok_surf_types_[1] = {NULL};           /* [0] filled with wl_surface_iface */
+
+static const TWlMessage twl_xdg_act_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"get_activation_token", "n", twl_xdg_act_get_tok_types_},
+    {"activate", "so", twl_xdg_act_activate_types_},
+};
+static const TWlInterface twl_xdg_act_iface_ = {
+    "xdg_activation_v1", 1, 3, twl_xdg_act_reqs_, 0, NULL
+};
+
+static const TWlMessage twl_xdg_tok_reqs_[] = {
+    {"set_serial", "uo", twl_xdg_tok_serial_types_},
+    {"set_app_id", "s", twl_null_types_},
+    {"set_surface", "o", twl_xdg_tok_surf_types_},
+    {"commit", "", twl_null_types_},
+    {"destroy", "", twl_null_types_},
+};
+static const TWlMessage twl_xdg_tok_evs_[] = {
+    {"done", "s", twl_null_types_},
+};
+static const TWlInterface twl_xdg_act_tok_iface_ = {
+    "xdg_activation_token_v1", 1, 5, twl_xdg_tok_reqs_, 1, twl_xdg_tok_evs_
+};
+
+static void twl_srv_tok_set_serial_(struct wl_client *c, struct wl_resource *r, uint32_t ser, struct wl_resource *seat)
+{ (void)c; (void)r; (void)ser; (void)seat; }
+static void twl_srv_tok_set_app_id_(struct wl_client *c, struct wl_resource *r, const char *app_id)
+{
+    TWlSrv *s = g_twl_srv_;
+    (void)c; (void)r;
+    if (app_id != NULL) snprintf(s->last_act_app_id, sizeof(s->last_act_app_id), "%s", app_id);
+}
+static void twl_srv_tok_set_surface_(struct wl_client *c, struct wl_resource *r, struct wl_resource *surf)
+{ (void)c; (void)r; (void)surf; }
+static void twl_srv_tok_commit_(struct wl_client *c, struct wl_resource *r)
+{
+    TWlSrv *s = g_twl_srv_;
+    char minted[64];
+    (void)c;
+    s->act_token_requests++;
+    snprintf(minted, sizeof(minted), "srv-minted-tok-%u", (unsigned)s->act_token_requests);
+    s->api.resource_post_event(r, 0u /* done */, minted);
+}
+typedef struct TWlSrvTokImpl {
+    void (*set_serial)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+    void (*set_app_id)(struct wl_client *, struct wl_resource *, const char *);
+    void (*set_surface)(struct wl_client *, struct wl_resource *, struct wl_resource *);
+    void (*commit)(struct wl_client *, struct wl_resource *);
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+} TWlSrvTokImpl;
+static const TWlSrvTokImpl twl_srv_tok_impl_ = {
+    twl_srv_tok_set_serial_, twl_srv_tok_set_app_id_, twl_srv_tok_set_surface_,
+    twl_srv_tok_commit_, twl_srv_noop_destroy_
+};
+
+static void twl_srv_act_get_token_(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *tr = s->api.resource_create(c, &twl_xdg_act_tok_iface_, 1, id);
+    (void)r;
+    if (tr != NULL) s->api.resource_set_implementation(tr, &twl_srv_tok_impl_, s, NULL);
+}
+static void twl_srv_act_activate_(struct wl_client *c, struct wl_resource *r,
+                                  const char *token, struct wl_resource *surface)
+{
+    TWlSrv *s = g_twl_srv_;
+    (void)c; (void)r;
+    s->act_activate_calls++;
+    if (token != NULL) snprintf(s->last_act_token, sizeof(s->last_act_token), "%s", token);
+    else s->last_act_token[0] = '\0';
+    s->last_act_surface = surface;
+}
+typedef struct TWlSrvActImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*get_token)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*activate)(struct wl_client *, struct wl_resource *, const char *, struct wl_resource *);
+} TWlSrvActImpl;
+static const TWlSrvActImpl twl_srv_act_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_act_get_token_, twl_srv_act_activate_
+};
+
+static void twl_srv_bind_act_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, &twl_xdg_act_iface_, 1, id);
+    (void)ver;
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_act_impl_, s, NULL);
+}
+
+/* ---- Server thread & synchronous test-command dispatcher ------------------------------------- */
+
+static struct wl_resource *twl_srv_first_toplevel_surf_(const TWlSrv *s)
+{
+    uint32_t i;
+    for (i = 0u; i < s->surf_count; ++i) {
+        if (s->surfs[i].surf_res != NULL && s->surfs[i].xdg_top_res != NULL) return s->surfs[i].surf_res;
+    }
+    return NULL;
+}
+
+static void twl_srv_run_cmd_(TWlSrv *s, const TWlSrvCmd *cmd)
+{
+    uint32_t i;
+    if (cmd->kind == TWL_CMD_FOCUS_SURFACE) {
+        struct wl_resource *surf = twl_srv_first_toplevel_surf_(s);
+        if (surf != NULL) {
+            struct wl_client *cli = s->api.resource_get_client(surf);
+            uint32_t ser = s->api.display_next_serial(s->dpy);
+            TWlArray empty = {0u, 0u, NULL};
+            s->focused_client = cli;
+            s->focused_surface = surf;
+            twl_srv_note_serial_(s, ser);
+            for (i = 0u; i < s->kbd_count; ++i) {
+                if (s->kbds[i] != NULL && s->api.resource_get_client(s->kbds[i]) == cli) {
+                    s->api.resource_post_event(s->kbds[i], 1u /* enter */, ser, surf, &empty);
+                }
+            }
+            twl_srv_broadcast_selection_to_client_(s, cli);
+        }
+    } else if (cmd->kind == TWL_CMD_UNFOCUS) {
+        if (s->focused_surface != NULL && s->focused_client != NULL) {
+            uint32_t ser = s->api.display_next_serial(s->dpy);
+            for (i = 0u; i < s->kbd_count; ++i) {
+                if (s->kbds[i] != NULL && s->api.resource_get_client(s->kbds[i]) == s->focused_client) {
+                    s->api.resource_post_event(s->kbds[i], 2u /* leave */, ser, s->focused_surface);
+                }
+            }
+            for (i = 0u; i < s->ptr_count && s->pointer_surface == s->focused_surface; ++i) {
+                if (s->ptrs[i] != NULL && s->api.resource_get_client(s->ptrs[i]) == s->focused_client) {
+                    s->api.resource_post_event(s->ptrs[i], 1u /* leave */, ser, s->focused_surface);
+                }
+            }
+            if (s->pointer_surface == s->focused_surface) {
+                s->pointer_surface = NULL;
+                s->pointer_down = false;
+            }
+        }
+        s->focused_client = NULL;
+        s->focused_surface = NULL;
+    } else if (cmd->kind == TWL_CMD_SEND_KEY) {
+        if (s->focused_client != NULL) {
+            uint32_t ser = s->api.display_next_serial(s->dpy);
+            twl_srv_note_serial_(s, ser);
+            for (i = 0u; i < s->kbd_count; ++i) {
+                if (s->kbds[i] != NULL && s->api.resource_get_client(s->kbds[i]) == s->focused_client) {
+                    s->api.resource_post_event(s->kbds[i], 3u /* key */, ser, 100u, 30u, 1u);
+                }
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_POINTER_PRESS) {
+        struct wl_resource *surf = twl_srv_first_toplevel_surf_(s);
+        if (surf != NULL) {
+            struct wl_client *cli = s->api.resource_get_client(surf);
+            uint32_t ser1 = s->api.display_next_serial(s->dpy);
+            uint32_t ser2 = s->api.display_next_serial(s->dpy);
+            twl_srv_note_serial_(s, ser1);
+            twl_srv_note_serial_(s, ser2);
+            for (i = 0u; i < s->ptr_count; ++i) {
+                if (s->ptrs[i] != NULL && s->api.resource_get_client(s->ptrs[i]) == cli) {
+                    if (s->pointer_surface != surf) s->api.resource_post_event(s->ptrs[i], 0u /* enter */, ser1, surf, 20 * 256, 20 * 256);
+                    else if (s->pointer_down) s->api.resource_post_event(s->ptrs[i], 3u /* button */, ser1, 110u, 272u, 0u /* RELEASED */);
+                    s->api.resource_post_event(s->ptrs[i], 3u /* button */, ser2, 120u, 272u /* BTN_LEFT */, 1u /* PRESSED */);
+                }
+            }
+            s->pointer_surface = surf;
+            s->pointer_down = true;
+        }
+    } else if (cmd->kind == TWL_CMD_DND_ENTER) {
+        struct wl_resource *surf = twl_srv_first_toplevel_surf_(s);
+        TWlSrvSource *src = (cmd->dnd_source_idx < s->source_count) ? s->sources[cmd->dnd_source_idx] : NULL;
+        if (surf != NULL && src != NULL && src->alive) {
+            struct wl_client *cli = s->api.resource_get_client(surf);
+            uint32_t ser = s->api.display_next_serial(s->dpy);
+            struct wl_resource *targets[TWL_MAX_RES_];
+            uint32_t tcount = 0u;
+            if (cmd->actions != 0u) src->actions = cmd->actions;
+            s->active_dnd_count = 0u;
+            s->dnd_dropped = false;
+            if (s->dnd_mode == TWL_DND_MODE_LATEST_ONLY) {
+                struct wl_resource *latest = NULL;
+                for (i = 0u; i < s->dd_count; ++i) {
+                    if (s->dds[i] != NULL && s->api.resource_get_client(s->dds[i]) == cli) latest = s->dds[i];
+                }
+                if (latest != NULL) targets[tcount++] = latest;
+            } else if (s->dnd_mode == TWL_DND_MODE_ALL_NEWEST_FIRST_CANCEL) {
+                for (i = s->dd_count; i > 0u; --i) {
+                    if (s->dds[i - 1u] != NULL && s->api.resource_get_client(s->dds[i - 1u]) == cli) {
+                        targets[tcount++] = s->dds[i - 1u];
+                    }
+                }
+            } else {
+                for (i = 0u; i < s->dd_count; ++i) {
+                    if (s->dds[i] != NULL && s->api.resource_get_client(s->dds[i]) == cli) {
+                        targets[tcount++] = s->dds[i];
+                    }
+                }
+            }
+            for (i = 0u; i < tcount; ++i) {
+                TWlSrvOffer *o = twl_srv_create_offer_for_dd_(s, targets[i], src, true);
+                if (o != NULL) {
+                    s->api.resource_post_event(targets[i], 1u /* enter */, ser, surf,
+                                               (twl_fixed_t)(cmd->x * 256), (twl_fixed_t)(cmd->y * 256), o->res);
+                    if (s->api.resource_get_version(o->res) >= 3) {
+                        s->api.resource_post_event(o->res, 2u /* action */, cmd->action != 0u ? cmd->action : 1u);
+                    }
+                    if (s->active_dnd_count < TWL_MAX_RES_) s->active_dnd_offers[s->active_dnd_count++] = o;
+                }
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_DND_MOTION) {
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->dd_res != NULL) {
+                s->api.resource_post_event(o->dd_res, 3u /* motion */, 200u,
+                                           (twl_fixed_t)(cmd->x * 256), (twl_fixed_t)(cmd->y * 256));
+                if (cmd->action != 0u && o->res != NULL && !o->destroyed && s->api.resource_get_version(o->res) >= 3) {
+                    s->api.resource_post_event(o->res, 2u /* action */, cmd->action);
+                }
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_DND_SET_ACTION) {
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->res != NULL && !o->destroyed && s->api.resource_get_version(o->res) >= 3) {
+                o->negotiated_action = cmd->action;
+                s->api.resource_post_event(o->res, 2u /* action */, cmd->action);
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_DND_MOD_ACTION) {
+        /* Simulates user pressing/releasing Shift/Ctrl while hovering without moving the pointer:
+         * compositor re-negotiates against target's last set_actions() mask and posts wl_data_offer.action. */
+        s->dnd_force_action = cmd->action;
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->res != NULL && !o->destroyed && s->api.resource_get_version(o->res) >= 3) {
+                uint32_t src_acts = (o->source != NULL && o->source->actions != 0u) ? o->source->actions : 1u;
+                uint32_t common = o->chosen_actions & src_acts;
+                uint32_t chosen = 0u;
+                if (s->dnd_force_action != 0u && (common & s->dnd_force_action) != 0u) chosen = s->dnd_force_action;
+                else if ((common & o->pref_action) != 0u) chosen = o->pref_action;
+                else if ((common & 1u) != 0u) chosen = 1u;
+                else if ((common & 2u) != 0u) chosen = 2u;
+                if (chosen != o->negotiated_action) {
+                    o->negotiated_action = chosen;
+                    s->api.resource_post_event(o->res, 2u /* action */, chosen);
+                    if (o->source != NULL && o->source->alive && o->source->res != NULL &&
+                        s->api.resource_get_version(o->source->res) >= 3) {
+                        s->api.resource_post_event(o->source->res, 5u /* action */, chosen);
+                    }
+                }
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_DND_DROP) {
+        s->dnd_drop_sent++;
+        s->dnd_dropped = true;
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->dd_res != NULL) s->api.resource_post_event(o->dd_res, 4u /* drop */);
+        }
+    } else if (cmd->kind == TWL_CMD_DND_DROP_DEAD_SOURCE) {
+        /* Source disappears as drop occurs (0-byte receive + leave -> must yield LNV_ERR_IO). */
+        s->dnd_drop_sent++;
+        s->dnd_dropped = true;
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL) {
+                if (o->source != NULL) o->source->alive = false;
+                o->source = NULL;
+                if (o->dd_res != NULL) {
+                    s->api.resource_post_event(o->dd_res, 4u /* drop */);
+                    s->api.resource_post_event(o->dd_res, 2u /* leave */);
+                }
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_DND_LEAVE) {
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->dd_res != NULL) s->api.resource_post_event(o->dd_res, 2u /* leave */);
+        }
+    } else if (cmd->kind == TWL_CMD_DND_LATE_AFTER_FINISH) {
+        /* Hostile compositor / buggy peer sends late motion, drop, leave AFTER finish(). */
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->dd_res != NULL) {
+                s->api.resource_post_event(o->dd_res, 3u /* motion */, 300u, 20 * 256, 20 * 256);
+                s->api.resource_post_event(o->dd_res, 4u /* drop */);
+                s->api.resource_post_event(o->dd_res, 2u /* leave */);
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_CLEAR_SELECTION_OFFER) {
+        s->sel_source = NULL;
+        twl_srv_broadcast_selection_to_client_(s, NULL);
+    } else if (cmd->kind == TWL_CMD_FINISH_OUTGOING_DRAG) {
+        TWlSrvSource *ds = s->active_drag_source;
+        if (ds != NULL && ds->alive && ds->res != NULL) {
+            if (cmd->action == 1u) {
+                /* Request payload over pipe before finishing (exercises worker drag_send_jobs). */
+                int fds[2];
+                if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
+                    if (s->drag_send_read_fd >= 0) close(s->drag_send_read_fd);
+                    s->drag_send_read_fd = fds[0];
+                    s->api.resource_post_event(ds->res, 1u /* send */, "application/octet-stream", fds[1]);
+                    close(fds[1]);
+                }
+                s->api.resource_post_event(ds->res, 3u /* dnd_drop_performed */);
+            } else if (cmd->action == 2u) {
+                s->api.resource_post_event(ds->res, 4u /* dnd_finished */);
+                s->active_drag_source = NULL;
+            } else {
+                s->api.resource_post_event(ds->res, 2u /* cancelled */);
+                s->active_drag_source = NULL;
+            }
+        }
+    }
+    s->api.display_flush_clients(s->dpy);
+}
+
+static void *twl_srv_thread_(void *arg)
+{
+    TWlSrv *s = (TWlSrv *)arg;
+    struct wl_event_loop *loop = s->api.display_get_event_loop(s->dpy);
+    int lfd = s->api.event_loop_get_fd(loop);
+    while (lnv_atomic_load_u32(&s->running, LNV_ORDER_ACQUIRE) != 0u) {
+        struct pollfd pfds[2];
+        pfds[0].fd = lfd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        pfds[1].fd = s->wake_pipe[0];
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        (void)poll(pfds, 2u, 20);
+        if ((pfds[1].revents & POLLIN) != 0) {
+            char drain[32];
+            while (read(s->wake_pipe[0], drain, sizeof(drain)) > 0) {}
+        }
+        pthread_mutex_lock(&s->mu);
+        if (lnv_atomic_load_u32(&s->running, LNV_ORDER_ACQUIRE) == 0u) {
+            pthread_mutex_unlock(&s->mu);
+            break;
+        }
+        (void)s->api.event_loop_dispatch(loop, 0);
+        if (s->cmd_pending) {
+            TWlSrvCmd c = s->cmd;
+            s->cmd_pending = false;
+            twl_srv_run_cmd_(s, &c);
+            pthread_cond_broadcast(&s->cv);
+        }
+        s->api.display_flush_clients(s->dpy);
+        pthread_mutex_unlock(&s->mu);
+    }
+    return NULL;
+}
+
+static void twl_srv_exec_(TWlSrv *s, TWlSrvCmd cmd)
+{
+    pthread_mutex_lock(&s->mu);
+    s->cmd = cmd;
+    s->cmd_pending = true;
+    twl_wake_(s->wake_pipe[1]);
+    while (s->cmd_pending) pthread_cond_wait(&s->cv, &s->mu);
+    pthread_mutex_unlock(&s->mu);
+}
+
+static bool twl_srv_start_ex_(TWlSrv *s, bool no_seat, bool advertise_activation)
+{
+    static uint32_t seq = 0u;
+    memset(s, 0, sizeof(*s));
+    s->no_seat = no_seat;
+    s->advertise_activation = advertise_activation;
+    s->wake_pipe[0] = s->wake_pipe[1] = -1;
+    s->probe_send_read_fd = -1;
+    s->drag_send_read_fd = -1;
+    if (!twl_load_srv_api_(&s->api)) return false;
+    twl_xdg_act_activate_types_[1] = s->api.surface_iface;
+    twl_xdg_tok_serial_types_[1] = s->api.seat_iface;
+    twl_xdg_tok_surf_types_[0] = s->api.surface_iface;
+    snprintf(s->runtime_dir, sizeof(s->runtime_dir), "/tmp/lnv-wl-test-%d-%u", (int)getpid(), ++seq);
+    (void)mkdir(s->runtime_dir, 0700);
+    setenv("XDG_RUNTIME_DIR", s->runtime_dir, 1);
+    snprintf(s->sock_name, sizeof(s->sock_name), "wayland-lnv-%d-%u", (int)getpid(), seq);
+    if (pipe2(s->wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) return false;
+    s->dpy = s->api.display_create();
+    if (s->dpy == NULL) return false;
+    if (s->api.display_add_socket(s->dpy, s->sock_name) != 0) {
+        s->api.display_destroy(s->dpy);
+        return false;
+    }
+    g_twl_srv_ = s;
+    (void)s->api.global_create(s->dpy, s->api.compositor_iface, 4, s, twl_srv_bind_comp_);
+    (void)s->api.global_create(s->dpy, s->api.shm_iface, 1, s, twl_srv_bind_shm_);
+    (void)s->api.global_create(s->dpy, s->api.output_iface, 2, s, twl_srv_bind_output_);
+    (void)s->api.global_create(s->dpy, &twl_xdg_wm_base_iface_, 2, s, twl_srv_bind_xdg_);
+    (void)s->api.global_create(s->dpy, s->api.ddm_iface, 3, s, twl_srv_bind_ddm_);
+    if (!no_seat) (void)s->api.global_create(s->dpy, s->api.seat_iface, 5, s, twl_srv_bind_seat_);
+    if (advertise_activation) (void)s->api.global_create(s->dpy, &twl_xdg_act_iface_, 1, s, twl_srv_bind_act_);
+
+    pthread_mutex_init(&s->mu, NULL);
+    pthread_cond_init(&s->cv, NULL);
+    lnv_atomic_store_u32(&s->running, 1u, LNV_ORDER_RELEASE);
+    if (pthread_create(&s->th, NULL, twl_srv_thread_, s) != 0) {
+        lnv_atomic_store_u32(&s->running, 0u, LNV_ORDER_RELEASE);
+        s->api.display_destroy(s->dpy);
+        return false;
+    }
+    return true;
+}
+
+static bool twl_srv_start_(TWlSrv *s, bool no_seat)
+{
+    return twl_srv_start_ex_(s, no_seat, false);
+}
+
+static void twl_srv_stop_(TWlSrv *s)
+{
+    uint32_t i, k;
+    if (lnv_atomic_load_u32(&s->running, LNV_ORDER_ACQUIRE) != 0u) {
+        pthread_mutex_lock(&s->mu);
+        lnv_atomic_store_u32(&s->running, 0u, LNV_ORDER_RELEASE);
+        twl_wake_(s->wake_pipe[1]);
+        pthread_mutex_unlock(&s->mu);
+        pthread_join(s->th, NULL);
+    }
+    if (s->probe_send_read_fd >= 0) { close(s->probe_send_read_fd); s->probe_send_read_fd = -1; }
+    if (s->drag_send_read_fd >= 0) { close(s->drag_send_read_fd); s->drag_send_read_fd = -1; }
+    if (s->dpy != NULL) {
+        s->api.display_destroy(s->dpy);
+        s->dpy = NULL;
+    }
+    for (i = 0u; i < s->source_count; ++i) {
+        if (s->sources[i] != NULL) {
+            for (k = 0u; k < s->sources[i]->mime_count; ++k) free(s->sources[i]->mimes[k]);
+            free(s->sources[i]);
+        }
+    }
+    for (i = 0u; i < s->offer_count; ++i) free(s->offers[i]);
+    if (s->wake_pipe[0] >= 0) close(s->wake_pipe[0]);
+    if (s->wake_pipe[1] >= 0) close(s->wake_pipe[1]);
+    pthread_cond_destroy(&s->cv);
+    pthread_mutex_destroy(&s->mu);
+    {
+        char sp[384], lck[400];
+        snprintf(sp, sizeof(sp), "%s/%s", s->runtime_dir, s->sock_name);
+        snprintf(lck, sizeof(lck), "%s/%s.lock", s->runtime_dir, s->sock_name);
+        (void)unlink(sp);
+        (void)unlink(lck);
+        (void)rmdir(s->runtime_dir);
+    }
+    if (g_twl_srv_ == s) g_twl_srv_ = NULL;
+}
+
+/* ==== Second independent Wayland client connection (acts as another program) ================== */
+
+typedef enum TWlPeerSendMode {
+    TWL_PEER_NORMAL = 0,
+    TWL_PEER_HANG_PIPE,
+    TWL_PEER_DRIP_1BYTE,
+    TWL_PEER_OVER_64MIB
+} TWlPeerSendMode;
+
+typedef struct TWlPeer {
+    TWlCliApi api;
+    struct wl_display *dpy;
+    struct wl_registry *reg;
+    struct wl_seat *seat;
+    struct wl_data_device_manager *ddm;
+    struct wl_data_device *dd;
+    struct wl_data_source *src;
+    struct wl_data_offer *sel_offer;
+    struct wl_data_offer *pending_offer;
+    char sel_mimes[64][160];
+    uint32_t sel_mime_count;
+
+    pthread_t th;
+    LnvAtomicU32 running;
+    int wake_pipe[2];
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+
+    TWlPeerSendMode send_mode;
+    const uint8_t *payload;
+    size_t payload_len;
+    int hang_fds[8];
+    uint32_t hang_fd_count;
+    LnvAtomicU32 send_calls;
+    LnvAtomicU32 cancelled_calls;
+    LnvAtomicU32 dnd_finished_calls;
+    LnvAtomicU32 destroy_source_on_finished;
+
+    /* On-demand read request executed on peer thread */
+    bool read_req;
+    char read_mime[128];
+    bool read_delay_ms_flag;
+    uint32_t read_close_early;
+    LnvPlatform *read_wake_platform;
+    uint8_t *read_out;
+    size_t read_out_len;
+} TWlPeer;
+
+static void twl_peer_add_l_(const TWlCliApi *a, struct wl_proxy *p, const void *l, void *d)
+{
+    void (**impl)(void) = NULL;
+    memcpy(&impl, &l, sizeof(impl));
+    (void)a->proxy_add_listener(p, impl, d);
+}
+
+static void twl_peer_do_offer_(void *d, struct wl_data_offer *o, const char *mime)
+{
+    TWlPeer *p = (TWlPeer *)d;
+    (void)o;
+    if (mime != NULL && p->sel_mime_count < 64u) {
+        size_t l = strlen(mime);
+        if (l >= 159u) l = 159u;
+        memcpy(p->sel_mimes[p->sel_mime_count], mime, l);
+        p->sel_mimes[p->sel_mime_count][l] = '\0';
+        p->sel_mime_count++;
+    }
+}
+static void twl_peer_do_sa_(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+static void twl_peer_do_act_(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+typedef struct TWlPeerDoL {
+    void (*offer)(void *, struct wl_data_offer *, const char *);
+    void (*sa)(void *, struct wl_data_offer *, uint32_t);
+    void (*act)(void *, struct wl_data_offer *, uint32_t);
+} TWlPeerDoL;
+static const TWlPeerDoL twl_peer_do_l_ = { twl_peer_do_offer_, twl_peer_do_sa_, twl_peer_do_act_ };
+
+static void twl_peer_dd_offer_(void *d, struct wl_data_device *dd, struct wl_data_offer *o)
+{
+    TWlPeer *p = (TWlPeer *)d;
+    (void)dd;
+    if (p->pending_offer != NULL) p->api.proxy_destroy((struct wl_proxy *)p->pending_offer);
+    p->pending_offer = o;
+    p->sel_mime_count = 0u;
+    twl_peer_add_l_(&p->api, (struct wl_proxy *)o, &twl_peer_do_l_, p);
+}
+static void twl_peer_dd_enter_(void *d, struct wl_data_device *dd, uint32_t s, struct wl_surface *sf, twl_fixed_t x, twl_fixed_t y, struct wl_data_offer *o)
+{ (void)d; (void)dd; (void)s; (void)sf; (void)x; (void)y; (void)o; }
+static void twl_peer_dd_leave_(void *d, struct wl_data_device *dd) { (void)d; (void)dd; }
+static void twl_peer_dd_motion_(void *d, struct wl_data_device *dd, uint32_t t, twl_fixed_t x, twl_fixed_t y)
+{ (void)d; (void)dd; (void)t; (void)x; (void)y; }
+static void twl_peer_dd_drop_(void *d, struct wl_data_device *dd) { (void)d; (void)dd; }
+static void twl_peer_dd_sel_(void *d, struct wl_data_device *dd, struct wl_data_offer *o)
+{
+    TWlPeer *p = (TWlPeer *)d;
+    (void)dd;
+    if (p->pending_offer == o) p->pending_offer = NULL;
+    if (p->sel_offer != NULL && p->sel_offer != o) p->api.proxy_destroy((struct wl_proxy *)p->sel_offer);
+    p->sel_offer = o;
+}
+typedef struct TWlPeerDdL {
+    void (*offer)(void *, struct wl_data_device *, struct wl_data_offer *);
+    void (*enter)(void *, struct wl_data_device *, uint32_t, struct wl_surface *, twl_fixed_t, twl_fixed_t, struct wl_data_offer *);
+    void (*leave)(void *, struct wl_data_device *);
+    void (*motion)(void *, struct wl_data_device *, uint32_t, twl_fixed_t, twl_fixed_t);
+    void (*drop)(void *, struct wl_data_device *);
+    void (*sel)(void *, struct wl_data_device *, struct wl_data_offer *);
+} TWlPeerDdL;
+static const TWlPeerDdL twl_peer_dd_l_ = {
+    twl_peer_dd_offer_, twl_peer_dd_enter_, twl_peer_dd_leave_, twl_peer_dd_motion_, twl_peer_dd_drop_, twl_peer_dd_sel_
+};
+
+static void twl_peer_ds_target_(void *d, struct wl_data_source *s, const char *m) { (void)d; (void)s; (void)m; }
+static void twl_peer_ds_send_(void *d, struct wl_data_source *s, const char *mime, int32_t fd)
+{
+    TWlPeer *p = (TWlPeer *)d;
+    TWlPeerSendMode mode;
+    const uint8_t *payload;
+    size_t payload_len;
+    sigset_t ps, os;
+    (void)s; (void)mime;
+    (void)lnv_atomic_fetch_add_u32(&p->send_calls, 1u, LNV_ORDER_RELAXED);
+    pthread_mutex_lock(&p->mu);
+    mode = p->send_mode;
+    payload = p->payload;
+    payload_len = p->payload_len;
+    pthread_mutex_unlock(&p->mu);
+
+    sigemptyset(&ps); sigaddset(&ps, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &ps, &os);
+
+    if (mode == TWL_PEER_HANG_PIPE) {
+        pthread_mutex_lock(&p->mu);
+        if (p->hang_fd_count < 8u) p->hang_fds[p->hang_fd_count++] = fd;
+        else close(fd);
+        pthread_mutex_unlock(&p->mu);
+    } else if (mode == TWL_PEER_DRIP_1BYTE) {
+        uint32_t k;
+        uint8_t ch = 'A';
+        for (k = 0u; k < 2000u; ++k) {
+            if (write(fd, &ch, 1u) <= 0) break;
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+        close(fd);
+    } else if (mode == TWL_PEER_OVER_64MIB) {
+        uint8_t *blk = (uint8_t *)malloc(65536u);
+        size_t sent = 0u;
+        size_t target = (size_t)LNV_TRANSFER_MAX_BYTES + 131072u;
+        if (blk != NULL) {
+            memset(blk, 'Z', 65536u);
+            while (sent < target) {
+                ssize_t w = write(fd, blk, 65536u);
+                if (w <= 0) break;
+                sent += (size_t)w;
+            }
+            free(blk);
+        }
+        close(fd);
+    } else {
+        size_t off = 0u;
+        while (payload != NULL && off < payload_len) {
+            ssize_t w = write(fd, payload + off, payload_len - off);
+            if (w <= 0) break;
+            off += (size_t)w;
+        }
+        close(fd);
+    }
+    {
+        struct timespec z = {0, 0};
+        (void)sigtimedwait(&ps, NULL, &z);
+        pthread_sigmask(SIG_SETMASK, &os, NULL);
+    }
+}
+static void twl_peer_ds_cancelled_(void *d, struct wl_data_source *s)
+{ (void)s; (void)lnv_atomic_fetch_add_u32(&((TWlPeer *)d)->cancelled_calls, 1u, LNV_ORDER_RELAXED); }
+static void twl_peer_ds_drop_(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void twl_peer_ds_fin_(void *d, struct wl_data_source *s)
+{
+    TWlPeer *p = (TWlPeer *)d;
+    (void)lnv_atomic_fetch_add_u32(&p->dnd_finished_calls, 1u, LNV_ORDER_RELAXED);
+    if (lnv_atomic_load_u32(&p->destroy_source_on_finished, LNV_ORDER_ACQUIRE) != 0u) {
+        /* KDE mode: peer immediately destroys its wl_data_source when dnd_finished arrives. */
+        pthread_mutex_lock(&p->mu);
+        if (p->src == s && p->src != NULL) {
+            p->api.proxy_marshal((struct wl_proxy *)p->src, 1u /* destroy */);
+            p->api.proxy_destroy((struct wl_proxy *)p->src);
+            p->src = NULL;
+            (void)p->api.display_flush(p->dpy);
+        }
+        pthread_mutex_unlock(&p->mu);
+    }
+}
+static void twl_peer_ds_act_(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
+typedef struct TWlPeerDsL {
+    void (*target)(void *, struct wl_data_source *, const char *);
+    void (*send)(void *, struct wl_data_source *, const char *, int32_t);
+    void (*cancelled)(void *, struct wl_data_source *);
+    void (*drop)(void *, struct wl_data_source *);
+    void (*fin)(void *, struct wl_data_source *);
+    void (*act)(void *, struct wl_data_source *, uint32_t);
+} TWlPeerDsL;
+static const TWlPeerDsL twl_peer_ds_l_ = {
+    twl_peer_ds_target_, twl_peer_ds_send_, twl_peer_ds_cancelled_,
+    twl_peer_ds_drop_, twl_peer_ds_fin_, twl_peer_ds_act_
+};
+
+static void twl_peer_reg_global_(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver)
+{
+    TWlPeer *p = (TWlPeer *)d;
+    if (strcmp(iface, "wl_seat") == 0 && p->seat == NULL) {
+        uint32_t bv = ver < 5u ? ver : 5u;
+        p->seat = (struct wl_seat *)p->api.proxy_marshal_constructor_versioned(
+            (struct wl_proxy *)reg, 0u, p->api.seat_iface, bv, name, "wl_seat", bv, NULL);
+    } else if (strcmp(iface, "wl_data_device_manager") == 0 && p->ddm == NULL) {
+        uint32_t bv = ver < 3u ? ver : 3u;
+        p->ddm = (struct wl_data_device_manager *)p->api.proxy_marshal_constructor_versioned(
+            (struct wl_proxy *)reg, 0u, p->api.ddm_iface, bv, name, "wl_data_device_manager", bv, NULL);
+    }
+}
+static void twl_peer_reg_rem_(void *d, struct wl_registry *r, uint32_t n) { (void)d; (void)r; (void)n; }
+typedef struct TWlPeerRegL {
+    void (*global)(void *, struct wl_registry *, uint32_t, const char *, uint32_t);
+    void (*rem)(void *, struct wl_registry *, uint32_t);
+} TWlPeerRegL;
+static const TWlPeerRegL twl_peer_reg_l_ = { twl_peer_reg_global_, twl_peer_reg_rem_ };
+
+static void *twl_peer_thread_(void *arg)
+{
+    TWlPeer *p = (TWlPeer *)arg;
+    int dfd = p->api.display_get_fd(p->dpy);
+    while (lnv_atomic_load_u32(&p->running, LNV_ORDER_ACQUIRE) != 0u) {
+        struct pollfd pfds[2];
+        while (p->api.display_dispatch_pending(p->dpy) > 0) {}
+        (void)p->api.display_flush(p->dpy);
+
+        pthread_mutex_lock(&p->mu);
+        if (p->read_req) {
+            char mime[128];
+            bool delay_flag = p->read_delay_ms_flag;
+            uint32_t close_early = p->read_close_early;
+            LnvPlatform *wake_p = p->read_wake_platform;
+            uint8_t *buf = NULL;
+            size_t len = 0u;
+            memcpy(mime, p->read_mime, sizeof(mime));
+            p->read_wake_platform = NULL;
+            free(p->read_out);
+            p->read_out = NULL;
+            p->read_out_len = 0u;
+            pthread_mutex_unlock(&p->mu);
+
+            /* Pull the latest wl_data_device.selection event before issuing wl_data_offer.receive. */
+            (void)p->api.display_roundtrip(p->dpy);
+            if (p->sel_offer != NULL) {
+                int fds[2];
+                if (pipe2(fds, O_CLOEXEC) == 0) {
+                    p->api.proxy_marshal((struct wl_proxy *)p->sel_offer, 1u /* receive */, mime, fds[1]);
+                    (void)p->api.display_flush(p->dpy);
+                    close(fds[1]);
+                    if (close_early) {
+                        close(fds[0]);
+                    } else {
+                        size_t cap = 4096u;
+                        buf = (uint8_t *)malloc(cap);
+                        if (delay_flag) lnv_sleep_ns(120 * LNV_NS_PER_MS);
+                        for (;;) {
+                            struct pollfd rp;
+                            uint8_t tmp[8192];
+                            ssize_t n;
+                            rp.fd = fds[0]; rp.events = POLLIN; rp.revents = 0;
+                            if (poll(&rp, 1u, 3000) <= 0) break;
+                            n = read(fds[0], tmp, sizeof(tmp));
+                            if (n <= 0) break;
+                            if (buf != NULL) {
+                                if (len + (size_t)n > cap) {
+                                    while (len + (size_t)n > cap) cap *= 2u;
+                                    buf = (uint8_t *)realloc(buf, cap);
+                                }
+                                if (buf != NULL) {
+                                    memcpy(buf + len, tmp, (size_t)n);
+                                    len += (size_t)n;
+                                }
+                            }
+                        }
+                        close(fds[0]);
+                    }
+                }
+            }
+            pthread_mutex_lock(&p->mu);
+            p->read_out = buf;
+            p->read_out_len = len;
+            p->read_req = false;
+            pthread_cond_broadcast(&p->cv);
+            pthread_mutex_unlock(&p->mu);
+            if (wake_p != NULL) lnv_platform_wake(wake_p);
+        } else {
+            pthread_mutex_unlock(&p->mu);
+        }
+
+        if (p->api.display_prepare_read(p->dpy) == 0) {
+            pfds[0].fd = dfd; pfds[0].events = POLLIN; pfds[0].revents = 0;
+            pfds[1].fd = p->wake_pipe[0]; pfds[1].events = POLLIN; pfds[1].revents = 0;
+            if (poll(pfds, 2u, 20) > 0 && (pfds[0].revents & POLLIN) != 0) {
+                (void)p->api.display_read_events(p->dpy);
+            } else {
+                p->api.display_cancel_read(p->dpy);
+            }
+            if ((pfds[1].revents & POLLIN) != 0) {
+                char drain[32];
+                while (read(p->wake_pipe[0], drain, sizeof(drain)) > 0) {}
+            }
+        }
+    }
+    return NULL;
+}
+
+static bool twl_peer_start_(TWlPeer *p, TWlSrv *srv)
+{
+    memset(p, 0, sizeof(*p));
+    p->wake_pipe[0] = p->wake_pipe[1] = -1;
+    if (!twl_load_cli_api_(&p->api)) return false;
+    if (pipe2(p->wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) return false;
+    p->dpy = p->api.display_connect(srv->sock_name);
+    if (p->dpy == NULL) return false;
+    p->reg = (struct wl_registry *)p->api.proxy_marshal_constructor_versioned(
+        (struct wl_proxy *)p->dpy, 1u, p->api.registry_iface, 1u, NULL);
+    twl_peer_add_l_(&p->api, (struct wl_proxy *)p->reg, &twl_peer_reg_l_, p);
+    (void)p->api.display_roundtrip(p->dpy);
+    if (p->ddm == NULL || p->seat == NULL) return false;
+    p->dd = (struct wl_data_device *)p->api.proxy_marshal_constructor_versioned(
+        (struct wl_proxy *)p->ddm, 1u, p->api.dd_iface, 3u, NULL, p->seat);
+    twl_peer_add_l_(&p->api, (struct wl_proxy *)p->dd, &twl_peer_dd_l_, p);
+    (void)p->api.display_roundtrip(p->dpy);
+    /* Mark the newest dd's client on the server as peer_client. */
+    pthread_mutex_lock(&srv->mu);
+    if (srv->dd_count > 0u && srv->dds[srv->dd_count - 1u] != NULL) {
+        srv->peer_client = srv->api.resource_get_client(srv->dds[srv->dd_count - 1u]);
+    }
+    srv->allow_peer_set_selection_any_serial = true;
+    pthread_mutex_unlock(&srv->mu);
+
+    pthread_mutex_init(&p->mu, NULL);
+    pthread_cond_init(&p->cv, NULL);
+    lnv_atomic_store_u32(&p->running, 1u, LNV_ORDER_RELEASE);
+    return pthread_create(&p->th, NULL, twl_peer_thread_, p) == 0;
+}
+
+static void twl_peer_stop_(TWlPeer *p)
+{
+    uint32_t i;
+    if (lnv_atomic_load_u32(&p->running, LNV_ORDER_ACQUIRE) != 0u) {
+        lnv_atomic_store_u32(&p->running, 0u, LNV_ORDER_RELEASE);
+        twl_wake_(p->wake_pipe[1]);
+        pthread_join(p->th, NULL);
+    }
+    for (i = 0u; i < p->hang_fd_count; ++i) close(p->hang_fds[i]);
+    free(p->read_out);
+    if (p->src != NULL) p->api.proxy_destroy((struct wl_proxy *)p->src);
+    if (p->sel_offer != NULL) p->api.proxy_destroy((struct wl_proxy *)p->sel_offer);
+    if (p->pending_offer != NULL) p->api.proxy_destroy((struct wl_proxy *)p->pending_offer);
+    if (p->dd != NULL) p->api.proxy_destroy((struct wl_proxy *)p->dd);
+    if (p->ddm != NULL) p->api.proxy_destroy((struct wl_proxy *)p->ddm);
+    if (p->seat != NULL) p->api.proxy_destroy((struct wl_proxy *)p->seat);
+    if (p->reg != NULL) p->api.proxy_destroy((struct wl_proxy *)p->reg);
+    if (p->dpy != NULL) p->api.display_disconnect(p->dpy);
+    if (p->wake_pipe[0] >= 0) close(p->wake_pipe[0]);
+    if (p->wake_pipe[1] >= 0) close(p->wake_pipe[1]);
+    pthread_cond_destroy(&p->cv);
+    pthread_mutex_destroy(&p->mu);
+}
+
+static uint32_t twl_peer_create_source_(TWlPeer *p, TWlSrv *srv, const char *const *mimes, uint32_t n,
+                                        uint32_t actions, bool set_as_selection,
+                                        TWlPeerSendMode mode, const uint8_t *payload, size_t payload_len)
+{
+    uint32_t i, src_idx;
+    pthread_mutex_lock(&p->mu);
+    p->send_mode = mode;
+    p->payload = payload;
+    p->payload_len = payload_len;
+    if (p->src != NULL) {
+        p->api.proxy_destroy((struct wl_proxy *)p->src);
+        p->src = NULL;
+    }
+    p->src = (struct wl_data_source *)p->api.proxy_marshal_constructor_versioned(
+        (struct wl_proxy *)p->ddm, 0u, p->api.ds_iface, 3u, NULL);
+    twl_peer_add_l_(&p->api, (struct wl_proxy *)p->src, &twl_peer_ds_l_, p);
+    for (i = 0u; i < n; ++i) {
+        p->api.proxy_marshal((struct wl_proxy *)p->src, 0u /* offer */, mimes[i]);
+    }
+    if (actions != 0u) p->api.proxy_marshal((struct wl_proxy *)p->src, 2u /* set_actions */, actions);
+    if (set_as_selection) {
+        p->api.proxy_marshal((struct wl_proxy *)p->dd, 1u /* set_selection */, p->src, 1u);
+    }
+    (void)p->api.display_flush(p->dpy);
+    twl_wake_(p->wake_pipe[1]);
+    pthread_mutex_unlock(&p->mu);
+    lnv_sleep_ns(40 * LNV_NS_PER_MS);
+    pthread_mutex_lock(&srv->mu);
+    src_idx = srv->source_count > 0u ? srv->source_count - 1u : 0u;
+    pthread_mutex_unlock(&srv->mu);
+    return src_idx;
+}
+
+/* ==== Saved env + LnvPlatform helper ========================================================== */
+
+typedef struct TWlEnvSave {
+    char *old_driver;
+    char *old_wl;
+    char *old_xdg;
+    char *old_libdecor;
+} TWlEnvSave;
+
+static char *twl_dup_env_(const char *k)
+{
+    const char *v = getenv(k);
+    return v != NULL ? strdup(v) : NULL;
+}
+
+static void twl_env_set_(TWlEnvSave *sv, const TWlSrv *srv)
+{
+    sv->old_driver = twl_dup_env_("SDL_VIDEO_DRIVER");
+    sv->old_wl = twl_dup_env_("WAYLAND_DISPLAY");
+    sv->old_xdg = twl_dup_env_("XDG_RUNTIME_DIR");
+    sv->old_libdecor = twl_dup_env_("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR");
+    setenv("SDL_VIDEO_DRIVER", "wayland", 1);
+    setenv("WAYLAND_DISPLAY", srv->sock_name, 1);
+    setenv("XDG_RUNTIME_DIR", srv->runtime_dir, 1);
+    setenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0", 1);
+}
+
+static void twl_env_restore_(TWlEnvSave *sv)
+{
+    if (sv->old_driver != NULL) { setenv("SDL_VIDEO_DRIVER", sv->old_driver, 1); free(sv->old_driver); }
+    else unsetenv("SDL_VIDEO_DRIVER");
+    if (sv->old_wl != NULL) { setenv("WAYLAND_DISPLAY", sv->old_wl, 1); free(sv->old_wl); }
+    else unsetenv("WAYLAND_DISPLAY");
+    if (sv->old_xdg != NULL) { setenv("XDG_RUNTIME_DIR", sv->old_xdg, 1); free(sv->old_xdg); }
+    else unsetenv("XDG_RUNTIME_DIR");
+    if (sv->old_libdecor != NULL) { setenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", sv->old_libdecor, 1); free(sv->old_libdecor); }
+    else unsetenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR");
+}
+
+static void twl_pump_ms_(LnvPlatform *p, uint32_t ms)
+{
+    int64_t end = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    LnvEvent ev;
+    while (lnv_time_now_ns() < end) {
+        while (lnv_platform_poll_event(p, &ev)) {}
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+}
+
+typedef struct TWlReadCap {
+    bool called;
+    LnvResult result;
+    char type[128];
+    uint8_t *data;
+    size_t size;
+} TWlReadCap;
+
+static void twl_read_cb_(void *user, LnvResult res, const char *type, const uint8_t *data, size_t size)
+{
+    TWlReadCap *c = (TWlReadCap *)user;
+    c->called = true;
+    c->result = res;
+    if (type != NULL) snprintf(c->type, sizeof(c->type), "%s", type);
+    free(c->data);
+    c->data = NULL;
+    c->size = size;
+    if (data != NULL && size > 0u) {
+        c->data = (uint8_t *)malloc(size);
+        if (c->data != NULL) memcpy(c->data, data, size);
+    }
+}
+
+typedef struct TWlOfferSt {
+    uint32_t provide_calls;
+    uint32_t make_files_calls;
+    uint32_t release_calls;
+} TWlOfferSt;
+
+static LnvResult twl_offer_provide_(void *user, const char *type, LnvStrBuf *out)
+{
+    TWlOfferSt *st = (TWlOfferSt *)user;
+    st->provide_calls++;
+    if (strcmp(type, "text/uri-list") == 0) {
+        return lnv_strbuf_append_cstr(out, "file:///tmp/wl-lazy-a.txt\r\n");
+    }
+    return lnv_strbuf_append_cstr(out, "lazy-wayland-payload");
+}
+static LnvResult twl_offer_make_files_(void *user)
+{
+    ((TWlOfferSt *)user)->make_files_calls++;
+    return LNV_OK;
+}
+static void twl_offer_release_(void *user)
+{
+    ((TWlOfferSt *)user)->release_calls++;
+}
+
+/* ==== Test 1: Serial/focus gating, roundtrip, stale cancelled, non-blocking send, flush ======= */
+
+static void test_wayland_clip_serial_and_roundtrip(void)
+{
+    /* 1a. No seat -> LNV_ERR_UNSUPPORTED (matches weston headless behavior). */
+    {
+        TWlSrv srv;
+        TWlEnvSave sv;
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        if (!twl_srv_start_(&srv, true)) {
+            printf("  [skip] libwayland-server.so.0 unavailable\n");
+            return;
+        }
+        twl_env_set_(&sv, &srv);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_text(p, "no-seat"), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_flush(p), LNV_ERR_UNSUPPORTED);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+
+    /* 1b. With seat: unfocused/no-serial -> LNV_ERR_PRECONDITION; compositor reject -> LNV_ERR_PRECONDITION;
+     *     focused + valid serial -> LNV_OK, 2nd client reads text/binary/512 KiB, stale cancelled ignored,
+     *     non-blocking send + early close does not block or SIGPIPE. */
+    {
+        TWlSrv srv;
+        TWlPeer peer;
+        TWlEnvSave sv;
+        LnvTrackingAllocator tr;
+        LnvAllocStats ast;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformWindow *w = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        TWlSrvCmd cmd;
+
+        LNV_REQUIRE(twl_srv_start_(&srv, false));
+        twl_env_set_(&sv, &srv);
+        lnv_tracking_allocator_init(&tr, NULL);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        wd.width = 320; wd.height = 200; wd.title = "wl-clip";
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        twl_pump_ms_(p, 60u);
+        LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+
+        /* Unfocused / no input serial -> must return LNV_ERR_PRECONDITION (NOT pretend LNV_OK). */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_text(p, "unfocused"), LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_flush(p), LNV_ERR_UNSUPPORTED);
+
+        /* Focus window -> real wl_keyboard.enter serial arrives. */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_FOCUS_SURFACE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+
+        /* Compositor rejects serial with immediate cancelled -> LNV_ERR_PRECONDITION. */
+        pthread_mutex_lock(&srv.mu);
+        srv.reject_next_selection = true;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_text(p, "rejected"), LNV_ERR_PRECONDITION);
+
+        /* Valid serial -> LNV_OK; own read + 2nd client read both match. */
+        LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "hello-wayland"));
+        {
+            LnvStrBuf sb;
+            uint8_t *pdata = NULL;
+            size_t plen = 0u;
+            lnv_strbuf_init(&sb, &tr.iface);
+            LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &sb));
+            LNV_CHECK(sb.len == 13u && memcmp(sb.data, "hello-wayland", 13u) == 0);
+            lnv_strbuf_destroy(&sb);
+
+            /* 2nd client reads over real SCM_RIGHTS pipe while we pump our main loop. */
+            {
+                /* Kick peer read asynchronously? Peer blocks in poll up to 3s while our main thread pumps?
+                 * Launch a tiny helper? No: twl_peer_read_selection_ runs on peer thread, wait — while it
+                 * waits for our send, we need to pump our platform so our send handler responds! */
+                int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+                pthread_mutex_lock(&peer.mu);
+                snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "text/plain;charset=utf-8");
+                peer.read_delay_ms_flag = false;
+                peer.read_close_early = 0u;
+                peer.read_req = true;
+                twl_wake_(peer.wake_pipe[1]);
+                pthread_mutex_unlock(&peer.mu);
+                while (lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    while (lnv_platform_poll_event(p, &ev)) {}
+                    pthread_mutex_lock(&peer.mu);
+                    if (!peer.read_req) {
+                        pdata = peer.read_out; plen = peer.read_out_len;
+                        peer.read_out = NULL; peer.read_out_len = 0u;
+                        pthread_mutex_unlock(&peer.mu);
+                        break;
+                    }
+                    pthread_mutex_unlock(&peer.mu);
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+            }
+            LNV_CHECK(pdata != NULL && plen == 13u && memcmp(pdata, "hello-wayland", 13u) == 0);
+            free(pdata);
+        }
+
+        /* Stale cancelled guard: clear() then immediately set_text("fresh") must NOT lose "fresh". */
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+        cmd.kind = TWL_CMD_SEND_KEY;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 30u);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "fresh-after-clear"));
+        twl_pump_ms_(p, 50u);
+        {
+            LnvStrBuf sb;
+            lnv_strbuf_init(&sb, &tr.iface);
+            LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &sb));
+            LNV_CHECK(sb.len == 17u && memcmp(sb.data, "fresh-after-clear", 17u) == 0);
+            lnv_strbuf_destroy(&sb);
+        }
+
+        /* 512 KiB non-blocking write with slow peer reader + early close (no UI stall, no SIGPIPE). */
+        {
+            const size_t big_sz = 512u * 1024u;
+            uint8_t *big = (uint8_t *)malloc(big_sz);
+            LnvClipboardItem it;
+            uint32_t k;
+            LNV_REQUIRE(big != NULL);
+            for (k = 0u; k < big_sz; ++k) big[k] = (uint8_t)(k * 31u + 7u);
+            it.mime_type = "application/octet-stream";
+            it.data = big;
+            it.size = big_sz;
+            LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+            twl_pump_ms_(p, 40u);
+
+            /* Slow reader (120ms delay before reading): our poll must stay < 30ms per call! */
+            {
+                int64_t end = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
+                int64_t max_poll = 0;
+                uint8_t *got = NULL;
+                size_t got_len = 0u;
+                pthread_mutex_lock(&peer.mu);
+                snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "application/octet-stream");
+                peer.read_delay_ms_flag = true;
+                peer.read_close_early = 0u;
+                peer.read_req = true;
+                twl_wake_(peer.wake_pipe[1]);
+                pthread_mutex_unlock(&peer.mu);
+                while (lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    int64_t t0 = lnv_time_now_ns();
+                    while (lnv_platform_poll_event(p, &ev)) {}
+                    int64_t dt = lnv_time_now_ns() - t0;
+                    if (dt > max_poll) max_poll = dt;
+                    pthread_mutex_lock(&peer.mu);
+                    if (!peer.read_req) {
+                        got = peer.read_out; got_len = peer.read_out_len;
+                        peer.read_out = NULL; peer.read_out_len = 0u;
+                        pthread_mutex_unlock(&peer.mu);
+                        break;
+                    }
+                    pthread_mutex_unlock(&peer.mu);
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK(max_poll < 50LL * LNV_NS_PER_MS);
+                LNV_CHECK(got != NULL && got_len == big_sz && memcmp(got, big, big_sz) == 0);
+                free(got);
+            }
+
+            /* Peer closes pipe immediately without reading -> must NOT die from SIGPIPE. */
+            {
+                int64_t end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+                pthread_mutex_lock(&peer.mu);
+                snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "application/octet-stream");
+                peer.read_delay_ms_flag = false;
+                peer.read_close_early = 1u;
+                peer.read_req = true;
+                twl_wake_(peer.wake_pipe[1]);
+                pthread_mutex_unlock(&peer.mu);
+                while (lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    while (lnv_platform_poll_event(p, &ev)) {}
+                    pthread_mutex_lock(&peer.mu);
+                    if (!peer.read_req) { pthread_mutex_unlock(&peer.mu); break; }
+                    pthread_mutex_unlock(&peer.mu);
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                twl_pump_ms_(p, 60u);
+            }
+            free(big);
+        }
+
+        LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+        twl_peer_stop_(&peer);
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+}
+
+/* ==== Test 2: Lazy set_offer & non-blocking read_async + cancel =============================== */
+
+static void test_wayland_clip_lazy_and_async(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlOfferSt ost;
+    static const char *const k_types[] = {"text/plain", "text/uri-list"};
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-lazy";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    /* 2a. Lazy set_offer: provide NOT called at copy time; called ONLY on paste; make_files on uri-list. */
+    memset(&ost, 0, sizeof(ost));
+    {
+        LnvDataOffer offer = lnv_data_offer_default();
+        offer.types = k_types;
+        offer.type_count = 2u;
+        offer.provide = twl_offer_provide_;
+        offer.make_files = twl_offer_make_files_;
+        offer.release = twl_offer_release_;
+        offer.user = &ost;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &offer));
+        LNV_CHECK_EQ_U64(ost.provide_calls, 0u);
+        LNV_CHECK_EQ_U64(ost.make_files_calls, 0u);
+        LNV_CHECK_EQ_U64(ost.release_calls, 0u);
+
+        /* Peer asks for text/plain -> provide called once, make_files still 0. */
+        {
+            int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+            uint8_t *got = NULL;
+            size_t got_len = 0u;
+            pthread_mutex_lock(&peer.mu);
+            snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "text/plain");
+            peer.read_delay_ms_flag = false; peer.read_close_early = 0u; peer.read_req = true;
+            twl_wake_(peer.wake_pipe[1]);
+            pthread_mutex_unlock(&peer.mu);
+            while (lnv_time_now_ns() < end) {
+                LnvEvent ev;
+                while (lnv_platform_poll_event(p, &ev)) {}
+                pthread_mutex_lock(&peer.mu);
+                if (!peer.read_req) {
+                    got = peer.read_out; got_len = peer.read_out_len;
+                    peer.read_out = NULL; peer.read_out_len = 0u;
+                    pthread_mutex_unlock(&peer.mu);
+                    break;
+                }
+                pthread_mutex_unlock(&peer.mu);
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+            LNV_CHECK(got != NULL && got_len == 20u && memcmp(got, "lazy-wayland-payload", 20u) == 0);
+            free(got);
+            LNV_CHECK_EQ_U64(ost.provide_calls, 1u);
+            LNV_CHECK_EQ_U64(ost.make_files_calls, 0u);
+        }
+
+        /* Peer asks for text/uri-list -> make_files called once. */
+        {
+            int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+            uint8_t *got = NULL;
+            size_t got_len = 0u;
+            pthread_mutex_lock(&peer.mu);
+            snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "text/uri-list");
+            peer.read_delay_ms_flag = false; peer.read_close_early = 0u; peer.read_req = true;
+            twl_wake_(peer.wake_pipe[1]);
+            pthread_mutex_unlock(&peer.mu);
+            while (lnv_time_now_ns() < end) {
+                LnvEvent ev;
+                while (lnv_platform_poll_event(p, &ev)) {}
+                pthread_mutex_lock(&peer.mu);
+                if (!peer.read_req) {
+                    got = peer.read_out; got_len = peer.read_out_len;
+                    peer.read_out = NULL; peer.read_out_len = 0u;
+                    pthread_mutex_unlock(&peer.mu);
+                    break;
+                }
+                pthread_mutex_unlock(&peer.mu);
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+            LNV_CHECK(got != NULL && got_len > 10u);
+            free(got);
+            LNV_CHECK_EQ_U64(ost.make_files_calls, 1u);
+        }
+    }
+
+    /* 2b. Peer takes over clipboard -> our lazy offer is released; read_async reads peer's wildcard image/png. */
+    {
+        static const char *const k_pmimes[] = {"image/png", "text/plain"};
+        static const uint8_t k_png[] = {0x89, 'P', 'N', 'G', 1, 2, 3, 4};
+        TWlReadCap cap;
+        uint64_t rid = 0u;
+        int64_t end;
+        (void)twl_peer_create_source_(&peer, &srv, k_pmimes, 2u, 0u, true, TWL_PEER_NORMAL, k_png, sizeof(k_png));
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(ost.release_calls, 1u);
+
+        memset(&cap, 0, sizeof(cap));
+        LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "image/*", twl_read_cb_, &cap, &rid));
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (!cap.called && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(cap.called && cap.result == LNV_OK);
+        LNV_CHECK(strcmp(cap.type, "image/png") == 0);
+        LNV_CHECK(cap.size == sizeof(k_png) && cap.data != NULL && memcmp(cap.data, k_png, sizeof(k_png)) == 0);
+        free(cap.data);
+    }
+
+    /* 2c. cancel_read on a hanging peer cancels immediately with LNV_ERR_CANCELLED. */
+    {
+        static const char *const k_hmimes[] = {"text/plain"};
+        TWlReadCap cap;
+        uint64_t rid = 0u;
+        int64_t end;
+        (void)twl_peer_create_source_(&peer, &srv, k_hmimes, 1u, 0u, true, TWL_PEER_HANG_PIPE, NULL, 0u);
+        twl_pump_ms_(p, 60u);
+        memset(&cap, 0, sizeof(cap));
+        LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "text/plain", twl_read_cb_, &cap, &rid));
+        twl_pump_ms_(p, 30u);
+        LNV_CHECK(!cap.called);
+        LNV_CHECK_OK(lnv_platform_clipboard_cancel_read(p, rid));
+        end = lnv_time_now_ns() + 500LL * LNV_NS_PER_MS;
+        while (!cap.called && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(cap.called && cap.result == LNV_ERR_CANCELLED);
+        free(cap.data);
+    }
+
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 3: Untrusted clipboard peers (hang 5s, 1-byte drip, >64 MiB, 300 MIMEs, bad MIMEs, vanishing offer) == */
+
+static void test_wayland_clip_untrusted_peers(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-untrust-clip";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    /* 3a. 300 MIME types -> capped at LNV_TRANSFER_MAX_TYPES (64). */
+    {
+        char mbufs[300][32];
+        const char *mimes[300];
+        uint32_t i, cnt = 0u;
+        LnvStrBuf list;
+        for (i = 0u; i < 300u; ++i) {
+            snprintf(mbufs[i], sizeof(mbufs[i]), "application/x-t%03u", (unsigned)i);
+            mimes[i] = mbufs[i];
+        }
+        (void)twl_peer_create_source_(&peer, &srv, mimes, 300u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"ok", 2u);
+        twl_pump_ms_(p, 60u);
+        lnv_strbuf_init(&list, NULL);
+        LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &list, &cnt));
+        LNV_CHECK_EQ_U64(cnt, LNV_TRANSFER_MAX_TYPES);
+        lnv_strbuf_destroy(&list);
+    }
+
+    /* 3b. Overlong (>128 B) and control-char MIME names skipped cleanly; valid MIME still works. */
+    {
+        char long_mime[220];
+        const char *bad_mimes[4];
+        LnvStrBuf list;
+        uint32_t cnt = 0u;
+        memcpy(long_mime, "application/", 12u);
+        memset(long_mime + 12u, 'a', 200u);
+        long_mime[212] = '\0';
+        bad_mimes[0] = long_mime;
+        bad_mimes[1] = "text/plain\r\ninjected";
+        bad_mimes[2] = "bad\x01/type";
+        bad_mimes[3] = "text/plain";
+        (void)twl_peer_create_source_(&peer, &srv, bad_mimes, 4u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"clean", 5u);
+        twl_pump_ms_(p, 60u);
+        lnv_strbuf_init(&list, NULL);
+        LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &list, &cnt));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+        lnv_strbuf_destroy(&list);
+        lnv_strbuf_init(&list, NULL);
+        LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &list));
+        LNV_CHECK(list.len == 5u && memcmp(list.data, "clean", 5u) == 0);
+        lnv_strbuf_destroy(&list);
+    }
+
+    /* 3c. 1-byte drip -> aborted cleanly with LNV_ERR_TIMEOUT well under 5s. */
+    {
+        static const char *const k_m[] = {"application/octet-stream"};
+        TWlReadCap cap;
+        uint64_t rid = 0u;
+        int64_t t0 = lnv_time_now_ns(), end = t0 + 5000LL * LNV_NS_PER_MS;
+        (void)twl_peer_create_source_(&peer, &srv, k_m, 1u, 0u, true, TWL_PEER_DRIP_1BYTE, NULL, 0u);
+        twl_pump_ms_(p, 60u);
+        memset(&cap, 0, sizeof(cap));
+        LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "application/octet-stream", twl_read_cb_, &cap, &rid));
+        while (!cap.called && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(1 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(cap.called && cap.result == LNV_ERR_TIMEOUT);
+        free(cap.data);
+    }
+
+    /* 3d. >64 MiB payload -> rejected with LNV_ERR_LIMIT_EXCEEDED, no truncation. */
+    {
+        static const char *const k_m[] = {"application/octet-stream"};
+        TWlReadCap cap;
+        uint64_t rid = 0u;
+        int64_t end = lnv_time_now_ns() + 10000LL * LNV_NS_PER_MS;
+        (void)twl_peer_create_source_(&peer, &srv, k_m, 1u, 0u, true, TWL_PEER_OVER_64MIB, NULL, 0u);
+        twl_pump_ms_(p, 60u);
+        memset(&cap, 0, sizeof(cap));
+        LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "application/octet-stream", twl_read_cb_, &cap, &rid));
+        while (!cap.called && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(cap.called && cap.result == LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(cap.size, 0u);
+        free(cap.data);
+    }
+
+    /* 3e. Offer vanishes mid-way (selection cleared while hanging read is active) -> clean completion/no UAF. */
+    {
+        static const char *const k_m[] = {"text/plain"};
+        TWlReadCap cap;
+        uint64_t rid = 0u;
+        int64_t end;
+        (void)twl_peer_create_source_(&peer, &srv, k_m, 1u, 0u, true, TWL_PEER_HANG_PIPE, NULL, 0u);
+        twl_pump_ms_(p, 60u);
+        memset(&cap, 0, sizeof(cap));
+        LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "text/plain", twl_read_cb_, &cap, &rid));
+        twl_pump_ms_(p, 40u);
+        /* Selection disappears mid-read; peer closes its hanging fd cleanly. */
+        cmd.kind = TWL_CMD_CLEAR_SELECTION_OFFER;
+        twl_srv_exec_(&srv, cmd);
+        {
+            uint32_t k;
+            pthread_mutex_lock(&peer.mu);
+            for (k = 0u; k < peer.hang_fd_count; ++k) { close(peer.hang_fds[k]); }
+            peer.hang_fd_count = 0u;
+            pthread_mutex_unlock(&peer.mu);
+        }
+        end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (!cap.called && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(cap.called);
+        free(cap.data);
+    }
+
+    /* 3f. Never closes pipe -> 5s idle timeout without blocking UI loop, does NOT steal selection (KI-2061). */
+    {
+        static const char *const k_m[] = {"text/plain"};
+        TWlReadCap cap;
+        uint64_t rid = 0u;
+        int64_t t0 = lnv_time_now_ns(), end = t0 + 7000LL * LNV_NS_PER_MS;
+        int64_t max_poll = 0;
+        uint32_t prev_set_sel;
+        (void)twl_peer_create_source_(&peer, &srv, k_m, 1u, 0u, true, TWL_PEER_HANG_PIPE, NULL, 0u);
+        twl_pump_ms_(p, 60u);
+        prev_set_sel = srv.set_selection_calls;
+        memset(&cap, 0, sizeof(cap));
+        LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "text/plain", twl_read_cb_, &cap, &rid));
+        while (!cap.called && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            int64_t p0 = lnv_time_now_ns();
+            while (lnv_platform_poll_event(p, &ev)) {}
+            int64_t dt = lnv_time_now_ns() - p0;
+            if (dt > max_poll) max_poll = dt;
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(cap.called && cap.result == LNV_ERR_TIMEOUT);
+        LNV_CHECK(max_poll < 50LL * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(srv.set_selection_calls, prev_set_sel);
+        free(cap.data);
+    }
+
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 4 & 5: Incoming DnD (OVER/LEAVE/DROP, file COPY-only, legacy untouched, untrusted) = */
+
+typedef struct TWlDropCap {
+    uint32_t over_count;
+    uint32_t leave_count;
+    uint32_t drop_count;
+    LnvAtomicU32 over_atomic;
+    LnvAtomicU32 drop_atomic;
+    LnvDragAction last_allowed;
+    LnvDragAction last_proposed;
+    LnvDragAction drop_proposed;
+    LnvVec2 drop_pos;
+    uint32_t last_type_count;
+    char last_types[8][64];
+    LnvDragAction reply_action;
+    bool follow_proposed;
+    uint32_t reply_type;
+    LnvDragAction drop_reply_action;
+    LnvResult drop_result;
+    char drop_type[64];
+    uint8_t *drop_data;
+    size_t drop_len;
+    uint32_t file_count;
+    uint32_t skipped;
+    char first_file[128];
+} TWlDropCap;
+
+static void twl_drop_fn_(void *user, const LnvDropInput *in, LnvDropReply *out)
+{
+    TWlDropCap *c = (TWlDropCap *)user;
+    uint32_t i;
+    if (in->phase == LNV_DROP_PHASE_OVER) {
+        c->over_count++;
+        (void)lnv_atomic_fetch_add_u32(&c->over_atomic, 1u, LNV_ORDER_RELEASE);
+        c->last_allowed = in->allowed;
+        c->last_proposed = in->proposed;
+        c->last_type_count = in->type_count;
+        for (i = 0u; i < in->type_count && i < 8u; ++i) {
+            snprintf(c->last_types[i], sizeof(c->last_types[i]), "%s", in->types[i]);
+        }
+        out->action = c->follow_proposed ? in->proposed : c->reply_action;
+        out->type = c->reply_type;
+    } else if (in->phase == LNV_DROP_PHASE_LEAVE) {
+        c->leave_count++;
+    } else if (in->phase == LNV_DROP_PHASE_DROP) {
+        c->drop_count++;
+        c->drop_proposed = in->proposed;
+        c->drop_pos = in->position;
+        c->drop_result = in->result;
+        if (in->type != NULL) snprintf(c->drop_type, sizeof(c->drop_type), "%s", in->type);
+        free(c->drop_data);
+        c->drop_data = NULL;
+        c->drop_len = in->data_size;
+        if (in->data != NULL && in->data_size > 0u) {
+            c->drop_data = (uint8_t *)malloc(in->data_size);
+            if (c->drop_data != NULL) memcpy(c->drop_data, in->data, in->data_size);
+        }
+        c->file_count = in->file_count;
+        c->skipped = in->skipped;
+        if (in->file_count > 0u && in->files != NULL && in->files[0] != NULL) {
+            snprintf(c->first_file, sizeof(c->first_file), "%s", in->files[0]);
+        }
+        out->action = c->drop_reply_action;
+        (void)lnv_atomic_fetch_add_u32(&c->drop_atomic, 1u, LNV_ORDER_RELEASE);
+    }
+}
+
+static void test_wayland_drop_in_and_legacy(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-drop";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+
+    /* 4a. Without set_drop_handler: legacy LNV_EVENT_DROP_* events work unchanged. */
+    {
+        static const char *const k_m[] = {"text/plain;charset=utf-8"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"legacy-drop", 11u);
+        bool saw_pos = false, saw_txt = false, saw_done = false;
+        int64_t end;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 40; cmd.y = 50; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 60;   /* hardly any drag comes without */
+        twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (!saw_done && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DROP_POSITION) saw_pos = true;
+                if (ev.type == LNV_EVENT_DROP_TEXT && ev.u.drop.text != NULL &&
+                    strcmp(ev.u.drop.text, "legacy-drop") == 0) saw_txt = true;
+                if (ev.type == LNV_EVENT_DROP_COMPLETE) saw_done = true;
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(saw_pos && saw_txt && saw_done);
+    }
+
+    /* 4b. Install drop handler: OVER -> motion -> accept custom MIME (wins AFTER SDL!) -> DROP -> finish(). */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_MOVE;
+    cap.reply_type = 0u;
+    cap.drop_reply_action = LNV_DRAG_ACTION_MOVE;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+    {
+        static const char *const k_m[] = {"application/x-custom", "text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"custom-bytes", 12u);
+        uint32_t fin_before = srv.dnd_finish_count;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 60; cmd.y = 70; cmd.actions = 3u; cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count >= 1u);
+        LNV_CHECK_EQ_U64(cap.last_allowed, (uint32_t)(LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE));
+
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 80; cmd.y = 90; cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        /* Our reply MUST win AFTER SDL's wl_data_device (SDL doesn't accept application/x-custom or MOVE). */
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK(strcmp(srv.last_dnd_accept_mime, "application/x-custom") == 0);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 2u /* MOVE */);
+        pthread_mutex_unlock(&srv.mu);
+
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_len == 12u && cap.drop_data != NULL && memcmp(cap.drop_data, "custom-bytes", 12u) == 0);
+        LNV_CHECK_EQ_U64(srv.dnd_finish_count, fin_before + 1u);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* 4c. External files: MOVE stripped from allowed (only COPY allowed), URIs decoded cleanly. */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.reply_type = 0u;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    {
+        static const char *const k_m[] = {"text/uri-list"};
+        static const char k_uris[] = "file:///tmp/one.txt\r\nhttp://remote.example/skip\r\nfile:///tmp/two.txt\r\n";
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)k_uris, strlen(k_uris));
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 20; cmd.y = 30; cmd.actions = 3u; cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK((cap.last_allowed & LNV_DRAG_ACTION_MOVE) == 0u);
+        LNV_CHECK((cap.last_allowed & LNV_DRAG_ACTION_COPY) != 0u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK_EQ_U64(cap.file_count, 2u);
+        LNV_CHECK_EQ_U64(cap.skipped, 1u);
+        LNV_CHECK(strcmp(cap.first_file, "/tmp/one.txt") == 0);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* 4d. OVER -> LEAVE without DROP. */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    {
+        static const char *const k_m[] = {"text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false, TWL_PEER_NORMAL, (const uint8_t *)"x", 1u);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 10; cmd.y = 10; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        LNV_CHECK_EQ_U64(cap.leave_count, 1u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 0u);
+    }
+
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+static void test_wayland_drop_in_untrusted_peers(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-untrust-drop";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cap, 0, sizeof(cap));
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+
+    /* 5a. Spurious LEAVE right after DROP + late messages AFTER finish(): zero protocol errors! */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    {
+        static const char *const k_m[] = {"text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"after-leave", 11u);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 20; cmd.y = 20; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_LEAVE; /* spurious leave after drop */
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_U64(cap.leave_count, 0u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_len == 11u && cap.drop_data != NULL && memcmp(cap.drop_data, "after-leave", 11u) == 0);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+
+        /* Late motion/drop/leave AFTER finish() must NOT cause a Wayland protocol error. */
+        cmd.kind = TWL_CMD_DND_LATE_AFTER_FINISH;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    }
+
+    /* 5b. Refused drop -> finish() MUST NOT be called (0 protocol errors). */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_NONE;
+    {
+        static const char *const k_m[] = {"text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false, TWL_PEER_NORMAL, (const uint8_t *)"no", 2u);
+        uint32_t fin_before = srv.dnd_finish_count;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 20; cmd.y = 20; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 0u);
+        LNV_CHECK_EQ_U64(srv.dnd_finish_count, fin_before);
+        LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    }
+
+    /* 5c. 1-byte drip during DROP -> DROP receives LNV_ERR_TIMEOUT, finish() NOT called, 0 protocol errors. */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    {
+        static const char *const k_m[] = {"application/octet-stream"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false, TWL_PEER_DRIP_1BYTE, NULL, 0u);
+        int64_t end = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 20; cmd.y = 20; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        while (cap.drop_count == 0u && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(1 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_ERR_TIMEOUT);
+        LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* 5d. >64 MiB during DROP -> DROP receives LNV_ERR_LIMIT_EXCEEDED, 0 protocol errors. */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    {
+        static const char *const k_m[] = {"application/octet-stream"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false, TWL_PEER_OVER_64MIB, NULL, 0u);
+        int64_t end = lnv_time_now_ns() + 10000LL * LNV_NS_PER_MS;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 20; cmd.y = 20; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        while (cap.drop_count == 0u && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(cap.drop_len, 0u);
+        LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 6: KI-1096 Wayland xdg_activation_v1 (token request, raise, env cleanup, missing protocol) ==== */
+
+static void test_wayland_window_raise_activation(void)
+{
+    /* 6a. Compositor WITHOUT xdg_activation_v1: non-empty token -> LNV_ERR_UNSUPPORTED, NULL -> LNV_OK. */
+    {
+        TWlSrv srv;
+        TWlEnvSave sv;
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformWindow *w = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        if (!twl_srv_start_ex_(&srv, false, false)) {
+            printf("  [skip] libwayland-server.so.0 unavailable\n");
+            return;
+        }
+        twl_env_set_(&sv, &srv);
+        unsetenv("XDG_ACTIVATION_TOKEN");
+        unsetenv("DESKTOP_STARTUP_ID");
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        wd.width = 200; wd.height = 160; wd.title = "WL-NoAct";
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        twl_pump_ms_(p, 40u);
+
+        LNV_CHECK_EQ_INT(lnv_platform_window_raise(p, w, "tok-no-proto"), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_OK(lnv_platform_window_raise(p, w, NULL));
+
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+
+    /* 6b. Compositor WITH xdg_activation_v1: second instance forwards env token OR requests a token,
+     * unsets consumed env var, and primary raises its window via xdg_activation_v1.activate. */
+    {
+        TWlSrv srv;
+        TWlEnvSave sv;
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformWindow *w = NULL;
+        LnvSingleInstance *primary = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        LnvSingleInstanceDesc sid = lnv_single_instance_desc_default();
+        bool is_primary = false;
+        char app_id[64];
+        const char *argv1[] = {"app", "/tmp/doc1.txt"};
+        const char *argv2[] = {"app", "/tmp/doc2.txt"};
+
+        if (!twl_srv_start_ex_(&srv, false, true)) return;
+        twl_env_set_(&sv, &srv);
+        unsetenv("XDG_ACTIVATION_TOKEN");
+        unsetenv("DESKTOP_STARTUP_ID");
+        snprintf(app_id, sizeof(app_id), "lnv.ki1096.wl.%d", (int)getpid());
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        sid.app_id = app_id;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sid, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        LNV_REQUIRE(lnv_single_instance_attach_platform(primary, p) == LNV_OK);
+        wd.width = 240; wd.height = 180; wd.title = "WL-Act";
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        twl_pump_ms_(p, 50u);
+        {
+            uint32_t act_base = srv.act_activate_calls;
+            uint32_t tok_base = srv.act_token_requests;
+
+            /* Case 1: Second instance has XDG_ACTIVATION_TOKEN in env -> forwards it AND unsets env var. */
+            {
+                LnvSingleInstance *sec = NULL;
+                bool sec_primary = true;
+                LnvSingleInstanceDesc sd2 = lnv_single_instance_desc_default();
+                bool got_open = false;
+                char got_tok[280];
+                int64_t end;
+                got_tok[0] = '\0';
+                setenv("XDG_ACTIVATION_TOKEN", "wl-env-tok-42", 1);
+                sd2.app_id = app_id;
+                sd2.argc = 2;
+                sd2.argv = argv1;
+                LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd2, &sec, &sec_primary));
+                LNV_CHECK(!sec_primary && sec == NULL);
+                LNV_CHECK(getenv("XDG_ACTIVATION_TOKEN") == NULL);
+
+                end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+                while (!got_open && lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    while (lnv_platform_poll_event(p, &ev)) {
+                        if (ev.type == LNV_EVENT_OPEN_FILES) {
+                            got_open = true;
+                            if (ev.u.open_files.activation_token != NULL) {
+                                snprintf(got_tok, sizeof(got_tok), "%s", ev.u.open_files.activation_token);
+                            }
+                        }
+                    }
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK(got_open);
+                LNV_CHECK(strcmp(got_tok, "wl-env-tok-42") == 0);
+                LNV_CHECK_OK(lnv_platform_window_raise(p, w, got_tok));
+                twl_pump_ms_(p, 40u);
+                LNV_CHECK_EQ_U64(srv.act_activate_calls, act_base + 1u);
+                LNV_CHECK(strcmp(srv.last_act_token, "wl-env-tok-42") == 0);
+                LNV_CHECK(srv.last_act_surface != NULL);
+            }
+
+            /* Case 2: Second instance has NO env token -> requests token via xdg_activation_v1, forwards it,
+             * and primary activates using that minted token. */
+            {
+                LnvSingleInstance *sec = NULL;
+                bool sec_primary = true;
+                LnvSingleInstanceDesc sd2 = lnv_single_instance_desc_default();
+                bool got_open = false;
+                char got_tok[280];
+                char exp_minted[64];
+                int64_t end;
+                got_tok[0] = '\0';
+                snprintf(exp_minted, sizeof(exp_minted), "srv-minted-tok-%u", (unsigned)(tok_base + 1u));
+                unsetenv("XDG_ACTIVATION_TOKEN");
+                unsetenv("DESKTOP_STARTUP_ID");
+                sd2.app_id = app_id;
+                sd2.argc = 2;
+                sd2.argv = argv2;
+                LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd2, &sec, &sec_primary));
+                LNV_CHECK(!sec_primary && sec == NULL);
+                LNV_CHECK_EQ_U64(srv.act_token_requests, tok_base + 1u);
+                LNV_CHECK(strcmp(srv.last_act_app_id, app_id) == 0);
+
+                end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+                while (!got_open && lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    while (lnv_platform_poll_event(p, &ev)) {
+                        if (ev.type == LNV_EVENT_OPEN_FILES) {
+                            got_open = true;
+                            if (ev.u.open_files.activation_token != NULL) {
+                                snprintf(got_tok, sizeof(got_tok), "%s", ev.u.open_files.activation_token);
+                            }
+                        }
+                    }
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK(got_open);
+                LNV_CHECK(strcmp(got_tok, exp_minted) == 0);
+                LNV_CHECK_OK(lnv_platform_window_raise(p, w, got_tok));
+                twl_pump_ms_(p, 40u);
+                LNV_CHECK_EQ_U64(srv.act_activate_calls, act_base + 2u);
+                LNV_CHECK(strcmp(srv.last_act_token, exp_minted) == 0);
+            }
+
+            /* Case 3: Direct raise on primary with matching XDG_ACTIVATION_TOKEN in env unsets it. */
+            setenv("XDG_ACTIVATION_TOKEN", "wl-direct-tok-99", 1);
+            LNV_CHECK_OK(lnv_platform_window_raise(p, w, "wl-direct-tok-99"));
+            twl_pump_ms_(p, 40u);
+            LNV_CHECK(getenv("XDG_ACTIVATION_TOKEN") == NULL);
+            LNV_CHECK_EQ_U64(srv.act_activate_calls, act_base + 3u);
+            LNV_CHECK(strcmp(srv.last_act_token, "wl-direct-tok-99") == 0);
+            LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+        }
+
+        (void)lnv_single_instance_attach_platform(primary, NULL);
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(p);
+        lnv_single_instance_destroy(primary);
+        lnv_context_destroy(ctx);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+}
+
+/* ==== Test 7: Idle platform parked in lnv_platform_wait_event(p, -1, &ev) (< 1s, 5s watchdog) = */
+
+typedef struct TWlWatchdog {
+    LnvPlatform *p;
+    LnvAtomicU32 stop;
+    LnvAtomicU32 fired;
+    int64_t limit_ms;
+} TWlWatchdog;
+
+static void *twl_watchdog_fn_(void *arg)
+{
+    TWlWatchdog *wd = (TWlWatchdog *)arg;
+    int64_t end = lnv_time_now_ns() + wd->limit_ms * LNV_NS_PER_MS;
+    while (lnv_atomic_load_u32(&wd->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_atomic_store_u32(&wd->fired, 1u, LNV_ORDER_RELEASE);
+            lnv_platform_wake(wd->p);
+            break;
+        }
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+    return NULL;
+}
+
+typedef struct TWlIdleDropDriver {
+    TWlSrv *srv;
+    TWlDropCap *cap;
+    uint32_t src_idx;
+    bool legacy_mode;
+} TWlIdleDropDriver;
+
+static void *twl_idle_drop_driver_fn_(void *arg)
+{
+    TWlIdleDropDriver *d = (TWlIdleDropDriver *)arg;
+    TWlSrvCmd cmd;
+    lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = d->src_idx;
+    cmd.x = 45; cmd.y = 55; cmd.actions = 1u; cmd.action = 1u;
+    twl_srv_exec_(d->srv, cmd);
+    if (!d->legacy_mode && d->cap != NULL) {
+        int64_t end = lnv_time_now_ns() + 1500LL * LNV_NS_PER_MS;
+        while (lnv_atomic_load_u32(&d->cap->over_atomic, LNV_ORDER_ACQUIRE) < 1u &&
+               lnv_time_now_ns() < end) {
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+    } else {
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    }
+    cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 65; cmd.y = 75; cmd.action = 1u;
+    twl_srv_exec_(d->srv, cmd);
+    if (!d->legacy_mode && d->cap != NULL) {
+        int64_t end = lnv_time_now_ns() + 1500LL * LNV_NS_PER_MS;
+        while (lnv_atomic_load_u32(&d->cap->over_atomic, LNV_ORDER_ACQUIRE) < 2u &&
+               lnv_time_now_ns() < end) {
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+    } else {
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    }
+    cmd.kind = TWL_CMD_DND_DROP;
+    twl_srv_exec_(d->srv, cmd);
+    return NULL;
+}
+
+static bool twl_wait_peer_read_idle_(LnvPlatform *p, TWlPeer *peer, const char *mime, bool delay_flag,
+                                     uint8_t **out_data, size_t *out_len, int64_t *out_ms)
+{
+    TWlWatchdog wd;
+    pthread_t wth;
+    int64_t t0;
+    *out_data = NULL;
+    *out_len = 0u;
+    memset(&wd, 0, sizeof(wd));
+    wd.p = p;
+    wd.limit_ms = 5000;
+    if (pthread_create(&wth, NULL, twl_watchdog_fn_, &wd) != 0) {
+        lnv_test_fail(__FILE__, __LINE__, "no watchdog thread");
+        return false;
+    }
+    t0 = lnv_time_now_ns();
+
+    pthread_mutex_lock(&peer->mu);
+    snprintf(peer->read_mime, sizeof(peer->read_mime), "%s", mime);
+    peer->read_delay_ms_flag = delay_flag;
+    peer->read_close_early = 0u;
+    peer->read_wake_platform = p;
+    peer->read_req = true;
+    twl_wake_(peer->wake_pipe[1]);
+    pthread_mutex_unlock(&peer->mu);
+
+    while (lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE) == 0u) {
+        LnvEvent ev;
+        bool done = false;
+        (void)lnv_platform_wait_event(p, -1, &ev);
+        pthread_mutex_lock(&peer->mu);
+        if (!peer->read_req) {
+            *out_data = peer->read_out;
+            *out_len = peer->read_out_len;
+            peer->read_out = NULL;
+            peer->read_out_len = 0u;
+            done = true;
+        }
+        pthread_mutex_unlock(&peer->mu);
+        if (done) break;
+    }
+    *out_ms = (lnv_time_now_ns() - t0) / LNV_NS_PER_MS;
+    lnv_atomic_store_u32(&wd.stop, 1u, LNV_ORDER_RELEASE);
+    pthread_join(wth, NULL);
+    return lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE) == 0u;
+}
+
+static void test_wayland_idle_wait_event(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd_desc = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlOfferSt ost;   /* released when something else is copied, in the next part */
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd_desc.width = 320; wd_desc.height = 200; wd_desc.title = "wl-idle";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd_desc, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    /* 7a. Idle eager clipboard read (< 1 s). */
+    {
+        uint8_t *got = NULL;
+        size_t got_len = 0u;
+        int64_t ms = 0;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "idle-eager-ok"));
+        LNV_CHECK(twl_wait_peer_read_idle_(p, &peer, "text/plain;charset=utf-8", false, &got, &got_len, &ms));
+        LNV_CHECK(ms < 1000);
+        LNV_CHECK(got != NULL && got_len == 13u && memcmp(got, "idle-eager-ok", 13u) == 0);
+        free(got);
+    }
+
+    /* 7b. Idle lazy clipboard read (< 1 s). */
+    {
+        static const char *const k_types[] = {"text/plain"};
+        LnvDataOffer offer = lnv_data_offer_default();
+        uint8_t *got = NULL;
+        size_t got_len = 0u;
+        int64_t ms = 0;
+        memset(&ost, 0, sizeof(ost));
+        offer.types = k_types; offer.type_count = 1u;
+        offer.provide = twl_offer_provide_; offer.release = twl_offer_release_; offer.user = &ost;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &offer));
+        LNV_CHECK(twl_wait_peer_read_idle_(p, &peer, "text/plain", false, &got, &got_len, &ms));
+        LNV_CHECK(ms < 1000);
+        LNV_CHECK_EQ_U64(ost.provide_calls, 1u);
+        LNV_CHECK(got != NULL && got_len == 20u && memcmp(got, "lazy-wayland-payload", 20u) == 0);
+        free(got);
+    }
+
+    /* 7c. Idle 512 KiB clipboard read (< 1 s, even with delayed reader). */
+    {
+        const size_t big_sz = 512u * 1024u;
+        uint8_t *big = (uint8_t *)malloc(big_sz);
+        LnvClipboardItem it;
+        uint8_t *got = NULL;
+        size_t got_len = 0u;
+        int64_t ms = 0;
+        size_t k;
+        LNV_REQUIRE(big != NULL);
+        for (k = 0u; k < big_sz; ++k) big[k] = (uint8_t)(k * 17u + 3u);
+        it.mime_type = "application/octet-stream";
+        it.data = big;
+        it.size = big_sz;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK(twl_wait_peer_read_idle_(p, &peer, "application/octet-stream", true, &got, &got_len, &ms));
+        LNV_CHECK(ms < 1000);
+        LNV_CHECK(got != NULL && got_len == big_sz && memcmp(got, big, big_sz) == 0);
+        free(got);
+        free(big);
+    }
+
+    /* 7d. Idle incoming DnD (enter -> motion -> drop) with drop handler (< 1 s). */
+    {
+        static const char *const k_m[] = {"application/x-idle"};
+        TWlDropCap cap;
+        TWlWatchdog wd;
+        TWlIdleDropDriver drv;
+        pthread_t wth, dth;
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"idle-drop-ok", 12u);
+        int64_t t0, ms;
+        memset(&cap, 0, sizeof(cap));
+        cap.reply_action = LNV_DRAG_ACTION_COPY;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+
+        memset(&wd, 0, sizeof(wd));
+        wd.p = p; wd.limit_ms = 5000;
+        drv.srv = &srv; drv.cap = &cap; drv.src_idx = src_idx; drv.legacy_mode = false;
+        LNV_REQUIRE(pthread_create(&wth, NULL, twl_watchdog_fn_, &wd) == 0);
+        t0 = lnv_time_now_ns();
+        LNV_REQUIRE(pthread_create(&dth, NULL, twl_idle_drop_driver_fn_, &drv) == 0);
+        while (cap.drop_count == 0u && lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE) == 0u) {
+            LnvEvent ev;
+            (void)lnv_platform_wait_event(p, -1, &ev);
+        }
+        ms = (lnv_time_now_ns() - t0) / LNV_NS_PER_MS;
+        lnv_atomic_store_u32(&wd.stop, 1u, LNV_ORDER_RELEASE);
+        pthread_join(dth, NULL);
+        pthread_join(wth, NULL);
+
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE), 0u);
+        LNV_CHECK(ms < 1000);
+        LNV_CHECK(cap.over_count >= 2u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_len == 12u && cap.drop_data != NULL && memcmp(cap.drop_data, "idle-drop-ok", 12u) == 0);
+        free(cap.drop_data);
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    }
+
+    /* 7e. Idle legacy drop WITHOUT drop handler (after clipboard kept wl_data_device alive) (< 1 s). */
+    {
+        static const char *const k_m[] = {"text/plain;charset=utf-8"};
+        TWlWatchdog wd;
+        TWlIdleDropDriver drv;
+        pthread_t wth, dth;
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"idle-legacy-ok", 14u);
+        uint32_t n_begin = 0u, n_pos = 0u, n_txt = 0u, n_done = 0u;
+        int64_t t0, ms;
+        memset(&wd, 0, sizeof(wd));
+        wd.p = p; wd.limit_ms = 5000;
+        drv.srv = &srv; drv.cap = NULL; drv.src_idx = src_idx; drv.legacy_mode = true;
+        LNV_REQUIRE(pthread_create(&wth, NULL, twl_watchdog_fn_, &wd) == 0);
+        t0 = lnv_time_now_ns();
+        LNV_REQUIRE(pthread_create(&dth, NULL, twl_idle_drop_driver_fn_, &drv) == 0);
+        while (n_done == 0u && lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE) == 0u) {
+            LnvEvent ev;
+            if (lnv_platform_wait_event(p, -1, &ev)) {
+                if (ev.type == LNV_EVENT_DROP_BEGIN) n_begin++;
+                else if (ev.type == LNV_EVENT_DROP_POSITION) n_pos++;
+                else if (ev.type == LNV_EVENT_DROP_TEXT && ev.u.drop.text != NULL &&
+                         strcmp(ev.u.drop.text, "idle-legacy-ok") == 0) n_txt++;
+                else if (ev.type == LNV_EVENT_DROP_COMPLETE) n_done++;
+            }
+        }
+        ms = (lnv_time_now_ns() - t0) / LNV_NS_PER_MS;
+        lnv_atomic_store_u32(&wd.stop, 1u, LNV_ORDER_RELEASE);
+        pthread_join(dth, NULL);
+        pthread_join(wth, NULL);
+
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE), 0u);
+        LNV_CHECK(ms < 1000);
+        LNV_CHECK_EQ_U64(n_begin, 1u);
+        LNV_CHECK(n_pos >= 1u);
+        LNV_CHECK_EQ_U64(n_txt, 1u);
+        LNV_CHECK_EQ_U64(n_done, 1u);
+    }
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 8: Three desktop compositor modes (GNOME/Weston, wlroots/sway, KDE) + post-clip legacy == */
+
+static void twl_run_one_compositor_mode_(TWlDndMode mode)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    pthread_mutex_lock(&srv.mu);
+    srv.dnd_mode = mode;
+    pthread_mutex_unlock(&srv.mu);
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-3modes";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    lnv_atomic_store_u32(&peer.destroy_source_on_finished,
+                         (mode == TWL_DND_MODE_ALL_OLDEST_FIRST_FINISH_FREE) ? 1u : 0u,
+                         LNV_ORDER_RELEASE);
+
+    /* Focus window and use clipboard FIRST (leaves our wl_data_device alive alongside SDL's!). */
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 50u);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "clip-keeps-dd"));
+    twl_pump_ms_(p, 30u);
+
+    /* 8a. Post-clipboard legacy drop (no drop handler): files + text arrive ONCE (never duplicated or lost). */
+    {
+        static const char *const k_fm[] = {"text/uri-list", "text/plain;charset=utf-8"};
+        static const char k_uri[] = "file:///tmp/mode-file%20one.txt\r\n";
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_fm, 2u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)k_uri, strlen(k_uri));
+        uint32_t n_begin = 0u, n_pos = 0u, n_file = 0u, n_done = 0u;
+        char got_file[128];
+        int64_t end;
+        got_file[0] = '\0';
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 30; cmd.y = 40; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        end = lnv_time_now_ns() + 40LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DROP_BEGIN) n_begin++;
+                else if (ev.type == LNV_EVENT_DROP_POSITION) n_pos++;
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DROP_BEGIN) n_begin++;
+                else if (ev.type == LNV_EVENT_DROP_POSITION) n_pos++;
+                else if (ev.type == LNV_EVENT_DROP_FILE && ev.u.drop.text != NULL) {
+                    n_file++;
+                    snprintf(got_file, sizeof(got_file), "%s", ev.u.drop.text);
+                } else if (ev.type == LNV_EVENT_DROP_COMPLETE) n_done++;
+            }
+            if (n_done > 0u) break;
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        /* Pump a bit longer to verify no duplicate events arrive from SDL. */
+        {
+            int64_t extra = lnv_time_now_ns() + 50LL * LNV_NS_PER_MS;
+            while (lnv_time_now_ns() < extra) {
+                LnvEvent ev;
+                while (lnv_platform_poll_event(p, &ev)) {
+                    if (ev.type == LNV_EVENT_DROP_BEGIN) n_begin++;
+                    else if (ev.type == LNV_EVENT_DROP_FILE) n_file++;
+                    else if (ev.type == LNV_EVENT_DROP_COMPLETE) n_done++;
+                }
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+        }
+        LNV_CHECK_EQ_U64(n_begin, 1u);
+        LNV_CHECK(n_pos >= 1u);
+        LNV_CHECK_EQ_U64(n_file, 1u);
+        LNV_CHECK(strcmp(got_file, "/tmp/mode-file one.txt") == 0);
+        LNV_CHECK_EQ_U64(n_done, 1u);
+    }
+
+    /* 8b. Drop handler installed: our hover_queue sends receive BEFORE SDL destroys its offer! */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.reply_type = 0u;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+    {
+        static const char *const k_m[] = {"application/x-mode-data", "text/plain"};
+        static const char k_pay[] = "full-payload-survives-sdl-destroy";
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 3u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)k_pay, strlen(k_pay));
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 50; cmd.y = 60; cmd.actions = 3u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 50u);
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 70; cmd.y = 80; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 50u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_len == strlen(k_pay) && cap.drop_data != NULL &&
+                  memcmp(cap.drop_data, k_pay, strlen(k_pay)) == 0);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* 8c. Dead/cancelled source yielding 0 bytes -> MUST report LNV_ERR_IO (NOT empty LNV_OK). */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    {
+        static const char *const k_m[] = {"text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"gone", 4u);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 30; cmd.y = 30; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 50u);
+        cmd.kind = TWL_CMD_DND_DROP_DEAD_SOURCE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_ERR_IO);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+static void test_wayland_drop_in_three_compositor_modes(void)
+{
+    twl_run_one_compositor_mode_(TWL_DND_MODE_LATEST_ONLY);
+    twl_run_one_compositor_mode_(TWL_DND_MODE_ALL_NEWEST_FIRST_CANCEL);
+    twl_run_one_compositor_mode_(TWL_DND_MODE_ALL_OLDEST_FIRST_FINISH_FREE);
+}
+
+/* ==== Test 9: Outgoing drag (worker thread active) + concurrent clipboard churn (TSan target) == */
+
+static void test_wayland_drag_out_concurrent_clipboard(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    uint64_t drag_id = 0ull;
+    uint8_t *drag_blob;
+    const size_t drag_blob_sz = 3u * 1024u * 1024u; /* more than a pipe holds: the worker has to come back */
+    uint32_t iter;
+    bool saw_drag_done = false;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-tsan-drag";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    cmd.kind = TWL_CMD_POINTER_PRESS;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    drag_blob = (uint8_t *)malloc(drag_blob_sz);
+    LNV_REQUIRE(drag_blob != NULL);
+    memset(drag_blob, 'D', drag_blob_sz);
+    {
+        LnvDragDesc dd = lnv_drag_desc_default();
+        LnvClipboardItem item;
+        item.mime_type = "application/octet-stream";
+        item.data = drag_blob;
+        item.size = drag_blob_sz;
+        dd.text_utf8 = "outgoing-drag-text";
+        dd.mime_items = &item;
+        dd.mime_count = 1u;
+        LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &drag_id));
+        LNV_CHECK(drag_id != 0ull);
+    }
+    /* Trigger outgoing drag send on worker thread (keeps drag_send_jobs active in background). */
+    cmd.kind = TWL_CMD_FINISH_OUTGOING_DRAG;
+    cmd.action = 1u;
+    twl_srv_exec_(&srv, cmd);
+
+    /* Concurrently hammer clipboard copy, lazy offer, clear, and read while drag worker runs. */
+    for (iter = 0u; iter < 15u; ++iter) {
+        static const char *const k_ot[] = {"text/plain"};
+        static const char *const k_pm[] = {"text/plain"};
+        char msg[48];
+        TWlOfferSt ost;
+        LnvDataOffer offer = lnv_data_offer_default();
+        LnvStrBuf sb;
+        LnvEvent ev;
+
+        snprintf(msg, sizeof(msg), "concurrent-copy-%u", (unsigned)iter);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, msg));
+        lnv_strbuf_init(&sb, &tr.iface);
+        LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &sb));
+        LNV_CHECK(sb.len == strlen(msg) && memcmp(sb.data, msg, sb.len) == 0);
+        lnv_strbuf_destroy(&sb);
+
+        memset(&ost, 0, sizeof(ost));
+        offer.types = k_ot; offer.type_count = 1u;
+        offer.provide = twl_offer_provide_; offer.release = twl_offer_release_; offer.user = &ost;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &offer));
+
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+        LNV_CHECK_EQ_U64(ost.release_calls, 1u);
+
+        (void)twl_peer_create_source_(&peer, &srv, k_pm, 1u, 0u, true,
+                                      TWL_PEER_NORMAL, (const uint8_t *)"from-peer", 9u);
+        twl_pump_ms_(p, 15u);
+        lnv_strbuf_init(&sb, &tr.iface);
+        LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &sb));
+        LNV_CHECK(sb.len == 9u && memcmp(sb.data, "from-peer", 9u) == 0);
+        lnv_strbuf_destroy(&sb);
+
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) saw_drag_done = true;
+        }
+    }
+
+    /* Drain drag pipe and complete the outgoing drag cleanly. */
+    {
+        int rfd = -1;
+        size_t total = 0u;
+        int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        pthread_mutex_lock(&srv.mu);
+        rfd = srv.drag_send_read_fd;
+        srv.drag_send_read_fd = -1;
+        pthread_mutex_unlock(&srv.mu);
+        if (rfd >= 0) {
+            while (lnv_time_now_ns() < end) {
+                uint8_t tmp[16384];
+                ssize_t n = read(rfd, tmp, sizeof(tmp));
+                if (n > 0) total += (size_t)n;
+                else if (n == 0) break;
+                else lnv_sleep_ns(2 * LNV_NS_PER_MS);
+            }
+            close(rfd);
+        }
+        LNV_CHECK_EQ_U64(total, drag_blob_sz);
+    }
+    cmd.kind = TWL_CMD_FINISH_OUTGOING_DRAG;
+    cmd.action = 2u;
+    twl_srv_exec_(&srv, cmd);
+    {
+        int64_t end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (!saw_drag_done && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) saw_drag_done = true;
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+    }
+    LNV_CHECK(saw_drag_done);
+    free(drag_blob);
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 10: Regressions #5, #6, #7 (roundtrip send, cancelled offer release, DROP proposed) = */
+
+static void test_wayland_regressions_5_6_7(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-reg567";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    /* Regression #5: wl_data_source.send arrives DURING set_selection's roundtrip for a lazy offer.
+     * p->clip_offer MUST be set before lnv_wl_clip_pump_ runs, so provide() supplies the payload. */
+    {
+        static const char *const k_t[] = {"text/plain"};
+        TWlOfferSt ost;
+        LnvDataOffer offer = lnv_data_offer_default();
+        char got[64];
+        size_t got_len = 0u;
+        int rfd = -1;
+        int64_t end;
+
+        memset(&ost, 0, sizeof(ost));
+        offer.types = k_t; offer.type_count = 1u;
+        offer.provide = twl_offer_provide_; offer.release = twl_offer_release_; offer.user = &ost;
+        pthread_mutex_lock(&srv.mu);
+        srv.probe_send_on_set_selection = true;
+        snprintf(srv.probe_send_mime, sizeof(srv.probe_send_mime), "%s", "text/plain");
+        pthread_mutex_unlock(&srv.mu);
+
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &offer));
+
+        pthread_mutex_lock(&srv.mu);
+        rfd = srv.probe_send_read_fd;
+        srv.probe_send_read_fd = -1;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_REQUIRE(rfd >= 0);
+        end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+        while (got_len < sizeof(got) - 1u && lnv_time_now_ns() < end) {
+            ssize_t n = read(rfd, got + got_len, sizeof(got) - 1u - got_len);
+            if (n > 0) got_len += (size_t)n;
+            else if (n == 0) break;
+            else lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+        close(rfd);
+        got[got_len] = '\0';
+        LNV_CHECK_EQ_U64(ost.provide_calls, 1u);
+        LNV_CHECK(got_len == 20u && memcmp(got, "lazy-wayland-payload", 20u) == 0);
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+        LNV_CHECK_EQ_U64(ost.release_calls, 1u);
+    }
+
+    /* Regression #6: offer1 cancelled by peer stealing selection, then offer2 installed BEFORE pump runs.
+     * offer1.release() MUST still be called (and offer1 must NOT leak). */
+    {
+        static const char *const k_t[] = {"text/plain"};
+        TWlOfferSt ost1, ost2;
+        LnvDataOffer offer1 = lnv_data_offer_default();
+        LnvDataOffer offer2 = lnv_data_offer_default();
+        memset(&ost1, 0, sizeof(ost1));
+        memset(&ost2, 0, sizeof(ost2));
+        offer1.types = k_t; offer1.type_count = 1u;
+        offer1.provide = twl_offer_provide_; offer1.release = twl_offer_release_; offer1.user = &ost1;
+        offer2.types = k_t; offer2.type_count = 1u;
+        offer2.provide = twl_offer_provide_; offer2.release = twl_offer_release_; offer2.user = &ost2;
+
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &offer1));
+        /* Peer steals selection -> compositor sends wl_data_source.cancelled for offer1.
+         * Deliberately do NOT pump events before calling set_offer(&offer2)! */
+        (void)twl_peer_create_source_(&peer, &srv, k_t, 1u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"stolen", 6u);
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(ost1.release_calls, 0u);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &offer2));
+        LNV_CHECK_EQ_U64(ost1.release_calls, 1u);
+        LNV_CHECK_EQ_U64(ost2.release_calls, 0u);
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+        LNV_CHECK_EQ_U64(ost2.release_calls, 1u);
+    }
+
+    /* Regression #7: DROP phase proposed MUST use compositor's final dnd_action, NOT app's earlier OVER reply. */
+    {
+        static const char *const k_m[] = {"application/x-act"};
+        TWlDropCap cap;
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"act-ok", 6u);
+        memset(&cap, 0, sizeof(cap));
+        cap.reply_action = LNV_DRAG_ACTION_MOVE;
+        cap.reply_type = 0u;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 40; cmd.y = 40; cmd.actions = 3u; cmd.action = 2u /* MOVE */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 50u);
+        LNV_CHECK(cap.over_count >= 1u);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+
+        /* Compositor overrides negotiated dnd_action to COPY (e.g. user held/released Ctrl) before DROP. */
+        cmd.kind = TWL_CMD_DND_SET_ACTION; cmd.action = 1u /* COPY */;
+        twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK_EQ_U64(cap.drop_proposed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        free(cap.drop_data);
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    }
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 11: place of the drop, clear() told at once, MOVE not confirmed for a copy, sends survive = */
+
+static void test_wayland_place_clear_move_sends(void)
+{
+    static const char *const k_t[] = {"text/plain"};
+    static const char *const k_m[] = {"application/x-act"};
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-place";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    /* a. Right after clear() nothing is on the clipboard, although our own offer was known before. */
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "mine"));
+    twl_pump_ms_(p, 30u);
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
+    /* ... and the same for what another program has put there. */
+    (void)twl_peer_create_source_(&peer, &srv, k_t, 1u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"theirs", 6u);
+    twl_pump_ms_(p, 30u);
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
+    /* Without focus the content of another program cannot be cleared: say so. */
+    (void)twl_peer_create_source_(&peer, &srv, k_t, 1u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"theirs", 6u);
+    twl_pump_ms_(p, 30u);
+    cmd.kind = TWL_CMD_UNFOCUS;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 30u);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_clear(p), LNV_ERR_PRECONDITION);
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 30u);
+
+    /* b. The pointer moves and lets go before the program looks: the drop is at the last place. */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+    {
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"place", 5u);
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 10; cmd.y = 20; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count >= 1u);
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 200; cmd.y = 150;
+        twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_pos.x == 200.0f && cap.drop_pos.y == 150.0f);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* c. The compositor settled on MOVE, the program copied: no finish(), or the source would delete. */
+    {
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"keep", 4u);
+        uint32_t before, after;
+        memset(&cap, 0, sizeof(cap));
+        cap.reply_action = LNV_DRAG_ACTION_MOVE;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        pthread_mutex_lock(&srv.mu);
+        before = srv.dnd_finish_count;
+        pthread_mutex_unlock(&srv.mu);
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 10; cmd.y = 20; cmd.actions = 3u; cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_U64(cap.drop_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        LNV_CHECK(cap.drop_len == 4u && cap.drop_data != NULL && memcmp(cap.drop_data, "keep", 4u) == 0);
+        pthread_mutex_lock(&srv.mu);
+        after = srv.dnd_finish_count;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK_EQ_U64(after, before);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+
+    /* d. A drag is over but its target still reads; a second drag that cannot start leaves that alone. */
+    {
+        const size_t blob_sz = 3u * 1024u * 1024u;
+        uint8_t *blob = (uint8_t *)malloc(blob_sz);
+        LnvDragDesc dd = lnv_drag_desc_default();
+        LnvClipboardItem item;
+        uint64_t drag_id = 0ull;
+        size_t total = 0u;
+        bool done = false;
+        int rfd = -1;
+        int64_t end;
+        LNV_REQUIRE(blob != NULL);
+        memset(blob, 'S', blob_sz);
+        cmd.kind = TWL_CMD_POINTER_PRESS;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        item.mime_type = "application/octet-stream";
+        item.data = blob;
+        item.size = blob_sz;
+        dd.mime_items = &item;
+        dd.mime_count = 1u;
+        LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &drag_id));
+        cmd.kind = TWL_CMD_FINISH_OUTGOING_DRAG; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 30u);
+        cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (!done && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) done = true;
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(done);
+        LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &drag_id), LNV_ERR_PRECONDITION); /* no press */
+        pthread_mutex_lock(&srv.mu);
+        rfd = srv.drag_send_read_fd;
+        srv.drag_send_read_fd = -1;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_REQUIRE(rfd >= 0);
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end) {
+            uint8_t tmp[16384];
+            ssize_t n = read(rfd, tmp, sizeof(tmp));
+            if (n > 0) total += (size_t)n;
+            else if (n == 0) break;
+            else lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+        close(rfd);
+        LNV_CHECK_EQ_U64(total, blob_sz);
+        free(blob);
+    }
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+/* ==== Test 12: KI-2405 Shift-drag text becomes MOVE; disagreeing app does not oscillate ======= */
+
+static void test_wayland_shift_move_and_no_oscillation(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-ki2405";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cap, 0, sizeof(cap));
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+
+    /* a. Source offers COPY|MOVE for text, app follows proposed:
+     *    initial COPY -> set_actions(COPY|MOVE, COPY); holding Shift (no pointer motion!) switches
+     *    action to MOVE and re-asks OVER with proposed == MOVE; drop finishes as MOVE. */
+    {
+        static const char *const k_m[] = {"text/plain;charset=utf-8"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"shift-move", 10u);
+        uint32_t fin_before, over_before;
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = true;
+        cap.drop_reply_action = LNV_DRAG_ACTION_MOVE;
+        pthread_mutex_lock(&srv.mu);
+        srv.dnd_force_action = 0u;
+        fin_before = srv.dnd_finish_count;
+        pthread_mutex_unlock(&srv.mu);
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 50; cmd.y = 60; cmd.actions = 3u; cmd.action = 1u /* COPY */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count >= 1u);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 3u /* COPY|MOVE */);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 1u /* COPY */);
+        pthread_mutex_unlock(&srv.mu);
+
+        /* Hold Shift without moving the pointer -> compositor switches to MOVE -> re-asks OVER. */
+        over_before = cap.over_count;
+        cmd.kind = TWL_CMD_DND_MOD_ACTION; cmd.action = 2u /* MOVE */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count > over_before);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 3u /* COPY|MOVE */);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 2u /* MOVE */);
+        pthread_mutex_unlock(&srv.mu);
+
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK_EQ_U64(cap.drop_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        LNV_CHECK(cap.drop_len == 10u && cap.drop_data != NULL && memcmp(cap.drop_data, "shift-move", 10u) == 0);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.dnd_finish_count, fin_before + 1u);
+        pthread_mutex_unlock(&srv.mu);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* b. Anti-oscillation: app ALWAYS replies COPY while compositor ALWAYS wants MOVE (Shift held).
+     *    Must narrow to COPY, remember until leave, and bound set_actions count strictly. */
+    {
+        static const char *const k_m[] = {"text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"copy-only", 9u);
+        uint32_t count_base, count_after, count_after_motion;
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = false;
+        cap.reply_action = LNV_DRAG_ACTION_COPY;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        pthread_mutex_lock(&srv.mu);
+        srv.dnd_force_action = 2u /* MOVE */;
+        count_base = srv.dnd_set_actions_count;
+        pthread_mutex_unlock(&srv.mu);
+
+        /* Start with initial COPY then Shift kicks in -> widens once, then disagrees -> narrows & stays COPY. */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 40; cmd.y = 40; cmd.actions = 3u; cmd.action = 1u /* COPY */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+
+        pthread_mutex_lock(&srv.mu);
+        count_after = srv.dnd_set_actions_count - count_base;
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 1u /* COPY only */);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 1u /* COPY */);
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK(count_after >= 2u && count_after <= 4u);
+
+        /* Subsequent motion while Shift is still held must stay narrowed to COPY (no widening back). */
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 60; cmd.y = 60; cmd.action = 0u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 80u);
+        pthread_mutex_lock(&srv.mu);
+        count_after_motion = srv.dnd_set_actions_count - count_base;
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 1u /* still COPY only */);
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK(count_after_motion <= count_after + 2u);
+
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        LNV_CHECK_EQ_U64(cap.leave_count, 1u);
+
+        /* After leave, a new enter with a follow-proposed app resets the sticky flag and allows MOVE again. */
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = true;
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 50; cmd.y = 50; cmd.actions = 3u; cmd.action = 2u /* MOVE */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 3u /* COPY|MOVE restored after leave */);
+        pthread_mutex_unlock(&srv.mu);
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+    }
+
+    /* c. External files (text/uri-list) NEVER advertise MOVE even when source offers COPY|MOVE and Shift is held. */
+    {
+        static const char *const k_f[] = {"text/uri-list"};
+        static const char k_u[] = "file:///tmp/ki2405.txt\r\n";
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_f, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)k_u, strlen(k_u));
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = true;
+        pthread_mutex_lock(&srv.mu);
+        srv.dnd_force_action = 2u /* MOVE */;
+        pthread_mutex_unlock(&srv.mu);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 30; cmd.y = 30; cmd.actions = 3u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(cap.last_allowed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 1u /* COPY only for files */);
+        pthread_mutex_unlock(&srv.mu);
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+    }
+
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
+LNV_TEST_SUITE(wayland_transfer) = {
+    {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
+    {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
+    {"conformance.platform.wayland_transfer.clip_untrusted_peers", test_wayland_clip_untrusted_peers},
+    {"conformance.platform.wayland_transfer.drop_in_and_legacy", test_wayland_drop_in_and_legacy},
+    {"conformance.platform.wayland_transfer.drop_in_untrusted_peers", test_wayland_drop_in_untrusted_peers},
+    {"conformance.platform.wayland_transfer.window_raise_activation", test_wayland_window_raise_activation},
+    {"conformance.platform.wayland_transfer.idle_wait_event", test_wayland_idle_wait_event},
+    {"conformance.platform.wayland_transfer.drop_in_three_compositor_modes", test_wayland_drop_in_three_compositor_modes},
+    {"conformance.platform.wayland_transfer.drag_out_concurrent_clipboard", test_wayland_drag_out_concurrent_clipboard},
+    {"conformance.platform.wayland_transfer.regressions_5_6_7", test_wayland_regressions_5_6_7},
+    {"conformance.platform.wayland_transfer.place_clear_move_sends", test_wayland_place_clear_move_sends},
+    {"conformance.platform.wayland_transfer.shift_move_and_no_oscillation", test_wayland_shift_move_and_no_oscillation},
+};
+LNV_TEST_SUITE_COUNT(wayland_transfer);
+
+#else
+
+LNV_TEST_SUITE(wayland_transfer) = {
+    {"conformance.platform.wayland_transfer.not_applicable", NULL},
+};
+LNV_TEST_SUITE_COUNT(wayland_transfer);
+
+#endif

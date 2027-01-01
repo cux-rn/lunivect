@@ -712,6 +712,21 @@ static uint64_t row_of(const HexView *s, uint32_t id)
 
 `row_count`、`row_index`、`set_size`、`pos_in_set` 也是 32 位：放不下时填 0（“不知道”），把真正的位置写进名字，例如“地址 0x1F4000000”。改 `ui.h` 里 `sub_id` 的注释，把“同一个东西跨帧要同一个编号”改成“在它看得见的期间”。
 
+### 8.4 可勾选标志（`LNV_SEM_FLAG_CHECKABLE`，`KI-351`）
+
+```c
+#define LNV_SEM_FLAG_CHECKABLE 0x20u /* Button or menu item that can be checked, whether currently checked or not; roles like CheckBox and Switch need not set it */
+```
+
+- 仅靠 `LNV_SEM_STATE_CHECKED` 无法区分“普通按钮”与“当前未勾选的可勾选按钮/菜单项”。`LNV_SEM_FLAG_CHECKABLE` 表示按钮（`LNV_ROLE_BUTTON`）或菜单项（`LNV_ROLE_MENU_ITEM`）支持勾选切换，与当前是否勾选无关；`CheckBox`、`Switch`、`Radio` 等角色本身已表达可勾选，不需要设此位。
+- 内置控件：`ToolBar` 按命令的 `checkable` 置位；`MenuItem`（含 `MenuBar` 与 `ToolBar` 溢出菜单创建的菜单项）按 `LNV_PROP_CHECKABLE` 或所绑定命令的 `checkable` 置位；自绘控件在 `semantic_info` 回调里按需置 `io_info->flags |= LNV_SEM_FLAG_CHECKABLE`。
+- 各平台读屏映射：
+  - **Windows（UIA）**：`LNV_ROLE_BUTTON` 与 `LNV_ROLE_MENU_ITEM` 带 `LNV_SEM_FLAG_CHECKABLE`（或 `CHECKED`/`MIXED`）时暴露 `UIA_TogglePatternId`（`IToggleProvider`，未勾时报 `ToggleState_Off`）。
+  - **macOS（AppKit `NSAccessibility`）**：可勾选的 `LNV_ROLE_BUTTON` 报 `NSAccessibilityCheckBoxRole` + `NSAccessibilityToggleSubrole`（`AXToggle`），`accessibilityValue` 报 `@0` / `@1` / `@2` 并在状态变化时发 `NSAccessibilityValueChangedNotification`。`AXMenuItem` 在现代 `NSAccessibilityProtocol` 中没有“未勾选但可勾选”的对应属性（仍报 `NSAccessibilityMenuItemRole`）。
+  - **iOS（UIKit）**：iOS 17 及以上，可勾选的 `LNV_ROLE_BUTTON` 与 `LNV_ROLE_MENU_ITEM` 加 `UIAccessibilityTraitToggleButton`，非 `MIXED` 时 `accessibilityValue` 报 `"0"` / `"1"`；iOS 17 以下无未勾选切换特征，沿用勾选时加 `UIAccessibilityTraitSelected`。
+  - **Android（`AccessibilityNodeInfo`）**：快照设 `LNV_A11Y_CHECKABLE_`，桥接调 `setCheckable(true)`。
+  - **Linux**：当前使用 `a11y_stub.c`，尚无 AT-SPI2 桥接。
+
 ## 9. `.lnvl` 认识自定义控件（2026-12-26 审定）
 
 ### 9.1 现状

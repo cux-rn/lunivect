@@ -263,6 +263,10 @@ typedef struct LnvR2dFilterChain_ {
     uint32_t count;
     LnvR2dBox_ clip;           /* the visible area: what a texture too small for everything must hold */
     bool keeps_opaque;         /* what is opaque stays opaque: no shadow, outline, fade or change of alpha */
+    bool repeat_strips;        /* KI-2243: layer pass is replay_only over repeat_extent; stitch edge strips into strip_box */
+    uint32_t repeat_step;      /* index of the REPEAT Gaussian blur step whose input is stitched */
+    LnvR2dBox_ strip_box;      /* stitched blur-input region covering visible area plus wrapped edge strips */
+    LnvR2dBox_ repeat_extent;  /* full extent of the layer for modulo wrap offsets */
     LnvR2dFilterStep_ steps[LNV_CANVAS_MAX_LAYER_FILTERS];
 } LnvR2dFilterChain_;
 
@@ -339,15 +343,22 @@ typedef struct LnvR2dFilterDraw_ {
     uint64_t ubuf_offset;
 } LnvR2dFilterDraw_;
 
-/* What a backdrop shows: the first items of these passes, one over the other. Arena-allocated. */
+/* One replayed source pass inside LnvR2dReplay_. */
+typedef struct LnvR2dReplaySeg_ {
+    uint32_t pass;
+    uint32_t item_count;
+    int32_t shift_x;           /* subtracted from source coordinates (e.g. +-extent width for wrapped edge strips) */
+    int32_t shift_y;
+    bool has_clip;             /* restrict this segment to clip[] in the destination pass */
+    uint32_t clip[4];
+    LnvGpuTransient fp;        /* filled in by lnv_render2d_end */
+} LnvR2dReplaySeg_;
+
+/* What a backdrop or repeat-strip stitch shows: items of these passes, one over the other. Arena-allocated. */
 typedef struct LnvR2dReplay_ {
     uint32_t count;
     bool clear_to_canvas;      /* starts with the clear colour of the main target instead of transparency */
-    struct {
-        uint32_t pass;
-        uint32_t item_count;
-        LnvGpuTransient fp;    /* filled in by lnv_render2d_end */
-    } segs[LNV_CANVAS_MAX_LAYER_DEPTH + 1u];
+    LnvR2dReplaySeg_ segs[LNV_CANVAS_MAX_LAYER_DEPTH + 1u];
 } LnvR2dReplay_;
 
 /* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers / R8 masks).
@@ -371,8 +382,9 @@ typedef struct LnvR2dPass_ {
     bool is_mask;              /* true for R8_UNORM path clip mask passes */
     bool blends;               /* has items with a blend mode other than NORMAL */
     bool active;               /* false if discarded because unused / empty */
+    bool replay_only;          /* true: never gets a texture or render pass; items are drawn only via replay passes */
     LnvR2dFilterDraw_ *filter; /* non-NULL: a filter pass; it has no draw items */
-    LnvR2dReplay_ *replay;     /* non-NULL: a backdrop; it draws items of other passes */
+    LnvR2dReplay_ *replay;     /* non-NULL: a backdrop or strip stitch; it draws items of other passes */
 } LnvR2dPass_;
 
 /* Cached gradient ramp row. */
@@ -833,8 +845,9 @@ struct LnvR2dPlan_;
 /* Everything is recorded: find out which passes can be drawn side by side, give all of them their textures and put these, and the places in
  * them, into the items, clips and filters. `out` lists the passes but the main one, in groups that are drawn together. */
 LnvResult lnv_r2d_place_passes_(LnvRender2D *r, struct LnvR2dPlan_ *out, uint32_t *out_lost);
-/* Whether `it`, recorded for pass `from`, may show in `replay`. */
-bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay);
+/* Whether `it`, recorded for pass `from`, may show in `replay` under segment `seg`. */
+bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay,
+                           const LnvR2dReplaySeg_ *seg);
 
 /* Layer filters (src/render2d/filter.c) */
 /* What the canvas demands of a filter list, without reporting an error; src/ui checks property values with it. `r` may

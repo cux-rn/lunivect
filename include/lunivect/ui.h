@@ -747,6 +747,7 @@ typedef uint32_t LnvSemanticFlags;
 #define LNV_SEM_FLAG_MULTISELECT 0x04u /* Container allows multiple selected items */
 #define LNV_SEM_FLAG_HORIZONTAL 0x08u  /* Horizontal orientation (Slider / SplitView / ScrollView / TabList) */
 #define LNV_SEM_FLAG_VERTICAL 0x10u    /* Vertical orientation */
+#define LNV_SEM_FLAG_CHECKABLE 0x20u   /* Button or menu item that can be checked, whether currently checked or not; roles like CheckBox and Switch need not set it */
 
 typedef struct LnvSemanticInfo {
     uint32_t size;               /* caller sets = sizeof(LnvSemanticInfo) before calling */
