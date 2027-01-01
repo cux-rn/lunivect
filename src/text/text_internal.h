@@ -305,12 +305,15 @@ LnvResult lnv_text_blob_create_owned_(const LnvAllocator *alloc, uint8_t *data, 
 LnvResult lnv_text_blob_create_borrowed_(const LnvAllocator *alloc, const void *data, size_t size,
                                          LnvTextBlob_ **out_blob);
 LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob);
-#if defined(__APPLE__)
-/* The same for a file that nobody writes to while we run: it stays where it is, and the system can take its memory back at any time. */
-LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob);
-/* Of all engines together. No allocator counts these, so the tests ask here whether a file has been let go. Any thread. */
-uint64_t lnv_text_mapped_bytes_(void);
+#if defined(_WIN32)
+/* Map a read-only system font file (e.g. %WINDIR%\Fonts) without keeping the file handle open (KI-2113). */
+LnvResult lnv_text_blob_map_file_w_(const LnvAllocator *alloc, const wchar_t *wpath, LnvTextBlob_ **out_blob);
+#else
+/* Map a non-user-writable regular font file; falls back to lnv_text_blob_from_file_ if writable or mmap fails (KI-2113). */
+LnvResult lnv_text_blob_map_or_read_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob);
 #endif
+/* Mapped system font bytes across all engines. No allocator counts these, so tests check here for unmap leaks. Any thread. */
+uint64_t lnv_text_mapped_bytes_(void);
 void lnv_text_blob_retain_(LnvTextBlob_ *blob);
 void lnv_text_blob_release_(LnvTextBlob_ *blob);
 

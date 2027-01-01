@@ -206,7 +206,7 @@ static bool fc_finish_load_unlocked_(LnvTextPlat_ *plat, const LnvAllocator *all
     if (plan->loader_fn != NULL) {
         lr = plan->loader_fn(alloc, plan->path_ptr, &loaded, plan->loader_user);
     } else {
-        lr = lnv_text_blob_from_file_(alloc, plan->path_ptr, &loaded);
+        lr = lnv_text_blob_map_or_read_file_(alloc, plan->path_ptr, &loaded);
     }
     if (plan->heap_path != NULL) {
         lnv_free(alloc, plan->heap_path, plan->heap_path_size, 1u);
