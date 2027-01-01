@@ -1200,6 +1200,8 @@ struct LnvUi {
     bool main_window_focused;
     LnvVec2 main_pos;            /* as LnvUiViewport_.last_pos_x and so on */
     float main_units;
+    /* The user closes another window. DockSpace sets this with its first panel, so that a program without one is linked without it. */
+    void (*close_window)(LnvUi *ui, LnvViewportId viewport);
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
     LnvRect ime_caret_told;      /* the last one that a window was told */
@@ -2410,7 +2412,6 @@ bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_
 LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
 uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock);
 int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock);
-void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
 
 /* Drawn rect and opacity of a live child under ui_motion.c; returns arranged bounds and 1.0 when motion is off (RFC-0047). */
 LNV_INLINE LnvRect lnv_uimotion_drawn_rect_(const LnvUi *ui, const LnvUiNode_ *n, float *out_opacity)

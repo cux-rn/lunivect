@@ -193,6 +193,7 @@ typedef struct LnvDockDrag_ {
 
 /* At the end of this file. */
 static bool lnv_wdd_begin_(LnvUi *ui, LnvNode dock, LnvNode window, LnvVec2 at);
+static void lnv_wds_close_window_(LnvUi *ui, LnvViewportId viewport);
 static void lnv_wdd_free_(LnvUi *ui, LnvUiDockSpaceState_ *st);
 static int32_t lnv_wds_find_uid_(const LnvUiDockSpaceState_ *st, uint64_t uid);
 
@@ -2396,6 +2397,7 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
         p->tab_group_idx = -1;
         st->panel_count++;
         st->begin_drag = lnv_wdd_begin_;
+        ui->close_window = lnv_wds_close_window_;
 
         lnv_wds_link_panel_(st, (uint32_t)p_slot, f != NULL ? &f->root : &st->root_node, dst_group, zone, clamped_ratio, new_tabs_slots);
         st->active_panel_slot = p_slot;
@@ -3933,7 +3935,7 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
 
 /* Secondary viewport close hook: when an OS floating window receives WINDOW_CLOSE_REQUESTED, its panels go back into the default center
  * group of the DockSpace (RFC-0023 §2.7). */
-static void lnv_wds_close_window_(LnvUi *ui, LnvViewportId viewport)
+static void lnv_wds_take_back_(LnvUi *ui, LnvViewportId viewport)
 {
     static const LnvNode none = {0u};
     uint32_t slots[LNV_DOCK_MAX_PANELS];
@@ -3969,10 +3971,10 @@ static void lnv_wds_close_window_(LnvUi *ui, LnvViewportId viewport)
     lnv_wds_settle_(ui, cx.dock, st, was, NULL, none, true, NULL, 0u);
 }
 
-void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport)
+static void lnv_wds_close_window_(LnvUi *ui, LnvViewportId viewport)
 {
-    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN || lnv_ui_begin_call_(ui) != LNV_OK) return;
-    lnv_wds_close_window_(ui, viewport);
+    if (lnv_ui_begin_call_(ui) != LNV_OK) return;
+    lnv_wds_take_back_(ui, viewport);
     (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 

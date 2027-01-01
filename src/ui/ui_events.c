@@ -1689,9 +1689,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
          * must not overwrite the virtual desktop position (RFC-0023 §2.7 erratum, KI-403). */
         break;
     case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (viewport != LNV_VIEWPORT_MAIN) {
-            lnv_dock_space_on_viewport_close_requested_(ui, viewport);
-        }
+        if (viewport != LNV_VIEWPORT_MAIN && ui->close_window != NULL) ui->close_window(ui, viewport);
         break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
