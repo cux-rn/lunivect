@@ -571,7 +571,7 @@ static void lnv_sdl_opened_(LnvPlatform *p, const char *path)
     s->opened_count += 1u;
     return;
 lost:
-    lnv_log(p->ctx, LNV_LOG_ERROR, "platform", "out of memory: a file that was to be opened is lost");
+    LNV_LOG_ERRORF(p->ctx, "platform", "%s", "out of memory: a file that was to be opened is lost");
 }
 
 static void lnv_sdl_opened_forget_(LnvSdl_ *s)
