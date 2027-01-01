@@ -45,6 +45,14 @@ bool lnv_mobile_ending_(const char **rest, LnvStr *out);
 /* What a file to save is called at first: the last part of `location` (may be NULL), with the first ending of the filters if it has none. */
 LnvResult lnv_mobile_save_name_(const char *location, const LnvFileDialogFilter *filters, uint32_t count, LnvStrBuf *out);
 
+/* The endings of all filters, one in a line; nothing: any file will do. */
+LnvResult lnv_mobile_endings_(const LnvFileDialogFilter *filters, uint32_t count, LnvStrBuf *out);
+/* An address of the system's, and not a path: "content:", "file:". */
+bool lnv_mobile_is_uri_(const char *uri);
+
+/* What Android says there is on the clipboard, one type in a line, as the types that can be read here. */
+LnvResult lnv_mobile_clip_types_(LnvClipListBuilder_ *b, LnvStr lines);
+
 /* What the system says about the sound, as an event. */
 typedef enum LnvMobileAudio_ {
     LNV_MOBILE_AUDIO_TAKEN_ = 0,

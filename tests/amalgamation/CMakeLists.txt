@@ -48,6 +48,9 @@ else()
     find_package(Threads REQUIRED)
     target_link_libraries(lnv_amal PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})   # _GNU_SOURCE: in the generated files
 endif()
+if(ANDROID)
+    target_link_libraries(lnv_amal PUBLIC log)          # what the default sink writes (KI-2297)
+endif()
 if(LNV_GPU_VULKAN)
     # Vulkan: the bundled volk and VMA glue, built from the amalgamation's third_party/.
     add_library(lnv_amal_vulkan_glue STATIC ${_amal_glue})
@@ -254,7 +257,7 @@ add_test(NAME amal.reproducible.full
 set_tests_properties(amal.reproducible.full PROPERTIES TIMEOUT 240 LABELS "unit;amalgamation")
 
 # ---- `full` profile amalgamation (all 11 1.0 stable modules, T4S-SDK-01, ADR-0018 §4.1) --------
-if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
+if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO)
     set(_amal_full_out "${CMAKE_CURRENT_BINARY_DIR}/out-full")
     set(_amal_full "${_amal_full_out}/lunivect-${PROJECT_VERSION}-full")
     file(GLOB_RECURSE _amal_full_inputs CONFIGURE_DEPENDS
@@ -374,6 +377,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     else()
         find_package(Threads REQUIRED)
         target_link_libraries(lnv_amal_full PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})
+        if(ANDROID)
+            target_link_libraries(lnv_amal_full PUBLIC android log)
+        endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             find_package(Fontconfig QUIET)
             if(TARGET Fontconfig::Fontconfig)

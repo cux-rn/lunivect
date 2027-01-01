@@ -71,9 +71,7 @@ android {
         main {
             java.srcDirs = [
                 'src/main/java',
-                '../../../src/platform/android/java',
-                '../../../third_party/agdk/game-activity/src/main/java',
-                '../../../third_party/agdk/game-text-input/src/main/java'
+                '../../../src/platform/android/java'
             ]
         }
     }
@@ -98,3 +96,5 @@ dependencies {
     implementation 'androidx.core:core:1.9.0'
     implementation 'androidx.annotation:annotation:1.3.0'
 }
+
+apply from: '../../../tools/android/agdk_java.gradle'

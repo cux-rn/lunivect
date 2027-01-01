@@ -35,6 +35,14 @@ typedef struct AiFx_ {
     bool no_app;
     bool queue_full;                     /* what the swapchain says */
     uint32_t waits, long_waits;
+    bool leaves_out;                     /* what the display does with the frames */
+    bool no_target;                      /* the system has no drawable to give */
+    int64_t acquire_ns;                  /* how long it lets us wait for one */
+    uint32_t acquires;
+    bool feedback, cannot_tell;
+    uint32_t asked;                      /* how often it was turned on */
+    uint64_t told;                       /* the last present that the display has spoken of */
+    uint32_t left_out;
 } AiFx_;
 
 static AiFx_ ai_;
@@ -488,6 +496,254 @@ static void test_app_ios_queue_resized(void)
     ai_close_();
 }
 
+static LnvResult ai_acquire_(LnvGpuSwapchain *sc, LnvGpuTexture *out)
+{
+    ai_.acquires++;
+    if (ai_.acquire_ns != 0) lnv_sleep_ns(ai_.acquire_ns);
+    return ai_.no_target ? LNV_ERR_BUSY : lnv_gpu_swapchain_acquire(sc, out);
+}
+
+static LnvResult ai_set_feedback_(LnvGpuSwapchain *sc, bool on)
+{
+    LNV_UNUSED(sc);
+    if (ai_.cannot_tell) return LNV_ERR_UNSUPPORTED;
+    ai_.asked += on ? 1u : 0u;
+    ai_.feedback = on;
+    return LNV_OK;
+}
+
+static uint32_t ai_poll_feedback_(LnvGpuSwapchain *sc, LnvGpuPresentFeedback *out, uint32_t max_count)
+{
+    const uint64_t now = lnv_gpu_swapchain_present_count(sc);
+    uint32_t n = 0u;
+    for (; ai_.told < now && n < max_count; ++n) {
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].present = ++ai_.told;
+        out[n].display_ns = ai_.leaves_out ? -1 : lnv_time_now_ns();
+        out[n].flags = ai_.leaves_out ? LNV_GPU_PRESENT_FEEDBACK_DROPPED : 0u;
+    }
+    return n;
+}
+
+static void ai_seen_(const LnvPresentInfo *info, void *user)
+{
+    if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) ((AiFx_ *)user)->left_out++;
+}
+
+/* The turns until nothing is to be drawn any more; the frames of them. */
+static uint32_t ai_quiet_(LnvAppIos_ *m)
+{
+    const uint32_t before = ai_.frames;
+    int64_t next = 0;
+    float limit = -1.0f;
+    uint32_t i;
+    for (i = 0u; i < 20u; ++i) LNV_CHECK(lnv_app_ios_turn_(m, &next, &limit));
+    return ai_.frames - before;
+}
+
+/* An application comes back, and what it draws at once is not used, or there is nothing yet to draw into: the display would show what it
+ * was before, or nothing, until something moves. It is drawn again when the window has the focus, and not for ever. Hardly any application
+ * asks what became of its frames: then the window asks by itself (KI-2285), and only until it knows. */
+static void ai_back_(bool listens)
+{
+    LnvAppIos_ m;
+    uint32_t k;
+    LnvAppPresentHooksForTest_ hooks;
+    LNV_REQUIRE(ai_open_());
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.create_platform = ai_create_platform_;
+    hooks.create_device = ai_create_device_;
+    hooks.acquire_swapchain = ai_acquire_;
+    hooks.set_feedback = ai_set_feedback_;
+    hooks.poll_feedback = ai_poll_feedback_;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    if (listens) LNV_CHECK_OK(lnv_window_set_present_callback(ai_.w, ai_seen_, &ai_));
+    LNV_CHECK(ai_quiet_(&m) >= 1u);
+    LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+    LNV_CHECK(ai_.feedback == listens);
+    for (k = 0u; k < 4u; ++k) {
+        const uint32_t left_out = ai_.left_out, asked = ai_.asked;
+        uint32_t early, late;
+        lnv_mobile_focus_(ai_.platform, &ai_.shell, false, lnv_time_now_ns());
+        lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        ai_.leaves_out = k == 1u || k == 2u;
+        ai_.no_target = k == 3u;
+        lnv_mobile_foreground_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        early = ai_quiet_(&m);
+        LNV_CHECK_EQ_U64(ai_.asked - asked, listens ? 0u : 1u);
+        LNV_CHECK(ai_.feedback == (listens || k == 3u));                     /* nothing was drawn yet: still to be seen */
+        if (k == 1u) ai_.leaves_out = false;
+        ai_.no_target = false;
+        lnv_mobile_focus_(ai_.platform, &ai_.shell, true, lnv_time_now_ns());
+        late = ai_quiet_(&m);
+        /* All is well; not used until it has the focus; never used; there was nothing to draw into. */
+        LNV_CHECK_EQ_U64(early, k == 0u ? 1u : k == 3u ? 0u : 2u);
+        LNV_CHECK_EQ_U64(late, k == 2u ? 2u : 1u);
+        LNV_CHECK(ai_.feedback == listens);
+        if (listens) LNV_CHECK_EQ_U64(ai_.left_out - left_out, k == 1u ? 2u : k == 2u ? 4u : 0u);
+        ai_.leaves_out = false;
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        /* The focus alone is no reason. */
+        lnv_mobile_focus_(ai_.platform, &ai_.shell, false, lnv_time_now_ns());
+        lnv_mobile_focus_(ai_.platform, &ai_.shell, true, lnv_time_now_ns());
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        lnv_window_request_frame(ai_.w);
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 1u);
+    }
+    if (!listens) {
+        uint32_t asked = ai_.asked;
+        /* One that always moves: it is asked until the display has used a frame, not as long as it moves. */
+        lnv_mobile_focus_(ai_.platform, &ai_.shell, false, lnv_time_now_ns());
+        lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        lnv_window_set_frame_mode(ai_.w, LNV_FRAME_CONTINUOUS);
+        ai_.leaves_out = true;
+        lnv_mobile_foreground_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        LNV_CHECK(ai_quiet_(&m) > 10u);
+        LNV_CHECK(ai_.feedback && ai_.asked == asked + 1u);
+        ai_.leaves_out = false;
+        LNV_CHECK(ai_quiet_(&m) > 10u);
+        LNV_CHECK(!ai_.feedback);
+        ai_.leaves_out = true;
+        lnv_mobile_focus_(ai_.platform, &ai_.shell, true, lnv_time_now_ns());
+        LNV_CHECK(ai_quiet_(&m) > 10u);
+        LNV_CHECK(ai_.feedback);
+        lnv_window_set_frame_mode(ai_.w, LNV_FRAME_ON_DEMAND);
+        ai_.leaves_out = false;
+        (void)ai_quiet_(&m);
+        LNV_CHECK(!ai_.feedback);
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        /* Nobody can tell: drawn once, and that is all. */
+        asked = ai_.asked;
+        ai_.cannot_tell = true;
+        lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        lnv_mobile_foreground_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 1u);
+        LNV_CHECK_EQ_U64(ai_.asked, asked);
+        ai_.cannot_tell = false;
+    }
+    lnv_window_destroy(ai_.w);
+    lnv_app_ios_stop_(&m);
+    ai_close_();
+}
+
+static void test_app_ios_back(void) { ai_back_(true); }
+static void test_app_ios_back_alone(void) { ai_back_(false); }
+
+/* The turns as the display link and the timer of the backend make them, for `ns` or until there is a frame; how long that was. The first
+ * is when the last one has asked for it, or at once after ai_wake_. */
+static int64_t ai_next_;
+static void ai_wake_(void) { ai_next_ = 0; }
+static int64_t ai_run_(LnvAppIos_ *m, int64_t ns, bool until_frame, uint32_t *turns)
+{
+    const int64_t from = lnv_time_now_ns();
+    const uint32_t frames = ai_.frames;
+    int64_t now = from;
+    float limit = -1.0f;
+    for (*turns = 0u; now - from < ns && (!until_frame || ai_.frames == frames); now = lnv_time_now_ns()) {
+        if (ai_next_ != 0 && ai_next_ > now) {
+            const int64_t left = ai_next_ == INT64_MAX ? 10 * LNV_NS_PER_MS : ai_next_ - now;
+            lnv_sleep_ns(left < 10 * LNV_NS_PER_MS ? left : 10 * LNV_NS_PER_MS);
+            if (ai_next_ > lnv_time_now_ns()) continue;
+        }
+        *turns += 1u;
+        LNV_CHECK(lnv_app_ios_turn_(m, &ai_next_, &limit));
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    return lnv_time_now_ns() - from;
+}
+
+/* The system keeps every image: a window that it has not connected with the display, or one that is covered. Asking for one takes a second,
+ * and touches wait as long. It is asked now and then, and at once when the display has used a frame. */
+static void test_app_ios_stuck(void)
+{
+    LnvAppIos_ m;
+    uint32_t k, turns;
+    LnvAppPresentHooksForTest_ hooks;
+    LNV_REQUIRE(ai_open_());
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.create_platform = ai_create_platform_;
+    hooks.create_device = ai_create_device_;
+    hooks.acquire_swapchain = ai_acquire_;
+    hooks.set_feedback = ai_set_feedback_;
+    hooks.poll_feedback = ai_poll_feedback_;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    LNV_CHECK(ai_quiet_(&m) >= 1u);
+    for (k = 0u; k < 3u; ++k) {                                              /* it gives one after all; none; and the application listens, too */
+        int64_t took;
+        if (k == 2u) LNV_CHECK_OK(lnv_window_set_present_callback(ai_.w, ai_seen_, &ai_));
+        lnv_window_set_frame_mode(ai_.w, LNV_FRAME_CONTINUOUS);
+        ai_wake_();
+        ai_.leaves_out = true;
+        ai_.no_target = k == 1u;
+        ai_.acquire_ns = 910 * LNV_NS_PER_MS;
+        ai_.acquires = 0u;
+        (void)ai_run_(&m, 2600 * LNV_NS_PER_MS, false, &turns);               /* 0.9 there, 0.5 rest, 0.9, and 1 of rest */
+        LNV_CHECK(ai_.acquires == 2u);
+        LNV_CHECK(turns < 60u);                                              /* and it is not a loop that turns */
+        LNV_CHECK(ai_.feedback);
+        ai_.acquire_ns = 0;
+        ai_.leaves_out = ai_.no_target = false;
+        if (k == 1u) {                                                       /* nothing was given that could be used: the next try */
+            LNV_CHECK(ai_run_(&m, 1500 * LNV_NS_PER_MS, true, &turns) < 1400 * LNV_NS_PER_MS);
+        } else {
+            ai_.told -= 1u;                                                  /* the last one comes to the display after all */
+            took = ai_run_(&m, 2000 * LNV_NS_PER_MS, true, &turns);
+            if (took > 160 * LNV_NS_PER_MS) lnv_test_failf(__FILE__, __LINE__, "%u: a frame after %.0f ms", k, (double)took / 1e6);
+        }
+        LNV_CHECK_EQ_INT(ai_.feedback, k == 2u);                             /* nobody else wants to know */
+        ai_.acquires = 0u;
+        (void)ai_run_(&m, 60 * LNV_NS_PER_MS, false, &turns);
+        LNV_CHECK(ai_.acquires >= 5u);
+        /* Nothing to draw: nobody asks, however long that would take. */
+        lnv_window_set_frame_mode(ai_.w, LNV_FRAME_ON_DEMAND);
+        (void)ai_quiet_(&m);
+        ai_.acquires = 0u;
+        ai_.acquire_ns = 910 * LNV_NS_PER_MS;
+        ai_wake_();
+        (void)ai_run_(&m, 30 * LNV_NS_PER_MS, false, &turns);
+        LNV_CHECK(ai_.acquires == 0u && turns <= 2u);
+        ai_.acquire_ns = 0;
+    }
+    /* Back from the background, or with another size: it is worth a try. */
+    for (k = 0u; k < 2u; ++k) {
+        ai_.no_target = true;
+        lnv_window_request_frame(ai_.w);
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        ai_.no_target = false;
+        LNV_CHECK_EQ_U64(ai_quiet_(&m), 0u);
+        if (k == 0u) {
+            lnv_mobile_configured_(ai_.platform, &ai_.shell, 2796, 1290, 3.0f, lnv_time_now_ns());
+        } else {
+            lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+            lnv_mobile_foreground_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+        }
+        LNV_CHECK(ai_quiet_(&m) >= 1u);
+    }
+    /* It is stuck, and there is nothing more to draw: nobody looks four times a second whether it still is. */
+    ai_.leaves_out = true;
+    ai_.acquire_ns = 910 * LNV_NS_PER_MS;
+    ai_.acquires = 0u;
+    lnv_window_request_frame(ai_.w);
+    ai_wake_();
+    (void)ai_run_(&m, 1000 * LNV_NS_PER_MS, false, &turns);
+    LNV_CHECK_EQ_U64(ai_.acquires, 1u);
+    (void)ai_run_(&m, 350 * LNV_NS_PER_MS, false, &turns);
+    LNV_CHECK_EQ_U64(ai_.acquires, 1u);
+    LNV_CHECK(turns <= 2u);
+    ai_.acquire_ns = 0;
+    ai_.leaves_out = false;
+    lnv_window_destroy(ai_.w);
+    lnv_app_ios_stop_(&m);
+    ai_close_();
+}
+
 LNV_TEST_SUITE(app_ios) = {
     {"app.ios.args", test_app_ios_args},
     {"app.ios.turns", test_app_ios_turns},
@@ -496,5 +752,8 @@ LNV_TEST_SUITE(app_ios) = {
     {"app.ios.audio", test_app_ios_audio},
     {"app.ios.queue", test_app_ios_queue},
     {"app.ios.queue_resized", test_app_ios_queue_resized},
+    {"app.ios.back", test_app_ios_back},
+    {"app.ios.back_alone", test_app_ios_back_alone},
+    {"app.ios.stuck", test_app_ios_stuck},
 };
 LNV_TEST_SUITE_COUNT(app_ios);

@@ -302,6 +302,8 @@ def cmake_sources(module, modules):
         items.append(("src/render2d/glyph.c", None))
         items.append(("src/render2d/text_draw_ex.c", None))
         items.append(("src/render2d/particles_text.c", None))
+    elif module == "audio":
+        items.append(("src/audio/session_android.c", "defined(__ANDROID__)"))
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/win32_formats.c", "defined(_WIN32)"))
@@ -316,6 +318,10 @@ def cmake_sources(module, modules):
         items.append(("src/platform/fs_watch_stub.c",
                       "!defined(_WIN32) && !(defined(__linux__) && !defined(__ANDROID__)) && !(defined(__APPLE__) && defined(LNV_PLATFORM_MACOS))"))
         items.append(("src/platform/backend_android.c", None))
+        items.append(("src/platform/android_system.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/android_files.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/media_controls_android.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/window_color_android.c", "defined(__ANDROID__)"))
         items.append(("src/platform/win32_ole.c", "defined(_WIN32)"))
         items.append(("src/platform/drop_in_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/drag_out_win32.c", "defined(_WIN32)"))
@@ -351,6 +357,9 @@ def cmake_sources(module, modules):
         items.append(("src/app/a11y_stub.c", "!defined(_WIN32)"))
         items.append(("src/app/a11y_name.c", "defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__)"))
         items.append(("src/app/a11y_tree.c", "defined(__APPLE__) || defined(__ANDROID__)"))
+        items.append(("src/app/a11y_shot.c", "defined(__ANDROID__)"))
+        items.append(("src/app/a11y_android.c", "defined(__ANDROID__)"))
+        items.append(("src/app/pipelines.c", "defined(__ANDROID__)"))
 
     return items
 
@@ -565,7 +574,7 @@ def generate(profile, out_root, commit):
              f"third_party: {' '.join(sorted(dep_dirs)) or '(none)'}\n\n"
              "Building (C17 or C++17; no CMake needed):\n"
              "  - Compile lunivect.c. Put this directory on the include path.\n"
-             "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio).\n")
+             "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio); on Android liblog too.\n")
     if "gpu" in modules:
         notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c and\n"
                   "    backends/lunivect_gpu_dcomp_win32.cpp (C++17); link d3d11, dxgi, dxguid (dcomp.dll is loaded dynamically).\n"

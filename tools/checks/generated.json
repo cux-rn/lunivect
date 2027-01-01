@@ -59,6 +59,12 @@
                   "src/render2d/shaders/generated/fx_magnify.h"]
     },
     {
+      "name": "Planes of decoded pictures with an external format, Vulkan backend (SPIR-V; needs tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/picture_plane.py", "--out", "{out}/src/gpu/vulkan/shaders/generated"],
+      "outputs": ["src/gpu/vulkan/shaders/generated/picture_plane.h"]
+    },
+    {
       "name": "Render2D backdrop shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_backdrop.shader.json", "--out", "{out}/src/render2d/shaders/generated"],

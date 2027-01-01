@@ -185,6 +185,17 @@ valid until `execute` returns. Rules the common layer guarantees:
 
 ### Backend interface
 
+#### `LnvGpuPipelineCacheKey`
+
+```c
+typedef struct LnvGpuPipelineCacheKey {
+    uint32_t vendor_id, device_id, driver_version;
+    uint8_t uuid[16];
+} LnvGpuPipelineCacheKey;
+```
+
+Which driver has made a pipeline cache: another one cannot use it.
+
 #### `LnvGpuBackendInterface`
 
 ```c
@@ -250,7 +261,7 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*device_recreate)(void *self, const void *import, uint64_t completed);
 
     /* Optional (RFC-0003): block up to `timeout_ns` (< 0 = no limit) until the swapchain can take
-     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable); LNV_ERR_TIMEOUT if it
+     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable, the times that Android tells); LNV_ERR_TIMEOUT if it
      * could not. Called outside frames. After LNV_OK, the next swapchain_acquire must not wait for
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);
@@ -296,6 +307,14 @@ typedef struct LnvGpuBackendInterface {
      * as before; LNV_ERR_UNSUPPORTED if the surface does not have `color_space`. Also called while the swapchain is 0 x 0. */
     LnvResult (*swapchain_set_color_space)(void *self, LnvGpuNative swapchain, LnvGpuFormat format,
                                            LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
+
+    /* Optional group (RFC-0060): what the driver has made of the pipelines. All NULL = no LNV_GPU_FEAT_PIPELINE_CACHE. */
+    void (*pipeline_cache_key)(void *self, LnvGpuPipelineCacheKey *out);
+    /* `buf` NULL: only how much there is. Otherwise at most `cap` bytes; less than everything is fine if the driver can still
+     * use it. */
+    LnvResult (*pipeline_cache_get)(void *self, void *buf, size_t cap, size_t *out_len);
+    /* Checked data of pipeline_cache_get, before the first pipeline. On failure nothing has changed. */
+    LnvResult (*pipeline_cache_set)(void *self, const void *data, size_t size);
 } LnvGpuBackendInterface;
 ```
 
@@ -651,6 +670,13 @@ A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or L
 lnv_gpu_set_timing works and tells LnvGpuFrameTiming::gpu_ns. Scopes are measured only where LnvGpuCaps::timestamp_queries is true, too;
  elsewhere (Metal, OpenGL) all of them count as dropped. @stability experimental
 
+```c
+#define LNV_GPU_FEAT_PIPELINE_CACHE                    (1ULL << 16)
+```
+
+A device can give what its driver has made of the pipelines, and take it back at the next start
+ (lnv_gpu_device_pipeline_cache_save, RFC-0060). Vulkan. @stability experimental
+
 #### `LnvGpuCaps`
 
 ```c
@@ -826,6 +852,42 @@ LNV_API LnvResult lnv_gpu_wait_idle(LnvGpuDevice *device);
 ```
 
 Block until all submitted work has completed. @thread owner thread @ownership Borrows `device`. @return LNV_OK or LNV_ERR_DEVICE_LOST.
+
+```c
+#define LNV_GPU_PIPELINE_CACHE_MAX (8u * 1024u * 1024u)
+```
+
+#### `lnv_gpu_device_pipeline_cache_save`
+
+```c
+LNV_API LnvResult lnv_gpu_device_pipeline_cache_save(LnvGpuDevice *device, void *buf, size_t cap, size_t *out_len);
+```
+
+What the driver has made of the pipelines of this device so far, to give to lnv_gpu_device_pipeline_cache_load at the next
+start. Only this device with this driver can use it, and only the same version of Lunivect.
+@param buf     can be NULL when `cap` is 0: then only `*out_len` is set.
+@param out_len the bytes that are needed, also when `cap` is too small; at most LNV_GPU_PIPELINE_CACHE_MAX. It can grow
+               between two calls while other pipelines are made.
+@thread owner thread of the device
+@ownership Copies into `buf`.
+@return LNV_OK; LNV_ERR_LIMIT_EXCEEDED (`cap` is too small; nothing usable is in `buf`); LNV_ERR_UNSUPPORTED (no
+        LNV_GPU_FEAT_PIPELINE_CACHE); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
+
+#### `lnv_gpu_device_pipeline_cache_load`
+
+```c
+LNV_API LnvResult lnv_gpu_device_pipeline_cache_load(LnvGpuDevice *device, const void *data, size_t size);
+```
+
+Give the device what lnv_gpu_device_pipeline_cache_save has written in an earlier run. Call it before the first pipeline.
+Every failure leaves the device as it was: it makes its pipelines from the start, as without this call.
+`data` is checked before the driver sees any of it: length, checksum, device and driver. That finds a damaged or an old
+file. It does not find one that somebody has made on purpose: keep it where only the program can write.
+@thread owner thread of the device
+@ownership Copies `data`.
+@return LNV_OK; LNV_ERR_INVALID_DATA (damaged, too long, or no such data); LNV_ERR_UNSUPPORTED (made by another device,
+        driver or version of Lunivect, or no LNV_GPU_FEAT_PIPELINE_CACHE); LNV_ERR_PRECONDITION (the device has made a
+        pipeline already); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
 
 ### Frames
 
@@ -1935,8 +1997,9 @@ LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t tim
 
 Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
 so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency
-waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it) or what the drawables say (Metal); the next
-lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
+waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it), what the drawables say (Metal), or the times that
+Android tells of the frames before (VK_GOOGLE_display_timing, EGL_ANDROID_get_frame_timestamps: as few of them wait for the
+display as possible without a refresh being missed). The next lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
 swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
 @param timeout_ns < 0 = no limit.
 @ownership Borrows `swapchain`.
@@ -3284,6 +3347,8 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
     LnvGpuFormat view_format;      /* plane 0: R8_UNORM / R16_UNORM; plane 1: RG8_UNORM / RG16_UNORM */
     uint32_t     plane_index;      /* 0 (Y) or 1 (UV) */
     const char  *debug_name;       /* optional, copied */
+    uint32_t     crop_x, crop_y;   /* the part that is a picture, in pixels of plane 0 (even numbers): decoders round the size up */
+    uint32_t     width, height;    /* its size; 0 = the whole buffer. The texture of plane 1 is half as large, rounded up */
 } LnvGpuVulkanAhbPlaneImport;
 ```
 
@@ -3300,9 +3365,13 @@ LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
 
 Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan
 LnvGpuDevice via VK_ANDROID_external_memory_android_hardware_buffer (ADR-0008, RFC-0019 §2.4).
-Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks
-external AHB NV12/P010 planar support (LnvGpuCaps::external_texture_nv12 == false), or when the
-buffer uses an opaque vendor-private format (caller falls back to CPU upload).
+A buffer of NV12 or P010 is read where it is. One in a layout that only the driver knows, which is what
+decoders usually give, and a part of a buffer are copied by the GPU at the beginning of the next submit.
+Either way the buffer must not be written until the frames that use the texture are complete: an AImage
+goes back to its reader only then.
+Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks support
+for AHardwareBuffer (LnvGpuCaps::external_texture_nv12 == false), or when it cannot read the format of the
+buffer (caller falls back to CPU upload).
 
 @thread owner thread
 @ownership Retains `ahardware_buffer` until GPU retirement after lnv_gpu_texture_destroy.

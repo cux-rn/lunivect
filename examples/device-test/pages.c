@@ -20,7 +20,7 @@ static const unsigned char dt_layout[] = {
 #include "device-test.lnvl.inc" /* the bytes of the file: embed.cmake */
 };
 
-static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "颜色", "旁白", "前后台", "导出"};
+static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "颜色", "读屏", "前后台", "导出"};
 
 /* One for each finger. */
 static const LnvColor8 k_color[DT_FINGERS] = {{229u, 72u, 77u, 255u},  {0u, 114u, 245u, 255u}, {46u, 158u, 91u, 255u}, {245u, 145u, 0u, 255u},
@@ -46,9 +46,35 @@ static void dt_setf(DtPages *p, const char *path, const char *format, ...)
 
 void dt_pages_say(DtPages *p, const char *path, const char *text) { dt_set_text(p, path, text); }
 
+/* The colour alone does not say it to somebody who listens. */
+static void tell_tabs(const DtPages *p)
+{
+    char name[] = "tab0";
+    uint32_t i;
+    for (i = 0u; i < DT_PAGE_COUNT; ++i) {
+        name[3] = (char)('0' + i);
+        (void)lnv_node_set_state(p->ui, lnv_ui_find(p->ui, lnv_ui_root(p->ui), name), LNV_STATE_SELECTED, i == p->page);
+    }
+}
+
+/* What Lunivect itself says is English unless the application has something else: the menu of a text field, and what a screen reader hears. */
+static LnvResult speak_chinese(LnvUi *ui)
+{
+    static const LnvUiStringEntry words[] = {
+        {LNV_UI_STR_CUT, "剪切"},           {LNV_UI_STR_COPY, "复制"},      {LNV_UI_STR_PASTE, "粘贴"},
+        {LNV_UI_STR_SELECT_ALL, "全选"},    {LNV_UI_STR_MOVE_UP, "上移"},   {LNV_UI_STR_MOVE_DOWN, "下移"},
+        {LNV_UI_STR_EXPAND, "展开"},        {LNV_UI_STR_COLLAPSE, "收起"},  {LNV_UI_STR_TAB_POSITION, "第 {0} 个，共 {1} 个"},
+        {LNV_UI_STR_TOAST_DISMISS, "关闭"}, {LNV_UI_STR_COMBO_EMPTY, "没有内容"},
+        {LNV_UI_STR_LINK, "链接"},          {LNV_UI_STR_TAB, "标签页"},
+        {LNV_UI_STR_SORTED_UP, "升序"},     {LNV_UI_STR_SORTED_DOWN, "降序"},   {LNV_UI_STR_PARTLY_CHECKED, "部分选中"},
+    };
+    return lnv_ui_set_string_overrides(ui, words, (uint32_t)LNV_ARRAY_COUNT(words));
+}
+
 void dt_pages_open(DtPages *p, uint32_t page)
 {
     if (page >= DT_PAGE_COUNT) return;
+    if (p->page == DT_PAGE_SOUND) dt_sound_leave(p);
     p->page = page;
     dt_set(p, "ui.page", lnv_value_int((int32_t)page));
     dt_set_text(p, "ui.title", k_title[page]);
@@ -59,6 +85,7 @@ void dt_pages_open(DtPages *p, uint32_t page)
         p->frames_done = p->frames_full = false;
         dt_set_text(p, "draw.frames", "正在量……");
     }
+    if (p->inst != NULL) tell_tabs(p);
     if (page == DT_PAGE_SYSTEM) dt_system_tell(p);
     if (page == DT_PAGE_VOICE) dt_voice_tell(p);
     if (p->opened != NULL) p->opened(p->user, page);
@@ -367,7 +394,7 @@ static void dt_tell_step(DtPages *p, DtStep step)
 {
     static const char *const path[DT_STEP_COUNT] = {"life.left", "life.locked", "life.turned", "life.split"};
     static const char *const what[DT_STEP_COUNT] = {"切到别的 App，过几秒再回来", "锁屏，过几秒再打开", "把设备横过来，再竖回去（先关掉方向锁定）",
-                                                    "只有 iPad：和别的 App 并排，拖中间的分隔线"};
+                                                    "和别的 App 并排（分屏），拖中间的分隔线。iPhone 没有"};
     dt_setf(p, path[step], "%s  %u. %s", p->step[step] ? "✓" : "○", step + 1u, what[step]);
 }
 
@@ -437,6 +464,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     if (r == LNV_OK) r = dt_sound_register(p);
     if (r == LNV_OK) r = dt_color_register(p);
     if (r == LNV_OK) r = dt_voice_register(p);
+    if (r == LNV_OK) r = speak_chinese(ui);
     if (r == LNV_OK) r = lnv_store_create(ctx, NULL, &p->store);
     if (r != LNV_OK) return r;
     dt_pages_open(p, DT_PAGE_DEVICE);
@@ -463,6 +491,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     id.model = lnv_store_model(p->store);
     if (r == LNV_OK) r = lnv_layout_instantiate(ui, p->doc, &id, &p->inst);
     if (r != LNV_OK) return r;
+    tell_tabs(p);
     root = lnv_ui_root(ui);
     p->strip = lnv_ui_find(ui, root, "strip");
     p->pad = lnv_ui_find(ui, root, "pad");

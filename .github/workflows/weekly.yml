@@ -56,3 +56,32 @@ jobs:
         run: |
           ./build/linux-gcc-release/tests/lnv_text_unicode \
             --grapheme "$RUNNER_TEMP/ucd/GraphemeBreakTest.txt" --linebreak "$RUNNER_TEMP/ucd/LineBreakTest.txt"
+
+  # Render2D without its layer filters, for programs that need none and are to be small. Nobody here builds it that way
+  # (KI-2280: it did not compile for a while). The tests run on lavapipe, Mesa's software Vulkan.
+  render2d-without-filters:
+    name: Render2D without layer filters
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libfontconfig-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
+            vulkan-validationlayers libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin \
+            libegl-dev libdecor-0-dev libdbus-1-dev libibus-1.0-dev
+      - name: Build
+        run: |
+          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_RENDER2D_FILTERS=OFF
+          cmake --build --preset linux-gcc-release --target lnv_render2d_tests
+      - name: Test
+        env:
+          LNV_TEST_VK_VALIDATION: '1'
+        run: ./build/linux-gcc-release/tests/lnv_render2d_tests render2d.vulkan. render2d.plan.

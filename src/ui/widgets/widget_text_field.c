@@ -67,6 +67,7 @@ typedef struct LnvUiTextFieldState_ {
     uint32_t ime_mirror_origin;
     uint32_t ime_mirror_len;
     LnvTeImePart_ ime_part;
+    LnvTeLate_ ime_late;
     bool in_ime_replace;
 } LnvUiTextFieldState_;
 
@@ -321,6 +322,7 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
         cfg.selection_start = ms;
         cfg.selection_end = me;
         cfg.revision = st->ime_revision;
+        lnv_te_late_told_(&st->ime_late, pwd ? txt : NULL, &cfg);
         lnv_widget_set_text_input_ex(self, &cfg);
     } else {
         lnv_widget_set_text_input(self, true, caret_r);
@@ -660,6 +662,7 @@ static LnvResult lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t sta
     }
     lnv_te_arm_blink_(self, read_only);
     if (!st->in_ime_replace) {
+        lnv_te_late_other_(&st->ime_late);
         lnv_wtf_update_ime_rect_(self);
     }
     lnv_wtf_emit_text_change_(self->ui, self->node, old_copy, cur_len, next_buf, next_len);
@@ -790,12 +793,14 @@ static void lnv_wtf_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         st->drag_scroll_armed = false;
         lnv_wtf_undo_clear_(self->ui->alloc, st);
         st->undo_gen++;
+        lnv_te_late_other_(&st->ime_late);
         if (self->ui->focused_node.id == self->node.id) {
             self->ui->focus_edit_version++;
             lnv_wtf_update_ime_rect_(self);
         }
     } else if ((prop == LNV_PROP_KEYBOARD || prop == LNV_PROP_ENTER_KEY || prop == LNV_PROP_AUTOCORRECT || prop == LNV_PROP_PASSWORD) &&
                self->ui->focused_node.id == self->node.id) {
+        if (prop == LNV_PROP_PASSWORD) memset(&st->ime_late, 0, sizeof(st->ime_late));      /* it counts in another way */
         lnv_wtf_update_ime_rect_(self);            /* another keyboard, and a password is not to be in the hands of this one */
     }
 }
@@ -1038,6 +1043,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     if (ev->type == LNV_UI_EVENT_FOCUS_GAINED) {
         st->caret_visible = true;
         lnv_te_arm_blink_(self, read_only);
+        memset(&st->ime_late, 0, sizeof(st->ime_late));
         lnv_wtf_update_ime_rect_(self);
         lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         return false;
@@ -1810,7 +1816,7 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     const char *cur;
     size_t cur_len = 0u, doc_s, doc_e, ins_len;
     const char *ins;
-    bool pwd, read_only, late, diverged = false;
+    bool pwd, read_only, late, gone = false, diverged = false;
     uint32_t rep_s, rep_e, ins_units, origin, mirror_len;
 
     if (ui == NULL || ev == NULL || ev->type != LNV_EVENT_TEXT_REPLACE) return;
@@ -1821,15 +1827,20 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     if (read_only) return;
     tr = &ev->u.text_replace;
     late = tr->revision != st->ime_revision;
-    if (late && (tr->revision == 0u || tr->revision != st->ime_part.was_revision)) return;      /* stale edit after divergence */
+    pwd = lnv_te_prop_bool_(ui, n, LNV_PROP_PASSWORD);
+    cur = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &cur_len);
+    lnv_te_selection_bounds_(st->caret, st->anchor, &doc_s, &doc_e);
+    if (late && (tr->revision == 0u || tr->revision != st->ime_part.was_revision)) {
+        if (!lnv_te_late_place_(&st->ime_late, tr, pwd ? cur : NULL, cur_len, doc_s, doc_e, &doc_s, &doc_e)) return;
+        gone = true;
+    }
     if (!late) st->ime_part.was_revision = 0u;
     origin = late ? st->ime_part.was_origin : st->ime_mirror_origin;
     mirror_len = late ? st->ime_part.was_len : st->ime_mirror_len;
 
-    pwd = lnv_te_prop_bool_(ui, n, LNV_PROP_PASSWORD);
-    cur = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &cur_len);
     rep_s = tr->replace_start;
     rep_e = tr->replace_end;
+    if (gone) mirror_len = rep_e;
     if (rep_s > rep_e) {
         uint32_t tmp = rep_s;
         rep_s = rep_e;
@@ -1845,8 +1856,10 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     ins_len = strlen(ins);
     ins_units = pwd ? lnv_te_count_cps_(ins, ins_len) : (uint32_t)ins_len;
 
-    doc_s = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, rep_s, pwd);
-    doc_e = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, rep_e, pwd);
+    if (!gone) {
+        doc_s = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, rep_s, pwd);
+        doc_e = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, rep_e, pwd);
+    }
 
     self.ui = ui;
     self.node = node;
@@ -1872,7 +1885,14 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         }
     }
 
-    if (!diverged) {
+    if (gone) {
+        if (lnv_te_late_placed_(&st->ime_late, tr, !diverged, pwd ? cur : NULL, cur_len, &st->anchor, &st->caret)) {
+            lnv_uisem_notify_text_sel_(ui, node);
+            st->caret_visible = true;
+        }
+        lnv_wtf_update_ime_rect_(&self);
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+    } else if (!diverged) {
         uint32_t next_mlen = mirror_len - (rep_e - rep_s) + ins_units;
         const uint32_t next_caret = tr->selection_end <= next_mlen ? tr->selection_end : next_mlen;
         if (!late) st->ime_mirror_len = next_mlen;
@@ -1895,6 +1915,41 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     }
 }
 
+bool lnv_wtf_select_(LnvUi *ui, LnvNode node, size_t from, size_t to)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextFieldState_ *st;
+    LnvWidgetSelf self;
+    const char *text;
+    size_t len = 0u;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_FIELD || n->widget_state == NULL || lnv_te_is_disabled_(n)) return false;
+    st = (LnvUiTextFieldState_ *)n->widget_state;
+    text = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &len);
+    if (from > len) from = len;
+    if (to > len) to = len;
+    while (from != 0u && from < len && ((uint8_t)text[from] & 0xC0u) == 0x80u) --from;
+    while (to != 0u && to < len && ((uint8_t)text[to] & 0xC0u) == 0x80u) --to;
+    st->anchor = from;
+    st->caret = to;
+    st->caret_visible = true;
+    self.ui = ui;
+    self.node = node;
+    self.state = st;
+    lnv_uisem_notify_text_sel_(ui, node);
+    if (ui->focused_node.id == node.id) lnv_wtf_update_ime_rect_(&self);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+    return true;
+}
+
+bool lnv_ui_text_select_for_app_(LnvUi *ui, LnvNode node, size_t from, size_t to)
+{
+    LnvTextRange range;
+    if (lnv_wtf_select_(ui, node, from, to) || lnv_wta_select_(ui, node, from, to)) return true;
+    range.start_byte = from < UINT32_MAX ? (uint32_t)from : UINT32_MAX;
+    range.end_byte = to < UINT32_MAX ? (uint32_t)to : UINT32_MAX;
+    return lnv_ui_text_set_selection(ui, node, range) == LNV_OK;
+}
+
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
@@ -1903,6 +1958,7 @@ void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
     self.ui = ui;
     self.node = node;
     self.state = n->widget_state;
+    memset(&((LnvUiTextFieldState_ *)self.state)->ime_late, 0, sizeof(LnvTeLate_));      /* the keyboard has been away */
     lnv_wtf_update_ime_rect_(&self);
 }
 

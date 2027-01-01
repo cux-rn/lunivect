@@ -1557,13 +1557,68 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
 /**
  * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,
  * LNV_WIDGETS_EXTENDED, LNV_WIDGETS_PRO) on `ui` (RFC-0011 §6, RFC-0023 §1.3).
- * Already-registered classes in the requested group are skipped idempotently.
+ * Already-registered classes in the requested group are skipped idempotently. In C and C++ only the groups that are written here are
+ * linked into the program (KI-2276), if it is built with optimizations.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Registers static built-in metadata into `ui`.
  * @thread owner-thread
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
+
+/**
+ * Register the 7 layout containers: the group LNV_WIDGETS_LAYOUT of `lnv_ui_register_builtin_widgets` as a function of its own.
+ * Classes that are registered already are skipped.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Registers static built-in metadata into `ui`.
+ * @thread owner-thread
+ * @stability stable
+ */
+LNV_API LnvResult lnv_ui_register_layout_widgets(LnvUi *ui);
+
+/**
+ * Register the 14 widgets of the group LNV_WIDGETS_BASIC. Classes that are registered already are skipped.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Registers static built-in metadata into `ui`.
+ * @thread owner-thread
+ * @stability stable
+ */
+LNV_API LnvResult lnv_ui_register_basic_widgets(LnvUi *ui);
+
+/**
+ * Register the 8 widgets of the group LNV_WIDGETS_EXTENDED. Classes that are registered already are skipped.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Registers static built-in metadata into `ui`.
+ * @thread owner-thread
+ * @stability stable
+ */
+LNV_API LnvResult lnv_ui_register_extended_widgets(LnvUi *ui);
+
+/**
+ * Register the 13 widgets of the group LNV_WIDGETS_PRO. Classes that are registered already are skipped.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Registers static built-in metadata into `ui`.
+ * @thread owner-thread
+ * @stability stable
+ */
+LNV_API LnvResult lnv_ui_register_pro_widgets(LnvUi *ui);
+
+/** Internal: the errors of `lnv_ui_register_builtin_widgets`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD. @ownership Borrows `ui`. @thread owner-thread */
+LNV_API LnvResult lnv_ui_check_widget_groups_(LnvUi *ui, uint32_t groups);
+
+/** Internal: what the macro `lnv_ui_register_builtin_widgets` calls. @return As `lnv_ui_register_builtin_widgets`. @ownership Borrows `ui`. @thread owner-thread */
+LNV_INLINE LnvResult lnv_ui_register_widget_groups_(LnvUi *ui, uint32_t groups)
+{
+    LnvResult r = lnv_ui_check_widget_groups_(ui, groups);
+    if (r == LNV_OK && (groups & LNV_WIDGETS_LAYOUT) != 0u) r = lnv_ui_register_layout_widgets(ui);
+    if (r == LNV_OK && (groups & LNV_WIDGETS_BASIC) != 0u) r = lnv_ui_register_basic_widgets(ui);
+    if (r == LNV_OK && (groups & LNV_WIDGETS_EXTENDED) != 0u) r = lnv_ui_register_extended_widgets(ui);
+    if (r == LNV_OK && (groups & LNV_WIDGETS_PRO) != 0u) r = lnv_ui_register_pro_widgets(ui);
+    return r;
+}
+/* The compiler sees which groups a program names, so that the others are not linked into it. The function itself, which has them all,
+ * is still there for other languages and for a pointer to it: (lnv_ui_register_builtin_widgets)(ui, groups). */
+#define lnv_ui_register_builtin_widgets(ui, groups) lnv_ui_register_widget_groups_((ui), (groups))
 
 /**
  * Custom draw callback for a Canvas widget node (RFC-0011 §6, 2026-12-09 revision).
@@ -2647,6 +2702,14 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_PALETTE_EMPTY  32u /* "No matching commands" — CommandPalette empty state text & live announcement */
 #define LNV_UI_STR_PALETTE_COUNT  33u /* "Results: {0}"         — CommandPalette live announcement of result count */
 #define LNV_UI_STR_PALETTE_SEARCH 34u /* "Searching..."         — CommandPalette async provider searching status */
+/* What something is, where the system does not say it itself (Android; RFC-0059 §5.3) */
+#define LNV_UI_STR_LINK          35u /* "Link" */
+#define LNV_UI_STR_TAB           36u /* "Tab"        — one of several pages; not the key */
+/* The rows of a TableView are in the order of this column */
+#define LNV_UI_STR_SORTED_UP     37u /* "Sorted ascending" */
+#define LNV_UI_STR_SORTED_DOWN   38u /* "Sorted descending" */
+/* A CheckBox with LNV_PROP_INDETERMINATE, where the system only knows yes and no (Android, iOS) */
+#define LNV_UI_STR_PARTLY_CHECKED 39u /* "Partly checked" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

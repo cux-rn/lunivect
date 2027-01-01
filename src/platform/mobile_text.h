@@ -40,6 +40,8 @@ void lnv_mobile_text_diff_(const char *old_utf8, size_t old_len, const char *new
 /* What lnv_platform_window_set_text_input_ex was given. */
 /* True: only the caret has moved. The keyboard must not be told anything, or it drops what is being composed. */
 bool lnv_mobile_text_only_caret_(LnvMobileText_ *t, const LnvTextInputConfig *cfg);
+/* The keyboard has been given just this text already. */
+bool lnv_mobile_text_has_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg);
 /* Take the text of the control. True: the keyboard has another one and has to be told. */
 bool lnv_mobile_text_take_(LnvMobileText_ *t, const LnvTextInputConfig *cfg);
 /* The keyboard is gone; so is the text. */
@@ -53,16 +55,17 @@ void lnv_mobile_text_hide_(LnvMobileText_ *t);
 
 /* Android: the keyboard has a copy of the text and edits it in another thread. `seq` numbers what it was given, from 1 on. What it writes
  * before it takes the next text is about the one before, and a control that has only gone to another part of its text still has a place for
- * that: it gets it with the revision of that part (KI-2273). */
+ * that: it gets it with the revision of that part (KI-2273). The control answers each of these with the text as it is then, and several may
+ * come in one frame: the one that the keyboard writes about stays until it has written about a newer one (KI-2291). */
 typedef struct LnvMobilePast_ {
-    LnvMobileText_ text;
-    LnvMobileText_ given;              /* while it was late: the last one that it was given since, and may have taken by now */
+    LnvMobileText_ text;               /* the last one that it has written about, or the first one that it was given */
+    LnvMobileText_ given;              /* the last one that it was given since, before `t`, and may have taken by now */
     uint64_t seq, given_seq;           /* 0: there is none that counts */
-    bool late;                         /* the keyboard has written about it since `t` was there: it had not heard of `t` */
 } LnvMobilePast_;
 
-/* lnv_mobile_text_take_, for one that has `seq` until now. */
-bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, const LnvTextInputConfig *cfg);
+/* lnv_mobile_text_take_, for one that was given `seq` until now. `taken`: it has it. If it was taken back before that, nothing can ever come
+ * about it, and it must not push out the one that the keyboard does have (KI-2296). */
+bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, bool taken, LnvMobilePast_ *past, const LnvTextInputConfig *cfg);
 /* The text that an edit of the text `about` belongs to; NULL: nobody can tell any more where it was. */
 LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, uint64_t about);
 void lnv_mobile_past_forget_(LnvMobilePast_ *past);
@@ -87,6 +90,21 @@ bool lnv_mobile_text_unmark_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ 
  * mirror nobody hears of a deletion: the caller sends the key. */
 bool lnv_mobile_text_replace_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ *t, int64_t ns, int32_t from, int32_t to, const char *utf8,
                               size_t len);
+/* Before lnv_mobile_text_becomes_ with the same text: how many characters go that a control without a mirror has as final, and nothing comes
+ * for them. It gets that many backspaces from the caller, for it hears of a deletion in no other way (KI-2115). What a person sees as one
+ * character counts once, as with a deletion of the keyboard. */
+uint32_t lnv_mobile_text_gone_(const LnvMobileText_ *t, const char *utf8, size_t len);
+/* deleteBackward: what goes, in UTF-16 units; false: nothing here is before the caret. The keyboard of iOS counts one unit back, selects that
+ * and then deletes: of a flag it has selected half. So an end of the selection that is within a character is moved to the end of that
+ * character, and without a selection the one before the caret goes. What the user sees as one character goes at once - a family, a flag, a
+ * letter with its accent -, except in the scripts from Armenian to Limbu (U+0530 to U+194F, with Hebrew, Arabic, Thai and those of India),
+ * where a vowel or a tone is taken back alone: that is how the fields of the system do it (CFString's cluster for deleting backwards).
+ * `one` says what the system takes for one character: the one that has the unit `at`. */
+typedef void (*LnvMobileOneFn_)(void *user, int32_t at, int32_t *from, int32_t *to);
+bool lnv_mobile_text_back_(const LnvMobileText_ *t, LnvMobileOneFn_ one, void *user, int32_t *out_from, int32_t *out_to);
+/* What the keyboard does, for who looks for a mistake in it: a line of the log at LNV_LOG_TRACE, module "ime", with `what`, from where to
+ * where (UTF-16; -1: that says nothing) and how many units come. Never the text, and of a password only `what`. */
+void lnv_mobile_text_trace_(const LnvPlatform *p, const LnvMobileText_ *t, const char *what, int32_t from, int32_t to, uint32_t units);
 /* setSelectedTextRange: */
 bool lnv_mobile_text_select_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ *t, int64_t ns, int32_t from, int32_t to);
 

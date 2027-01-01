@@ -343,7 +343,7 @@ static void on_hdr_made(LnvUi *ui, void *user)
         return;
     }
     c->plays = c->open;
-    dt_pages_say(p, "col.film", "一段短片，是这台设备刚刚自己录的（HLG，10 位）。");
+    dt_pages_say(p, "col.film", "一段短片，是这台设备刚刚自己录的（HLG，10 位）。这段短片每秒 60 帧，太阳应该走得很顺。");
     dt_report_line(p->report, "颜色：短片录好了，用了 %.0f 毫秒", (double)(lnv_time_now_ns() - c->making_ns) / 1e6);
 }
 
@@ -361,6 +361,15 @@ void dt_color_open(DtPages *p, bool open)
     if (c->open == open) return;
     c->open = open;
     c->last_shown_ns = 0;
+    if (open) {
+        c->opened_ns = lnv_time_now_ns();
+        c->late_count = 0u;
+    }
+    if (!open) {
+        dt_film_tell(p->report, &c->seen, "颜色：短片");
+        dt_color_late(p);
+    }
+    dt_film_begin(&c->seen, DT_HDR_FRAMES, DT_HDR_FPS);
     if (c->player != NULL) {
         r = open ? lnv_media_player_play(c->player) : lnv_media_player_pause(c->player);
         c->plays = open && r == LNV_OK;
@@ -377,14 +386,15 @@ void dt_color_open(DtPages *p, bool open)
     if (r != LNV_OK) film_still(p, r);
 }
 
-bool dt_color_frame(DtPages *p)
+bool dt_color_frame(DtPages *p, uint64_t frame, int64_t present_ns)
 {
     DtColor *c = &p->color;
     LnvMediaPresentedFrame f;
-    if (c->player == NULL || !c->plays || lnv_media_player_acquire_frame(c->player, 0, &f) != LNV_OK) return false;
+    if (c->player == NULL || !c->plays || lnv_media_player_acquire_frame(c->player, present_ns, &f) != LNV_OK) return false;
     if (f.changed && f.has_frame) {
         (void)lnv_video_view_set_frame(p->ui, c->view, &f.yuv, f.display_width, f.display_height);
         c->shown = f.yuv;
+        c->shown_at_ns = f.pts_ns;
         c->pictures += 1u;
         if (c->pictures == 1u) {
             c->is_hdr = f.yuv.layout == LNV_YUV_LAYOUT_P010 && f.yuv.color_space.transfer == LNV_COLOR_TRANSFER_HLG &&
@@ -393,13 +403,51 @@ bool dt_color_frame(DtPages *p)
                            f.yuv.layout == LNV_YUV_LAYOUT_P010 ? "10 位" : "8 位", f.yuv.color_space.transfer, f.yuv.primaries, f.yuv.color_space.matrix);
         }
     }
+    if (c->pictures != 0u) dt_film_drawn(&c->seen, frame, c->shown_at_ns);
     return true;
 }
 
-void dt_color_shown(DtPages *p, int64_t shown_ns)
+/* Later than the next refresh at 60 Hz would be, or two at 120. */
+#define LATE_NS (20 * LNV_NS_PER_MS)
+#define LATE_LOOK_NS (3 * LNV_NS_PER_SEC)
+
+static void look_for_late(DtPages *p, uint64_t frame, int64_t given_ns, int64_t shown_ns)
+{
+    DtColor *c = &p->color;
+    const double built = p->built_ms != NULL ? *p->built_ms : 0.0;
+    const int64_t gap = c->last_shown_ns != 0 ? shown_ns - c->last_shown_ns : 0;
+    if (gap >= LATE_NS && shown_ns - c->opened_ns < LATE_LOOK_NS && c->late_count < LNV_ARRAY_COUNT(c->late)) {
+        const uint32_t i = c->late_count++;
+        c->late[i].at_ns = shown_ns - c->opened_ns;
+        c->late[i].gap_ns = gap;
+        c->late[i].given_gap_ns = given_ns - c->last_given_ns;
+        c->late[i].unseen = frame > c->last_frame ? (uint32_t)(frame - c->last_frame - 1u) : 0u;
+        c->late[i].headroom = c->headroom;
+        c->late[i].built_ms = built - c->built_before_ms;
+        c->late[i].space = c->space;
+    }
+    c->last_frame = frame;
+    c->last_given_ns = given_ns;
+    c->built_before_ms = built;
+}
+
+void dt_color_late(DtPages *p)
+{
+    DtColor *c = &p->color;
+    uint32_t i;
+    for (i = 0u; i < c->late_count; ++i) {
+        dt_report_line(p->report, "颜色：打开或拨开关后 %.2f 秒慢了：隔 %.1f 毫秒，我们交出去隔 %.1f 毫秒，中间画了没显示 %u 帧，建管线 %.0f 毫秒，那时余量 %.2f 倍、窗口%s", (double)c->late[i].at_ns / 1e9,
+                       (double)c->late[i].gap_ns / 1e6, (double)c->late[i].given_gap_ns / 1e6, c->late[i].unseen, c->late[i].built_ms, (double)c->late[i].headroom, space_name(c->late[i].space));
+    }
+    c->late_count = 0u;
+}
+
+void dt_color_shown(DtPages *p, uint64_t frame, int64_t given_ns, int64_t shown_ns)
 {
     DtColor *c = &p->color;
     if (!c->plays) return;
+    dt_film_shown(&c->seen, frame, shown_ns);
+    look_for_late(p, frame, given_ns, shown_ns);
     if (c->last_shown_ns != 0 && shown_ns > c->last_shown_ns) {
         const int64_t gap = shown_ns - c->last_shown_ns;
         if (gap > c->worst_gap_ns) c->worst_gap_ns = gap;
@@ -670,6 +718,8 @@ void dt_color_wide(DtPages *p, bool wide)
     c->narrow = !wide;
     c->last_shown_ns = c->worst_gap_ns = c->gaps_ns = 0;
     c->gaps = 0u;
+    dt_color_late(p);
+    c->opened_ns = lnv_time_now_ns();          /* from here on everything is new again */
     if (p->colors != NULL) p->colors(p->user, wide && c->open);
 }
 

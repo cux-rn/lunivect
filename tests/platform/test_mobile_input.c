@@ -392,7 +392,7 @@ static void test_keyboard_cover(void)
 
 /* A control with lines of letters that are not equally wide, and as many of its lines seen as `seen`. */
 typedef struct Mi_Text {
-    const char *line[8];
+    const char *line[64];
     uint32_t lines, at_line, at;
     float scroll_y, scroll_x, seen_h, seen_w;
     uint32_t arrows;
@@ -416,6 +416,18 @@ static void mi_place(Mi_Text *x, bool moved)
     if (px - x->scroll_x < 0.0f) x->scroll_x = px;
     if (px - x->scroll_x > x->seen_w) x->scroll_x = px - x->seen_w;
     x->t->caret = lnv_rect(100.0f + px - x->scroll_x, 200.0f + py - x->scroll_y + 2.0f, 1.5f, 16.0f);
+    if (x->t->mirrored) {
+        uint32_t line, len = 0u;
+        for (line = 0u; line < x->lines; ++line) {
+            const uint32_t n = (uint32_t)strlen(x->line[line]);
+            if (line == x->at_line) x->t->sel_start = x->t->sel_end = len + x->at;
+            memcpy(x->t->text + len, x->line[line], n);
+            x->t->text[len + n] = '\n';
+            len += n + 1u;
+        }
+        x->t->len = len;
+        x->t->text[len] = '\0';
+    }
     if (moved) x->t->revision += 1u;
 }
 
@@ -489,6 +501,10 @@ static void mi_text(Mi_Text *x, LnvMobileText_ *t, uint32_t lines)
     x->line[3] = "";
     x->line[4] = "the line after the empty one";
     x->line[5] = "last";
+    {
+        uint32_t i;
+        for (i = 6u; i < LNV_ARRAY_COUNT(x->line); ++i) x->line[i] = "and on";
+    }
     x->lines = lines;
     x->seen_h = 400.0f;
     x->seen_w = 1000.0f;
@@ -555,10 +571,13 @@ static void test_drag_ends(void)
     LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
     LNV_CHECK_EQ_INT(x.at, 5);
     LNV_CHECK_EQ_INT(x.arrows, before);
-    lnv_mobile_drag_move_(&d, 20.0f, 0.0f);                                     /* and back */
+    lnv_mobile_drag_move_(&d, 290.0f, 0.0f);                                    /* and back, from where the caret is */
     LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
     LNV_CHECK_EQ_INT(x.at_line, 1);
     LNV_CHECK(x.at == 2u || x.at == 3u);
+    lnv_mobile_drag_move_(&d, 300.0f, 0.0f);
+    LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
+    LNV_CHECK(x.at == 3u || x.at == 4u);
     lnv_mobile_drag_move_(&d, -200.0f, 0.0f);                                   /* before the first character: not into the line above */
     LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
     LNV_CHECK_EQ_INT(x.at_line, 1);
@@ -577,6 +596,138 @@ static void test_drag_ends(void)
     LNV_CHECK(mi_none(&m));
     lnv_mobile_drag_begin_(&d, &t, true, 0.0f, 0.0f);
     LNV_CHECK(!d.on);
+    mi_close(&m);
+}
+
+/* The finger goes on where the caret cannot follow, rests there and comes back slowly: the caret comes with it from where it stands, as
+ * if the way out had never been. */
+static void test_drag_back(void)
+{
+    static const struct {
+        const char *what;
+        uint32_t lines, at_line, at;
+        float seen_w, out_x, out_y;
+        uint32_t frames;               /* 0: out there until it stands */
+    } k[] = {
+        { "one line, the beginning", 1u, 0u, 14u, 1000.0f, -600.0f, 0.0f, 0u },
+        { "one line, the end", 1u, 0u, 14u, 1000.0f, 600.0f, 0.0f, 0u },
+        { "one line, two from the beginning", 1u, 0u, 2u, 1000.0f, -600.0f, 0.0f, 0u },
+        { "one line, two from the end", 1u, 0u, 26u, 1000.0f, 600.0f, 0.0f, 0u },
+        { "the beginning of a line", 6u, 4u, 8u, 1000.0f, -600.0f, 0.0f, 0u },
+        { "the end of a line", 6u, 4u, 8u, 1000.0f, 600.0f, 0.0f, 0u },
+        { "the beginning of the text", 6u, 0u, 9u, 1000.0f, -600.0f, 0.0f, 0u },
+        { "the end of the text", 6u, 5u, 1u, 1000.0f, 600.0f, 0.0f, 0u },
+        { "the first line", 6u, 2u, 1u, 1000.0f, 0.0f, -600.0f, 0u },
+        { "the last line", 6u, 2u, 1u, 1000.0f, 0.0f, 600.0f, 0u },
+        { "a long line, its end", 1u, 0u, 9u, 100.0f, 600.0f, 0.0f, 0u },
+        { "a long line, its beginning", 1u, 0u, 27u, 100.0f, -600.0f, 0.0f, 0u },
+        { "a long line that goes by", 1u, 0u, 2u, 60.0f, 600.0f, 0.0f, 8u },
+        { "a long text that goes by", 64u, 0u, 2u, 1000.0f, 0.0f, 600.0f, 6u },
+    };
+    static LnvMobileText_ t;
+    Mi m;
+    uint32_t i;
+    LNV_REQUIRE(mi_open(&m));
+    for (i = 0u; i < 2u * LNV_ARRAY_COUNT(k); ++i) {
+        const uint32_t c = i / 2u;
+        const char *how = i % 2u != 0u ? ", without its text" : "";
+        const float sign = k[c].out_x + k[c].out_y > 0.0f ? -1.0f : 1.0f;           /* the way back */
+        const bool down = k[c].out_y != 0.0f;
+        Mi_Text x;
+        LnvMobileDrag_ d;
+        int64_t now = LNV_NS_PER_SEC;
+        uint32_t n, steps, arrows, most = 0u, from_line, from_at, moves = 0u, last;
+        float page_x, page_y, worst = 0.0f, back = 0.0f, first = 0.0f, one;
+        mi_text(&x, &t, k[c].lines);
+        t.mirrored = i % 2u == 0u;
+        x.line[0] = "abcdefgh and some more of it";
+        x.line[5] = "last one here";
+        x.at_line = k[c].at_line;
+        x.at = down && !t.mirrored ? 0u : k[c].at;         /* where it is not known, it goes around the end of the empty line and back */
+        x.seen_w = k[c].seen_w;
+        if (k[c].frames != 0u && down) x.seen_h = 6.0f * MI_LINE;
+        mi_place(&x, false);
+        lnv_mobile_drag_begin_(&d, &t, k[c].lines > 1u, 0.0f, 0.0f);
+        lnv_mobile_drag_move_(&d, k[c].out_x, k[c].out_y);
+        if (k[c].frames == 0u) {
+            LNV_CHECK(mi_settle(&m, &x, &d, &now) < 200u);
+            LNV_CHECK(mi_settle(&m, &x, &d, &now) == 0u);
+        } else {
+            for (n = 0u; n < k[c].frames; ++n) {
+                now += LNV_NS_PER_SEC / 60;
+                LNV_CHECK(lnv_mobile_drag_step_(m.p, m.id, &d, &t, now));           /* it has not come to the end */
+                mi_answer(&m, &x);
+            }
+        }
+        /* What it has learned on the way is not from the arrows that came to an end. */
+        if (d.char_w < 7.0f || d.char_w > 11.0f || d.line_h < 18.0f || d.line_h > 22.0f) {
+            lnv_test_failf(__FILE__, __LINE__, "%s%s: a character of %g, a line of %g", k[c].what, how, (double)d.char_w, (double)d.line_h);
+        }
+        from_line = last = x.at_line;
+        from_at = x.at;
+        if (!down) last = x.at;
+        page_x = x.scroll_x + t.caret.x;
+        page_y = x.scroll_y + t.caret.y;
+        arrows = x.arrows;
+        one = down ? MI_LINE : 9.0f;
+        for (n = 0u; n < 20u; ++n) {
+            const uint32_t before = x.arrows;
+            float gone;
+            back += 3.0f;
+            lnv_mobile_drag_move_(&d, k[c].out_x + (down ? 0.0f : sign * back), k[c].out_y + (down ? sign * back : 0.0f));
+            now += LNV_NS_PER_SEC / 60;
+            (void)lnv_mobile_drag_step_(m.p, m.id, &d, &t, now);
+            mi_answer(&m, &x);
+            if (x.arrows - before > most) most = x.arrows - before;
+            gone = sign * (down ? x.scroll_y + t.caret.y - page_y : x.scroll_x + t.caret.x - page_x);
+            worst = fmaxf(worst, fabsf(gone - back));
+            if ((down ? x.at_line : x.at) != last) {
+                last = down ? x.at_line : x.at;
+                if (moves++ == 0u) first = back;
+            }
+        }
+        steps = down ? (x.at_line > from_line ? x.at_line - from_line : from_line - x.at_line) : (x.at > from_at ? x.at - from_at : from_at - x.at);
+        if (moves == 0u || first > one || worst > one || most > 1u || steps < (down ? 2u : 5u) || x.arrows - arrows > steps + 2u ||
+            (!down && x.at_line != from_line)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s%s: %u moves, the first after %g, off by %g, %u arrows at a time, %u for %u", k[c].what, how, moves,
+                           (double)first, (double)worst, most, x.arrows - arrows, steps);
+        }
+    }
+    mi_close(&m);
+}
+
+/* Down over a short line, with a finger that does not go quite straight: it is still over the same column in the line below. A finger
+ * that really goes back to the side there takes the caret with it. */
+static void test_drag_short_line(void)
+{
+    static LnvMobileText_ t;
+    Mi m;
+    Mi_Text x;
+    LnvMobileDrag_ d;
+    int64_t now = LNV_NS_PER_SEC;
+    uint32_t i;
+    LNV_REQUIRE(mi_open(&m));
+    mi_text(&x, &t, 6u);
+    x.at = 20u;
+    mi_place(&x, false);
+    lnv_mobile_drag_begin_(&d, &t, true, 0.0f, 0.0f);
+    {
+        const float from = t.caret.x;
+        for (i = 1u; i <= 20u; ++i) {                                           /* 40 down, 10 to the left */
+            lnv_mobile_drag_move_(&d, -0.5f * (float)i, 2.0f * (float)i);
+            LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
+        }
+        LNV_CHECK_EQ_INT(x.at_line, 2);
+        LNV_CHECK(fabsf(t.caret.x - (from - 10.0f)) <= 15.0f);
+    }
+    lnv_mobile_drag_move_(&d, -10.0f, 20.0f);
+    LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
+    LNV_CHECK_EQ_INT(x.at_line, 1);
+    LNV_CHECK_EQ_INT(x.at, 5);
+    lnv_mobile_drag_move_(&d, -28.0f, 21.0f);
+    LNV_CHECK(mi_settle(&m, &x, &d, &now) < 60u);
+    LNV_CHECK_EQ_INT(x.at_line, 1);
+    LNV_CHECK_EQ_INT(x.at, 3);
     mi_close(&m);
 }
 
@@ -637,6 +788,8 @@ LNV_TEST_SUITE(mobile_input) = {
     { "mobile.keyboard_cover", test_keyboard_cover },
     { "mobile.drag_follows", test_drag_follows },
     { "mobile.drag_ends", test_drag_ends },
+    { "mobile.drag_back", test_drag_back },
+    { "mobile.drag_short_line", test_drag_short_line },
     { "mobile.drag_one_line", test_drag_one_line },
     { "mobile.rate", test_rate },
 };

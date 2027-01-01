@@ -295,7 +295,10 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
 
 CITED_EXAMPLE_RE = re.compile(r"\b(examples|apps)/([A-Za-z0-9][A-Za-z0-9_-]*)")
 # Only sources: there may be pictures and objects of a run in these folders.
-EXAMPLE_SUFFIXES = {".c", ".cpp", ".h", ".hlsl", ".json", ".lnvl", ".lua", ".md", ".pbxproj", ".plist", ".swift", ".txt"}
+EXAMPLE_SUFFIXES = {".c", ".cpp", ".gradle", ".h", ".hlsl", ".java", ".json", ".lnvl", ".lua", ".md", ".pbxproj", ".plist", ".properties", ".swift",
+                    ".txt", ".xml"}
+# What Gradle and Android Studio leave in a project.
+EXAMPLE_LEFTOVERS = {".cxx", ".gradle", ".idea", "build", "libs", "local.properties"}
 
 
 def cited_example_files(repo_root: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
@@ -311,7 +314,8 @@ def cited_example_files(repo_root: pathlib.Path) -> list[tuple[str, pathlib.Path
     for name in sorted(cited):
         src = repo_root / name
         files = [p for p in sorted(src.rglob("*"))
-                 if p.is_file() and not p.is_symlink() and p.suffix.lower() in EXAMPLE_SUFFIXES]
+                 if p.is_file() and not p.is_symlink() and p.suffix.lower() in EXAMPLE_SUFFIXES
+                 and not EXAMPLE_LEFTOVERS & set(p.relative_to(src).parts)]
         if not files:
             raise SdkPackageError(f"{cited[name]} points to {name}, which has no files")
         out += [(f"{name}/{p.relative_to(src).as_posix()}", p) for p in files]

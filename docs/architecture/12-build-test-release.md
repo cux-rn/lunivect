@@ -88,6 +88,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - **NDK**：
   - 锁定 r30（`30.0.16248370`）。配置时 `cmake/LunivectAndroid.cmake` 读取 NDK 的 `source.properties`，版本不对就报错；
   - 有意试别的 NDK 时，加 `-DLNV_ANDROID_NDK_CHECK=OFF`，此时只给警告。
+- **做给应用用的 AAR**：预设 `android-package-arm64`、`android-package-x86_64` 各编一份共享库，`tools/android/package_aar.py` 合成一个包；三条命令和用法在 `docs/guides/10-android-app.md`。`tools/android/test_package_aar.py` 查包里的类、R8 的规则和指南里的代码。
 - **运行**：`ctest --preset android-arm64-debug`（或 `-release`）在连着的设备上运行全部测试。
   - CTest 通过 `CMAKE_CROSSCOMPILING_EMULATOR` 调用 `tools/android/adb_run.py`。脚本把每个测试程序推到 `/data/local/tmp/lunivect`，在那里运行，并返回程序的退出码。
   - 参数里的主机文件（fuzz 语料）也会推过去。

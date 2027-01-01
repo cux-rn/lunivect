@@ -592,6 +592,7 @@ static void ef_places(const EfScene *s, EfRef *r)
 /* Every effect as it is described, at one and a half times its size, turned, and where only a part of it can be seen. */
 static void run_effects_match(LnvGpuBackend backend, int which)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     EfCase cases[EF_CASES];
     unsigned char map[EF_MAP * EF_MAP * 4];
@@ -640,6 +641,7 @@ done:
 /* Down to 0 nothing jumps: with all numbers 0 every shader returns what it gets, and the renderer leaves out what does nothing. */
 static void run_effects_nothing(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     EfCase cases[EF_CASES];
     LnvFilterEffect bare[EF_CASES];
@@ -683,6 +685,7 @@ static void run_effects_nothing(LnvGpuBackend backend)
 /* What the header says of single numbers: a width of 0 is no edge; turns may grow for ever. */
 static void run_effects_single(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     const char *name;
     EfScene s = ef_scene(0, &name);
@@ -758,6 +761,7 @@ static void ef_draw_pair(LnvCanvas *c, void *user)
 /* Where a layer ends, for its filters: without bounds at the clip, and never at the glass that was drawn before it. */
 static void run_effects_ends(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     EfPair k;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
@@ -798,6 +802,7 @@ static int ef_larger(int a, int b) { return a > b ? a : b; }
 /* Trails run out beside the layer, they are not cut off. */
 static void run_effects_trails(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     int i, x, y;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
@@ -816,6 +821,7 @@ static void run_effects_trails(LnvGpuBackend backend)
 /* Any number may come in: what comes out can be drawn. */
 static void run_effects_any_number(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const float odd[] = {0.0f, -1.0f, 1.0f, 1e-30f, 0.4f, 300.0f, -5e8f, 3e38f, -3e38f};
     SfFx f;
     LnvGpuTexture tex;
@@ -919,6 +925,7 @@ static void ef_crop(unsigned char *px, LnvRect keep)
 /* A shader gets everything it may ask for: as far as the outset reaches, also beside the clip, beside the canvas and in every direction. */
 static void run_custom_outset(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const int way[8][2] = {{12, 0}, {-12, 0}, {0, 12}, {0, -12}, {8, 8}, {-8, 8}, {30, -30}, {-41, 3}};
     SfFx f;
     const char *name;
@@ -978,6 +985,7 @@ static void ef_draw_full(LnvCanvas *c, void *user)
 /* A picture that fills its box keeps the box, and its last pixels are found beside it: near, far away and in a blur. */
 static void run_custom_clamp(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const int way[6][2] = {{9, 0}, {-9, 4}, {0, 17}, {3, -17}, {150, 90}, {-150, -90}};
     SfFx f;
     const char *name;
@@ -1043,6 +1051,7 @@ static void run_custom_clamp(LnvGpuBackend backend)
 /* All passes, each on what the one before has made; in a chain at every place; with the opacity of the layer. */
 static void run_custom_chain(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     const char *name;
     EfScene s = ef_scene(0, &name);
@@ -1124,6 +1133,7 @@ static void ef_draw_backdrop(LnvCanvas *c, void *user)
 /* Behind a pane of glass: only there, with the box of the glass, and the last pixels repeat where the canvas ends. */
 static void run_custom_backdrop(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     EfBox b;
     LnvFilterOp op = ef_own(lnv_filter_effect_r2d_test_filter(), 1.0f, 12.0f, 12.0f, -7.0f);
@@ -1188,6 +1198,7 @@ static void ef_draw_mask(LnvCanvas *c, void *user)
 /* The masks of the guide: by brightness, and with a soft edge. */
 static void run_effects_masks(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     LnvFilterOp op = lnv_effect_luminance_to_alpha();
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
@@ -1208,6 +1219,7 @@ static void run_effects_masks(LnvGpuBackend backend)
 /* In a target that stores linear light the shader works on the same numbers, and what it returns looks the same. */
 static void run_custom_linear(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f[2];
     const char *name;
     EfScene s = ef_scene(0, &name);
@@ -1332,6 +1344,7 @@ static void ef_log_refused(void *user, const LnvLogRecord *rec)
 /* An effect that the driver does not take: the picture is there without it, and the next frame as well. */
 static void run_custom_broken_shader(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const uint32_t junk[16] = {0x43425844u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u};
     SfFx f;
     const char *name;
@@ -1392,6 +1405,7 @@ static void ef_draw_many(LnvCanvas *c, void *user)
 /* Many effects in one frame: the list of them grows while the first ones wait to be drawn. */
 static void run_custom_many(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     static EfMany m;
     uint32_t i, round;
@@ -1412,6 +1426,7 @@ static void run_custom_many(LnvGpuBackend backend)
 /* Without memory in every place, and after the device was lost: the next picture is right again. */
 static void run_effects_oom(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
     unsigned char map[EF_MAP * EF_MAP * 4];
     SfFx f;
@@ -1436,17 +1451,19 @@ static void run_effects_oom(LnvGpuBackend backend)
     memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
     for (i = 0; i < 400; i += sf_failure_step(backend, 23)) {
         LnvResult r;
+        bool whole;
         lnv_render2d_destroy(f.r2d);
         f.r2d = NULL;
         LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
         lnv_tracking_allocator_fail_after(&f.tracker, i);
         r = sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s);
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        whole = sf_whole(&f, r);
         if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", i, (int)r);
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s));
         sf_read(&f);
         sf_expect_same(&f, want, "after allocation");
-        if (r == LNV_OK) break;
+        if (whole) break;
     }
     LNV_CHECK(i > 10 && i < 400);
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));

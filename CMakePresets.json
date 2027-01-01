@@ -107,6 +107,22 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "LNV_BUILD_SHARED": "ON" }
     },
     {
+      "name": "android-package-arm64",
+      "inherits": "android-arm64-release",
+      "displayName": "Android package: the libraries for devices (cross; needs ANDROID_NDK_HOME, NDK r30)",
+      "description": "Build this and the one for x86_64, then tools/android/package_aar.py makes the AAR of them (docs/guides/10-android-app.md).",
+      "cacheVariables": {
+        "LNV_BUILD_TESTS": "OFF", "LNV_BUILD_EXAMPLES": "OFF", "LNV_BUILD_APPS": "OFF", "LNV_BUILD_BENCHMARKS": "OFF", "LNV_HOST_TOOLS": "OFF",
+        "LNV_ENABLE_SVG": "ON"
+      }
+    },
+    {
+      "name": "android-package-x86_64",
+      "inherits": "android-package-arm64",
+      "displayName": "Android package: the libraries for emulators on PCs",
+      "cacheVariables": { "ANDROID_ABI": "x86_64" }
+    },
+    {
       "name": "ios-arm64-release",
       "displayName": "iOS arm64 Release (cross; needs a Mac with Xcode)",
       "description": "For iPhone and iPad. Static libraries; nothing is signed. The test programs are compiled and linked, not run.",
@@ -160,6 +176,8 @@
     { "name": "macos-clang-release", "configurePreset": "macos-clang-release" },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug" },
     { "name": "android-arm64-release", "configurePreset": "android-arm64-release" },
+    { "name": "android-package-arm64", "configurePreset": "android-package-arm64" },
+    { "name": "android-package-x86_64", "configurePreset": "android-package-x86_64" },
     { "name": "ios-arm64-release", "configurePreset": "ios-arm64-release" },
     { "name": "ios-sim-arm64-debug", "configurePreset": "ios-sim-arm64-debug" },
     { "name": "ios-package-device", "configurePreset": "ios-package-device", "targets": ["install"] },

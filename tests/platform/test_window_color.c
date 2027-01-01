@@ -8,6 +8,7 @@
 #include "lnv_test.h"
 
 #include "platform_internal.h"
+#include "window_color_android.h"
 #include "window_color_apple.h"
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
 #  include "window_color_win32.h"
@@ -328,6 +329,31 @@ static void test_color_apple(void)
     }
 }
 
+static void test_color_android(void)
+{
+    static const struct { LnvAndroidScreen_ screen; LnvDisplayColor kind; float headroom, max_headroom; } k[] = {
+        {{false, false, 1.0f, 0.0f}, LNV_DISPLAY_COLOR_SRGB, 1.0f, 1.0f},
+        {{true, false, 1.0f, 0.0f}, LNV_DISPLAY_COLOR_WIDE, 1.0f, 1.0f},     /* Android 8 to 14 */
+        {{true, true, 1.0f, 0.0f}, LNV_DISPLAY_COLOR_HDR, 1.0f, 1.0f},       /* 15 does not say how much there can be */
+        {{true, true, 2.5f, 0.0f}, LNV_DISPLAY_COLOR_HDR, 2.5f, 2.5f},
+        {{true, true, 1.0f, 6.0f}, LNV_DISPLAY_COLOR_HDR, 1.0f, 6.0f},
+        {{true, true, 7.0f, 6.0f}, LNV_DISPLAY_COLOR_HDR, 7.0f, 7.0f},
+        {{true, true, 1.0f, 1.0f}, LNV_DISPLAY_COLOR_WIDE, 1.0f, 1.0f},      /* it says, but it has none */
+        {{false, true, 1.0f, 1.0f}, LNV_DISPLAY_COLOR_SRGB, 1.0f, 1.0f},
+        {{true, false, 3.0f, 6.0f}, LNV_DISPLAY_COLOR_WIDE, 1.0f, 1.0f},     /* no window can ask for it */
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k); ++i) {
+        LnvWindowDisplayColor c;
+        memset(&c, 0xAB, sizeof(c));
+        lnv_android_display_color_(&k[i].screen, &c);
+        if (c.size != sizeof(c) || c.kind != k[i].kind || c.headroom != k[i].headroom || c.max_headroom != k[i].max_headroom || c.white != 1.0f ||
+            c.white_nits != 0.0f) {
+            lnv_test_failf(__FILE__, __LINE__, "row %u: kind %u, %f of %f", (unsigned)i, (unsigned)c.kind, (double)c.headroom, (double)c.max_headroom);
+        }
+    }
+}
+
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
 
 /* A screen: `gdi` is the number in "\\.\DISPLAY1", the same for screens that show the same picture. */
@@ -533,6 +559,7 @@ LNV_TEST_SUITE(window_color) = {
     {"color.window", test_color_window},
     {"color.live", test_color_live},
     {"color.apple", test_color_apple},
+    {"color.android", test_color_android},
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
     {"color.win32", test_color_windows},
 #endif

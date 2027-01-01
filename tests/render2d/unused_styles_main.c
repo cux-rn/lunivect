@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     lnv_canvas_draw_text_decorations(c, NULL, lnv_vec2(0.0f, 0.0f), paint.color);
 #endif
 #if defined(LNV_TEST_WITH_UI)
-    r += (int)lnv_ui_register_builtin_widgets(NULL, LNV_WIDGETS_LAYOUT);
+    r += (int)(lnv_ui_register_builtin_widgets)(NULL, LNV_WIDGETS_LAYOUT);   /* the function: it has all groups */
     r += (int)lnv_ui_icon_register(NULL, NULL, NULL);
 #endif
 #if defined(LNV_TEST_USE_ALL_PARTS)
@@ -90,9 +90,14 @@ int main(int argc, char **argv)
         layer.blend = LNV_CANVAS_BLEND_OVERLAY;
         lnv_canvas_push_blend_layer(c, &layer);
         {
-            const LnvFilterOp effect = lnv_effect_vignette(0.5f, 0.5f, 0.5f, colors[0]);
-            layer.filters = &effect;
-            layer.filter_count = 1u;
+            const LnvGpuTexture table = {0u};
+            LnvFilterOp effect[4];
+            effect[0] = lnv_effect_vignette(0.5f, 0.5f, 0.5f, colors[0]);
+            effect[1] = lnv_filter_color_lut(table, LNV_FILTER_LUT_CUBE);
+            effect[2] = lnv_filter_outline(2.0f, colors[0]);
+            effect[3] = lnv_filter_bloom(8.0f, 1.0f);
+            layer.filters = effect;
+            layer.filter_count = 4u;
             lnv_canvas_push_layer(c, &layer);
             lnv_canvas_pop(c);
         }

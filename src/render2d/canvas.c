@@ -1181,8 +1181,7 @@ static void r2d_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     new_ce.meta[3] = (float)LNV_R2D_CLIP_FLAG_MASK;
     new_ce.mask_rect[0] = (float)lx0;
     new_ce.mask_rect[1] = (float)ly0;
-    new_ce.mask_rect[2] = 1.0f / (float)c->r2d->passes[mask_pass].tex_w;
-    new_ce.mask_rect[3] = 1.0f / (float)c->r2d->passes[mask_pass].tex_h;
+    new_ce.mask_rect[2] = (float)mask_pass;   /* lnv_r2d_place_passes_ knows more */
     res = lnv_r2d_push_clip_(c->r2d, &new_ce, &new_chunk, &new_idx);
     if (res != LNV_OK) {
         lnv_r2d_pass_discard_empty_(c->r2d, mask_pass);

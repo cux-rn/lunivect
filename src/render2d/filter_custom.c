@@ -215,7 +215,6 @@ static LnvR2dFilterImage_ r2d_flt_custom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
     rows.v[1][3] = cu->unit;
     rows.v[2][3] = lnv_r2d_is_linear_(&b->r->canvas, b->color_format) ? 1.0f : 0.0f;
     cur = image;
-    lnv_r2d_pass_retain_(b->r, image.pass);   /* read until the end; releasing it before does nothing */
     for (k = 0u; k < n && b->result == LNV_OK; ++k) {
         LnvR2dBox_ box = r2d_flt_box_fit(k + 1u == n ? out : seen, b->clip, b->r->caps.max_texture_2d);
         if (cu->tex_id != 0u) {
@@ -243,12 +242,8 @@ static LnvR2dFilterImage_ r2d_flt_custom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
         if (b->result != LNV_OK) break;
         b->r->passes[next.pass].filter->custom = cu;
         b->r->passes[next.pass].filter->params.size[2] = s->mode != LNV_FILTER_TILE_DECAL ? 1.0f : 0.0f;
-        if (blur && cu->tex_id == 0u && soft.pass != image.pass && (shares || k + 1u == n)) r2d_flt_done(b, &soft);
-        if (cur.pass != image.pass) r2d_flt_done(b, &cur);
         cur = next;
     }
-    lnv_r2d_pass_unretain_(b->r, image.pass);
-    r2d_flt_done(b, &image);
     return cur;
 }
 

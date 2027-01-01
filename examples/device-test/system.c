@@ -6,6 +6,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define DT_COPIED "Lunivect 剪贴板 8642"
@@ -68,6 +69,44 @@ static void dt_picture(DtPages *p)
     if (got.width == DT_SIDE && got.height == DT_SIDE && memcmp(got.rgba8, pixels, sizeof(pixels)) == 0) dt_result(p, DT_ACTION_IMAGE, "读回来的一样");
     else dt_result(p, DT_ACTION_IMAGE, "读回来的不一样（%u × %u）", got.width, got.height);
     lnv_platform_clipboard_free(p->sys.platform, got.rgba8);
+}
+
+/* What the system does not take leaves what was there: Android has no room for more than about a megabyte at a time. */
+bool dt_system_too_much(DtPages *p)
+{
+    LnvPlatform *platform = p->sys.platform;
+    static const char ours[] = "what stays";
+    const size_t most = 3u * 1024u * 1024u;
+    LnvClipboardItem items[2];
+    uint8_t *text = (uint8_t *)malloc(most), *data = NULL;
+    size_t size = 0u;
+    bool good;
+    LnvResult r;
+    if (text == NULL) return false;
+    memset(text, 'x', most);
+    memset(items, 0, sizeof(items));
+    items[0].mime_type = "application/x-lunivect-test";
+    items[0].data = (const uint8_t *)ours;
+    items[0].size = sizeof(ours) - 1u;
+    r = lnv_platform_clipboard_set_data(platform, items, 1u);
+    good = r == LNV_OK || r == LNV_ERR_UNSUPPORTED;
+    if (r == LNV_OK) {
+        items[1].mime_type = "text/plain";
+        items[1].data = text;
+        items[1].size = most;
+        items[0].data = (const uint8_t *)"another one";
+        r = lnv_platform_clipboard_set_data(platform, items, 2u);
+        if (r != LNV_OK) {
+            r = lnv_platform_clipboard_get_data(platform, items[0].mime_type, &data, &size);
+            good = r == LNV_OK && size == sizeof(ours) - 1u && memcmp(data, ours, size) == 0;
+            lnv_platform_clipboard_free(platform, data);
+        } else {
+            dt_report_line(p->report, "系统：剪贴板收下了 %u 字节", (unsigned)most);
+        }
+        (void)lnv_platform_clipboard_set_text(platform, DT_COPIED);
+    }
+    free(text);
+    return good;
 }
 
 static void dt_formats(DtPages *p)
@@ -201,10 +240,25 @@ static void dt_ask(DtPages *p, DtAction a)
     else dt_plain(p, a, r, "");
 }
 
+LnvResult dt_system_read(DtPages *p, const char *uri, uint64_t size, uint32_t *out_ms)
+{
+    const int64_t began = lnv_time_now_ns();
+    uint64_t got, said;
+    const LnvResult r = dt_read(p, uri, NULL, &got, &said);
+    *out_ms = (uint32_t)((lnv_time_now_ns() - began) / LNV_NS_PER_MS);
+    return r == LNV_OK && (got != size || said != size) ? LNV_ERR_IO : r;
+}
+
 void dt_system_event(DtPages *p, const LnvEvent *ev)
 {
     const LnvFileDialogEventData *d = &ev->u.dialog;
     DtAction a;
+    if (ev->type == LNV_EVENT_OPEN_FILES && ev->u.open_files.count != 0u) {
+        p->sys.opened_with += 1u;
+        dt_pages_log(p, "别的程序用这个程序打开了文件");
+        dt_opened(p, DT_ACTION_OPEN, ev->u.open_files.paths[0]);
+        return;
+    }
     if (ev->type != LNV_EVENT_FILE_DIALOG || p->sys.asked == 0u || d->request_id != p->sys.asked) return;
     a = (DtAction)(p->sys.asked - 1u);
     p->sys.asked = 0u;

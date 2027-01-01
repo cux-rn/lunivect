@@ -6005,6 +6005,32 @@ static void test_present_callback_layout_and_queue(void)
     LNV_CHECK_EQ_U64(info.flags, LNV_PRESENT_INFO_DROPPED);
     LNV_CHECK(info.actual_display_ns == -1);
 
+    /* Android's Vulkan tells of a frame with the fifth or the eighth after it (KI-2275): while they follow each other it is waited for ... */
+    lnv_app_present_queue_clear_(&q);
+    for (fno = 1u; fno <= 8u; ++fno) {
+        LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 6u, fno, fno, (int64_t)fno * 8333333, 8333333, 8333333, &evicted));
+        LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 6u, (int64_t)fno * 8333333, &info));
+        LNV_CHECK_EQ_U64((uint64_t)lnv_app_present_queue_earliest_deadline_(&q, 0), fno * 8333333u + 33333332u);
+    }
+    LNV_CHECK(lnv_app_present_queue_apply_feedback_(&q, 1u, 25000000, 0u));
+    LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 6u, 8 * 8333333, &info));
+    LNV_CHECK_EQ_U64(info.frame_number, 1u);
+    LNV_CHECK_EQ_U64((uint64_t)info.actual_display_ns, 25000000u);
+    /* ... when they stop, no longer than for the last one alone ... */
+    LNV_CHECK(!lnv_app_present_queue_pop_ready_(&q, 6u, 8 * 8333333 + 33333331, &info));
+    for (fno = 2u; fno <= 8u; ++fno) {
+        LNV_CHECK(lnv_app_present_queue_pop_ready_(&q, 6u, 8 * 8333333 + 33333332, &info));
+        LNV_CHECK_EQ_U64(info.frame_number, fno);
+        LNV_CHECK(info.actual_display_ns == -1);
+    }
+    /* ... and if nothing is said while they go on, not forever. */
+    for (fno = 1u; fno <= 30u; ++fno) {
+        LNV_CHECK(!lnv_app_present_queue_push_sc_(&q, 6u, fno, fno, (int64_t)fno * 8333333, 8333333, 8333333, &evicted));
+        while (lnv_app_present_queue_pop_ready_(&q, 6u, (int64_t)fno * 8333333, &info)) LNV_CHECK(info.actual_display_ns == -1);
+        LNV_CHECK(q.count <= 14u);
+    }
+    LNV_CHECK_EQ_U64(q.count, 14u);
+
     lnv_app_present_queue_clear_(&q);
     LNV_CHECK_EQ_U64(q.count, 0u);
 }

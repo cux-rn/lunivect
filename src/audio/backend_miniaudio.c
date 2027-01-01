@@ -7,8 +7,9 @@
  * are exported from liblunivect.
  */
 #include "audio_internal.h"
-#if defined(LNV_PLATFORM_IOS)
-#include "session_ios.h"
+#if defined(LNV_PLATFORM_IOS) || defined(LNV_PLATFORM_ANDROID)
+#  define LNV_MA_PHONE_ 1            /* the system says whose turn it is to be heard */
+#include "session_phone.h"
 #include "lunivect/core/thread.h"
 #endif
 
@@ -299,7 +300,7 @@ typedef struct LnvMaEngine_ {
     ma_context              ctx;
     ma_allocation_callbacks alloc_cb;
     bool                    ctx_inited;
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     LnvMutex                lock;       /* of `outputs`: in the background they are stopped by whoever hears of it, at once */
     struct LnvMaOutput_    *outputs;
     void                   *watch;      /* NULL without `lock` too */
@@ -312,7 +313,7 @@ typedef struct LnvMaOutput_ {
     bool         device_inited;
     bool         is_alsa_hw;
     LnvAtomicU32 self_stopping; /* set before WE stop/uninit the device; its "stopped" notice is then ours */
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     struct LnvMaOutput_ *next;
     LnvAtomicU64 latency_ns;    /* what the system says it is; 0: not known */
 #endif
@@ -340,7 +341,7 @@ static void lnv_ma_data_cb_(ma_device *pDevice, void *pOutput, const void *pInpu
                                   * (uint64_t)(pDevice->playback.internalPeriods > 0u ? pDevice->playback.internalPeriods : 2u);
         latency_ns = (int64_t)((double)total_lat_frames * 1e9 / (double)pDevice->sampleRate);
     }
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     {
         const int64_t told = (int64_t)lnv_atomic_load_u64(&((const LnvMaOutput_ *)(const void *)pDevice)->latency_ns, LNV_ORDER_RELAXED);
         if (told > 0) latency_ns = told;
@@ -357,13 +358,14 @@ static void lnv_ma_notification_cb_(const ma_device_notification *pNotification)
     if (pNotification == NULL || pNotification->pDevice == NULL) return;
     output = (LnvAudioOutput *)pNotification->pDevice->pUserData;
     if (output == NULL) return;
-#if defined(LNV_PLATFORM_IOS)
-    /* The rest of it comes from session_ios.m, which knows why. */
-    if (pNotification->type == ma_device_notification_type_stopped
-        && lnv_atomic_load_u32(&((const LnvMaOutput_ *)(const void *)pNotification->pDevice)->self_stopping, LNV_ORDER_SEQ_CST) == 0u) {
-        lnv_audio_session_stopped_(&output->engine->session);
+    if (output->engine->sleeps) {
+        /* The rest of it comes from session_ios.m or session_android.c, which know why. */
+        if (pNotification->type == ma_device_notification_type_stopped
+            && lnv_atomic_load_u32(&((const LnvMaOutput_ *)(const void *)pNotification->pDevice)->self_stopping, LNV_ORDER_SEQ_CST) == 0u) {
+            lnv_audio_session_stopped_(&output->engine->session);
+        }
+        return;
     }
-#else
     if (pNotification->type == ma_device_notification_type_rerouted) {
         lnv_atomic_store_u32(&output->backend_default_changed, 1u, LNV_ORDER_RELEASE);
     } else if (pNotification->type == ma_device_notification_type_stopped) {
@@ -377,31 +379,31 @@ static void lnv_ma_notification_cb_(const ma_device_notification *pNotification)
     } else if (pNotification->type == ma_device_notification_type_interruption_began) {
         lnv_atomic_store_u32(&output->backend_disconnect_flag, 1u, LNV_ORDER_RELEASE);
     }
-#endif
 }
 
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
 
-static void lnv_ma_ios_tell_latency_(LnvMaOutput_ *mo)
+static void lnv_ma_phone_tell_latency_(LnvMaOutput_ *mo)
 {
-    lnv_atomic_store_u64(&mo->latency_ns, (uint64_t)lnv_audio_ios_latency_ns_(), LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&mo->latency_ns, (uint64_t)lnv_audio_phone_latency_ns_(), LNV_ORDER_RELAXED);
 }
 
 /* Any thread. */
-static void lnv_ma_ios_news_(void *user, LnvAudioIosNews_ news)
+static void lnv_ma_phone_news_(void *user, LnvAudioPhoneNews_ news)
 {
     LnvAudioEngine *engine = (LnvAudioEngine *)user;
     LnvMaEngine_ *me = (LnvMaEngine_ *)engine->backend_data;
     LnvMaOutput_ *mo;
     switch (news) {
-    case LNV_AUDIO_IOS_TAKEN_: lnv_audio_session_taken_(&engine->session); break;
-    case LNV_AUDIO_IOS_GIVEN_: lnv_audio_session_given_(&engine->session, false); break;
-    case LNV_AUDIO_IOS_GO_ON_: lnv_audio_session_given_(&engine->session, true); break;
-    case LNV_AUDIO_IOS_STOPPED_: lnv_audio_session_stopped_(&engine->session); break;
-    case LNV_AUDIO_IOS_UNPLUGGED_: lnv_audio_session_unplugged_(&engine->session); break;
-    case LNV_AUDIO_IOS_BROKEN_: lnv_audio_session_broken_(&engine->session); break;
-    case LNV_AUDIO_IOS_FRONT_: lnv_audio_session_away_(&engine->session, false); break;
-    case LNV_AUDIO_IOS_AWAY_:
+    case LNV_AUDIO_PHONE_TAKEN_: lnv_audio_session_taken_(&engine->session, false); break;
+    case LNV_AUDIO_PHONE_LOST_: lnv_audio_session_taken_(&engine->session, true); break;
+    case LNV_AUDIO_PHONE_GIVEN_: lnv_audio_session_given_(&engine->session, false); break;
+    case LNV_AUDIO_PHONE_GO_ON_: lnv_audio_session_given_(&engine->session, true); break;
+    case LNV_AUDIO_PHONE_STOPPED_: lnv_audio_session_stopped_(&engine->session); break;
+    case LNV_AUDIO_PHONE_UNPLUGGED_: lnv_audio_session_unplugged_(&engine->session); break;
+    case LNV_AUDIO_PHONE_BROKEN_: lnv_audio_session_broken_(&engine->session); break;
+    case LNV_AUDIO_PHONE_FRONT_: lnv_audio_session_away_(&engine->session, false); break;
+    case LNV_AUDIO_PHONE_AWAY_:
         /* The program may be put to sleep before the owner looks again: the sound would break off anywhere, and begin with a crackle. */
         lnv_audio_session_away_(&engine->session, true);
         lnv_mutex_lock(&me->lock);
@@ -413,14 +415,14 @@ static void lnv_ma_ios_news_(void *user, LnvAudioIosNews_ news)
         break;
     default: break;
     }
-    if (news == LNV_AUDIO_IOS_REROUTED_ || news == LNV_AUDIO_IOS_UNPLUGGED_) {
+    if (news == LNV_AUDIO_PHONE_REROUTED_ || news == LNV_AUDIO_PHONE_UNPLUGGED_) {
         lnv_mutex_lock(&me->lock);
-        for (mo = me->outputs; mo != NULL; mo = mo->next) lnv_ma_ios_tell_latency_(mo);
+        for (mo = me->outputs; mo != NULL; mo = mo->next) lnv_ma_phone_tell_latency_(mo);
         lnv_mutex_unlock(&me->lock);
     }
 }
 
-static void lnv_ma_ios_list_(LnvAudioEngine *engine, LnvMaOutput_ *mo, bool in)
+static void lnv_ma_phone_list_(LnvAudioEngine *engine, LnvMaOutput_ *mo, bool in)
 {
     LnvMaEngine_ *me = (LnvMaEngine_ *)engine->backend_data;
     LnvMaOutput_ **at;
@@ -438,6 +440,7 @@ static void lnv_ma_ios_list_(LnvAudioEngine *engine, LnvMaOutput_ *mo, bool in)
 
 /* The system asks for up to 4096 frames at a time while the screen is locked. miniaudio allows as many as it asked for in the beginning,
  * and gives nothing at all for more: music would end with the screen. */
+#if defined(LNV_PLATFORM_IOS)
 static void lnv_ma_ios_large_blocks_(ma_device *dev)
 {
     AudioUnit unit = (AudioUnit)dev->coreaudio.audioUnitPlayback;
@@ -446,6 +449,7 @@ static void lnv_ma_ios_large_blocks_(ma_device *dev)
     (void)AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0u, &most, (UInt32)sizeof(most));
     (void)AudioUnitInitialize(unit);           /* if it fails, to start it does too, and says so */
 }
+#endif
 
 static LnvResult lnv_ma_output_start_(LnvAudioOutput *output)
 {
@@ -453,21 +457,25 @@ static LnvResult lnv_ma_output_start_(LnvAudioOutput *output)
     LnvMaOutput_ *mo = (LnvMaOutput_ *)output->backend_output;
     ma_result mr;
     if (mo == NULL || !mo->device_inited) return LNV_ERR_PRECONDITION;
-    if (!lnv_audio_ios_activate_(true)) return LNV_ERR_BUSY;           /* a call has it */
+    if (!lnv_audio_phone_activate_(me->watch, true)) return LNV_ERR_BUSY;          /* a call has it */
     me->active = true;
-    lnv_ma_ios_tell_latency_(mo);
+    lnv_ma_phone_tell_latency_(mo);
     lnv_atomic_store_u32(&mo->self_stopping, 0u, LNV_ORDER_SEQ_CST);
     mr = ma_device_start(&mo->device);
+#if defined(LNV_PLATFORM_ANDROID)
+    /* What it played on may be gone since it was stopped: it is opened again. Once, or it would be for ever. */
+    if (mr != MA_SUCCESS && !output->broken) lnv_audio_session_broken_(&output->engine->session);
+#endif
     return mr == MA_SUCCESS ? LNV_OK : lnv_ma_result_to_lnv_(mr);
 }
 
 /* The last output is gone: the sound belongs to the others again. */
-static void lnv_ma_ios_let_go_(LnvAudioEngine *engine)
+static void lnv_ma_phone_let_go_(LnvAudioEngine *engine)
 {
     LnvMaEngine_ *me = (LnvMaEngine_ *)engine->backend_data;
     if (!engine->sleeps || !me->active || me->outputs != NULL) return;
     me->active = false;
-    (void)lnv_audio_ios_activate_(false);
+    (void)lnv_audio_phone_activate_(me->watch, false);
 }
 
 #else
@@ -523,21 +531,18 @@ static LnvResult lnv_ma_engine_init_(LnvAudioEngine *engine)
     }
     me->ctx_inited = true;
     engine->backend_data = me;
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     if (!engine->force_null_backend) {
         LnvResult r = lnv_mutex_init(&me->lock);
         if (r == LNV_OK) {
-            me->watch = lnv_audio_ios_watch_(lnv_ma_ios_news_, engine);
-            if (me->watch == NULL) {
-                lnv_mutex_destroy(&me->lock);
-                r = LNV_ERR_OUT_OF_MEMORY;
-            }
+            r = lnv_audio_phone_watch_(lnv_ma_phone_news_, engine, &me->watch);
+            if (r != LNV_OK) lnv_mutex_destroy(&me->lock);
         }
-        if (r != LNV_OK) {
+        if (r != LNV_OK && r != LNV_ERR_UNSUPPORTED) {
             lnv_ma_engine_shutdown_(engine);
             return r;
         }
-        engine->sleeps = true;
+        engine->sleeps = r == LNV_OK;
     }
 #endif
     return LNV_OK;
@@ -547,9 +552,9 @@ static void lnv_ma_engine_shutdown_(LnvAudioEngine *engine)
 {
     LnvMaEngine_ *me = (LnvMaEngine_ *)engine->backend_data;
     if (me == NULL) return;
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     if (me->watch != NULL) {
-        lnv_audio_ios_unwatch_(me->watch);
+        lnv_audio_phone_unwatch_(me->watch);
         lnv_mutex_destroy(&me->lock);
     }
 #endif
@@ -712,9 +717,9 @@ static LnvResult lnv_ma_init_device_(LnvAudioEngine *engine,
         cfg.playback.shareMode = ma_share_mode_exclusive;
         mr = ma_device_init(&me->ctx, &cfg, out_dev);
     }
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     /* A session that has never been on may not know its channels yet. */
-    if (mr != MA_SUCCESS && engine->sleeps && lnv_audio_ios_activate_(true)) {
+    if (mr != MA_SUCCESS && engine->sleeps && lnv_audio_phone_activate_(me->watch, true)) {
         me->active = true;
         mr = ma_device_init(&me->ctx, &cfg, out_dev);
     }
@@ -806,10 +811,12 @@ static void lnv_ma_fill_chain_info_(LnvAudioOutput *output, const ma_device *dev
 static LnvResult lnv_ma_ready_(LnvAudioOutput *output, LnvMaOutput_ *mo)
 {
     ma_result mr;
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     if (output->engine->sleeps) {
+#if defined(LNV_PLATFORM_IOS)
         lnv_ma_ios_large_blocks_(&mo->device);
-        lnv_ma_ios_list_(output->engine, mo, true);
+#endif
+        lnv_ma_phone_list_(output->engine, mo, true);
         return LNV_OK;
     }
 #else
@@ -862,8 +869,8 @@ static void lnv_ma_output_close_(LnvAudioOutput *output)
 {
     LnvMaOutput_ *mo = (LnvMaOutput_ *)output->backend_output;
     if (mo == NULL) return;
-#if defined(LNV_PLATFORM_IOS)
-    lnv_ma_ios_list_(output->engine, mo, false);
+#if defined(LNV_MA_PHONE_)
+    lnv_ma_phone_list_(output->engine, mo, false);
 #endif
     if (mo->device_inited) {
         lnv_ma_mark_self_stop_(mo);
@@ -872,8 +879,8 @@ static void lnv_ma_output_close_(LnvAudioOutput *output)
     }
     lnv_free(output->alloc, mo, sizeof(LnvMaOutput_), LNV_ALIGNOF(LnvMaOutput_));
     output->backend_output = NULL;
-#if defined(LNV_PLATFORM_IOS)
-    lnv_ma_ios_let_go_(output->engine);
+#if defined(LNV_MA_PHONE_)
+    lnv_ma_phone_let_go_(output->engine);
 #endif
 }
 
@@ -890,8 +897,8 @@ static LnvResult lnv_ma_output_reopen_(LnvAudioOutput *output, const char *new_d
     if (new_mo == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(new_mo, 0, sizeof(*new_mo));
 
-#if defined(LNV_PLATFORM_IOS)
-    lnv_ma_ios_list_(output->engine, old_mo, false);
+#if defined(LNV_MA_PHONE_)
+    lnv_ma_phone_list_(output->engine, old_mo, false);
 #endif
     /* Stop old device first so exclusive locks are released before probing/opening the replacement. */
     if (old_mo->device_inited) {
@@ -914,12 +921,12 @@ static LnvResult lnv_ma_output_reopen_(LnvAudioOutput *output, const char *new_d
     lnv_free(output->alloc, old_mo, sizeof(LnvMaOutput_), LNV_ALIGNOF(LnvMaOutput_));
 
     r = lnv_ma_ready_(output, new_mo);
-#if defined(LNV_PLATFORM_IOS)
+#if defined(LNV_MA_PHONE_)
     if (r == LNV_OK && output->engine->sleeps) r = lnv_ma_output_start_(output);
 #endif
     if (r != LNV_OK) {
-#if defined(LNV_PLATFORM_IOS)
-        lnv_ma_ios_list_(output->engine, new_mo, false);
+#if defined(LNV_MA_PHONE_)
+        lnv_ma_phone_list_(output->engine, new_mo, false);
 #endif
         lnv_ma_mark_self_stop_(new_mo);
         ma_device_uninit(&new_mo->device);

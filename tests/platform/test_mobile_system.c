@@ -197,6 +197,125 @@ static void test_save_name(void)
     lnv_strbuf_destroy(&b);
 }
 
+static void test_endings(void)
+{
+    static const LnvFileDialogFilter pictures = {"p", "*.png;*.jpg"}, texts = {"t", "txt; .md"}, any = {"a", "*"}, none = {"n", " ;"};
+    const LnvFileDialogFilter k_two[] = {pictures, texts}, k_all[] = {pictures, any, texts};
+    LnvStrBuf b;
+    lnv_strbuf_init(&b, lnv_default_allocator());
+    LNV_CHECK_OK(lnv_mobile_endings_(NULL, 0u, &b));
+    LNV_CHECK_OK(lnv_mobile_endings_(&none, 1u, &b));
+    LNV_CHECK_EQ_U64(b.len, 0u);
+    LNV_CHECK_OK(lnv_mobile_endings_(k_two, 2u, &b));
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&b), "png\njpg\ntxt\nmd") == 0);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "|"));     /* what was there stays */
+    LNV_CHECK_OK(lnv_mobile_endings_(k_all, 3u, &b));  /* one of them takes any file, so there is nothing to leave out */
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&b), "png\njpg\ntxt\nmd|") == 0);
+    lnv_strbuf_destroy(&b);
+}
+
+/* What Android says there is on the clipboard, and what of it can be had here. */
+static void test_clip_types(void)
+{
+    static const struct { const char *says, *list; } K[] = {
+        {"", ""},
+        {"text/plain\n", "text/plain;text/plain;charset=utf-8;"},
+        {"text/html\n", "text/html;text/plain;charset=utf-8;text/plain;"},          /* its text is beside it */
+        {"text/uri-list\n", "text/uri-list;text/plain;charset=utf-8;text/plain;"},
+        {"image/png\napplication/x-own", "image/png;application/x-own;image/bmp;"},
+        {"image/*\n*/*\n\nno type\n", "image/bmp;"},
+        {"image/bmp\n", "image/bmp;"},
+    };
+    LnvStrBuf out;
+    uint32_t i;
+    lnv_strbuf_init(&out, lnv_default_allocator());
+    for (i = 0u; i < LNV_ARRAY_COUNT(K); ++i) {
+        LnvClipListBuilder_ b;
+        size_t at;
+        lnv_strbuf_clear(&out);
+        lnv_platform_clip_list_init_(&b, &out);
+        LNV_CHECK_OK(lnv_mobile_clip_types_(&b, lnv_str_from_cstr(K[i].says)));
+        for (at = 0u; at < out.len; ++at) if (out.data[at] == '\0') out.data[at] = ';';
+        if (strcmp(lnv_strbuf_cstr(&out), K[i].list) != 0) lnv_test_failf(__FILE__, __LINE__, "%u: %s, not %s", (unsigned)i, lnv_strbuf_cstr(&out), K[i].list);
+    }
+    {
+        char line[600];                                /* longer than any type can be: not a reason to stop */
+        LnvClipListBuilder_ b;
+        memset(line, 'x', sizeof(line));
+        memcpy(line + 588, "\ntext/plain", 12u);
+        lnv_strbuf_clear(&out);
+        lnv_platform_clip_list_init_(&b, &out);
+        LNV_CHECK_OK(lnv_mobile_clip_types_(&b, lnv_str_make(line, sizeof(line) - 1u)));
+        LNV_CHECK_EQ_U64(b.count, 2u);
+    }
+    lnv_strbuf_destroy(&out);
+}
+
+/* Where there are paths and addresses, only the addresses are the backend's. */
+static uint32_t g_address_asked;
+static LnvResult address_open(LnvPlatform *p, const char *uri, uint32_t flags, LnvFilePart_ *out)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(flags);
+    LNV_UNUSED(uri);
+    LNV_UNUSED(out);
+    g_address_asked += 1u;
+    return LNV_ERR_BUSY;
+}
+static LnvResult address_name(LnvPlatform *p, const char *uri, LnvStrBuf *out)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(uri);
+    return lnv_strbuf_append_cstr(out, "holiday.jpg");
+}
+static LnvResult address_token(LnvPlatform *p, const char *uri, uint32_t flags, LnvStrBuf *out)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(flags);
+    return lnv_strbuf_append_cstr(out, uri);
+}
+
+static void test_addresses(void)
+{
+    static const char content[] = "content://com.example/7", missing[] = "no-such-folder-here/a.txt";
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformFile *f = NULL;
+    const LnvPlatformBackendIface *plain;
+    LnvPlatformBackendIface be;
+    LnvStrBuf b;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK(lnv_mobile_is_uri_(content) && lnv_mobile_is_uri_("file:///a") && !lnv_mobile_is_uri_("/content:/a") && !lnv_mobile_is_uri_(""));
+    LNV_CHECK_EQ_INT(lnv_platform_file_open_uri(p, content, LNV_PLATFORM_FILE_READ, &f), LNV_ERR_UNSUPPORTED);     /* this one has none */
+    plain = p->be;
+    be = *plain;
+    be.file_open = address_open;
+    be.file_name = address_name;
+    be.file_token = address_token;
+    be.file_paths = true;
+    p->be = &be;
+    lnv_strbuf_init(&b, lnv_default_allocator());
+    LNV_CHECK_EQ_INT(lnv_platform_file_open_uri(p, content, LNV_PLATFORM_FILE_READ, &f), LNV_ERR_BUSY);
+    LNV_CHECK(g_address_asked == 1u && f == NULL);
+    LNV_CHECK_EQ_INT(lnv_platform_file_open_uri(p, missing, LNV_PLATFORM_FILE_READ, &f), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(g_address_asked, 1u);
+    LNV_CHECK_OK(lnv_platform_file_display_name(p, missing, &b));
+    LNV_CHECK_OK(lnv_strbuf_append_char(&b, '|'));
+    LNV_CHECK_OK(lnv_platform_file_display_name(p, content, &b));
+    LNV_CHECK_OK(lnv_strbuf_append_char(&b, '|'));
+    LNV_CHECK_OK(lnv_platform_file_persist_uri(p, content, LNV_PLATFORM_FILE_READ, &b));
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&b), "a.txt|holiday.jpg|content://com.example/7") == 0);
+    be.file_paths = false;                             /* iOS: there is nothing but addresses */
+    LNV_CHECK_EQ_INT(lnv_platform_file_open_uri(p, missing, LNV_PLATFORM_FILE_READ, &f), LNV_ERR_BUSY);
+    p->be = plain;
+    lnv_strbuf_destroy(&b);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 /* What the system says of the sound, as the application hears it; and that everybody else may ask for a kind of sound. */
 static void test_audio(void)
 {
@@ -322,6 +441,9 @@ LNV_TEST_SUITE(mobile_system) = {
     {"mobile.font_scale", test_font_scale},
     {"mobile.dark", test_dark},
     {"mobile.save_name", test_save_name},
+    {"mobile.endings", test_endings},
+    {"mobile.clip_types", test_clip_types},
+    {"mobile.addresses", test_addresses},
     {"mobile.audio", test_audio},
     {"mobile.save", test_save},
 };

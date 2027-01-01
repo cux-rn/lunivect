@@ -7,6 +7,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#include <unistd.h>
+#endif
 
 /* ---- jobs ---------------------------------------------------------------------------- */
 
@@ -472,6 +475,26 @@ static const char *event_name(void *user, uint32_t code)
     return code == 7u ? "underrun" : NULL;
 }
 
+#if defined(__ANDROID__)
+/* KI-2297: an application has no stderr that anybody could read. This is run as the user of adb, who may read the log of the system. */
+static void test_log_reaches_logcat(void)
+{
+    char command[96], line[512];
+    bool warned = false;
+    FILE *log;
+    lnv_log_write(lnv_log_default_sink(), LNV_LOG_WARN, "ki2297", __FILE__, __LINE__, "a warning %d", 42);
+    (void)snprintf(command, sizeof(command), "logcat -d -v brief -s Lunivect --pid=%d", (int)getpid());
+    log = popen(command, "r");
+    LNV_REQUIRE(log != NULL);
+    while (fgets(line, (int)sizeof(line), log) != NULL) {
+        if (strstr(line, "ki2297: a warning 42") == NULL) continue;
+        warned = line[0] == 'W';
+    }
+    (void)pclose(log);
+    LNV_CHECK(warned);
+}
+#endif
+
 static void test_logring_basic(void)
 {
     LnvLogRing ring;
@@ -587,6 +610,9 @@ static void test_logring_threads(void)
 }
 
 LNV_TEST_SUITE(logring) = {
+#if defined(__ANDROID__)
+    {"logring.reaches_logcat", test_log_reaches_logcat},
+#endif
     {"logring.basic", test_logring_basic},
     {"logring.threads", test_logring_threads},
 };

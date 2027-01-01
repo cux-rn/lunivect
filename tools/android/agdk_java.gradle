@@ -1,0 +1,52 @@
+/*
+ * The Java of the AGDK for the programs in this repository (KI-2287): as it is in third_party, without its debug messages. InputConnection
+ * writes what is typed with every one of them, a password too, and in release builds as well. The AAR does the same: quiet_java() in
+ * package_aar.py.
+ * SPDX-License-Identifier: MIT
+ *
+ * In app/build.gradle, instead of the two folders among the java.srcDirs:  apply from: '<repository>/tools/android/agdk_java.gradle'
+ */
+def agdk = new File(buildscript.sourceFile.parentFile, '../../third_party/agdk').canonicalFile
+def quietTree = file("$buildDir/generated/lnv-agdk-java")
+
+def quiet = { String text ->
+    def out = new StringBuilder()
+    int at = 0
+    def m = java.util.regex.Pattern.compile('\\bLog\\.[dv]\\(').matcher(text)
+    while (m.find(at)) {
+        int i = m.end(), depth = 1
+        char inside = 0
+        while (depth > 0) {
+            char c = text.charAt(i++)
+            if (inside != (char) 0) {
+                if (c == (char) '\\') i++
+                else if (c == inside) inside = 0
+            } else if (c == (char) '"' || c == (char) '\'') inside = c
+            else if (c == (char) '(') depth++
+            else if (c == (char) ')') depth--
+        }
+        out.append(text, at, m.start())                      // the ';' stays: it can be all that an if has
+        text.substring(m.start(), i).each { if (it == '\n') out.append('\n') }
+        at = i
+    }
+    return out.append(text, at, text.length()).toString()
+}
+
+def quietAgdkJava = tasks.register('quietAgdkJava') {
+    inputs.dir agdk
+    outputs.dir quietTree
+    doLast {
+        delete quietTree
+        ['game-activity', 'game-text-input'].each { part ->
+            def from = new File(agdk, "$part/src/main/java")
+            fileTree(from).matching { include '**/*.java' }.each { f ->
+                def to = new File(quietTree, from.toPath().relativize(f.toPath()).toString())
+                to.parentFile.mkdirs()
+                to.setText(quiet(f.getText('UTF-8')), 'UTF-8')
+            }
+        }
+    }
+}
+
+android.sourceSets.main.java.srcDir quietTree
+tasks.withType(JavaCompile).configureEach { dependsOn quietAgdkJava }

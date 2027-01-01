@@ -79,7 +79,11 @@ set(LNV_UI_SOURCES
     widgets/widget_tool_bar.c
     widgets/widget_status_bar.c
     widgets/widget_command_palette.c
-    widgets/widget_menu_bar.c)
+    widgets/widget_menu_bar.c
+    widgets/group_basic.c
+    widgets/group_extended.c
+    widgets/group_pro.c
+    widgets/group_all.c)
 list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 # State machines are a third smaller this way, and as fast: 1000 of them take less than a millisecond.

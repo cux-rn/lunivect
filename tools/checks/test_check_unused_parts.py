@@ -102,6 +102,7 @@ RENDER2D_NAMES = ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fi
                   "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
                   "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count", "lnv_particles_create", "lnv_particle_homes_from_path",
                   "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
+                  "lnv_filter_color_lut_code", "lnv_filter_outline_code", "lnv_filter_bloom_code",
                   "lnv_canvas_push_warp_layer", "lnv_render2d_image_create_hdr", "lnv_r2d_yuv_begin_", "lnv_drawing_create")
 UI_NAMES = RENDER2D_NAMES + tuple(f"lnv_ui_register_widget_{n}" for n in (
     "effect_text", "animated_image", "particle_view", "tilt_view", "mirror_view", "glass_view")) + ("lnv_ui_enable_machines_", "lnv_ui_prepare_use_")
@@ -152,6 +153,23 @@ class TestCheckUnusedParts(unittest.TestCase):
         self.assertEqual(len(guard.check(both, both, parts)), 3)
         self.assertEqual(guard.check(MSVC_UNUSED + machines, both, binary), [])
         self.assertEqual(len(guard.check(both, both, binary)), 1)
+
+    def test_groups_of_widgets(self) -> None:
+        """The names come from the comments in ui.h."""
+        def line(name):
+            return f" 0001:00000100       {name}             0000000140001100 f   x.c.obj\n"
+        self.assertEqual(list(guard.WIDGET_GROUPS), ["LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC", "LNV_WIDGETS_EXTENDED", "LNV_WIDGETS_PRO"])
+        for group, last in (("LAYOUT", "scroll_view"), ("BASIC", "text_field"), ("EXTENDED", "video_view"), ("PRO", "menu_bar")):
+            self.assertRegex(f" lnv_ui_register_widget_{last} ", guard.WIDGET_GROUPS[f"LNV_WIDGETS_{group}"])
+        layout, basic = guard.FUNCTION_PARTS["ui_layout_only"], guard.FUNCTION_PARTS["ui_basic_only"]
+        without = MSVC_UNUSED + line("lnv_ui_register_widget_row") + line("lnv_ui_register_widget_scroll_view")
+        with_basic = without + line("lnv_ui_register_widget_check_box")
+        every = with_basic + line("lnv_ui_register_widget_split_view") + line("lnv_ui_register_widget_table_view")
+        self.assertEqual(guard.check(without, every, layout), [])
+        self.assertEqual(guard.check(with_basic, every, basic), [])
+        self.assertEqual(len(guard.check(with_basic, every, layout)), 1)
+        self.assertEqual(len(guard.check(every, every, basic)), 2)
+        self.assertEqual(len(guard.check(without + line("lnv_ui_register_pro_widgets"), every, basic)), 1)
 
     def test_parts_of_3d(self) -> None:
         def line(name):

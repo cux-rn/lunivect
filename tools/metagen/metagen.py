@@ -818,21 +818,20 @@ REG_GROUP_NAMES = ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC", "LNV_WIDGETS_EXTEN
 
 
 def registration_groups(root):
-    """{group: [widget, ...]}: what lnv_ui_register_builtin_widgets registers, read from its code, so that no list has to be
-    kept up to date by hand. The comment of each LNV_WIDGETS_* in ui.h has to name the same widgets. {} without the code."""
-    code = root / "src" / "ui" / "ui_layout.c"
-    if not code.is_file():
+    """{group: [widget, ...]}: what lnv_ui_register_layout_widgets and the other three register, read from their code, so that no
+    list has to be kept up to date by hand. The comment of each LNV_WIDGETS_* in ui.h has to name the same widgets. {} without the
+    code."""
+    if not (root / "src" / "ui" / "ui_layout.c").is_file():
         return {}
-    body = re.search(r"^LnvResult lnv_ui_register_builtin_widgets\(.*?^}", code.read_text(encoding="utf-8"), re.M | re.S)
-    if body is None:
-        raise MetagenError(f"{code.name}: lnv_ui_register_builtin_widgets not found")
     header = (root / "include" / "lunivect" / "ui.h").read_text(encoding="utf-8")
-    parts = re.split(r"if \(\(groups & (LNV_WIDGETS_\w+)\) != 0u\) \{", body.group(0))
-    if tuple(parts[1::2]) != REG_GROUP_NAMES:
-        raise MetagenError(f"{code.name}: lnv_ui_register_builtin_widgets: expected one block for each of {REG_GROUP_NAMES}")
     groups = {}
-    for group, block in zip(parts[1::2], parts[2::2]):
-        groups[group] = ["".join(w.capitalize() for w in m.split("_")) for m in re.findall(r"\blnv_ui_register_widget_(\w+)", block)]
+    for group in REG_GROUP_NAMES:
+        short = group[len("LNV_WIDGETS_"):].lower()
+        code = root / "src" / "ui" / ("ui_layout.c" if short == "layout" else f"widgets/group_{short}.c")
+        body = re.search(rf"^LnvResult lnv_ui_register_{short}_widgets\(.*?^}}", code.read_text(encoding="utf-8") if code.is_file() else "", re.M | re.S)
+        if body is None:
+            raise MetagenError(f"{code.name}: lnv_ui_register_{short}_widgets not found")
+        groups[group] = ["".join(w.capitalize() for w in m.split("_")) for m in re.findall(r"\blnv_ui_register_widget_(\w+)", body.group(0))]
         doc = re.search(rf"^#define {group} \w+\s*/\* (.*?) \((\d+)[;)].*\*/$", header, re.M)
         if doc is None:
             raise MetagenError(f"ui.h: the comment of {group} does not have the form '/* Row, Column (2) */'")
@@ -1278,13 +1277,13 @@ static inline LnvFilterOp lnv_mflt_matrix_(LnvFilterColorMatrix m) {
     LnvFilterOp r = {}; r.kind = LNV_FILTER_COLOR_MATRIX; r.u.matrix = m; return r;
 }
 static inline LnvFilterOp lnv_mflt_outline_(float o, float i, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
-    LnvFilterOp r = {}; r.kind = LNV_FILTER_OUTLINE; r.u.outline = { o, i, { cr, cg, cb, ca }, 0u }; return r;
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_OUTLINE; r.u.outline = { o, i, { cr, cg, cb, ca }, 0u, lnv_filter_outline_code }; return r;
 }
 static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint32_t fl) {
     LnvFilterOp r = {}; r.kind = LNV_FILTER_NOISE; r.u.noise = { a, s, seed, fl }; return r;
 }
 static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
-    LnvFilterOp r = {}; r.kind = LNV_FILTER_BLOOM; r.u.bloom = { ra, in, th, kn, { cr, cg, cb, ca }, 0u }; return r;
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_BLOOM; r.u.bloom = { ra, in, th, kn, { cr, cg, cb, ca }, 0u, lnv_filter_bloom_code }; return r;
 }
 #define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
 #define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
@@ -1347,10 +1346,10 @@ static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn
     { (k_), 0u, { .shadow = { { (x_), (y_) }, (s_), (sp_), { (r_), (g_), (b_), (a_) }, (in_), 0u } } }
 #define LNV_FLT_MATRIX_(...) { LNV_FILTER_COLOR_MATRIX, 0u, { .matrix = { { __VA_ARGS__ } } } }
 #define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) \\
-    { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u } } }
+    { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u, lnv_filter_outline_code } } }
 #define LNV_FLT_NOISE_(a_, s_, seed_, f_) { LNV_FILTER_NOISE, 0u, { .noise = { (a_), (s_), (seed_), (f_) } } }
 #define LNV_FLT_BLOOM_(ra_, in_, th_, kn_, r_, g_, b_, a_) \\
-    { LNV_FILTER_BLOOM, 0u, { .bloom = { (ra_), (in_), (th_), (kn_), { (r_), (g_), (b_), (a_) }, 0u } } }
+    { LNV_FILTER_BLOOM, 0u, { .bloom = { (ra_), (in_), (th_), (kn_), { (r_), (g_), (b_), (a_) }, 0u, lnv_filter_bloom_code } } }
 #endif
 #endif /* LNV_META_VAL_HELPERS_DEFINED */
 """

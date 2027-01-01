@@ -841,6 +841,50 @@ void tb_enable_color_spaces(TestBackend *tb, uint32_t bits)
     tb->caps.features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
 }
 
+static void tb_pipeline_cache_key(void *self, LnvGpuPipelineCacheKey *out) { *out = tb_(self)->cache_key; }
+
+static LnvResult tb_pipeline_cache_get(void *self, void *buf, size_t cap, size_t *out_len)
+{
+    TestBackend *tb = tb_(self);
+    const LnvResult r = tb->next_cache_result;
+    size_t i;
+    tb->cache_gets++;
+    tb->next_cache_result = LNV_OK;
+    *out_len = tb->made_size;
+    if (r != LNV_OK || buf == NULL) return r;
+    if (*out_len > cap) *out_len = cap;
+    for (i = 0u; i < *out_len; ++i) ((uint8_t *)buf)[i] = (uint8_t)(i * 7u + 1u);
+    return LNV_OK;
+}
+
+static LnvResult tb_pipeline_cache_set(void *self, const void *data, size_t size)
+{
+    TestBackend *tb = tb_(self);
+    const LnvResult r = tb->next_cache_result;
+    size_t i;
+    tb->cache_sets++;
+    tb->next_cache_result = LNV_OK;
+    if (r != LNV_OK) return r;
+    for (i = 0u; i < size; ++i) {
+        if (((const uint8_t *)data)[i] != (uint8_t)(i * 7u + 1u)) return LNV_ERR_INVALID_DATA;
+    }
+    tb->given_size = size;
+    return LNV_OK;
+}
+
+void tb_enable_pipeline_cache(TestBackend *tb, size_t made_size)
+{
+    uint32_t i;
+    tb->iface.pipeline_cache_key = tb_pipeline_cache_key;
+    tb->iface.pipeline_cache_get = tb_pipeline_cache_get;
+    tb->iface.pipeline_cache_set = tb_pipeline_cache_set;
+    tb->made_size = made_size;
+    tb->cache_key.vendor_id = 0x5143u;
+    tb->cache_key.device_id = 0x43051401u;
+    tb->cache_key.driver_version = 0x801EA000u;
+    for (i = 0u; i < 16u; ++i) tb->cache_key.uuid[i] = (uint8_t)(0xA0u + i);
+}
+
 void tb_free(TestBackend *tb)
 {
     uint32_t i;

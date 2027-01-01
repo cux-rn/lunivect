@@ -8,14 +8,14 @@
 
 #if defined(LNV_PLATFORM_IOS)
 
-#include "session_ios.h"
+#include "session_phone.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 
 @interface LnvAudioIosWatch_ : NSObject {
 @public
-    LnvAudioIosNewsFn_ _fn;            /* NULL from lnv_audio_ios_unwatch_ on */
+    LnvAudioPhoneNewsFn_ _fn;            /* NULL from lnv_audio_phone_unwatch_ on */
     void *_user;
 }
 @end
@@ -23,7 +23,7 @@
 @implementation LnvAudioIosWatch_
 
 /* Some of it comes on threads of the system. Whoever unwatches waits here until the last of it is through. */
-- (void)tell:(LnvAudioIosNews_)news
+- (void)tell:(LnvAudioPhoneNews_)news
 {
     @synchronized(self) {
         if (_fn != NULL) _fn(_user, news);
@@ -38,22 +38,22 @@
         /* Told on the way back to the front, about the time before: the program was asleep, and its sound with it. Nobody has called. */
         NSNumber *why = [info objectForKey:AVAudioSessionInterruptionReasonKey];
         const bool slept = why != nil && why.unsignedIntegerValue == 1u;   /* ...ReasonAppWasSuspended; from iOS 16 on nobody tells it */
-        [self tell:slept ? LNV_AUDIO_IOS_STOPPED_ : LNV_AUDIO_IOS_TAKEN_];
+        [self tell:slept ? LNV_AUDIO_PHONE_STOPPED_ : LNV_AUDIO_PHONE_TAKEN_];
     } else if (type == AVAudioSessionInterruptionTypeEnded) {
         const NSUInteger opt = [[info objectForKey:AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
-        [self tell:(opt & AVAudioSessionInterruptionOptionShouldResume) != 0u ? LNV_AUDIO_IOS_GO_ON_ : LNV_AUDIO_IOS_GIVEN_];
+        [self tell:(opt & AVAudioSessionInterruptionOptionShouldResume) != 0u ? LNV_AUDIO_PHONE_GO_ON_ : LNV_AUDIO_PHONE_GIVEN_];
     }
 }
 
 - (void)rerouted:(NSNotification *)n
 {
     const NSUInteger why = [[n.userInfo objectForKey:AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
-    [self tell:why == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ? LNV_AUDIO_IOS_UNPLUGGED_ : LNV_AUDIO_IOS_REROUTED_];
+    [self tell:why == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ? LNV_AUDIO_PHONE_UNPLUGGED_ : LNV_AUDIO_PHONE_REROUTED_];
 }
 
-- (void)reset:(NSNotification *)n { (void)n; [self tell:LNV_AUDIO_IOS_BROKEN_]; }
-- (void)left:(NSNotification *)n { (void)n; [self tell:LNV_AUDIO_IOS_AWAY_]; }
-- (void)came:(NSNotification *)n { (void)n; [self tell:LNV_AUDIO_IOS_FRONT_]; }
+- (void)reset:(NSNotification *)n { (void)n; [self tell:LNV_AUDIO_PHONE_BROKEN_]; }
+- (void)left:(NSNotification *)n { (void)n; [self tell:LNV_AUDIO_PHONE_AWAY_]; }
+- (void)came:(NSNotification *)n { (void)n; [self tell:LNV_AUDIO_PHONE_FRONT_]; }
 
 @end
 
@@ -64,13 +64,14 @@ static bool lnv_audio_ios_background_(void)
     return [modes isKindOfClass:[NSArray class]] && [(NSArray *)modes containsObject:@"audio"];
 }
 
-void *lnv_audio_ios_watch_(LnvAudioIosNewsFn_ fn, void *user)
+LnvResult lnv_audio_phone_watch_(LnvAudioPhoneNewsFn_ fn, void *user, void **out_watch)
 {
     @autoreleasepool {
         NSNotificationCenter *c = [NSNotificationCenter defaultCenter];
         AVAudioSession *session = [AVAudioSession sharedInstance];
         LnvAudioIosWatch_ *w = [[LnvAudioIosWatch_ alloc] init];
-        if (w == nil) return NULL;
+        *out_watch = w;
+        if (w == nil) return LNV_ERR_OUT_OF_MEMORY;
         w->_fn = fn;
         w->_user = user;
         [c addObserver:w selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:session];
@@ -81,11 +82,11 @@ void *lnv_audio_ios_watch_(LnvAudioIosNewsFn_ fn, void *user)
             [c addObserver:w selector:@selector(left:) name:@"UIApplicationDidEnterBackgroundNotification" object:nil];
             [c addObserver:w selector:@selector(came:) name:@"UIApplicationWillEnterForegroundNotification" object:nil];
         }
-        return w;
+        return LNV_OK;
     }
 }
 
-void lnv_audio_ios_unwatch_(void *watch)
+void lnv_audio_phone_unwatch_(void *watch)
 {
     LnvAudioIosWatch_ *w = (LnvAudioIosWatch_ *)watch;
     if (w == nil) return;
@@ -98,8 +99,9 @@ void lnv_audio_ios_unwatch_(void *watch)
     }
 }
 
-bool lnv_audio_ios_activate_(bool on)
+bool lnv_audio_phone_activate_(void *watch, bool on)
 {
+    (void)watch;                                   /* the session is the program's */
     @autoreleasepool {
         AVAudioSession *session = [AVAudioSession sharedInstance];
         NSError *err = nil;
@@ -109,7 +111,7 @@ bool lnv_audio_ios_activate_(bool on)
     }
 }
 
-int64_t lnv_audio_ios_latency_ns_(void)
+int64_t lnv_audio_phone_latency_ns_(void)
 {
     @autoreleasepool {
         AVAudioSession *session = [AVAudioSession sharedInstance];

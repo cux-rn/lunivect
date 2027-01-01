@@ -26,11 +26,8 @@ static LnvResult make_page(LnvUi *ui)
 {
     LnvNode page = {0u}, title = {0u}, button = {0u};
     LnvValue around = lnv_value_thickness(lnv_thickness_all(24.0f));
-    /* A widget has to be registered before it is made. Those that are not do not come into the program. */
-    LnvResult r = lnv_ui_register_widget_column(ui);
-    if (r == LNV_OK) r = lnv_ui_register_widget_text(ui);
-    if (r == LNV_OK) r = lnv_ui_register_widget_text_field(ui);
-    if (r == LNV_OK) r = lnv_ui_register_widget_button(ui);
+    /* A widget has to be registered before it is made. The groups that are not named here do not come into the program. */
+    LnvResult r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
 
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_COLUMN, &page);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT, &title);

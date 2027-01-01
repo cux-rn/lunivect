@@ -31,6 +31,8 @@ void dt_system_set(DtPages *p, LnvPlatform *platform, LnvPlatformWindow *window,
 void dt_system_do(DtPages *p, DtAction action);
 /* A dialog has ended. */
 void dt_system_event(DtPages *p, const LnvEvent *event);
+/* What it takes on this thread to open a file and read all of it: how long at most, and what came of it. LNV_ERR_IO: another size. */
+LnvResult dt_system_read(DtPages *p, const char *uri, uint64_t size, uint32_t *out_ms);
 /* The user's settings, as they are now. */
 void dt_system_tell(DtPages *p);
 /* Is this in the line below the button? */
@@ -47,6 +49,7 @@ typedef struct DtSystemStep {
  * on a busy machine is not the time it takes otherwise. */
 #define DT_STEP_PATIENCE_MS 15000u
 bool dt_step_wait(DtSystemStep *s, bool so, uint32_t waited_ms, uint32_t most_ms);
+bool dt_system_too_much(DtPages *p);           /* a clip that is too large leaves the one before as it was */
 DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const char *file, void (*expect)(bool good, const char *what));
 
 LNV_EXTERN_C_END

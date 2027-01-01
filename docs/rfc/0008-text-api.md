@@ -498,6 +498,7 @@ LNV_API LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFac
   - 用 `hb_ot_color_glyph_reference_png` 取出 PNG 字节，交给 Image 解码：
     - 用 RFC-0004 的 `desc->limits` 把宽高限制在 `LNV_TEXT_MAX_BITMAP_STRIKE_PX` 以内；
     - 用 `desc->alpha` 直接要预乘输出。
+    - 只解 PNG（2026-12-31，`lnv_image_decode_png_`）：只画文字的程序不带 JPEG 解码器。`CBDT` 的 17、18、19 三种按规范都是 PNG；`sbix` 的规范还允许 `jpg ` 和 `tiff`，HarfBuzz 只交出 `png `，所以那两种一直没有颜色，画的是字体里的轮廓（KI-2286 以前是空白）。标成 PNG 而其实是 JPEG 的，以前解得开，现在是 `LNV_ERR_INVALID_DATA`，Render2D 同样改画轮廓。
   - 再缩放到 `size_px`：缩小用面积平均，放大用双线性，都在预乘空间做。
   - `left`/`top` 取自子字体上 `hb_font_get_glyph_extents` 的结果，按同样的比例缩放。
 - **尺寸**：与 `GRAY` 一样，最大 512 px（`LNV_TEXT_MAX_RASTER_PX`）。更大的字形由调用方按 512 px 光栅化后自己放大（Render2D 的做法见 §八）。

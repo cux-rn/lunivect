@@ -36,7 +36,8 @@ set(LNV_CORE_SOURCES
     settings.c
     url.c
     mime.c
-    transfer.c)
+    transfer.c
+    android_java.c)
 list(TRANSFORM LNV_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_CORE_SOURCES ${LNV_CORE_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
@@ -57,6 +58,9 @@ function(lnv_core_setup target)
         set(THREADS_PREFER_PTHREAD_FLAG ON)
         find_package(Threads REQUIRED)
         target_link_libraries(${target} PUBLIC Threads::Threads PRIVATE m)
+    endif()
+    if(ANDROID)
+        target_link_libraries(${target} PRIVATE log)
     endif()
 endfunction()
 

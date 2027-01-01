@@ -116,7 +116,9 @@ bool lnv_a11y_news_edited_(LnvA11yTree_ *t, int64_t now_ns, bool typing, uint32_
 uint32_t lnv_a11y_edited_(const LnvA11yTree_ *t);
 /* What is to be said aloud, one after the other; NULL: no more. Good until the next update. */
 const char *lnv_a11y_say_(LnvA11yTree_ *t, bool *out_now);
-/* The cursor of the reader has come to it. Shows it, and in a list the rows behind it. */
+/* The cursor of the reader has come to it, 0: to nothing. Shows it. */
+void lnv_a11y_on_(LnvA11yTree_ *t, uint32_t number);
+/* The same where the reader does not scroll by itself: in a list it also shows the rows behind it. */
 void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number);
 /* Scroll what is around it by what can be seen of that, less a little: -1, 0 or 1. False: nothing there goes further that way. The page
  * it is on then, from 1, and how many there are. */

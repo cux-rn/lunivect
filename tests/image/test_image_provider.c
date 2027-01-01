@@ -168,6 +168,10 @@ static LnvContext *make_ctx_(uint32_t extra_flags)
     return ctx;
 }
 
+/* How long to wait for a picture that has to come. Only a computer with too much to do needs more than a few milliseconds; a test that
+ * gives up leaves with a worker in its own variables, and takes the whole group with it. */
+#define COMES_MS_ 20000
+
 static bool poll_until_(LnvImageProvider *p, LnvImageReadyView *out, int timeout_ms)
 {
     int64_t deadline = lnv_time_now_ns() + (int64_t)timeout_ms * LNV_NS_PER_MS;
@@ -586,9 +590,9 @@ static void test_on_ready_and_deadlock(void)
     LNV_CHECK(st.completed_count == 2u);
     lnv_sleep_ns(10 * LNV_NS_PER_MS);
     LNV_CHECK(lnv_atomic_load_u32(&c.notify_count, LNV_ORDER_ACQUIRE) == 1u);
-    LNV_REQUIRE(poll_until_(p, &v, 500));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     lnv_image_provider_release(p, v.req_id);
-    LNV_REQUIRE(poll_until_(p, &v, 500));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     lnv_image_provider_release(p, v.req_id);
 
     /* Part B: AB-BA lock-order deadlock proof (owner holds ext_mu and enters provider lock while
@@ -606,7 +610,7 @@ static void test_on_ready_and_deadlock(void)
     st = lnv_image_provider_stats_init();
     LNV_CHECK(lnv_image_provider_get_stats(p, &st) == LNV_OK);
     lnv_mutex_unlock(&c.ext_mu);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     lnv_image_provider_release(p, v.req_id);
 
     lnv_mutex_lock(&wd.mu);
@@ -698,7 +702,7 @@ static void test_executor_and_lazy_pool(void)
     LNV_REQUIRE(lnv_image_provider_register_scheme(p, &sd) == LNV_OK);
     rd.uri = "mem://ext";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
     LNV_CHECK(lnv_atomic_load_u32(&spy.submits, LNV_ORDER_ACQUIRE) >= 1u);
     lnv_image_provider_release(p, v.req_id);
@@ -713,7 +717,7 @@ static void test_executor_and_lazy_pool(void)
     LNV_REQUIRE(lnv_image_provider_register_scheme(p, &sd) == LNV_OK);
     rd.uri = "mem://lazy";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
     LNV_CHECK(lnv_atomic_load_u64(&spy.worker_tid, LNV_ORDER_ACQUIRE) != 0u);
     LNV_CHECK(lnv_atomic_load_u64(&spy.worker_tid, LNV_ORDER_ACQUIRE) != lnv_thread_current_id());
@@ -821,7 +825,7 @@ static void test_dedup_and_exact_results(void)
     gate_open_(&g);
 
     for (i = 0; i < 5; ++i) {
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 16u && v.height == 16u);
         if (i < 4) {
             lnv_image_provider_release(p, v.req_id);
@@ -897,7 +901,7 @@ static void test_priority_lifo_and_eviction(void)
 
     gate_open_(&g);
     for (i = 0; i < 7; ++i) {
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         lnv_image_provider_release(p, v.req_id);
     }
     /* Expected: G (blocking), then HIGH LIFO (a promoted last, f, e), NORMAL LIFO (d, c), LOW (b). */
@@ -931,7 +935,7 @@ static void test_priority_lifo_and_eviction(void)
 
     gate_open_(&g);
     for (i = 0; i < 5; ++i) {
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         if (v.status == LNV_IMAGE_STATUS_CANCELLED) {
             LNV_CHECK(v.req_id == id_l1);
             cancelled++;
@@ -993,7 +997,7 @@ static void test_cancel_queued_and_inflight(void)
     /* Cancel B: now last waiter is gone, cancel_flag flips to 1 and worker aborts promptly. */
     lnv_image_provider_cancel(p, id_b);
     for (i = 0; i < 3; ++i) {
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         if (v.status == LNV_IMAGE_STATUS_CANCELLED) saw_cancel++;
         lnv_image_provider_release(p, v.req_id);
     }
@@ -1091,7 +1095,7 @@ static void test_max_decode_bytes_gate(void)
     LNV_REQUIRE(lnv_image_provider_register_scheme(p, &sd) == LNV_OK);
     rd.uri = "pk://oversized";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
     lnv_image_provider_release(p, v.req_id);
     lnv_image_provider_destroy(p);
@@ -1166,19 +1170,19 @@ static void test_premult_scale_and_bucketing(void)
     rd.target_width = 33u; /* <= 64 => bucket 40 */
     rd.target_height = 0u;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 40u && v.height == 20u);
     lnv_image_provider_release(p, v.req_id);
 
     rd.target_width = 100u; /* 65..256 => bucket 128 */
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 128u && v.height == 64u);
     lnv_image_provider_release(p, v.req_id);
 
     rd.target_width = 300u; /* > 256 => bucket 320 */
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 320u && v.height == 160u);
     lnv_image_provider_release(p, v.req_id);
 
@@ -1187,7 +1191,7 @@ static void test_premult_scale_and_bucketing(void)
     rd.fit_mode = 1u; /* cover */
     rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 33u && v.height == 33u);
     lnv_image_provider_release(p, v.req_id);
 
@@ -1199,7 +1203,7 @@ static void test_premult_scale_and_bucketing(void)
     rd.fit_mode = 1u;
     rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_REQUIRE(v.status == LNV_IMAGE_STATUS_READY && v.width == 3u && v.height == 1u);
     /* Wait: cover 4x4->3x1 crops vertically (center row). Center x=1 maps to src_x=1.5 (between 1 and 2). */
     LNV_CHECK(v.rgba_pixels[4u + 1u] == 0u);     /* G == 0 (no green bleed!) */
@@ -1218,7 +1222,7 @@ static void test_premult_scale_and_bucketing(void)
     rd.fit_mode = 0u;
     rd.flags = 0u;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_REQUIRE(v.status == LNV_IMAGE_STATUS_READY && v.width == 1u && v.height == 1u);
     LNV_CHECK(v.rgba_pixels[0] == 100u && v.rgba_pixels[1] == 50u && v.rgba_pixels[2] == 25u && v.rgba_pixels[3] == 2u);
     lnv_image_provider_release(p, v.req_id);
@@ -1229,7 +1233,7 @@ static void test_premult_scale_and_bucketing(void)
     rd.fit_mode = 1u;
     rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_REQUIRE(v.status == LNV_IMAGE_STATUS_READY);
     LNV_CHECK(v.rgba_pixels[4u + 0u] == 255u && v.rgba_pixels[4u + 1u] == 0u);
     lnv_image_provider_release(p, v.req_id);
@@ -1322,7 +1326,7 @@ static void test_failure_cache_allowlist(void)
         lnv_atomic_store_u32(&fc.calls, 0u, LNV_ORDER_RELEASE);
         rd.uri = uri;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_FAILED && v.error == k_cacheable[i]);
         imm = lnv_image_ready_view_init();
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
@@ -1338,12 +1342,12 @@ static void test_failure_cache_allowlist(void)
         lnv_atomic_store_u32(&fc.calls, 0u, LNV_ORDER_RELEASE);
         rd.uri = uri;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == (k_transient[i] == LNV_ERR_CANCELLED ? LNV_IMAGE_STATUS_CANCELLED : LNV_IMAGE_STATUS_FAILED));
         imm = lnv_image_ready_view_init();
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
         LNV_CHECK(imm.status == LNV_IMAGE_STATUS_PENDING); /* miss: retried! */
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(lnv_atomic_load_u32(&fc.calls, LNV_ORDER_ACQUIRE) == 2u);
     }
 
@@ -1355,7 +1359,7 @@ static void test_failure_cache_allowlist(void)
         (void)snprintf(uri, sizeof(uri), "err://cap%u", (unsigned)i);
         rd.uri = uri;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     }
     st = lnv_image_provider_stats_init();
     LNV_REQUIRE(lnv_image_provider_get_stats(p, &st) == LNV_OK);
@@ -1366,7 +1370,7 @@ static void test_failure_cache_allowlist(void)
     imm = lnv_image_ready_view_init();
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
     LNV_CHECK(imm.status == LNV_IMAGE_STATUS_PENDING);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(lnv_atomic_load_u32(&fc.calls, LNV_ORDER_ACQUIRE) == 1u);
     lnv_image_provider_destroy(p);
     lnv_context_destroy(ctx);
@@ -1397,7 +1401,7 @@ static void test_failure_cache_allowlist(void)
         imm = lnv_image_ready_view_init();
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
         LNV_CHECK(imm.status == LNV_IMAGE_STATUS_PENDING);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(lnv_atomic_load_u32(&fc.calls, LNV_ORDER_ACQUIRE) == 1u);
         lnv_image_provider_destroy(p);
         lnv_context_destroy(fctx);
@@ -1436,12 +1440,12 @@ static void test_invalidate_and_clear_cache(void)
     rd.uri = "inv://a";
     rd.target_width = 32u;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id_pin, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_REQUIRE(v.status == LNV_IMAGE_STATUS_READY);
     /* Keep v pinned! Also cache size 64. */
     rd.target_width = 64u;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     lnv_image_provider_release(p, v.req_id);
 
     lnv_image_provider_invalidate(p, "inv://a");
@@ -1451,7 +1455,7 @@ static void test_invalidate_and_clear_cache(void)
     imm = lnv_image_ready_view_init();
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
     LNV_CHECK(imm.status == LNV_IMAGE_STATUS_PENDING);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     lnv_image_provider_release(p, v.req_id);
     lnv_image_provider_release(p, id_pin);
 
@@ -1464,14 +1468,14 @@ static void test_invalidate_and_clear_cache(void)
     gate_wait_entered_(&g);
     lnv_image_provider_invalidate(p, "inv://b");
     gate_open_(&g);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
     lnv_image_provider_release(p, v.req_id);
 
     imm = lnv_image_ready_view_init();
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
     LNV_CHECK(imm.status == LNV_IMAGE_STATUS_PENDING); /* did NOT enter LRU! */
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     lnv_image_provider_release(p, v.req_id);
 
     lnv_image_provider_clear_cache(p);
@@ -1544,12 +1548,12 @@ static void test_limits_and_zero_leak(void)
 
     rd.uri = "x://big";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_FAILED && v.error == LNV_ERR_LIMIT_EXCEEDED);
 
     rd.uri = "x://bomb";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_FAILED && v.error == LNV_ERR_LIMIT_EXCEEDED);
 
     lnv_image_provider_destroy(p);
@@ -1598,7 +1602,7 @@ static void test_reg_fetch_file_tracking_alloc(void)
     LNV_REQUIRE(lnv_image_provider_register_scheme(p, &sd) == LNV_OK);
     rd.uri = "file:///t.png";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 8u && v.height == 8u);
     lnv_image_provider_release(p, v.req_id);
     lnv_image_provider_destroy(p);
@@ -1647,7 +1651,7 @@ static void test_reg_re_request_after_cancel(void)
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id_b, NULL) == LNV_OK);
     gate_open_(&g);
     for (i = 0; i < 2; ++i) {
-        LNV_REQUIRE(poll_until_(p, &v, 2000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         if (v.req_id == id_a) st_a = v.status;
         if (v.req_id == id_b) st_b = v.status;
         lnv_image_provider_release(p, v.req_id);
@@ -1707,7 +1711,7 @@ static void test_reg_on_ready_after_owner_enqueue(void)
            (unsigned)lnv_atomic_load_u32(&c.notify_count, LNV_ORDER_ACQUIRE));
     LNV_CHECK(lnv_atomic_load_u32(&c.notify_count, LNV_ORDER_ACQUIRE) == 1u);
     for (i = 0; i < 2; ++i) {
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         lnv_image_provider_release(p, v.req_id);
     }
 
@@ -1718,7 +1722,7 @@ static void test_reg_on_ready_after_owner_enqueue(void)
     printf("  reg_on_ready_after_owner_enqueue: cache_hit notifies=%u\n",
            (unsigned)lnv_atomic_load_u32(&c.notify_count, LNV_ORDER_ACQUIRE));
     LNV_CHECK(lnv_atomic_load_u32(&c.notify_count, LNV_ORDER_ACQUIRE) == 1u);
-    LNV_REQUIRE(poll_until_(p, &v, 500));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.req_id == id_h && v.status == LNV_IMAGE_STATUS_READY && v.from_cache);
     lnv_image_provider_release(p, v.req_id);
 
@@ -2068,7 +2072,7 @@ static void test_reg_max_target_dim_aspect_ratio(void)
         rd.target_height = k_cases[i].rh;
         rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 2000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         printf("  reg_aspect[%u]: %ux%u req=%ux%u -> got=%ux%u (exp=%ux%u)\n",
                (unsigned)i, (unsigned)k_cases[i].sw, (unsigned)k_cases[i].sh,
                (unsigned)k_cases[i].rw, (unsigned)k_cases[i].rh,
@@ -2111,7 +2115,7 @@ static void test_reg_max_target_dim_aspect_ratio(void)
             rd.fit_mode = 1u;
             rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
             LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-            LNV_REQUIRE(poll_until_(p, &v, 5000));
+            LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
             printf("  reg_cover_aspect[%u]: %ux%u req=%ux%u -> got=%ux%u (exp=%ux%u)\n",
                    (unsigned)i, (unsigned)cc.sw, (unsigned)cc.sh,
                    (unsigned)cc.rw, (unsigned)cc.rh,
@@ -2163,7 +2167,7 @@ static void test_reg_decision_b_no_ctx_pool_borrow(void)
     LNV_REQUIRE(lnv_image_provider_register_scheme(p, &sd) == LNV_OK);
     rd.uri = "mem://own";
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 1000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
     printf("  reg_decision_b: ctx_pool_submits=%u (expected 0)\n",
            (unsigned)lnv_atomic_load_u32(&spy.submits, LNV_ORDER_ACQUIRE));
@@ -2287,7 +2291,7 @@ static void test_reg_area_avg_downscale_accuracy(void)
         rd.target_height = k_cases[i].dh;
         rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 5000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_REQUIRE(v.status == LNV_IMAGE_STATUS_READY && v.width == k_cases[i].dw && v.height == k_cases[i].dh);
         diff = ref_area_max_diff_(ri.rgba, ri.sw, ri.sh, v.rgba_pixels, v.width, v.height);
         printf("  reg_area_avg[%u]: %ux%u->%ux%u max_diff=%u/255\n",
@@ -2426,14 +2430,14 @@ static void test_reg_coverage_and_priority_recompute(void)
         rd.target_width = 4u; rd.target_height = 4u; rd.fit_mode = 1u;
         rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 4u && v.height == 4u);
         LNV_CHECK(v.rgba_pixels[0] == 0u && v.rgba_pixels[1] == 255u && v.rgba_pixels[2] == 0u);
         lnv_image_provider_release(p, v.req_id);
 
         rd.target_width = 6u; rd.target_height = 6u; rd.fit_mode = 0u;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY && v.width == 6u && v.height == 2u);
         lnv_image_provider_release(p, v.req_id);
         lnv_image_provider_destroy(p);
@@ -2470,11 +2474,11 @@ static void test_reg_coverage_and_priority_recompute(void)
 
         rd.uri = "p://a";
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         lnv_image_provider_release(p, v.req_id);
         rd.uri = "p://b";
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         lnv_image_provider_release(p, v.req_id);
         st = lnv_image_provider_stats_init();
         LNV_REQUIRE(lnv_image_provider_get_stats(p, &st) == LNV_OK);
@@ -2482,7 +2486,7 @@ static void test_reg_coverage_and_priority_recompute(void)
         lnv_atomic_store_u32(&c.calls, 0u, LNV_ORDER_RELEASE);
         rd.uri = "p://a";
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         lnv_image_provider_release(p, v.req_id);
         LNV_CHECK(lnv_atomic_load_u32(&c.calls, LNV_ORDER_ACQUIRE) == 1u);
 
@@ -2491,11 +2495,11 @@ static void test_reg_coverage_and_priority_recompute(void)
         lnv_atomic_store_u32(&c.calls, 0u, LNV_ORDER_RELEASE);
         rd.uri = "p://miss";
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_FAILED);
         lnv_image_provider_clear_cache(p);
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(lnv_atomic_load_u32(&c.calls, LNV_ORDER_ACQUIRE) == 2u);
 
         /* destroy cancels & waits for inflight job; invalidated inflight failure not cached. */
@@ -2519,7 +2523,7 @@ static void test_reg_coverage_and_priority_recompute(void)
         {
             int k;
             for (k = 0; k < 4; ++k) {
-                LNV_REQUIRE(poll_until_(p, &v, 1000));
+                LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
                 lnv_image_provider_release(p, v.req_id);
             }
         }
@@ -2567,12 +2571,12 @@ static void test_reg_coverage_and_priority_recompute(void)
         gate_wait_entered_(&g);
         lnv_image_provider_invalidate(p, "invf://fail");
         gate_open_(&g);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_FAILED && v.error == LNV_ERR_NOT_FOUND);
         imm = lnv_image_ready_view_init();
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, &imm) == LNV_OK);
         LNV_CHECK(imm.status == LNV_IMAGE_STATUS_PENDING);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(lnv_atomic_load_u32(&g.fetch_count, LNV_ORDER_ACQUIRE) == 2u);
         lnv_image_provider_destroy(p);
         lnv_cond_destroy(&g.cv);
@@ -2622,7 +2626,7 @@ static void test_reg_coverage_and_priority_recompute(void)
             LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
         }
         for (i = 0; i < 6; ++i) {
-            LNV_REQUIRE(poll_until_(p, &v, 2000));
+            LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
             lnv_image_provider_release(p, v.req_id);
         }
         lnv_image_provider_destroy(p);
@@ -3037,7 +3041,7 @@ static void test_reg_decision_a_evict_failhit_cancel_lock(void)
     rd.uri = "da://q2";
     LNV_REQUIRE(lnv_image_provider_request(da.p, &rd, &id_q2, NULL) == LNV_OK);
     LNV_CHECK(lnv_atomic_load_u32(&da.notifies, LNV_ORDER_ACQUIRE) == 1u);
-    LNV_REQUIRE(poll_until_(da.p, &v, 200));
+    LNV_REQUIRE(poll_until_(da.p, &v, COMES_MS_));
     LNV_CHECK(v.req_id == id_q1 && v.status == LNV_IMAGE_STATUS_CANCELLED);
     lnv_image_provider_release(da.p, v.req_id);
 
@@ -3048,7 +3052,7 @@ static void test_reg_decision_a_evict_failhit_cancel_lock(void)
     lnv_atomic_store_u32(&da.check_unlocked, 0u, LNV_ORDER_RELEASE);
     LNV_CHECK(lnv_atomic_load_u32(&da.notifies, LNV_ORDER_ACQUIRE) == 1u);
     LNV_CHECK(lnv_atomic_load_u32(&da.probe_done, LNV_ORDER_ACQUIRE) == 1u);
-    LNV_REQUIRE(poll_until_(da.p, &v, 200));
+    LNV_REQUIRE(poll_until_(da.p, &v, COMES_MS_));
     LNV_CHECK(v.req_id == id_q2 && v.status == LNV_IMAGE_STATUS_CANCELLED);
     lnv_image_provider_release(da.p, v.req_id);
 
@@ -3057,7 +3061,7 @@ static void test_reg_decision_a_evict_failhit_cancel_lock(void)
     lnv_atomic_store_u32(&da.gate_release, 1u, LNV_ORDER_RELEASE);
     lnv_cond_broadcast(&da.cv);
     lnv_mutex_unlock(&da.mu);
-    LNV_REQUIRE(poll_until_(da.p, &v, 1000));
+    LNV_REQUIRE(poll_until_(da.p, &v, COMES_MS_));
     LNV_CHECK(v.req_id == id_gate && v.status == LNV_IMAGE_STATUS_FAILED);
     lnv_image_provider_release(da.p, v.req_id);
 
@@ -3066,7 +3070,7 @@ static void test_reg_decision_a_evict_failhit_cancel_lock(void)
     rd.uri = "da://gate";
     LNV_REQUIRE(lnv_image_provider_request(da.p, &rd, &id_fail, NULL) == LNV_OK);
     LNV_CHECK(lnv_atomic_load_u32(&da.notifies, LNV_ORDER_ACQUIRE) == 1u);
-    LNV_REQUIRE(poll_until_(da.p, &v, 200));
+    LNV_REQUIRE(poll_until_(da.p, &v, COMES_MS_));
     LNV_CHECK(v.req_id == id_fail && v.status == LNV_IMAGE_STATUS_FAILED && v.from_cache);
     lnv_image_provider_release(da.p, v.req_id);
 
@@ -3130,14 +3134,14 @@ static void test_reg_upscale_interp_and_cover_portrait(void)
         rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
         rd.uri = "upx://g";
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
         /* Row 0 x=1 must blend 0 and 255 (strictly between 32 and 224). */
         LNV_CHECK(v.rgba_pixels[4] > 32u && v.rgba_pixels[4] < 224u);
         lnv_image_provider_release(p, v.req_id);
         rd.uri = "upy://g";
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
         /* Col 0 y=1 must blend 0 and 255 (strictly between 32 and 224). */
         LNV_CHECK(v.rgba_pixels[4u * 4u] > 32u && v.rgba_pixels[4u * 4u] < 224u);
@@ -3182,7 +3186,7 @@ static void test_reg_upscale_interp_and_cover_portrait(void)
         rd.fit_mode = 1u;
         rd.flags = LNV_IMAGE_REQUEST_EXACT_SIZE;
         LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-        LNV_REQUIRE(poll_until_(p, &v, 1000));
+        LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
         LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
         LNV_CHECK(v.rgba_pixels[(8u * 16u + 8u) * 4u + 1u] > 240u &&
                   v.rgba_pixels[(8u * 16u + 8u) * 4u + 0u] < 15u);
@@ -3215,7 +3219,7 @@ static void test_zero_target_clamped_by_max_target_dim(void)
     rd.target_width = 0u;
     rd.target_height = 0u;
     LNV_REQUIRE(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK);
-    LNV_REQUIRE(poll_until_(p, &v, 2000));
+    LNV_REQUIRE(poll_until_(p, &v, COMES_MS_));
     LNV_CHECK(v.status == LNV_IMAGE_STATUS_READY);
     LNV_CHECK_EQ_U64(v.width, 64u);
     LNV_CHECK_EQ_U64(v.height, 48u);

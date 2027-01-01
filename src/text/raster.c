@@ -8,6 +8,7 @@
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
 #include FT_OUTLINE_H
+#include FT_PARAMETER_TAGS_H
 
 #include <math.h>
 #include <string.h>
@@ -100,6 +101,8 @@ static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *fa
     uint32_t i, victim = 0u, gen;
     uint64_t oldest = UINT64_MAX;
     FT_Face ft_face = NULL;
+    FT_Open_Args open;
+    FT_Parameter no_sbix;
     FT_Error fterr;
 
     *out_ft = NULL;
@@ -133,8 +136,17 @@ static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *fa
         }
     }
 
-    fterr = FT_New_Memory_Face((FT_Library)engine->ft_lib, (const FT_Byte *)face->blob->data,
-                               (FT_Long)face->blob->size, (FT_Long)face->face_index, &ft_face);
+    /* Outlines are what FreeType is here for: HarfBuzz hands out the pictures. Left alone, it takes a font with an `sbix` table for one that
+     * has pictures only, and every glyph without one is empty (KI-2286). */
+    memset(&no_sbix, 0, sizeof(no_sbix));
+    no_sbix.tag = FT_PARAM_TAG_IGNORE_SBIX;
+    memset(&open, 0, sizeof(open));
+    open.flags = FT_OPEN_MEMORY | FT_OPEN_PARAMS;
+    open.memory_base = (const FT_Byte *)face->blob->data;
+    open.memory_size = (FT_Long)face->blob->size;
+    open.num_params = 1;
+    open.params = &no_sbix;
+    fterr = FT_Open_Face((FT_Library)engine->ft_lib, &open, (FT_Long)face->face_index, &ft_face);
     if (fterr != 0 || ft_face == NULL) {
         return LNV_ERR_INVALID_DATA;
     }

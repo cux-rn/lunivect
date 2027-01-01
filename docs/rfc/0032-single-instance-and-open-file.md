@@ -128,7 +128,7 @@ LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwak
 | **Windows** | `SetThreadExecutionState(ES_CONTINUOUS \| ES_DISPLAY_REQUIRED \| ES_SYSTEM_REQUIRED)` | `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` |
 | **macOS** | `IOPMAssertionCreateWithName(kIOPMAssertionTypeNoDisplaySleep)` | `IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep)` |
 | **Linux** | `SDL_DisableScreenSaver()` + 桌面 `org.freedesktop.ScreenSaver` / Wayland `zwp_idle_inhibit_manager_v1`（不可用时仅退回 SDL 接口并在不支持系统睡眠抑制时返回 `UNSUPPORTED`） | `org.freedesktop.login1` / `org.freedesktop.PowerManagement.Inhibit`（经共用异步 D-Bus 线程）或返回 `LNV_ERR_UNSUPPORTED` |
-| **Android** | `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON` | `PowerManager.WakeLock`（需应用声明权限，无权限返回 `UNSUPPORTED`/`ACCESS_DENIED`） |
+| **Android** | `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON` | `LNV_ERR_UNSUPPORTED`（2026-12-31 改：熄屏以后系统照样会停掉后台的程序，单有 `WakeLock` 没有用；要接着放声音用 RFC-0031 的前台服务） |
 | **iOS** | `UIApplication.sharedApplication.idleTimerDisabled = YES` | 系统不支持独立后台防睡眠（返回 `LNV_ERR_UNSUPPORTED`） |
 
 ---
@@ -140,7 +140,7 @@ LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwak
 | **Windows** | 命名互斥量 `Local\lnv_si_<sha256(app_id+user_sid)>` + 仅限当前用户 SID DACL 的命名管道 `\\.\pipe\lnv_si_<hash>` | 第二实例查询主实例 PID 并调 `AllowSetForegroundWindow(pid)`；主实例 `SetForegroundWindow`（必要时 `ShowWindow(SW_RESTORE)`） | 命令行 argv（含文件关联双击）经第二实例转发 |
 | **macOS** | **受 `sockaddr_un.sun_path` 104 字节上限约束**：优先在短 `0700` 目录（如 `/tmp/lnv-<uid>/`）创建短哈希套接字名（`s-<16hex>.sock`，`0600`），避免超长 `$TMPDIR` 截断；拼接前严格检查 `< sizeof(sun_path)`，超长则回退更短目录或返回 `LNV_ERR_LIMIT_EXCEEDED`（绝不静默截断）。配 `flock` 防竞态 | `NSApp activateIgnoringOtherApps:` / `orderFrontRegardless` | **`application:openFile:`、`application:openFiles:`、`application:openURLs:`**（Launch Services 原生注入，Cocoa 层统一转为 `LNV_EVENT_OPEN_FILES` 并与 SDL3 `SDL_EVENT_DROP_FILE` 去重） |
 | **Linux** | `$XDG_RUNTIME_DIR/lunivect/`（校验长度与权限，缺失退回 `0700` `/tmp/lunivect-<uid>/`）下 `flock` + `0600` Unix 域套接字 | 读取并转发 `XDG_ACTIVATION_TOKEN`（Wayland `xdg_activation_v1`）或 `DESKTOP_STARTUP_ID`（X11 startup notification + `_NET_ACTIVE_WINDOW`） | 命令行 argv / `.desktop` `%U` `%F` 启动参数转发 |
-| **Android** | 系统 `launchMode="singleTask"` / `singleTop`（`acquire` 恒返 `is_primary = true`） | 系统 Intent 拉起 | `Activity.onCreate` / `onNewIntent` 的 `Intent.ACTION_VIEW` URI（统一转为 `LNV_EVENT_OPEN_FILES`） |
+| **Android** | 系统 `launchMode="singleTask"` / `singleTop`（`acquire` 恒返 `is_primary = true`） | 系统 Intent 拉起 | `Activity.onCreate` / `onNewIntent` 的 `Intent.ACTION_VIEW` URI（统一转为 `LNV_EVENT_OPEN_FILES`；同一个 Intent 只说一次，从最近任务里再打开不重说） |
 | **iOS** | 系统原生单实例（`acquire` 恒返 `is_primary = true`） | 系统拉起 | `scene(_:openURLContexts:)` / `application(_:open:options:)`（转为 `LNV_EVENT_OPEN_FILES`） |
 
 ### 3.1 移动端 URI 只读打开（复用 `RFC-0025` §7，不重复造接口）

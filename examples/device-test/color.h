@@ -13,8 +13,8 @@ LNV_EXTERN_C_BEGIN
 /* The film: an evening with a sun, and four patches below it whose light is known. In BT.2020, 10 bits, two planes (P010). */
 #define DT_HDR_W 480u
 #define DT_HDR_H 270u
-#define DT_HDR_FPS 30u
-#define DT_HDR_FRAMES 60u
+#define DT_HDR_FPS 60u
+#define DT_HDR_FRAMES 120u
 #define DT_HDR_PATCHES 4u
 #define DT_HDR_PQ 0u
 #define DT_HDR_HLG 1u
@@ -35,9 +35,10 @@ void dt_color_lost(DtPages *p, bool lost);     /* the GPU device; false: there i
 void dt_color_open(DtPages *p, bool open);
 /* What the display and the window have now: when it changes, the page says so, and the report. `space`: LnvGpuColorSpace. */
 void dt_color_tell(DtPages *p, const LnvWindowDisplayColor *display, LnvGpuColorSpace space);
-/* Before each frame. True: the film plays, and wants the next one, too. */
-bool dt_color_frame(DtPages *p);
-void dt_color_shown(DtPages *p, int64_t shown_ns);        /* a frame was */
+/* Before frame `frame` of the window, which is seen at `present_ns`; 0: now. True: the film plays, and wants the next one, too. */
+bool dt_color_frame(DtPages *p, uint64_t frame, int64_t present_ns);
+void dt_color_late(DtPages *p);                                            /* write which frames of the first seconds came late */
+void dt_color_shown(DtPages *p, uint64_t frame, int64_t given_ns, int64_t shown_ns); /* that one was */
 void dt_color_wide(DtPages *p, bool wide);                /* the switch on the page */
 
 /* Draws the colours, the light and the film into textures and compares what is read back. False: it could not be drawn, and `out_why` says

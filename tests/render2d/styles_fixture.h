@@ -60,6 +60,16 @@ static void sf_log(void *user, const LnvLogRecord *rec)
     snprintf(f->last, sizeof(f->last), "%s", rec->message);
 }
 
+/* Built with LNV_RENDER2D_FILTERS=OFF: what has filters in it is not drawn, and tests of that have nothing to look at. */
+static inline bool sf_has_filters(void)
+{
+#if defined(LNV_RENDER2D_HAS_FILTERS) && !LNV_RENDER2D_HAS_FILTERS
+    return false;
+#else
+    return true;
+#endif
+}
+
 static bool sf_env(const char *name)
 {
     const char *v = getenv(name);
@@ -244,6 +254,15 @@ static inline int sf_failure_step(LnvGpuBackend backend, int few)
 {
     LNV_UNUSED(few);
     return backend == LNV_GPU_BACKEND_VULKAN ? SF_ROUNDS(1, few) : 1;
+}
+
+/* The frame came out whole: no error, and nothing left out because there was no memory for the texture that it needs. */
+static inline bool sf_whole(const SfFx *f, LnvResult r)
+{
+    LnvRender2DStats st = lnv_render2d_stats_init();
+    if (r != LNV_OK) return false;
+    lnv_render2d_stats(f->r2d, &st);
+    return st.dropped_commands == 0u;
 }
 
 static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { (void)sf_expect_near(f, want, what, 0); }

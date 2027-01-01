@@ -30,7 +30,7 @@ typedef uint32_t LnvMediaControlCaps;
 
 /** Behavior flags for LnvMediaControlsDesc (RFC-0031 §2.1). @stability experimental */
 typedef uint32_t LnvMediaControlsFlags;
-#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* Android: auto request focus on PLAYING, emit PAUSE on loss */
+#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* without effect: sound on Android and iOS does this by itself (RFC-0025 §8.5.2) */
 
 /** Creation descriptor for LnvMediaControls (RFC-0031 §2.1). @stability experimental */
 typedef struct LnvMediaControlsDesc {
@@ -38,7 +38,7 @@ typedef struct LnvMediaControlsDesc {
     const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
     const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
     uint32_t flags;               /* LnvMediaControlsFlags */
-    bool enable_bg_audio;         /* Android: a foreground service. iOS: the PLAYBACK session, unless the application has chosen one */
+    bool enable_bg_audio;         /* Android: plays on in the background, with org.lunivect.platform.LnvMediaPlaybackService in the manifest. iOS: the PLAYBACK session, unless the application has chosen one */
 } LnvMediaControlsDesc;
 
 /** Return default-initialized LnvMediaControlsDesc. @stability experimental */

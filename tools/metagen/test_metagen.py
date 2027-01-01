@@ -497,7 +497,7 @@ def test_names():
 
 
 def test_registration_groups():
-    """The groups come from lnv_ui_register_builtin_widgets, and the comments in ui.h have to say the same."""
+    """The groups come from lnv_ui_register_layout_widgets and the other three, and the comments in ui.h have to say the same."""
     groups = metagen.registration_groups(ROOT)
     assert [len(groups[g]) for g in metagen.REG_GROUP_NAMES] == [7, 14, 8, 13], groups
     assert groups["LNV_WIDGETS_PRO"][-4:] == ["ToolBar", "StatusBar", "CommandPalette", "MenuBar"]
@@ -508,14 +508,15 @@ def test_registration_groups():
         assert f"| `{w}` | `LNV_WIDGET_" in skill and "`LNV_WIDGETS_PRO`" in skill.split(f"| `{w}` | ")[1].split("\n")[0]
     assert "`lnv_ui_register_widget_calendar`" in skill.split("| `Calendar` | ")[1].split("\n")[0]
 
-    def copy_sources(change_c=lambda s: s, change_h=lambda s: s):
+    pro, extended, header = "src/ui/widgets/group_pro.c", "src/ui/widgets/group_extended.c", "include/lunivect/ui.h"
+
+    def copy_sources(changed=None, change=None):
         def fn(t):
-            for rel, change in (("src/ui/ui_layout.c", change_c), ("include/lunivect/ui.h", change_h)):
+            for rel in ("src/ui/ui_layout.c", "src/ui/widgets/group_basic.c", extended, pro, header):
                 p = t / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 old = (ROOT / rel).read_text(encoding="utf-8")
-                new = change(old)
-                p.write_text(new, encoding="utf-8")
+                p.write_text(change(old) if rel == changed else old, encoding="utf-8")
         return fn
 
     def swap(a, b):
@@ -528,15 +529,13 @@ def test_registration_groups():
         tmp = make_minimal_workspace(pathlib.Path(d))
         copy_sources()(tmp)
         metagen.load_and_validate(tmp, update_ids=False)
-    expect_reject("ui.h names a widget that the group does not have", copy_sources(change_h=swap("MenuBar (13", "MenuBa (13")))
-    expect_reject("ui.h has the wrong number", copy_sources(change_h=swap("MenuBar (13", "MenuBar (12")))
-    expect_reject("a widget more in the code", copy_sources(change_c=swap(
-        "            lnv_ui_register_widget_menu_bar,\n",
-        "            lnv_ui_register_widget_menu_bar,\n            lnv_ui_register_widget_calendar,\n")))
-    expect_reject("a widget less in the code", copy_sources(change_c=swap(
-        "            lnv_ui_register_widget_status_bar,\n", "")))
-    expect_reject("a group that cannot be read", copy_sources(change_c=swap(
-        "if ((groups & LNV_WIDGETS_EXTENDED) != 0u)", "if (groups & LNV_WIDGETS_EXTENDED)")))
+    expect_reject("ui.h names a widget that the group does not have", copy_sources(header, swap("MenuBar (13", "MenuBa (13")))
+    expect_reject("ui.h has the wrong number", copy_sources(header, swap("MenuBar (13", "MenuBar (12")))
+    expect_reject("a widget more in the code", copy_sources(pro, swap(
+        "lnv_ui_register_widget_menu_bar,", "lnv_ui_register_widget_menu_bar, lnv_ui_register_widget_calendar,")))
+    expect_reject("a widget less in the code", copy_sources(pro, swap("lnv_ui_register_widget_status_bar, ", "")))
+    expect_reject("a group that cannot be read", copy_sources(extended, swap(
+        "LnvResult lnv_ui_register_extended_widgets(", "LnvResult lnv_ui_register_more_widgets(")))
     print("PASS: registration groups are those of the code, and ui.h says the same")
 
 

@@ -149,6 +149,12 @@ typedef struct LnvGpuCmd {
 
 /* ==== Backend interface ======================================================================= */
 
+/* Which driver has made a pipeline cache: another one cannot use it. */
+typedef struct LnvGpuPipelineCacheKey {
+    uint32_t vendor_id, device_id, driver_version;
+    uint8_t uuid[16];
+} LnvGpuPipelineCacheKey;
+
 /*
  * Function table of one backend device. `self` is the backend's device state; the common layer
  * owns it after lnv_gpu_device_create_custom succeeds and releases it with `destroy`.
@@ -217,7 +223,7 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*device_recreate)(void *self, const void *import, uint64_t completed);
 
     /* Optional (RFC-0003): block up to `timeout_ns` (< 0 = no limit) until the swapchain can take
-     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable); LNV_ERR_TIMEOUT if it
+     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable, the times that Android tells); LNV_ERR_TIMEOUT if it
      * could not. Called outside frames. After LNV_OK, the next swapchain_acquire must not wait for
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);
@@ -263,6 +269,14 @@ typedef struct LnvGpuBackendInterface {
      * as before; LNV_ERR_UNSUPPORTED if the surface does not have `color_space`. Also called while the swapchain is 0 x 0. */
     LnvResult (*swapchain_set_color_space)(void *self, LnvGpuNative swapchain, LnvGpuFormat format,
                                            LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
+
+    /* Optional group (RFC-0060): what the driver has made of the pipelines. All NULL = no LNV_GPU_FEAT_PIPELINE_CACHE. */
+    void (*pipeline_cache_key)(void *self, LnvGpuPipelineCacheKey *out);
+    /* `buf` NULL: only how much there is. Otherwise at most `cap` bytes; less than everything is fine if the driver can still
+     * use it. */
+    LnvResult (*pipeline_cache_get)(void *self, void *buf, size_t cap, size_t *out_len);
+    /* Checked data of pipeline_cache_get, before the first pipeline. On failure nothing has changed. */
+    LnvResult (*pipeline_cache_set)(void *self, const void *data, size_t size);
 } LnvGpuBackendInterface;
 
 /**

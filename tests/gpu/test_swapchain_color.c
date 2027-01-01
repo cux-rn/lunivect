@@ -1,5 +1,5 @@
 /*
- * Lunivect tests - colour spaces of real swapchains (RFC-0055) on D3D11, D3D12 and Vulkan.
+ * Lunivect tests - colour spaces of real swapchains (RFC-0055) on D3D11, D3D12, Vulkan and, on Android, GLES3.
  * SPDX-License-Identifier: MIT
  *
  * The window is never shown, and no setting of the display is read or changed: what a swapchain accepts does not depend on them.
@@ -187,6 +187,213 @@ LNV_TEST_SUITE(gpu_swapchain_color) = {
 #endif
 #if defined(LNV_TEST_VULKAN)
     {"gpu.vulkan.swapchain_color_space", test_vulkan_color_space},
+#endif
+};
+LNV_TEST_SUITE_COUNT(gpu_swapchain_color);
+
+#elif defined(__ANDROID__)
+
+#include "render_fx.h"
+
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+
+/* An AImageReader is the window. Nobody sees it; the system takes its colour space from the same place as that of a real one, and it says
+ * what has arrived. What the display does with the colours is for tools/android/device_test.py and for eyes. */
+#define COLOR_W 64
+#define COLOR_H 48
+#define COLOR_AT_WORK 4
+
+typedef struct ColorWindow {
+    void *media, *android, *reader, *window;
+    bool wide;                                                     /* it takes RGBA16_FLOAT, else RGBA8 */
+    int32_t (*acquire)(void *reader, void **out_image);
+    void (*release)(void *image);
+    void (*close)(void *reader);
+    int32_t (*data)(const void *image, int plane, uint8_t **out, int *out_len);
+    int32_t (*data_space)(void *window);                           /* API 28 */
+} ColorWindow;
+
+static bool color_name(void *lib, const char *name, void *out)
+{
+    void *s = lib != NULL ? dlsym(lib, name) : NULL;
+    memcpy(out, &s, sizeof(s));
+    return s != NULL;
+}
+
+static bool color_open(ColorWindow *w, bool wide)
+{
+    int32_t (*make)(int32_t width, int32_t height, int32_t format, int32_t count, void **out) = NULL;
+    int32_t (*window)(void *reader, void **out) = NULL;
+    memset(w, 0, sizeof(*w));
+    w->wide = wide;
+    w->media = dlopen("libmediandk.so", RTLD_NOW | RTLD_LOCAL);
+    w->android = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+    return color_name(w->media, "AImageReader_new", (void *)&make) && color_name(w->media, "AImageReader_getWindow", (void *)&window) &&
+           color_name(w->media, "AImageReader_acquireLatestImage", (void *)&w->acquire) &&
+           color_name(w->media, "AImage_delete", (void *)&w->release) && color_name(w->media, "AImageReader_delete", (void *)&w->close) &&
+           color_name(w->media, "AImage_getPlaneData", (void *)&w->data) &&
+           color_name(w->android, "ANativeWindow_getBuffersDataSpace", (void *)&w->data_space) &&
+           make(COLOR_W, COLOR_H, wide ? 0x16 : 1, COLOR_AT_WORK, &w->reader) == 0 && window(w->reader, &w->window) == 0 && w->window != NULL;
+}
+
+static void color_close(ColorWindow *w)
+{
+    if (w->reader != NULL) w->close(w->reader);
+    if (w->android != NULL) (void)dlclose(w->android);
+    if (w->media != NULL) (void)dlclose(w->media);
+}
+
+/* A few frames of one colour. *out_pixel: what the last one has, as it is in the buffer; false: it did not get there. */
+static bool color_present(RenderFx *f, LnvGpuSwapchain *sc, ColorWindow *w, const float rgba[4], uint8_t out_pixel[8])
+{
+    bool got = false;
+    int i;
+    for (i = 0; i < 5; ++i) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+        LnvGpuTexture back = {0};
+        void *image = NULL;
+        uint8_t *data = NULL;
+        int len = 0;
+        memset(&att, 0, sizeof(att));
+        if (lnv_gpu_begin_frame(f->dev, NULL) != LNV_OK) return false;
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f->dev, &cmd));
+        if (cmd == NULL) return false;
+        att.texture = back;
+        memcpy(att.clear, rgba, sizeof(att.clear));
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+        if (w->acquire(w->reader, &image) != 0 || image == NULL) continue;
+        got = w->data(image, 0, &data, &len) == 0 && data != NULL && len >= 8;
+        if (got) memcpy(out_pixel, data, 8u);
+        w->release(image);
+    }
+    return got;
+}
+
+/* Half floats, as they are in memory. */
+static bool color_is(const uint8_t *at, uint16_t r, uint16_t g, uint16_t b)
+{
+    uint16_t have[3];
+    memcpy(have, at, sizeof(have));
+    if (have[0] == r && have[1] == g && have[2] == b) return true;
+    printf("  0x%x 0x%x 0x%x\n", (unsigned)have[0], (unsigned)have[1], (unsigned)have[2]);
+    return false;
+}
+
+static bool color_is_bytes(const uint8_t *at, uint8_t r, uint8_t g, uint8_t b)
+{
+    if (at[0] == r && at[1] == g && at[2] == b && at[3] == 255u) return true;
+    printf("  %u %u %u %u\n", (unsigned)at[0], (unsigned)at[1], (unsigned)at[2], (unsigned)at[3]);
+    return false;
+}
+
+/* `cs` with a window that has the format for it, and back again. */
+static void run_color_space(LnvGpuBackend backend, LnvGpuColorSpace cs)
+{
+    static const int32_t k_data_space[] = {142671872, 143261696, 406913024};   /* ADATASPACE_SRGB, _DISPLAY_P3, _SCRGB_LINEAR */
+    static const float k_color[4] = {0.25f, 0.5f, 0.75f, 1.0f}, k_bright[4] = {-0.25f, 1.0f, 3.0f, 1.0f};
+    const bool wide = cs == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    const LnvGpuColorSpace no = cs == LNV_GPU_COLOR_SPACE_DISPLAY_P3 ? LNV_GPU_COLOR_SPACE_SCRGB_LINEAR : LNV_GPU_COLOR_SPACE_DISPLAY_P3;
+    RenderFx f;
+    ColorWindow w;
+    LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    uint32_t bits;
+    uint8_t p[8] = {0};
+    int32_t first;
+    if (render_skip(backend)) return;
+    if (!color_open(&w, wide)) {
+        printf("  SKIP: an AImageReader that says its data space needs Android 9\n");
+        color_close(&w);
+        return;
+    }
+    LNV_REQUIRE(render_fx_init(&f, backend));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    sd.surface.kind = LNV_NATIVE_SURFACE_ANDROID;
+    sd.surface.window = w.window;
+    sd.width = COLOR_W;
+    sd.height = COLOR_H;
+    sd.debug_name = "color";
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &sd, &sc));
+    LNV_REQUIRE(sc != NULL);
+    bits = lnv_gpu_surface_color_spaces(f.dev, &sd.surface);
+    printf("  color spaces: 0x%x\n", (unsigned)bits);
+    if (bits != (1u << LNV_GPU_COLOR_SPACE_SRGB)) LNV_CHECK((caps.features & LNV_GPU_FEAT_WIDE_SWAPCHAIN) != 0u);
+    if (backend == LNV_GPU_BACKEND_GLES3) {
+        LNV_CHECK((bits & (1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR)) == 0u);
+        LNV_CHECK(!caps.hdr_output);
+    }
+    if ((bits & (1u << no)) == 0u) LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, no), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(color_present(&f, sc, &w, k_color, p), !wide);
+    first = w.data_space(w.window);
+    LNV_CHECK(first == k_data_space[0] || first == 0);
+    if (!wide) LNV_CHECK(color_is_bytes(p, 64u, 128u, 191u));
+
+    if ((bits & (1u << cs)) == 0u) {
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, cs), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(color_present(&f, sc, &w, k_color, p), !wide);
+        LNV_CHECK_EQ_INT(w.data_space(w.window), first);
+    } else {
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, cs));
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_format(sc), wide ? LNV_GPU_FORMAT_RGBA16_FLOAT : LNV_GPU_FORMAT_RGBA8_UNORM);
+        memset(p, 0, sizeof(p));
+        LNV_CHECK(color_present(&f, sc, &w, wide ? k_bright : k_color, p));
+        LNV_CHECK_EQ_INT(w.data_space(w.window), k_data_space[cs]);
+        if (wide) {
+            LNV_CHECK(color_is(p, 0xB400u, 0x3C00u, 0x4200u));     /* -0.25, 1, 3 */
+        } else {                                                   /* nobody has applied the curve once more */
+            LNV_CHECK(color_is_bytes(p, 64u, 128u, 191u));
+        }
+        /* the size again, as after the window has moved */
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0u, 0u));
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, COLOR_W, COLOR_H));
+        LNV_CHECK(color_present(&f, sc, &w, k_color, p));
+        LNV_CHECK_EQ_INT(w.data_space(w.window), k_data_space[cs]);
+        /* the device is lost and comes back */
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+        LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+        f.log.warnings = 0;
+        LNV_CHECK(color_present(&f, sc, &w, k_color, p));
+        LNV_CHECK_EQ_INT(w.data_space(w.window), k_data_space[lnv_gpu_swapchain_format(sc) == LNV_GPU_FORMAT_RGBA16_FLOAT || !wide ? cs : 0u]);
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+        LNV_CHECK_EQ_INT(color_present(&f, sc, &w, k_color, p), !wide);
+        LNV_CHECK_EQ_INT(w.data_space(w.window), first);
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_format(sc), LNV_GPU_FORMAT_RGBA8_UNORM);
+    }
+    lnv_gpu_swapchain_destroy(sc);
+    render_fx_destroy(&f, __LINE__);
+    color_close(&w);
+}
+
+#if defined(LNV_TEST_VULKAN)
+static void test_vulkan_p3(void) { run_color_space(LNV_GPU_BACKEND_VULKAN, LNV_GPU_COLOR_SPACE_DISPLAY_P3); }
+static void test_vulkan_linear(void) { run_color_space(LNV_GPU_BACKEND_VULKAN, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR); }
+#endif
+#if defined(LNV_TEST_GLES3)
+static void test_gles3_p3(void) { run_color_space(LNV_GPU_BACKEND_GLES3, LNV_GPU_COLOR_SPACE_DISPLAY_P3); }
+static void test_gles3_linear(void) { run_color_space(LNV_GPU_BACKEND_GLES3, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR); }
+#endif
+
+LNV_TEST_SUITE(gpu_swapchain_color) = {
+#if defined(LNV_TEST_VULKAN)
+    {"gpu.vulkan.swapchain_p3", test_vulkan_p3},
+    {"gpu.vulkan.swapchain_linear", test_vulkan_linear},
+#endif
+#if defined(LNV_TEST_GLES3)
+    {"gpu.gles3.swapchain_p3", test_gles3_p3},
+    {"gpu.gles3.swapchain_linear", test_gles3_linear},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_swapchain_color);

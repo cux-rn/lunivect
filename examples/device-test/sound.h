@@ -18,6 +18,7 @@ void dt_music_make(uint8_t *out, float *work);
 
 void dt_away_begin(DtAway *a, int64_t now_ns, int64_t at_ns);
 void dt_away_look(DtAway *a, int64_t at_ns, int64_t length_ns);
+void dt_away_jump(DtAway *a, int64_t at_ns);   /* somebody has moved it there: what is between was not heard */
 /* True: it was long enough to tell, and *good says whether it was heard all the time. */
 bool dt_away_end(DtAway *a, int64_t now_ns, bool *good);
 
@@ -31,8 +32,13 @@ void dt_sound_end(DtPages *p);                 /* before the UI, the platform an
 void dt_sound_event(DtPages *p, const LnvEvent *event);
 /* Four times in a second, also in the background, from when p->ticks was called. */
 void dt_sound_tick(DtPages *p, int64_t now_ns);
-/* Before each frame. True: a film plays, and wants the next one, too. */
-bool dt_sound_frame(DtPages *p);
+/* The film that `record` makes. */
+#define DT_FILM_FPS 60u
+#define DT_FILM_PICTURES 600u
+/* Before frame `frame` of the window, which is seen at `present_ns`; 0: now. True: a film plays, and wants the next one, too. */
+bool dt_sound_frame(DtPages *p, uint64_t frame, int64_t present_ns);
+void dt_sound_shown(DtPages *p, uint64_t frame, int64_t shown_ns);        /* that one was */
+void dt_sound_leave(DtPages *p);               /* another page is opened */
 
 void dt_sound_music(DtPages *p);               /* the buttons */
 void dt_sound_film(DtPages *p);
@@ -42,6 +48,7 @@ void dt_sound_hush(DtPages *p);
 float dt_sound_volume(const DtPages *p);       /* of the music and the film: 0 to 1 */
 
 /* For --self-test, sound_steps.c: as dt_system_step. */
+bool dt_sound_nameless(DtPages *p);            /* controls with an empty name are made, or there are none on this system */
 DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what));
 
 LNV_EXTERN_C_END

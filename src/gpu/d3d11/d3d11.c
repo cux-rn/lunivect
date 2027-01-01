@@ -2917,6 +2917,7 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_swapchain_poll_present_feedback,
     lnv_d3d_surface_color_spaces,
     lnv_d3d_swapchain_set_color_space,
+    NULL, NULL, NULL,   /* pipeline cache */
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)

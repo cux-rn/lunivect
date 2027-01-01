@@ -2119,7 +2119,20 @@ LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
     return r;
 }
 
-LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
+LnvResult lnv_uireg_register_group_(LnvUi *ui, LnvResult (*const *fns)(LnvUi *), uint32_t count, const char *fn)
+{
+    LnvResult r;
+    uint32_t i;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, fn);
+    for (i = 0u; r == LNV_OK && i < count; ++i) {
+        r = fns[i](ui);
+        if (r == LNV_ERR_ALREADY_EXISTS) r = LNV_OK;
+    }
+    return r;
+}
+
+LnvResult lnv_ui_check_widget_groups_(LnvUi *ui, uint32_t groups)
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
@@ -2128,70 +2141,18 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
     if ((groups & ~(LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_builtin_widgets: unknown group bit");
     }
-    if ((groups & LNV_WIDGETS_LAYOUT) != 0u) {
-        LnvResult (*const fns[7])(LnvUi *) = {
-            lnv_ui_register_widget_row,  lnv_ui_register_widget_column,   lnv_ui_register_widget_grid,
-            lnv_ui_register_widget_stack, lnv_ui_register_widget_absolute, lnv_ui_register_widget_dock,
-            lnv_ui_register_widget_scroll_view,
-        };
-        uint32_t i;
-        for (i = 0u; i < 7u; ++i) {
-            r = fns[i](ui);
-            if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
-        }
-    }
-    if ((groups & LNV_WIDGETS_BASIC) != 0u) {
-        LnvResult (*const fns[14])(LnvUi *) = {
-            lnv_ui_register_widget_panel,       lnv_ui_register_widget_window,
-            lnv_ui_register_widget_text,        lnv_ui_register_widget_icon,
-            lnv_ui_register_widget_button,      lnv_ui_register_widget_image,
-            lnv_ui_register_widget_canvas,      lnv_ui_register_widget_check_box,
-            lnv_ui_register_widget_radio_button, lnv_ui_register_widget_switch,
-            lnv_ui_register_widget_progress_bar, lnv_ui_register_widget_slider,
-            lnv_ui_register_widget_tooltip,     lnv_ui_register_widget_text_field,
-        };
-        uint32_t i;
-        for (i = 0u; i < 14u; ++i) {
-            r = fns[i](ui);
-            if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
-        }
-    }
-    if ((groups & LNV_WIDGETS_EXTENDED) != 0u) {
-        LnvResult (*const fns[8])(LnvUi *) = {
-            lnv_ui_register_widget_list_view,      lnv_ui_register_widget_split_view,
-            lnv_ui_register_widget_menu,           lnv_ui_register_widget_menu_item,
-            lnv_ui_register_widget_menu_separator, lnv_ui_register_widget_dialog,
-            lnv_ui_register_widget_tab_view,       lnv_ui_register_widget_video_view,
-        };
-        uint32_t i;
-        for (i = 0u; i < 8u; ++i) {
-            r = fns[i](ui);
-            if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
-        }
-    }
-    if ((groups & LNV_WIDGETS_PRO) != 0u) {
-        static LnvResult (*const fns[13])(LnvUi *) = {
-            lnv_ui_register_widget_text_area,
-            lnv_ui_register_widget_combo_box,
-            lnv_ui_register_widget_toast,
-            lnv_ui_register_widget_spin_box,
-            lnv_ui_register_widget_rich_text,
-            lnv_ui_register_widget_tree_view,
-            lnv_ui_register_widget_table_view,
-            lnv_ui_register_widget_property_grid,
-            lnv_ui_register_widget_dock_space,
-            lnv_ui_register_widget_tool_bar,
-            lnv_ui_register_widget_status_bar,
-            lnv_ui_register_widget_command_palette,
-            lnv_ui_register_widget_menu_bar,
-        };
-        uint32_t i;
-        for (i = 0u; i < 13u; ++i) {
-            r = fns[i](ui);
-            if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
-        }
-    }
     return LNV_OK;
+}
+
+/* The other groups have a file each: a program has only the ones that it asks for, even if its linker does not leave out functions. */
+LnvResult lnv_ui_register_layout_widgets(LnvUi *ui)
+{
+    static LnvResult (*const fns[7])(LnvUi *) = {
+        lnv_ui_register_widget_row, lnv_ui_register_widget_column, lnv_ui_register_widget_grid,
+        lnv_ui_register_widget_stack, lnv_ui_register_widget_absolute, lnv_ui_register_widget_dock,
+        lnv_ui_register_widget_scroll_view,
+    };
+    return lnv_uireg_register_group_(ui, fns, 7u, "lnv_ui_register_layout_widgets");
 }
 
 /* ==== Layout Engine Lifecycle & Top-Level Pass =============================================== */
