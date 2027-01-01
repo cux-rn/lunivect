@@ -11,7 +11,7 @@
 ## 1.2 从源码构建并运行示例
 
 ```sh
-# Windows（在 x64 Native Tools 命令行中执行）
+# Windows（在 x64 Native Tools 命令行中执行；ARM64 的电脑上用 ARM64 Native Tools，命令一样）
 cmake --preset win-msvc-release
 cmake --build --preset win-msvc-release
 ctest --preset win-msvc-release --output-on-failure

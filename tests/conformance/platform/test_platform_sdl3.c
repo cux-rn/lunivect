@@ -51,6 +51,7 @@
 #    include <fcntl.h>
 #    include <poll.h>
 #    include <signal.h>
+#    include <sys/stat.h>
 #    include <sys/wait.h>
 #    include <unistd.h>
 #  endif
@@ -5466,6 +5467,31 @@ static LRESULT CALLBACK ov_ct_red_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARA
     return CallWindowProcW(g_ov_ct_orig_red_proc_, hwnd, msg, wp, lp);
 }
 
+/* What is in front of the test's window: the class and the program, never the title (it may be somebody's document). */
+static void ov_print_hwnd_(const char *what, HWND hwnd)
+{
+    wchar_t cls[96] = { 0 }, path[300] = { 0 };
+    DWORD pid = 0u, n = 299u;
+    HANDLE process;
+    RECT r = { 0 };
+    const wchar_t *name = path;
+    const HWND root = hwnd != NULL ? GetAncestor(hwnd, GA_ROOT) : NULL;
+    if (root == NULL) {
+        printf("  %s: no window\n", what);
+        return;
+    }
+    (void)GetClassNameW(root, cls, 95);
+    (void)GetWindowRect(root, &r);
+    (void)GetWindowThreadProcessId(root, &pid);
+    process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process != NULL) {
+        if (!QueryFullProcessImageNameW(process, 0u, path, &n)) path[0] = 0;
+        CloseHandle(process);
+    }
+    if (wcsrchr(path, L'\\') != NULL) name = wcsrchr(path, L'\\') + 1;
+    printf("  %s: a window of class %ls of %ls at %ld,%ld to %ld,%ld\n", what, cls, name, (long)r.left, (long)r.top, (long)r.right, (long)r.bottom);
+}
+
 static bool ov_hwnd_is_own_process_(HWND hwnd)
 {
     DWORD pid = 0u;
@@ -5728,6 +5754,7 @@ static void test_overlay_window_sdl3(void)
                 pt.y = by + 70;
                 hit = WindowFromPoint(pt);
                 if (!ov_hwnd_is_own_process_(hit)) {
+                    ov_print_hwnd_("in front", hit);
                     if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
                         lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but click-through pixel readback was occluded");
                     } else {
@@ -6858,9 +6885,18 @@ static void test_media_controls_sdl3(void)
         const char *req_env = getenv("LNV_TEST_REQUIRE_DBUS");
         bool req_dbus = (req_env != NULL && strcmp(req_env, "1") == 0);
         if (bus_addr == NULL || bus_addr[0] == '\0') {
-            LNV_CHECK_EQ_INT(lnv_media_controls_create(f.p, NULL, &md, &mc), LNV_ERR_UNSUPPORTED);
+            /* A session of systemd has its bus in XDG_RUNTIME_DIR, and then it is used without the variable too. */
+            const char *runtime = getenv("XDG_RUNTIME_DIR");
+            char socket_path[512];
+            struct stat st;
+            const int n = runtime != NULL ? snprintf(socket_path, sizeof(socket_path), "%s/bus", runtime) : -1;
+            const bool bus_there = n > 0 && (size_t)n < sizeof(socket_path) && stat(socket_path, &st) == 0 && S_ISSOCK(st.st_mode);
+            const LnvResult rc = lnv_media_controls_create(f.p, NULL, &md, &mc);
+            LNV_CHECK(rc == LNV_ERR_UNSUPPORTED || (bus_there && rc == LNV_OK));
+            lnv_media_controls_destroy(mc);
+            mc = NULL;
             LNV_REQUIRE(!req_dbus);
-            printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (verified UNSUPPORTED)\n");
+            printf("[SKIP] conformance.platform.media_controls: DBUS_SESSION_BUS_ADDRESS unset (%s)\n", lnv_result_name(rc));
         } else {
             char bus_name[280];
             char dest_arg[300];

@@ -235,7 +235,7 @@ struct LnvGpuSwapchain {
 typedef struct LnvGpuCapsSnapshot_ {
     LnvGpuCaps caps;
     LnvGpuFormatFeatures format_features[LNV_GPU_FORMAT_COUNT_];
-    struct LnvGpuCapsSnapshot_ *prev;
+    struct LnvGpuCapsSnapshot_ *prev;       /* in LnvGpuDevice::caps_snapshots */
 } LnvGpuCapsSnapshot_;
 
 struct LnvGpuDevice {
@@ -245,6 +245,7 @@ struct LnvGpuDevice {
     void *be_self;
     LnvGpuCaps caps;              /* owner-thread mirror of the latest published snapshot */
     LnvAtomicPtr caps_snapshot;   /* const LnvGpuCapsSnapshot_ *, release/acquire for any-thread queries */
+    LnvGpuCapsSnapshot_ *caps_snapshots;    /* all there have been, each once; the owner thread */
     uint32_t frames_in_flight;
     uint64_t ring_size;
 

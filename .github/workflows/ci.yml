@@ -258,6 +258,14 @@ jobs:
           path: icons
           if-no-files-found: ignore
 
+  # Windows on ARM64 (T7-WIN-01): Release, without what takes long. All of it, with Debug and clang-cl, every week (windows-arm.yml).
+  windows-arm64:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      core: true
+
   linux:
     name: Linux ${{ matrix.preset }}
     permissions:

@@ -8444,7 +8444,7 @@ static void test_host_media_controls(void)
 
     /* Forward-compat truncated desc->size check. */
     {
-        struct { uint32_t size; } tiny = { 2u };
+        union { uint32_t size; uint64_t aligned; } tiny = { 2u };
         LnvMediaControls *tmp = NULL;
         LNV_CHECK_EQ_INT(lnv_media_controls_create(p, w, (const LnvMediaControlsDesc *)&tiny, &tmp),
                          LNV_ERR_INVALID_ARGUMENT);
@@ -8518,7 +8518,7 @@ static void test_host_media_controls(void)
 
     /* Forward-compatible truncated metadata struct (size = 4 B -> treated as empty clear). */
     {
-        uint32_t small_sz = 4u;
+        union { uint32_t size; uint64_t aligned; } small_sz = { 4u };
         LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, (const LnvMediaMetadata *)&small_sz));
         LNV_CHECK(fc.last_meta_cleared);
     }

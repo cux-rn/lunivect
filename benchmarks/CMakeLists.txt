@@ -454,6 +454,21 @@ if(TARGET Lunivect::Image)
     lnv_apply_defaults(bench-image-provider)
 endif()
 
+# What SSE2 and NEON are worth (docs/performance/03-vector-instructions.md).
+if(TARGET Lunivect::Audio AND TARGET Lunivect::Image AND NOT ANDROID)
+    add_executable(bench-vector core/bench_vector.c)
+    target_include_directories(bench-vector PRIVATE "${PROJECT_SOURCE_DIR}/src/core" "${PROJECT_SOURCE_DIR}/src/audio")
+    target_link_libraries(bench-vector PRIVATE Lunivect::Audio Lunivect::Image Lunivect::Core)
+    if(WIN32)
+        target_compile_definitions(bench-vector PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    lnv_apply_defaults(bench-vector)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME bench.vector COMMAND bench-vector --ms 9)
+        set_tests_properties(bench.vector PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()
+
 # T6-FX-02 / RFC-0029 §2.3 boolean union throughput benchmark (7,900-circle union target < 1s).
 if(TARGET Lunivect::Core AND NOT ANDROID)
     add_executable(bench-path-ops core/bench_path_ops.c)

@@ -519,20 +519,44 @@ static void lnv_rt_publish_stream_state_(LnvAudioStreamRt_ *s, float effective_r
     lnv_atomic_store_u64(&s->snap_seq, sseq + 2u, LNV_ORDER_RELEASE);
 }
 
+void lnv_audio_hist_write_(LnvAudioClockEntry_ *hist, LnvAtomicU64 *write_seq, const LnvAudioClockAt_ *at)
+{
+    const uint64_t seq = lnv_atomic_load_u64(write_seq, LNV_ORDER_RELAXED);
+    LnvAudioClockEntry_ *e = &hist[seq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK];
+
+    /* Who sees any of what follows sees write_seq at `seq` at least, and so that the entry which was here is gone: a
+     * store with release order holds back what is before it, not what is after it. */
+    lnv_atomic_thread_fence(LNV_ORDER_RELEASE);
+    lnv_atomic_store_u64(&e->device_frame_start, at->device_frame_start, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&e->source_content_ns, (uint64_t)at->source_content_ns, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&e->playback_rate_bits, lnv_audio_f32_to_u32_(at->playback_rate), LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&e->generation, at->generation, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(write_seq, seq + 1u, LNV_ORDER_RELEASE);
+}
+
+bool lnv_audio_hist_read_(const LnvAudioClockEntry_ *hist, const LnvAtomicU64 *write_seq, uint64_t seq, LnvAudioClockAt_ *out)
+{
+    const LnvAudioClockEntry_ *e = &hist[seq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK];
+    out->device_frame_start = lnv_atomic_load_u64(&e->device_frame_start, LNV_ORDER_RELAXED);
+    out->source_content_ns = (int64_t)lnv_atomic_load_u64(&e->source_content_ns, LNV_ORDER_RELAXED);
+    out->playback_rate = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&e->playback_rate_bits, LNV_ORDER_RELAXED));
+    out->generation = lnv_atomic_load_u32(&e->generation, LNV_ORDER_RELAXED);
+    lnv_atomic_thread_fence(LNV_ORDER_ACQUIRE);
+    return lnv_atomic_load_u64(write_seq, LNV_ORDER_RELAXED) - seq < (uint64_t)LNV_AUDIO_CLOCK_HIST_CAP;
+}
+
 static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
                                          uint64_t device_frame_start,
                                          int64_t start_content_ns,
                                          float effective_rate,
                                          uint32_t gen)
 {
-    uint64_t hseq = lnv_atomic_load_u64(&s->hist_write_seq, LNV_ORDER_RELAXED);
-    LnvAudioClockEntry_ *e = &s->hist[hseq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK];
-
-    lnv_atomic_store_u64(&e->device_frame_start, device_frame_start, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&e->source_content_ns, (uint64_t)start_content_ns, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u32(&e->playback_rate_bits, lnv_audio_f32_to_u32_(effective_rate), LNV_ORDER_RELAXED);
-    lnv_atomic_store_u32(&e->generation, gen, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&s->hist_write_seq, hseq + 1u, LNV_ORDER_RELEASE);
+    LnvAudioClockAt_ at;
+    at.device_frame_start = device_frame_start;
+    at.source_content_ns = start_content_ns;
+    at.playback_rate = effective_rate;
+    at.generation = gen;
+    lnv_audio_hist_write_(s->hist, &s->hist_write_seq, &at);
     lnv_rt_publish_stream_state_(s, effective_rate, gen);
 }
 

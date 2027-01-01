@@ -2747,7 +2747,56 @@ static void test_qa_reconfig_retry_tsan(void)
     LNV_CHECK(saw_pending > 0u);
 }
 
+/* The clock history is read while it is written (KI-2304): the oldest entry that may still be read is the next to be written over. */
+enum { HIST_WRITES = 400000 };
+
+typedef struct HistBox {
+    LnvAtomicU64 seq;
+    LnvAtomicU32 stop;
+    LnvAudioClockEntry_ hist[LNV_AUDIO_CLOCK_HIST_CAP];
+} HistBox;
+
+static void hist_writer(void *user)
+{
+    HistBox *b = (HistBox *)user;
+    uint64_t i;
+    for (i = 0u; i < HIST_WRITES; ++i) {
+        LnvAudioClockAt_ at;
+        at.device_frame_start = i;
+        at.source_content_ns = (int64_t)(i * 7u);
+        at.playback_rate = (float)(i & 1023u);
+        at.generation = (uint32_t)i;
+        lnv_audio_hist_write_(b->hist, &b->seq, &at);
+    }
+    lnv_atomic_store_u32(&b->stop, 1u, LNV_ORDER_RELEASE);
+}
+
+static void test_clock_history_while_written(void)
+{
+    HistBox *b = (HistBox *)calloc(1u, sizeof(*b));
+    LnvThread *t = NULL;
+    uint64_t wrong = 0u, read = 0u;
+    LNV_REQUIRE(b != NULL);
+    LNV_CHECK_OK(lnv_thread_create(NULL, hist_writer, b, "hist", &t));
+    while (t != NULL && lnv_atomic_load_u32(&b->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        const uint64_t now = lnv_atomic_load_u64(&b->seq, LNV_ORDER_ACQUIRE);
+        const uint64_t seq = now >= LNV_AUDIO_CLOCK_HIST_CAP ? now + 1u - LNV_AUDIO_CLOCK_HIST_CAP : 0u;
+        LnvAudioClockAt_ at;
+        if (now <= seq || !lnv_audio_hist_read_(b->hist, &b->seq, seq, &at)) continue;
+        ++read;
+        if (at.device_frame_start != seq || at.source_content_ns != (int64_t)(seq * 7u) || at.generation != (uint32_t)seq ||
+            at.playback_rate < (float)(seq & 1023u) || at.playback_rate > (float)(seq & 1023u)) {
+            ++wrong;
+        }
+    }
+    if (t != NULL) lnv_thread_join(t);
+    printf("    %llu entries read while they were written\n", (unsigned long long)read);
+    LNV_CHECK_EQ_U64(wrong, 0u);
+    free(b);
+}
+
 LNV_TEST_SUITE(audio_concurrency) = {
+    { "audio.concurrency.clock_history", test_clock_history_while_written },
     { "audio.concurrency.feeder_and_owner", test_feeder_owner_concurrency },
     { "audio.concurrency.tsan_null_device", test_tsan_null_device_real_callback },
     { "audio.concurrency.qa_reconfig_retry_tsan", test_qa_reconfig_retry_tsan },
