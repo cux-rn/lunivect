@@ -5,12 +5,47 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  call:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/windows-arm.yml
-    with:
-      builds: win-msvc-release
-      some: 'lnv_unit_tests order.; lnv_audio_tests audio.concurrency.clock_history'
-      times: '40'
-      broken: 'ZGlmZiAtLWdpdCBhL2luY2x1ZGUvbHVuaXZlY3QvY29yZS9hdG9taWMuaCBiL2luY2x1ZGUvbHVuaXZlY3QvY29yZS9hdG9taWMuaAppbmRleCAwNWYyMjY4NDkuLjk1ZGYwMTM1ZiAxMDA2NDQKLS0tIGEvaW5jbHVkZS9sdW5pdmVjdC9jb3JlL2F0b21pYy5oCisrKyBiL2luY2x1ZGUvbHVuaXZlY3QvY29yZS9hdG9taWMuaApAQCAtMTY1LDcgKzE2NSw3IEBAIExOVl9JTkxJTkUgdm9pZCBsbnZfYXRvbWljX3RocmVhZF9mZW5jZShMbnZNZW1vcnlPcmRlciBvKQogICAgIGlmIChvID09IExOVl9PUkRFUl9TRVFfQ1NUKSB7IF9fZmFzdHN0b3JlZmVuY2UoKTsgcmV0dXJuOyB9CiAgICAgX1JlYWRXcml0ZUJhcnJpZXIoKTsKICNlbHNlCi0gICAgX19kbWIoX0FSTTY0X0JBUlJJRVJfSVNIKTsKKyAgICBfUmVhZFdyaXRlQmFycmllcigpOwogI2VuZGlmCiB9CiAK'
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - shell: pwsh
+        run: |
+          Add-Type @'
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class W {
+            public delegate bool P(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+            [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+            [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+            public static List<string> All() {
+              var o = new List<string>();
+              EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var c = new StringBuilder(200); var t = new StringBuilder(200); uint p; R r;
+                GetClassName(h, c, 200); GetWindowText(h, t, 200); GetWindowThreadProcessId(h, out p); GetWindowRect(h, out r);
+                string n = "?"; try { n = System.Diagnostics.Process.GetProcessById((int)p).ProcessName; } catch {}
+                o.Add(n + " | " + c + " | " + t + " | " + r.l + "," + r.t + " " + (r.r - r.l) + "x" + (r.b - r.t) + " | ex " + GetWindowLong(h, -20).ToString("x")); return true; }, IntPtr.Zero);
+              return o;
+            }
+          }
+          '@
+          [W]::All()
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "$s"
+          $b = [System.Drawing.Bitmap]::new($s.Width, $s.Height); $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$pwd/desk.png")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desk
+          path: desk.png
+      - shell: pwsh
+        run: |
+          $t = Get-Date
+          Get-WindowsCapability -Online -Name 'Tools.Graphics*' | Format-Table Name, State
+          Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0' | Out-String
+          "took $([int]((Get-Date) - $t).TotalSeconds) s"
+          Get-ChildItem "$env:SystemRoot\System32\d3d11*layers.dll", "$env:SystemRoot\System32\d3d12SDKLayers.dll" | Format-Table Name, Length
+          "drivers of Vulkan:"; Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue | Out-String

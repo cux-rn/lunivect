@@ -20,7 +20,7 @@ typedef struct Work {
     LnvMat4 m[64];
     LnvVec4 v[64];
     float sink;
-    LnvAudioResampler_ *resampler;
+    LnvAudioResampler_ *resampler, *half;
     LnvAudioOutput *out;
     LnvAudioStream streams[8];
     float *in, *pcm;                    /* 512 frames of stereo, and room for twice that */
@@ -81,6 +81,12 @@ static void resample(Work *w)
     lnv_audio_resampler_process_(w->resampler, w->in, &in_frames, w->pcm, &out_frames);
 }
 
+static void resample_half(Work *w)
+{
+    uint32_t in_frames = 512u, out_frames = 1024u;
+    lnv_audio_resampler_process_(w->half, w->in, &in_frames, w->pcm, &out_frames);
+}
+
 static void mix(Work *w)
 {
     uint32_t i, written;
@@ -125,7 +131,8 @@ static bool setup(Work *w)
     od.desired_period_frames = 512u;
     if (lnv_context_create(&cd, &w->ctx) != LNV_OK || lnv_audio_engine_create(w->ctx, &ed, &engine) != LNV_OK ||
         lnv_audio_output_open(engine, &od, &w->out) != LNV_OK ||
-        lnv_audio_resampler_create_(lnv_default_allocator(), 2u, 44100u, 48000u, 8, &w->resampler) != LNV_OK) {
+        lnv_audio_resampler_create_(lnv_default_allocator(), 2u, 44100u, 48000u, 8, &w->resampler) != LNV_OK ||
+        lnv_audio_resampler_create_(lnv_default_allocator(), 2u, 96000u, 48000u, 8, &w->half) != LNV_OK) {
         return false;
     }
     sd.source_spec = od.spec;
@@ -159,6 +166,7 @@ int main(int argc, char **argv)
     b = median_ns(mat_transform_scalar, &w, ms);
     printf("matrix x vector     %8.2f ns, scalar %8.2f ns, %.2f times\n", a / 1008.0, b / 1008.0, b / a);
     printf("resample 44.1 to 48 %8.2f us for 512 frames of stereo\n", median_ns(resample, &w, ms) / 1e3);
+    printf("resample 96 to 48   %8.2f us for 512 frames of stereo\n", median_ns(resample_half, &w, ms) / 1e3);
     printf("mix 8 streams       %8.2f us for 512 frames of stereo\n", median_ns(mix, &w, ms) / 1e3);
     printf("premultiply         %8.2f us for 512 x 512\n", median_ns(premultiply, &w, ms) / 1e3);
     for (i = first; i < argc; ++i) {
@@ -166,7 +174,7 @@ int main(int argc, char **argv)
         size_t size = 0u;
         const char *name = strrchr(argv[i], '/');
         if (lnv_fs_read_all(NULL, argv[i], lnv_default_allocator(), 64u << 20, &data, &size) != LNV_OK) {
-            fprintf(stderr, "bench-vector: cannot read a file\n");
+            fprintf(stderr, "bench-vector: cannot read \"%s\"\n", argv[i]);
             return 1;
         }
         w.file = data;
