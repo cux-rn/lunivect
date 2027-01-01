@@ -105,7 +105,8 @@ typedef struct LnvX11Hotkeys_ {
     LnvX11HotkeyXiApi_ xi;
     void *dpy;
     int xi_opcode;
-    bool xi2_active;
+    bool xi2_avail;                  /* XI2 >= 2.0 loaded and ready for on-demand raw-release listening */
+    bool xi2_listening;              /* XI_RawKeyRelease currently selected while at least one hotkey is held */
     uint64_t xi_screens_added;       /* bit s = we added XI_RawKeyRelease on screen s root */
     unsigned int num_mask, alt_mask, super_mask;   /* which of Mod1 to Mod5 they are; `num_mask` is 0 if there is no such key */
     uint32_t count;
@@ -292,6 +293,8 @@ static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t cod
     return LNV_OK;
 }
 
+static void lnv_x11_hotkeys_xi2_sync_(LnvX11Hotkeys_ *h);
+
 static void lnv_x11_hotkeys_remove_(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods)
 {
     LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
@@ -303,6 +306,7 @@ static void lnv_x11_hotkeys_remove_(void *state, uint32_t serial, uint32_t code,
     lnv_x11_hotkeys_each_(h, h->grabs[i].code, h->grabs[i].mods, h->grabs[i].num_mask, false);
     (void)h->api.sync(h->dpy, 0);
     h->grabs[i] = h->grabs[--h->count];
+    lnv_x11_hotkeys_xi2_sync_(h);
 }
 
 static bool lnv_x11_hotkeys_layout_(void *state) { return lnv_x11_hotkeys_find_modifiers_((LnvX11Hotkeys_ *)state); }
@@ -328,19 +332,22 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
     unsigned int mods;
     uint32_t i;
     bool ours = false;
-    if (h->xi2_active && ev->type == LNV_X11_GENERIC_EVENT_) {
+    if (h->xi2_listening && ev->type == LNV_X11_GENERIC_EVENT_) {
         /* SDL3 calls XGetEventData before the event hook and XFreeEventData after, so cookie->data is already populated.
          * Raw releases are unaffected by grabs or focus changes and never fire for XKB auto-repeat. */
         const LnvX11HkGenericCookie_ *const ck = (const LnvX11HkGenericCookie_ *)xevent;
         if (ck->extension == h->xi_opcode && ck->evtype == LNV_XI_RAW_KEY_RELEASE_ && ck->data != NULL) {
             const LnvX11HkXIRawEvent_ *const raw = (const LnvX11HkXIRawEvent_ *)ck->data;
+            bool cleared = false;
             for (i = 0u; i < h->count; ++i) {
                 if (h->grabs[i].code == (uint32_t)raw->detail) {
                     /* Keep swallow_release intact: when our window owns the grab, XI_RawKeyRelease precedes core KeyRelease. */
+                    if (h->grabs[i].down) cleared = true;
                     h->grabs[i].down = false;
                     h->grabs[i].unsure = false;
                 }
             }
+            if (cleared) lnv_x11_hotkeys_xi2_sync_(h);
         }
         return true;
     }
@@ -349,7 +356,7 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
         for (i = 0u; i < h->count && mode != 1 && mode != 2; ++i) {
             /* FocusOut sends any pending release to the other window; FocusIn keeps swallowing only while the key is still held. */
             h->grabs[i].swallow_release = (ev->type == LNV_X11_FOCUS_IN_) && h->grabs[i].down;
-            if (!h->xi2_active) h->grabs[i].unsure = h->grabs[i].down;
+            if (!h->xi2_listening) h->grabs[i].unsure = h->grabs[i].down;
         }
         return true;
     }
@@ -380,6 +387,7 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
             h->grabs[i].unsure = false;
         }
     }
+    lnv_x11_hotkeys_xi2_sync_(h);
     return !ours;
 }
 
@@ -446,15 +454,59 @@ static void lnv_x11_hotkeys_xi2_unselect_(LnvX11Hotkeys_ *h)
     h->xi_screens_added = 0ull;
 }
 
+/* Select XI_RawKeyRelease on root windows ONLY while at least one registered hotkey is physically
+ * held down; unselect as soon as all hotkeys are released so idle apps never wake on unrelated typing. */
+static void lnv_x11_hotkeys_xi2_sync_(LnvX11Hotkeys_ *h)
+{
+    bool want = false;
+    uint32_t i;
+    if (!h->xi2_avail) return;
+    for (i = 0u; i < h->count; ++i) {
+        if (h->grabs[i].down) {
+            want = true;
+            break;
+        }
+    }
+    if (want == h->xi2_listening) return;
+    {
+        const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_trap_begin_(h);
+        if (want) {
+            const int screens = h->api.screen_count(h->dpy);
+            int s;
+            bool ok = true;
+            for (s = 0; s < screens && s < 64; ++s) {
+                bool changed = false;
+                if (!lnv_x11_hotkeys_xi2_set_mask_(h, h->api.root_window(h->dpy, s), true, &changed)) {
+                    ok = false;
+                    break;
+                }
+                if (changed) h->xi_screens_added |= (1ull << (unsigned)s);
+            }
+            if (!ok || lnv_x11_hotkeys_trap_take_(h) != 0) {
+                lnv_x11_hotkeys_xi2_unselect_(h);
+                (void)lnv_x11_hotkeys_trap_take_(h);
+                h->xi2_avail = false;
+                h->xi2_listening = false;
+            } else {
+                h->xi2_listening = true;
+            }
+        } else {
+            lnv_x11_hotkeys_xi2_unselect_(h);
+            (void)lnv_x11_hotkeys_trap_take_(h);
+            h->xi2_listening = false;
+        }
+        lnv_x11_hotkeys_trap_end_(h, before);
+    }
+}
+
 static bool lnv_x11_hotkeys_symbol_(void *lib, const char *name, void *out);
 
 static void lnv_x11_hotkeys_xi2_init_(LnvX11Hotkeys_ *h)
 {
-    int opcode = 0, xi_ev = 0, xi_err = 0, screens, s, nmasks = 0;
+    int opcode = 0, xi_ev = 0, xi_err = 0, nmasks = 0;
     void *lib_xi;
     LnvX11ErrorHandlerFn_ before;
     LnvX11HkXIEventMask_ *probe;
-    bool ok = true;
     if (lnv_x11_hotkeys_disable_xi2_) return;
     if (h->api.query_extension(h->dpy, "XInputExtension", &opcode, &xi_ev, &xi_err) == 0 || opcode <= 0) return;
     lib_xi = dlopen("libXi.so.6", RTLD_LAZY | RTLD_LOCAL);
@@ -475,31 +527,16 @@ static void lnv_x11_hotkeys_xi2_init_(LnvX11Hotkeys_ *h)
             return;
         }
     }
-    screens = h->api.screen_count(h->dpy);
-    for (s = 0; s < screens && s < 64; ++s) {
-        bool changed = false;
-        if (!lnv_x11_hotkeys_xi2_set_mask_(h, h->api.root_window(h->dpy, s), true, &changed)) {
-            ok = false;
-            break;
-        }
-        if (changed) h->xi_screens_added |= (1ull << (unsigned)s);
-    }
-    if (!ok || lnv_x11_hotkeys_trap_take_(h) != 0) {
-        lnv_x11_hotkeys_xi2_unselect_(h);
-        (void)lnv_x11_hotkeys_trap_take_(h);
-        lnv_x11_hotkeys_trap_end_(h, before);
-        return;
-    }
     lnv_x11_hotkeys_trap_end_(h, before);
     h->xi_opcode = opcode;
-    h->xi2_active = true;
+    h->xi2_avail = true;
 }
 
 static void lnv_x11_hotkeys_close_(void *state)
 {
     LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
     lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, NULL, NULL);
-    if (h->xi2_active && h->xi_screens_added != 0ull) {
+    if (h->xi_screens_added != 0ull) {
         const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_trap_begin_(h);
         lnv_x11_hotkeys_xi2_unselect_(h);
         (void)lnv_x11_hotkeys_trap_take_(h);
