@@ -185,11 +185,13 @@ static void test_win32_codes(void)
     };
     size_t i;
     for (i = 0u; i < LNV_ARRAY_COUNT(same); ++i) {
-        const uint32_t vk = lnv_win32_hotkey_code_(same[i].key);
+        const uint32_t vk = lnv_win32_hotkey_code_(same[i].key, 0u);
         if (vk != same[i].vk) lnv_test_failf(__FILE__, __LINE__, "key 0x%x: %u, not %u", (unsigned)same[i].key, (unsigned)vk, (unsigned)same[i].vk);
     }
+    LNV_CHECK_EQ_INT(lnv_win32_hotkey_code_(LNV_KEY_FROM_SCANCODE(SDL_SCANCODE_PAUSE), LNV_MOD_CTRL), VK_CANCEL);
+    LNV_CHECK_EQ_INT(lnv_win32_hotkey_code_(LNV_KEY_FROM_SCANCODE(SDL_SCANCODE_PAUSE), LNV_MOD_ALT), VK_PAUSE);
     /* Every layout has a full stop, with or without Shift. The modifiers that VkKeyScanW returns in the high byte are not in the key. */
-    LNV_CHECK(lnv_win32_hotkey_code_('.') != 0u && lnv_win32_hotkey_code_('.') < 0x100u && lnv_win32_hotkey_code_('?') < 0x100u);
+    LNV_CHECK(lnv_win32_hotkey_code_('.', 0u) != 0u && lnv_win32_hotkey_code_('.', 0u) < 0x100u && lnv_win32_hotkey_code_('?', 0u) < 0x100u);
 }
 
 static void test_win32(void)

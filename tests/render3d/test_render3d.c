@@ -3432,6 +3432,112 @@ static void test_r3d_see_through(void)
     for (i = 0u; i < nb; ++i) r3d_see_through_on_(backends[i]);
 }
 
+/* KI-376: adjacent vertices with opposite normals interpolate to length 0 across the midline;
+ * ps_pbr must not produce NaN / black pixels along that seam on any backend. */
+static void test_r3d_opposite_vertex_normals(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t bi, ran = 0u;
+
+    for (bi = 0u; bi < nb; ++bi) {
+        enum { N = 127 };
+        R3dFx_ f;
+        LnvVec3 pos[4] = {
+            {-1.0f, -1.0f, 0.0f},
+            { 1.0f, -1.0f, 0.0f},
+            { 1.0f,  1.0f, 0.0f},
+            {-1.0f,  1.0f, 0.0f},
+        };
+        LnvVec3 norm[4] = {
+            {0.0f, 0.0f,  1.0f},
+            {0.0f, 0.0f,  1.0f},
+            {0.0f, 0.0f, -1.0f},
+            {0.0f, 0.0f, -1.0f},
+        };
+        uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+        LnvR3dMeshDesc meshd = lnv_r3d_mesh_desc_init();
+        LnvR3dMesh mesh = {0};
+        LnvR3dMaterialDesc matd = lnv_r3d_material_desc_init();
+        LnvR3dMaterial mat = {0};
+        LnvGpuTexture rt;
+        LnvR3dTarget target = lnv_r3d_target_init();
+        LnvR3dCamera cam = lnv_r3d_camera_init();
+        LnvR3dFrame *frame = NULL;
+        LnvR3dLight light = lnv_r3d_light_init();
+        LnvMat4 ident = lnv_mat4_identity();
+        uint8_t *px;
+        uint32_t x, y, black = 0u;
+
+        if (!r3d_fx_init_(&f, backends[bi], NULL)) continue;
+        ran++;
+
+        cam.projection = LNV_R3D_PROJ_ORTHOGRAPHIC;
+        cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 0.0f, 2.0f), lnv_vec3(0.0f, 0.0f, 0.0f),
+                                        lnv_vec3(0.0f, 1.0f, 0.0f));
+        cam.ortho_width = 2.0f;
+        cam.ortho_height = 2.0f;
+        cam.z_near = 0.1f;
+        cam.z_far = 10.0f;
+
+        meshd.vertex_count = 4u;
+        meshd.positions = pos;
+        meshd.normals = norm;
+        meshd.index_format = LNV_R3D_INDEX_UINT16;
+        meshd.indices = idx;
+        meshd.index_count = 6u;
+        meshd.debug_name = "opposite-normals-quad";
+        LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &meshd, &mesh) == LNV_OK);
+
+        matd.kind = LNV_R3D_MATERIAL_PBR;
+        matd.base_color_factor.r = 0.85f;
+        matd.base_color_factor.g = 0.85f;
+        matd.base_color_factor.b = 0.85f;
+        matd.metallic_factor = 0.0f;
+        matd.roughness_factor = 0.8f;
+        matd.double_sided = true;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &matd, &mat) == LNV_OK);
+
+        rt = r3d_make_rt_(f.dev, N, N, LNV_GPU_FORMAT_RGBA8_UNORM);
+        target.color_texture = rt;
+        target.msaa_samples = 1u;
+        target.env_intensity = 4.0f;
+        target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+
+        light.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+        light.direction = lnv_vec3(0.0f, 0.0f, -1.0f);
+        light.color = lnv_vec3(1.0f, 1.0f, 1.0f);
+        light.intensity = 1.5f;
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+        lnv_r3d_frame_add_light(frame, &light);
+        lnv_r3d_frame_draw_mesh(frame, mesh, 0u, mat, &ident);
+        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+        px = (uint8_t *)malloc((size_t)N * N * 4u);
+        LNV_REQUIRE(px != NULL);
+        r3d_readback_rgba8_(f.dev, rt, N, N, px);
+        for (y = 0u; y < (uint32_t)N; ++y) {
+            for (x = 0u; x < (uint32_t)N; ++x) {
+                const uint8_t *p = px + (y * (uint32_t)N + x) * 4u;
+                if (p[0] < 20u && p[1] < 20u && p[2] < 20u) black++;
+            }
+        }
+        if (black != 0u) {
+            lnv_test_failf(__FILE__, __LINE__, "opposite_vertex_normals: %u black/NaN pixels on backend=%u",
+                           (unsigned)black, (unsigned)backends[bi]);
+        }
+        free(px);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        lnv_r3d_material_destroy(f.r3d, mat);
+        lnv_r3d_mesh_destroy(f.r3d, mesh);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -3462,5 +3568,6 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.custom_shaders", test_r3d_custom_shaders},
     {"render3d.batch3_fixes", test_r3d_batch3_fixes},
     {"render3d.pr330_shadow_only_budget_and_no_light", test_r3d_pr330_shadow_only_budget_and_no_light},
+    {"render3d.opposite_vertex_normals", test_r3d_opposite_vertex_normals},
 };
 LNV_TEST_SUITE_COUNT(render3d);

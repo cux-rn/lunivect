@@ -216,9 +216,8 @@ static bool ct_load_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, CTFontR
     lnv_mutex_unlock(&plat->lock);
 
     if (blob == NULL) {
-        /* What Apple ships is on a volume that cannot be written to. A font of the user may change while we run, so that is read. */
-        const bool of_system = strncmp(path_buf, "/System/", 8u) == 0 || TARGET_OS_IPHONE != 0;
-        if ((of_system ? lnv_text_blob_map_file_(alloc, path_buf, &blob) : lnv_text_blob_from_file_(alloc, path_buf, &blob)) != LNV_OK) {
+        /* Map only files the current user cannot write; writable user fonts are read into memory (KI-2113). */
+        if (lnv_text_blob_map_or_read_file_(alloc, path_buf, &blob) != LNV_OK) {
             return false;
         }
         lnv_mutex_lock(&plat->lock);

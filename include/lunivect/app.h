@@ -650,14 +650,15 @@ typedef uint32_t LnvAppDragDropFlags;
  * Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code, and get LNV_EVENT_DROP_* as before.
  *
  * What there is now: dragging between the controls of a window, and on Windows and macOS also between the windows of the application and
- * from and to other programs. Elsewhere, and on Windows with a finger or a pen, a drag cannot leave its window yet.
+ * from and to other programs. On Linux X11 drags of other programs arrive at the controls, too. Elsewhere than on Windows and macOS, and
+ * on Windows with a finger or a pen, a drag cannot leave its window yet.
  *
  * On Windows and macOS a drag that has left its window holds this thread until the button is released. Everything goes on inside of it, as when the
  * user pulls at the border of a window: events that were waiting, updates and frames. A window that is destroyed meanwhile ends the drag that
  * comes from it. LNV_EVENT_DRAG_OUT_COMPLETE only comes for drags of lnv_platform_start_drag that the application starts itself; such a
  * drag has no LnvDragDesc.session that a control could understand, so with one no control takes it.
  *
- * On Windows and macOS LNV_EVENT_DROP_* do not come any more, and what no control takes is refused. With LNV_APP_DRAG_DROP_OLD_EVENTS files and
+ * On Windows, macOS and Linux X11 LNV_EVENT_DROP_* do not come any more, and what no control takes is refused. With LNV_APP_DRAG_DROP_OLD_EVENTS files and
  * text that no control takes are accepted as a copy, and when they are dropped the events come in the usual order: _BEGIN,
  * _POSITION, one _FILE for every file or one _TEXT for every line, _COMPLETE. On other systems nothing arrives from other programs at
  * the controls yet, and the events come as before, with and without the flag.

@@ -4187,7 +4187,7 @@ static void test_linux_x11_xdnd_v5_ipc_(SdlFx *f, LnvTrackingAllocator *tr)
     /* Drag 1: full multi-process drop + wheel scroll ignored + INCR + BadAtom + BadWindow + idle wake. */
     LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did));
     LNV_CHECK(did != 0ull);
-    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_(xstate);
     LNV_REQUIRE(owner_win != 0ul);
     LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
     lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 1000ul);
@@ -4227,7 +4227,7 @@ static void test_linux_x11_xdnd_v5_ipc_(SdlFx *f, LnvTrackingAllocator *tr)
 
     /* Drag 2: disallowed XdndStatus action (Link) -> release cancels and sends XdndLeave. */
     LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did2));
-    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_(xstate);
     LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
     lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 2000ul);
     LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 3u));
@@ -4246,7 +4246,7 @@ static void test_linux_x11_xdnd_v5_ipc_(SdlFx *f, LnvTrackingAllocator *tr)
     /* Drag 3: cancel_drag during waiting_finished keeps selection alive; disallowed Finished -> NONE. */
     dd.allowed_actions = LNV_DRAG_ACTION_COPY;
     LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did3));
-    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_(xstate);
     LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
     lnv_x11_drag_dispatch_motion_for_test_(xstate, 100, 100, 3000ul);
     LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 4u));
@@ -4273,7 +4273,7 @@ static void test_linux_x11_xdnd_v5_ipc_(SdlFx *f, LnvTrackingAllocator *tr)
 
     /* Drag 4: XdndProxy window receives Enter/Position/Leave addressed to proxied_win. */
     LNV_CHECK_OK(lnv_platform_start_drag(f->p, src, &dd, &did4));
-    owner_win = (TstXid_)lnv_x11_drag_owner_window_for_test_(xstate);
+    owner_win = (TstXid_)lnv_x11_drag_owner_window_(xstate);
     LNV_REQUIRE(tst_pipe_write_all_(p2c[1], &owner_win, sizeof(owner_win)));
     lnv_x11_drag_dispatch_motion_for_test_(xstate, 360, 100, 4000ul);
     LNV_REQUIRE(tst_x11_pump_until_byte_(f->p, c2p[0], 6u));

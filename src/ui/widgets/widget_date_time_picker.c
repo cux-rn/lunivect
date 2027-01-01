@@ -785,6 +785,276 @@ static void lnv_wdtp_type_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *s
     }
 }
 
+/* ==== Pasting (KI-2119) ====================================================================== */
+
+static bool lnv_wdtp_is_space_(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static bool lnv_wdtp_read_digits_(const char *s, size_t len, size_t *io_at, uint32_t min_d, uint32_t max_d, uint32_t *out)
+{
+    size_t at = *io_at;
+    uint32_t count = 0u, v = 0u;
+    while (count < max_d && at < len) {
+        size_t next = at;
+        const uint32_t cp = lnv_utf8_decode(s, len, &next);
+        const char d = lnv_wdtp_digit_(cp);
+        if (d == '\0') break;
+        v = v * 10u + (uint32_t)(d - '0');
+        at = next;
+        ++count;
+    }
+    if (count < min_d) return false;
+    *io_at = at;
+    *out = v;
+    return true;
+}
+
+static bool lnv_wdtp_match_folded_(const char *s, size_t len, size_t *io_at, const char *word)
+{
+    const size_t wlen = word != NULL ? strlen(word) : 0u;
+    size_t at = *io_at, wat = 0u;
+    if (wlen == 0u) return false;
+    while (wat < wlen) {
+        uint32_t wcp, scp;
+        if (at >= len) return false;
+        wcp = lnv_utf8_decode(word, wlen, &wat);
+        scp = lnv_utf8_decode(s, len, &at);
+        if (lnv_w_fold_cp_(wcp) != lnv_w_fold_cp_(scp)) return false;
+    }
+    *io_at = at;
+    return true;
+}
+
+static bool lnv_wdtp_match_lit_(const char *s, size_t len, size_t *io_at, const char *lit, size_t lit_len)
+{
+    size_t at = *io_at, i = 0u;
+    while (i < lit_len) {
+        if (lnv_wdtp_is_space_(lit[i])) {
+            while (i < lit_len && lnv_wdtp_is_space_(lit[i])) ++i;
+            if (at >= len || !lnv_wdtp_is_space_(s[at])) return false;
+            while (at < len && lnv_wdtp_is_space_(s[at])) ++at;
+        } else {
+            if (at >= len || s[at] != lit[i]) return false;
+            ++at;
+            ++i;
+        }
+    }
+    *io_at = at;
+    return true;
+}
+
+static bool lnv_wdtp_parse_pattern_(const LnvDateStyle *style, const char *pattern, const char *s, size_t len,
+                                    size_t *io_at, LnvDateTime *io_v)
+{
+    LnvDatePattern_ p;
+    LnvStr text;
+    LnvDateToken_ token;
+    size_t at = *io_at;
+    LnvDateTime v = *io_v;
+    bool has_date = false, has_h12 = false, has_h24 = false;
+    uint32_t h12 = 0u, h24 = 0u;
+    int ampm = -1;
+
+    p.at = pattern;
+    p.quoted = false;
+    while ((token = lnv_date_pattern_next_(&p, &text)) != LNV_DATE_TOKEN_END_) {
+        uint32_t num = 0u;
+        if (token == LNV_DATE_TOKEN_BAD_) return false;
+        if (token == LNV_DATE_TOKEN_TEXT_) {
+            if (!lnv_wdtp_match_lit_(s, len, &at, text.ptr, text.len)) return false;
+            continue;
+        }
+        switch (token) {
+        case LNV_DATE_TOKEN_YEAR_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 4u, 4u, &num) ||
+                num < (uint32_t)LNV_DATE_MIN_YEAR || num > (uint32_t)LNV_DATE_MAX_YEAR) {
+                return false;
+            }
+            v.date.year = (int32_t)num;
+            has_date = true;
+            break;
+        case LNV_DATE_TOKEN_MONTH_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 1u, 2u, &num) || num < 1u || num > 12u) return false;
+            v.date.month = (uint8_t)num;
+            has_date = true;
+            break;
+        case LNV_DATE_TOKEN_DAY_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 1u, 2u, &num) || num < 1u || num > 31u) return false;
+            v.date.day = (uint8_t)num;
+            has_date = true;
+            break;
+        case LNV_DATE_TOKEN_HOUR_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 1u, 2u, &num) || num > 23u) return false;
+            h24 = num;
+            has_h24 = true;
+            break;
+        case LNV_DATE_TOKEN_HOUR12_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 1u, 2u, &num) || num < 1u || num > 12u) return false;
+            h12 = num;
+            has_h12 = true;
+            break;
+        case LNV_DATE_TOKEN_MINUTE_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 1u, 2u, &num) || num > 59u) return false;
+            v.time.minute = (uint8_t)num;
+            break;
+        case LNV_DATE_TOKEN_SECOND_:
+            if (!lnv_wdtp_read_digits_(s, len, &at, 1u, 2u, &num) || num > 59u) return false;
+            v.time.second = (uint8_t)num;
+            break;
+        case LNV_DATE_TOKEN_AM_PM_: {
+            const size_t am_len = strlen(style->am), pm_len = strlen(style->pm);
+            if (am_len == 0u && pm_len == 0u) {
+                ampm = 0;
+            } else if (pm_len > am_len) {
+                if (lnv_wdtp_match_folded_(s, len, &at, style->pm)) ampm = 1;
+                else if (lnv_wdtp_match_folded_(s, len, &at, style->am)) ampm = 0;
+                else return false;
+            } else {
+                if (lnv_wdtp_match_folded_(s, len, &at, style->am)) ampm = 0;
+                else if (lnv_wdtp_match_folded_(s, len, &at, style->pm)) ampm = 1;
+                else return false;
+            }
+            break;
+        }
+        default: return false;
+        }
+    }
+    if (has_h12) {
+        if (ampm < 0) return false;
+        v.time.hour = (uint8_t)((h12 % 12u) + (ampm == 1 ? 12u : 0u));
+    } else if (has_h24) {
+        if (ampm >= 0 && (h24 >= 12u) != (ampm == 1)) return false;
+        v.time.hour = (uint8_t)h24;
+    }
+    if (has_date && !lnv_date_is_valid(v.date)) return false;
+    *io_at = at;
+    *io_v = v;
+    return true;
+}
+
+static bool lnv_wdtp_parse_time_style_(const LnvDateStyle *style, bool seconds, const char *s, size_t len,
+                                       size_t at, LnvDateTime *io_v)
+{
+    const char *p0 = seconds ? style->time_seconds : style->time;
+    const char *p1 = seconds ? style->time : style->time_seconds;
+    LnvDateTime v = *io_v;
+    size_t pos = at;
+    if (lnv_wdtp_parse_pattern_(style, p0, s, len, &pos, &v) && pos == len) {
+        *io_v = v;
+        return true;
+    }
+    v = *io_v;
+    pos = at;
+    if (lnv_wdtp_parse_pattern_(style, p1, s, len, &pos, &v) && pos == len) {
+        *io_v = v;
+        return true;
+    }
+    return false;
+}
+
+static bool lnv_wdtp_parse_paste_(const LnvUi *ui, const LnvUiDateTimePickerState_ *st, const char *text, size_t len,
+                                  LnvDateTime *out)
+{
+    const LnvDateStyle *style = lnv_ui_date_style_(ui);
+    LnvDateTime v;
+    bool has = false;
+    size_t at = 0u;
+
+    while (len > 0u && lnv_wdtp_is_space_(text[0])) { ++text; --len; }
+    while (len > 0u && lnv_wdtp_is_space_(text[len - 1u])) --len;
+    if (len == 0u) return false;
+
+    /* 1. ISO 8601 (with 'T' or space between date and time). */
+    if (lnv_wdtp_read_(st, LNV_PROP_DATE_TIME, text, len, &has, &v) && has) {
+        *out = v;
+        return true;
+    }
+    if (len >= 16u && len <= 19u && text[10] == ' ') {
+        char iso[24];
+        memcpy(iso, text, len);
+        iso[10] = 'T';
+        if (lnv_wdtp_read_(st, LNV_PROP_DATE_TIME, iso, len, &has, &v) && has) {
+            *out = v;
+            return true;
+        }
+    }
+
+    /* 2. Current LnvDateStyle format. */
+    memset(&v, 0, sizeof(v));
+    if (st->parts == LNV_PROP_PARTS_TIME) {
+        if (lnv_wdtp_parse_time_style_(style, st->seconds, text, len, 0u, &v)) {
+            *out = lnv_wdtp_only_shown_(st, v);
+            return true;
+        }
+        /* Also accept full date+time in the current style and take its time part, matching ISO behavior. */
+        if (lnv_wdtp_parse_pattern_(style, style->date, text, len, &at, &v) && at < len &&
+            (lnv_wdtp_is_space_(text[at]) || text[at] == 'T')) {
+            if (text[at] == 'T') ++at;
+            else while (at < len && lnv_wdtp_is_space_(text[at])) ++at;
+            if (lnv_wdtp_parse_time_style_(style, st->seconds, text, len, at, &v)) {
+                *out = lnv_wdtp_only_shown_(st, v);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!lnv_wdtp_parse_pattern_(style, style->date, text, len, &at, &v)) return false;
+    if (st->parts == LNV_PROP_PARTS_DATE) {
+        if (at == len) {
+            *out = lnv_wdtp_only_shown_(st, v);
+            return true;
+        }
+        if (lnv_wdtp_is_space_(text[at]) || text[at] == 'T') {
+            if (text[at] == 'T') ++at;
+            else while (at < len && lnv_wdtp_is_space_(text[at])) ++at;
+            if (lnv_wdtp_parse_time_style_(style, st->seconds, text, len, at, &v)) {
+                *out = lnv_wdtp_only_shown_(st, v);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (at >= len || (!lnv_wdtp_is_space_(text[at]) && text[at] != 'T')) return false;
+    if (text[at] == 'T') ++at;
+    else while (at < len && lnv_wdtp_is_space_(text[at])) ++at;
+    if (!lnv_wdtp_parse_time_style_(style, st->seconds, text, len, at, &v)) return false;
+    *out = lnv_wdtp_only_shown_(st, v);
+    return true;
+}
+
+static bool lnv_wdtp_is_paste_key_(LnvKey key, LnvKeyMods mods)
+{
+    const LnvKeyMods m = mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER | LNV_MOD_SHIFT | LNV_MOD_PRIMARY);
+#if defined(__APPLE__)
+    const bool primary = (m & (LNV_MOD_SUPER | LNV_MOD_PRIMARY)) != 0u &&
+                         (m & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SHIFT)) == 0u;
+#else
+    const bool primary = (m & (LNV_MOD_CTRL | LNV_MOD_PRIMARY)) != 0u &&
+                         (m & (LNV_MOD_SUPER | LNV_MOD_ALT | LNV_MOD_SHIFT)) == 0u;
+#endif
+    return primary && (key == (LnvKey)'v' || key == (LnvKey)'V');
+}
+
+static void lnv_wdtp_paste_(LnvUi *ui, LnvNode node)
+{
+    LnvStrBuf sb;
+    LnvUiDateTimePickerState_ *st;
+    LnvDateTime v;
+    if (!ui->has_host || ui->host.get_clipboard_text == NULL) return;
+    lnv_strbuf_init(&sb, ui->alloc);
+    if (ui->host.get_clipboard_text(ui->host.user, &sb) == LNV_OK && sb.len > 0u) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+        st = lnv_wdtp_state_(ui, node);
+        if (st != NULL && n != NULL && (n->states & LNV_STATE_DISABLED) == 0u &&
+            lnv_wdtp_parse_paste_(ui, st, sb.data, sb.len, &v)) {
+            lnv_wdtp_apply_(ui, node, st, true, v, true);
+        }
+    }
+    lnv_strbuf_destroy(&sb);
+}
+
 /* ==== The popup, 2: opening and closing ====================================================== */
 
 /* The property follows; the program may have bound it. */
@@ -1164,6 +1434,10 @@ static bool lnv_wdtp_key_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st
     if (lnv_wdtp_is_open_key_(key, mods)) {
         if (st->parts == LNV_PROP_PARTS_TIME) return false;
         lnv_wdtp_open_by_user_(ui, node, LNV_FOCUS_TAB);
+        return true;
+    }
+    if (lnv_wdtp_is_paste_key_(key, mods)) {
+        lnv_wdtp_paste_(ui, node);
         return true;
     }
     if ((mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER | LNV_MOD_SHIFT)) != 0u) return false;

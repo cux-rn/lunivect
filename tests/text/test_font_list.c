@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#  include <unistd.h>
+#endif
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_FONTCONFIG)
 #  include "test_font_folder.h"
@@ -53,11 +56,7 @@ static uint64_t fl_live(FlEngine *f)
 {
     LnvAllocStats st;
     lnv_tracking_allocator_stats(&f->tracker, &st);
-#if defined(__APPLE__)
-    return st.live_bytes + lnv_text_mapped_bytes_();   /* the fonts of the system */
-#else
-    return st.live_bytes;
-#endif
+    return st.live_bytes + lnv_text_mapped_bytes_();   /* includes mapped system fonts */
 }
 
 static void fl_close(FlEngine *f)
@@ -977,6 +976,74 @@ static void test_font_list_lang_extension_subtags(void)
     LNV_CHECK_EQ_INT(s_us, s_ca);
 }
 
+/* KI-2124 #2: separate scripts (sr-Latn vs sr-Cyrl, az-Latn vs az-Cyrl) and Windows LCID high bits (pt-BR vs pt-PT). */
+static void test_font_list_lang_script_and_region(void)
+{
+    static const LnvTestFontName names[] = {
+        {1u, 0x0409u, "MultiScript"},
+        {1u, 0x0816u, "Tipo PT"},   /* pt-PT before pt-BR so first-match cannot pass by accident */
+        {1u, 0x0416u, "Tipo BR"},   /* pt-BR */
+        {1u, 0x281Au, "SerbCyrl"},  /* sr-Cyrl-RS before sr-Latn-RS */
+        {1u, 0x241Au, "SerbLatn"},  /* sr-Latn-RS */
+        {1u, 0x041Au, "Hrvatski"},  /* hr-HR (shares primary 0x1A with sr/bs) */
+        {1u, 0x042Cu, "AzLatn"},    /* az-Latn-AZ before az-Cyrl-AZ */
+        {1u, 0x082Cu, "AzCyrl"},    /* az-Cyrl-AZ */
+    };
+    static const struct {
+        const char *lang;
+        const char *want;
+    } cases[] = {
+        {"pt-BR", "Tipo BR"},
+        {"pt-PT", "Tipo PT"},
+        {"sr-Latn", "SerbLatn"},
+        {"sr-Latn-RS", "SerbLatn"},
+        {"sr-Cyrl", "SerbCyrl"},
+        {"sr-Cyrl-RS", "SerbCyrl"},
+        {"hr-HR", "Hrvatski"},
+        {"az-Latn", "AzLatn"},
+        {"az-Cyrl", "AzCyrl"},
+    };
+    FlEngine f;
+    LnvFontSource src;
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontCollection *col = NULL;
+    uint8_t *data;
+    size_t i;
+
+    /* Script and region scoring in lnv_text_lang_score_. */
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("sr-Latn", "sr-Latn"), 3);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("sr-Cyrl", "sr-Latn"), 0);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("sr-Latn", "sr-Cyrl"), 0);
+    LNV_CHECK(lnv_text_lang_score_("sr-Latn-RS", "sr-Latn") > lnv_text_lang_score_("sr", "sr-Latn"));
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("sr-Cyrl-RS", "sr-Latn"), 0);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("az-Latn-AZ", "az-Cyrl"), 0);
+    LNV_CHECK(lnv_text_lang_score_("az-Cyrl-AZ", "az-Cyrl") > 0);
+    LNV_CHECK(lnv_text_lang_score_("pt-BR", "pt-BR") > lnv_text_lang_score_("pt-PT", "pt-BR"));
+    LNV_CHECK(lnv_text_lang_score_("pt-PT", "pt-PT") > lnv_text_lang_score_("pt-BR", "pt-PT"));
+    LNV_CHECK(lnv_text_lang_score_("es-419", "es-419") > lnv_text_lang_score_("es-ES", "es-419"));
+
+    memset(&src, 0, sizeof(src));
+    data = fl_font(names, (uint16_t)(sizeof(names) / sizeof(names[0])), 0u, &src.data_size);
+    LNV_REQUIRE(data != NULL);
+    src.data = data;
+
+    fl_open(&f);
+    cd.sources = &src;
+    cd.source_count = 1u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &col) == LNV_OK);
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        LnvFontFamilyList *list = NULL;
+        LNV_REQUIRE(lnv_font_family_list_create(col, cases[i].lang, &list) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_font_family_list_count(list), 1u);
+        fl_expect(list, 0u, "MultiScript", cases[i].want, LNV_FONT_FAMILY_APP);
+        lnv_font_family_list_destroy(list);
+    }
+    lnv_font_collection_release(col);
+    fl_close(&f);
+    free(data);
+}
+
 #if defined(_WIN32)
 static bool fl_list_has_family_(const LnvFontFamilyList *list, const char *name)
 {
@@ -1490,6 +1557,69 @@ static void test_font_list_auto_opsz(void)
     fl_close(&f);
 }
 
+/* KI-2113 #2: system fonts from %WINDIR%\Fonts (Windows) or non-user-writable paths (POSIX) are memory-mapped,
+ * unmapped cleanly on release, while app memory fonts remain unmapped. */
+static void test_font_list_mapped_system_fonts(void)
+{
+    FlEngine f;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *lay = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontCollection *col = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_sz = 0u;
+    uint64_t before_mapped, after_app, after_sys;
+
+    fl_open(&f);
+    before_mapped = lnv_text_mapped_bytes_();
+
+    /* App font loaded from memory must NOT be memory-mapped. */
+    ttf = lnv_build_synth_multiscript_ttf("AppMemFont", &ttf_sz);
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = ttf_sz;
+    cd.sources = &src;
+    cd.source_count = 1u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &col) == LNV_OK);
+    after_app = lnv_text_mapped_bytes_();
+    LNV_CHECK_EQ_U64(after_app, before_mapped);
+    lnv_font_collection_release(col);
+    free(ttf);
+
+    /* Shaping with the default system font must map system font files (Windows %WINDIR%\Fonts;
+     * non-writable system fonts on Linux/macOS/Android) and release the mapping on engine destroy. */
+    memset(&st, 0, sizeof(st));
+    st.size = 16.0f;
+    ld.text = "Hello Lunivect";
+    ld.text_len = strlen(ld.text);
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_REQUIRE(lnv_text_layout_create(f.engine, &ld, &lay) == LNV_OK);
+    after_sys = lnv_text_mapped_bytes_();
+#if defined(_WIN32) || defined(__APPLE__)
+    LNV_CHECK(after_sys > before_mapped);
+#elif defined(__ANDROID__)
+    /* Nothing is mapped for root, who can write every file. An app never is; adb on a rooted phone can be. */
+    if (geteuid() == 0) {
+        LNV_CHECK_EQ_U64(after_sys, before_mapped);
+    } else {
+        LNV_CHECK(after_sys > before_mapped);
+    }
+#else
+    /* Linux CI may run as root or without non-writable system fonts; still check zero leak on close. */
+    LNV_UNUSED(after_sys);
+#endif
+    lnv_text_layout_destroy(lay);
+
+    /* fl_close asserts st.live_bytes + lnv_text_mapped_bytes_() == 0. */
+    fl_close(&f);
+    LNV_CHECK_EQ_U64(lnv_text_mapped_bytes_(), 0u);
+}
+
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
     {"text.font_list.names_outside", test_font_list_names_outside},
@@ -1506,7 +1636,9 @@ LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.threads", test_font_list_threads},
     {"text.font_list.empty_local_name", test_font_list_empty_local_name},
     {"text.font_list.lang_extension_subtags", test_font_list_lang_extension_subtags},
+    {"text.font_list.lang_script_and_region", test_font_list_lang_script_and_region},
     {"text.font_list.win_variable_families", test_font_list_win_variable_families},
     {"text.font_list.auto_opsz", test_font_list_auto_opsz},
+    {"text.font_list.mapped_system_fonts", test_font_list_mapped_system_fonts},
 };
 LNV_TEST_SUITE_COUNT(text_font_list);

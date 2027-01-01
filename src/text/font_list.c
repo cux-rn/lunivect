@@ -34,6 +34,14 @@ static int fl_lower_(unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' -
 
 static bool fl_alpha_(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 
+static bool fl_digit_(unsigned char c) { return c >= '0' && c <= '9'; }
+
+static uint32_t fl_pack4_(const char *s)
+{
+    return ((uint32_t)fl_lower_((unsigned char)s[0]) << 24) | ((uint32_t)fl_lower_((unsigned char)s[1]) << 16) |
+           ((uint32_t)fl_lower_((unsigned char)s[2]) << 8) | (uint32_t)fl_lower_((unsigned char)s[3]);
+}
+
 static bool fl_subtag_is_(const char *s, size_t len, const char *lower)
 {
     size_t i;
@@ -43,35 +51,39 @@ static bool fl_subtag_is_(const char *s, size_t len, const char *lower)
     return lower[len] == '\0';
 }
 
-/* The two letters of the region, in lower case, or 0. For Chinese, also which of its two scripts the tag means. */
-static uint32_t fl_region_(const char *tag, bool *out_traditional)
+/* The 4-letter script and 2-letter / 3-digit region, in lower case, or 0. For Chinese, infer Hans/Hant when omitted. */
+static void fl_subtags_(const char *tag, size_t lang_len, uint32_t *out_script, uint32_t *out_region)
 {
-    const char *s = tag + fl_subtag_len_(tag);
-    uint32_t region = 0u;
-    bool has_script = false;
-    *out_traditional = false;
+    const char *s = tag + lang_len;
+    uint32_t script = 0u, region = 0u;
     while (*s != '\0') {
         size_t n = fl_subtag_len_(++s);
         if (n == 1u) break; /* BCP-47 singleton extension/private-use introducer (-u-, -t-, -x-) */
-        if (n == 4u && (fl_subtag_is_(s, n, "hant") || fl_subtag_is_(s, n, "hans"))) {
-            *out_traditional = fl_subtag_is_(s, n, "hant");
-            has_script = true;
+        if (n == 4u && script == 0u && region == 0u && fl_alpha_((unsigned char)s[0]) && fl_alpha_((unsigned char)s[1]) &&
+            fl_alpha_((unsigned char)s[2]) && fl_alpha_((unsigned char)s[3])) {
+            script = fl_pack4_(s);
         } else if (n == 2u && region == 0u && fl_alpha_((unsigned char)s[0]) && fl_alpha_((unsigned char)s[1])) {
             region = ((uint32_t)fl_lower_((unsigned char)s[0]) << 8) | (uint32_t)fl_lower_((unsigned char)s[1]);
-            if (!has_script) {
-                *out_traditional = fl_subtag_is_(s, n, "tw") || fl_subtag_is_(s, n, "hk") || fl_subtag_is_(s, n, "mo");
-            }
+        } else if (n == 3u && region == 0u && fl_digit_((unsigned char)s[0]) && fl_digit_((unsigned char)s[1]) &&
+                   fl_digit_((unsigned char)s[2])) {
+            region = ((uint32_t)(unsigned char)s[0] << 16) | ((uint32_t)(unsigned char)s[1] << 8) | (uint32_t)(unsigned char)s[2];
         }
         s += n;
     }
-    return region;
+    if (fl_subtag_is_(tag, lang_len, "zh") && script == 0u) {
+        const uint32_t tw = ((uint32_t)'t' << 8) | 'w';
+        const uint32_t hk = ((uint32_t)'h' << 8) | 'k';
+        const uint32_t mo = ((uint32_t)'m' << 8) | 'o';
+        script = (region == tw || region == hk || region == mo) ? fl_pack4_("hant") : fl_pack4_("hans");
+    }
+    *out_script = script;
+    *out_region = region;
 }
 
 int lnv_text_lang_score_(const char *have, const char *want)
 {
     size_t i, n;
-    uint32_t have_region, want_region;
-    bool have_traditional, want_traditional;
+    uint32_t have_script, want_script, have_region, want_region;
 
     if (have == NULL || want == NULL) return 0;
     n = fl_subtag_len_(have);
@@ -79,33 +91,84 @@ int lnv_text_lang_score_(const char *have, const char *want)
     for (i = 0u; i < n; ++i) {
         if (fl_lower_((unsigned char)have[i]) != fl_lower_((unsigned char)want[i])) return 0;
     }
-    have_region = fl_region_(have, &have_traditional);
-    want_region = fl_region_(want, &want_traditional);
-    if (fl_subtag_is_(have, n, "zh") && have_traditional != want_traditional) return 0;
-    if (have_region == want_region) return 3;
-    return have_region == 0u ? 2 : 1;
+    fl_subtags_(have, n, &have_script, &have_region);
+    fl_subtags_(want, n, &want_script, &want_region);
+    if (have_script != 0u && want_script != 0u && have_script != want_script) return 0;
+    if (want_script != 0u && have_script == 0u) return 1;
+    if (have_region == want_region) return have_script == want_script ? 3 : 2;
+    if (have_region == 0u) return 2;
+    if (want_script != 0u && have_script == want_script && want_region == 0u) return 2;
+    return 1;
 }
 
 /* ---- Names in a font file ---------------------------------------------------------------------- */
 
-/* The languages that Windows numbers, as far as fonts have names in them. The lower ten bits are the language. */
+/* Full Windows LCIDs first so high-bit sublanguages (region and script) are preserved; primary-only fallback last. */
 static const char *fl_language_of_(uint16_t lcid)
 {
     static const struct {
+        uint16_t lcid;
+        const char *tag;
+    } k_lcids[] = {
+        /* Chinese */
+        {0x0004u, "zh-hans"}, {0x0404u, "zh-tw"}, {0x0804u, "zh-cn"}, {0x0C04u, "zh-hk"},
+        {0x1004u, "zh-sg"}, {0x1404u, "zh-mo"}, {0x7804u, "zh-hans"}, {0x7C04u, "zh-hant"},
+        /* Portuguese */
+        {0x0416u, "pt-br"}, {0x0816u, "pt-pt"},
+        /* English */
+        {0x0409u, "en-us"}, {0x0809u, "en-gb"}, {0x0C09u, "en-au"}, {0x1009u, "en-ca"},
+        {0x1409u, "en-nz"}, {0x1809u, "en-ie"}, {0x1C09u, "en-za"}, {0x4009u, "en-in"},
+        {0x4409u, "en-my"}, {0x4809u, "en-sg"},
+        /* Spanish */
+        {0x040Au, "es-es"}, {0x080Au, "es-mx"}, {0x0C0Au, "es-es"}, {0x200Au, "es-ve"},
+        {0x240Au, "es-co"}, {0x280Au, "es-pe"}, {0x2C0Au, "es-ar"}, {0x340Au, "es-cl"},
+        {0x540Au, "es-us"}, {0x580Au, "es-419"},
+        /* French, German, Italian, Dutch */
+        {0x040Cu, "fr-fr"}, {0x080Cu, "fr-be"}, {0x0C0Cu, "fr-ca"}, {0x100Cu, "fr-ch"},
+        {0x140Cu, "fr-lu"}, {0x180Cu, "fr-mc"},
+        {0x0407u, "de-de"}, {0x0807u, "de-ch"}, {0x0C07u, "de-at"}, {0x1007u, "de-lu"}, {0x1407u, "de-li"},
+        {0x0410u, "it-it"}, {0x0810u, "it-ch"},
+        {0x0413u, "nl-nl"}, {0x0813u, "nl-be"},
+        /* Croatian / Bosnian / Serbian (all share primary 0x1A) */
+        {0x041Au, "hr-hr"}, {0x101Au, "hr-ba"},
+        {0x081Au, "sr-latn-cs"}, {0x0C1Au, "sr-cyrl-cs"},
+        {0x141Au, "bs-latn-ba"}, {0x201Au, "bs-cyrl-ba"}, {0x641Au, "bs-cyrl"}, {0x681Au, "bs-latn"}, {0x781Au, "bs"},
+        {0x181Au, "sr-latn-ba"}, {0x1C1Au, "sr-cyrl-ba"},
+        {0x241Au, "sr-latn-rs"}, {0x281Au, "sr-cyrl-rs"},
+        {0x2C1Au, "sr-latn-me"}, {0x301Au, "sr-cyrl-me"},
+        {0x6C1Au, "sr-cyrl"}, {0x701Au, "sr-latn"}, {0x7C1Au, "sr"},
+        /* Multi-script and multi-language primary IDs */
+        {0x042Cu, "az-latn-az"}, {0x082Cu, "az-cyrl-az"}, {0x742Cu, "az-cyrl"}, {0x782Cu, "az-latn"},
+        {0x0443u, "uz-latn-uz"}, {0x0843u, "uz-cyrl-uz"}, {0x7843u, "uz-cyrl"}, {0x7C43u, "uz-latn"},
+        {0x0450u, "mn-cyrl-mn"}, {0x0850u, "mn-mong-cn"}, {0x0C50u, "mn-mong-mn"},
+        {0x7850u, "mn-cyrl"}, {0x7C50u, "mn-mong"},
+        {0x045Du, "iu-cans-ca"}, {0x085Du, "iu-latn-ca"}, {0x785Du, "iu-cans"}, {0x7C5Du, "iu-latn"},
+        {0x0414u, "nb-no"}, {0x0814u, "nn-no"}, {0x7814u, "nn"}, {0x7C14u, "nb"},
+        {0x0446u, "pa-guru-in"}, {0x0846u, "pa-arab-pk"},
+        {0x0459u, "sd-deva-in"}, {0x0859u, "sd-arab-pk"},
+        /* Other multi-region languages */
+        {0x041Du, "sv-se"}, {0x081Du, "sv-fi"},
+        {0x0418u, "ro-ro"}, {0x0818u, "ro-md"},
+        {0x0419u, "ru-ru"}, {0x0819u, "ru-md"},
+        {0x043Eu, "ms-my"}, {0x083Eu, "ms-bn"},
+        {0x0401u, "ar-sa"}, {0x0801u, "ar-iq"}, {0x0C01u, "ar-eg"}, {0x1001u, "ar-ly"},
+        {0x1401u, "ar-dz"}, {0x1801u, "ar-ma"}, {0x1C01u, "ar-tn"}, {0x2001u, "ar-om"},
+        {0x2401u, "ar-ye"}, {0x2801u, "ar-sy"}, {0x2C01u, "ar-jo"}, {0x3001u, "ar-lb"},
+        {0x3401u, "ar-kw"}, {0x3801u, "ar-ae"}, {0x3C01u, "ar-bh"}, {0x4001u, "ar-qa"},
+    };
+    static const struct {
         uint8_t language;
         char tag[3];
-    } k_tags[] = {{0x01u, "ar"}, {0x05u, "cs"}, {0x07u, "de"}, {0x08u, "el"}, {0x09u, "en"}, {0x0Au, "es"},
-                  {0x0Cu, "fr"}, {0x0Du, "he"}, {0x10u, "it"}, {0x11u, "ja"}, {0x12u, "ko"}, {0x13u, "nl"},
-                  {0x15u, "pl"}, {0x16u, "pt"}, {0x19u, "ru"}, {0x1Eu, "th"}, {0x1Fu, "tr"}, {0x22u, "uk"},
-                  {0x29u, "fa"}, {0x2Au, "vi"}, {0x39u, "hi"}};
+    } k_tags[] = {{0x01u, "ar"}, {0x02u, "bg"}, {0x05u, "cs"}, {0x06u, "da"}, {0x07u, "de"}, {0x08u, "el"},
+                  {0x09u, "en"}, {0x0Au, "es"}, {0x0Bu, "fi"}, {0x0Cu, "fr"}, {0x0Du, "he"}, {0x0Eu, "hu"},
+                  {0x0Fu, "is"}, {0x10u, "it"}, {0x11u, "ja"}, {0x12u, "ko"}, {0x13u, "nl"}, {0x15u, "pl"},
+                  {0x16u, "pt"}, {0x18u, "ro"}, {0x19u, "ru"}, {0x1Bu, "sk"}, {0x1Du, "sv"}, {0x1Eu, "th"},
+                  {0x1Fu, "tr"}, {0x21u, "id"}, {0x22u, "uk"}, {0x23u, "be"}, {0x24u, "sl"}, {0x25u, "et"},
+                  {0x26u, "lv"}, {0x27u, "lt"}, {0x29u, "fa"}, {0x2Au, "vi"}, {0x2Fu, "mk"}, {0x39u, "hi"},
+                  {0x3Eu, "ms"}, {0x3Fu, "kk"}};
     size_t i;
-    switch (lcid) {
-    case 0x0404u: return "zh-tw";
-    case 0x0804u: return "zh-cn";
-    case 0x0C04u: return "zh-hk";
-    case 0x1004u: return "zh-sg";
-    case 0x1404u: return "zh-mo";
-    default: break;
+    for (i = 0u; i < sizeof(k_lcids) / sizeof(k_lcids[0]); ++i) {
+        if (k_lcids[i].lcid == lcid) return k_lcids[i].tag;
     }
     for (i = 0u; i < sizeof(k_tags) / sizeof(k_tags[0]); ++i) {
         if (k_tags[i].language == (lcid & 0x3FFu)) return k_tags[i].tag;
@@ -114,6 +177,28 @@ static const char *fl_language_of_(uint16_t lcid)
 }
 
 static uint16_t fl_u16_(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]); }
+
+static const char *fl_record_lang_(const uint8_t *tbl, unsigned int len, uint32_t count, uint32_t strings,
+                                   uint16_t lang_id, char *buf, size_t buf_cap)
+{
+    if (lang_id < 0x8000u) return fl_language_of_(lang_id);
+    if (fl_u16_(tbl) == 1u) {
+        uint32_t tag_off = 6u + count * 12u;
+        if (tag_off + 2u <= len) {
+            uint32_t tag_count = fl_u16_(tbl + tag_off);
+            uint32_t idx = (uint32_t)(lang_id - 0x8000u);
+            if (idx < tag_count && tag_off + 2u + (idx + 1u) * 4u <= len) {
+                const uint8_t *tr = tbl + tag_off + 2u + idx * 4u;
+                uint32_t tbytes = fl_u16_(tr), tat = strings + fl_u16_(tr + 2u);
+                if (tbytes > 0u && tat + tbytes <= len &&
+                    lnv_text_utf16be_to_utf8_(tbl + tat, tbytes, buf, buf_cap)) {
+                    return buf;
+                }
+            }
+        }
+    }
+    return "";
+}
 
 /* The family name of `face` for a reader of `lang`: the typographic one (16) before the other (1), as in face->family. */
 static void fl_local_name_(const LnvFontFace *face, const char *lang, char *out, size_t cap)
@@ -131,10 +216,12 @@ static void fl_local_name_(const LnvFontFace *face, const char *lang, char *out,
             uint16_t encoding = fl_u16_(rec + 2u), name_id = fl_u16_(rec + 6u);
             uint32_t bytes = fl_u16_(rec + 8u), at = strings + fl_u16_(rec + 10u);
             char name[LNV_TEXT_FAMILY_NAME_CAP];
+            char tag_buf[64];
             int score;
             if (fl_u16_(rec) != 3u || (encoding != 1u && encoding != 10u) || (name_id != 1u && name_id != 16u)) continue;
             if (bytes == 0u || at + bytes > len) continue;
-            score = lnv_text_lang_score_(fl_language_of_(fl_u16_(rec + 4u)), lang);
+            score = lnv_text_lang_score_(fl_record_lang_(tbl, len, count, strings, fl_u16_(rec + 4u), tag_buf, sizeof(tag_buf)),
+                                         lang);
             if (score > 0 && name_id == 16u) score += 4;
             if (score <= best || !lnv_text_utf16be_to_utf8_(tbl + at, bytes, name, sizeof(name)) || name[0] == '\0') continue;
             best = score;

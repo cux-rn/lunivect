@@ -5,6 +5,9 @@
  */
 #include "clip_formats.h"
 #include "clipboard_offer.h"
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+#  include "x11_internal.h"
+#endif
 
 #include <string.h>
 
@@ -19,10 +22,23 @@ static bool lnv_clip_is_native_win32_(const LnvPlatform *p)
 #endif
 }
 
-/* Whether another thread reads it. */
+/* Whether the clipboard is native X11 (RFC-0040 PR #6) and not a host or Wayland. */
+static bool lnv_clip_is_native_x11_(const LnvPlatform *p)
+{
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    return p->kind != LNV_PLATFORM_BACKEND_HOST && lnv_x11c_is_x11_driver_();
+#else
+    LNV_UNUSED(p);
+    return false;
+#endif
+}
+
+/* Whether reading runs asynchronously (worker thread on Windows/iOS, non-blocking X11 events on X11). */
 static bool lnv_clip_reads_aside_(const LnvPlatform *p)
 {
-#if defined(LNV_CLIP_ASIDE_)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    return lnv_clip_is_native_x11_(p);
+#elif defined(LNV_CLIP_ASIDE_)
     return p->kind != LNV_PLATFORM_BACKEND_HOST;
 #else
     LNV_UNUSED(p);
@@ -268,6 +284,10 @@ static void lnv_clip_offer_last_(LnvPlatform *p)
 {
 #if defined(_WIN32)
     if (p->clip_offer != NULL) (void)lnv_win32_clip_offer_flush_(p, 60u, "lnv_platform_destroy");
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    if (p->clip_offer != NULL && lnv_clip_is_native_x11_(p)) {
+        (void)lnv_x11_clip_offer_flush_(p, 1000u, "lnv_platform_destroy");
+    }
 #endif
 #if defined(LNV_CLIP_COCOA_)
     lnv_cocoa_clip_offer_flush_(p);
@@ -304,6 +324,10 @@ LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataO
 #if defined(_WIN32)
         r = lnv_win32_clip_offer_put_(platform, o, fn);
 #endif
+    } else if (lnv_clip_is_native_x11_(platform)) {
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_x11_clip_offer_put_(platform, o, fn);
+#endif
     } else {
         r = lnv_clip_offer_now_(platform, o, fn);
         if (r == LNV_OK) {
@@ -324,6 +348,9 @@ LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform)
     if (r != LNV_OK) return r;
 #if defined(__linux__) && !defined(__ANDROID__)
     if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {
+#  if defined(LNV_PLATFORM_HAS_SDL3)
+        if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_offer_flush_(platform, 2000u, fn);
+#  endif
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: nothing keeps the clipboard here", fn);
     }
 #endif

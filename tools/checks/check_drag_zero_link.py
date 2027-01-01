@@ -30,8 +30,8 @@ PARTS = {
 # Parts of Platform (RFC-0040 §6 and §7) and of Layout (RFC-0043 §9): the program with --expect-present has only a UI, and need
 # not have them.
 NOT_IN_UI = {
-    "the lazy clipboard": r"lnv_platform_clipboard_(?:set_offer|flush|read_async|cancel_read)|lnv_clip_(?:offer|reads?)_\w+|lnv_win32_clip_offer_\w+",
-    "receiving the drags of other programs": r"lnv_platform_set_drop_handler|lnv_w32i_\w+",
+    "the lazy clipboard": r"lnv_platform_clipboard_(?:set_offer|flush|read_async|cancel_read)|lnv_clip_(?:offer|reads?)_\w+|lnv_win32_clip_offer_\w+|lnv_x11co_\w+|lnv_x11_clip_offer_\w+",
+    "receiving the drags of other programs": r"lnv_platform_set_drop_handler|lnv_w32i_\w+|lnv_x11i_\w+|lnv_x11_set_drop_handler_",
     "HTML and files for other programs": r"lnv_clip_(?:html|files)_\w+",
     "widgets of an application in layouts": r"lnv_layout_schema_(?:create|write_json)|lnvl_app_schema_(?:init|add_\w+)|lnvl_schema_write_json",
     "reading and writing JSON": r"lnv_json_\w+|lnvl_widgets_\w+",

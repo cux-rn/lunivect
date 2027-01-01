@@ -1428,7 +1428,7 @@ static bool and_load_blob_by_path_(LnvTextPlat_ *plat, const LnvAllocator *alloc
         return true;
     }
 
-    lr = lnv_text_blob_from_file_(alloc, path, &blob);
+    lr = lnv_text_blob_map_or_read_file_(alloc, path, &blob);
     if (lr != LNV_OK || blob == NULL) return false;
 
     if (!cache_on_success) {

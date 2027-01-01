@@ -84,7 +84,7 @@ static uint32_t lnv_macos_hotkeys_find_(const UCKeyboardLayout *layout, LnvKey k
     return 0u;
 }
 
-static uint32_t lnv_macos_hotkeys_code_(void *state, LnvKey key)
+static uint32_t lnv_macos_hotkeys_code_(void *state, LnvKey key, LnvKeyMods mods)
 {
     uint32_t scancode = key & ~LNV_KEY_SCANCODE_MASK, code;
     if ((key & LNV_KEY_SCANCODE_MASK) == 0u) {
@@ -100,6 +100,7 @@ static uint32_t lnv_macos_hotkeys_code_(void *state, LnvKey key)
     }
     code = scancode >= 4u && scancode < 4u + LNV_ARRAY_COUNT(lnv_macos_hotkeys_codes_) ? lnv_macos_hotkeys_codes_[scancode - 4u] : 0u;
     LNV_UNUSED(state);
+    LNV_UNUSED(mods);
     /* Keyboards with the ISO layout report these two the other way round (as SDL_cocoakeyboard.m has it). */
     if ((code == 0x0Bu || code == 0x33u) && KBGetLayoutType(LMGetKbdType()) == kKeyboardISO) code = code == 0x0Bu ? 0x33u : 0x0Bu;
     return code;
