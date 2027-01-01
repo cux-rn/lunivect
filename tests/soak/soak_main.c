@@ -734,11 +734,12 @@ int main(int argc, char **argv)
                (unsigned long long)c.device_recoveries, (unsigned long long)s.shown);
         for (i = 0u; i < 2u; ++i) {
             const uint32_t from = i == 0u ? 0u : before, n = i == 0u ? before : rounds - before;
+            const uint32_t skip = soak_rounds_left_out(values[SOAK_HEAP_BYTES] + from, values[SOAK_HEAP_BLOCKS] + from, n);
             if (n == 0u) continue;
-            printf("rounds %u to %u, %s:\n", (unsigned)(from + soak_rounds_left_out(n)) + 1u, (unsigned)(from + n),
+            printf("rounds %u to %u, %s:\n", (unsigned)(from + skip) + 1u, (unsigned)(from + n),
                    i == 0u ? "with the same device" : "in which the device is lost");
             for (k = 0u; k < (uint32_t)SOAK_WHAT_COUNT; ++k) {
-                const SoakTrend t = soak_judge((SoakWhat)k, values[k] + from, n);
+                const SoakTrend t = soak_judge((SoakWhat)k, values[k] + from, n, skip);
                 printf("  %-14s level %14.0f  each round %+12.1f  growth %+14.0f of %12.0f  rising %.2f%s\n", soak_name((SoakWhat)k), t.level, t.slope,
                        t.growth, t.limit, t.rising, t.bad ? "  GROWS" : "");
                 if (t.bad) bad = 1;

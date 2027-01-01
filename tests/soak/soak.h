@@ -36,11 +36,13 @@ typedef struct SoakTrend {
     bool bad;
 } SoakTrend;
 
-/* The first rounds fill caches: they do not count. */
-uint32_t soak_rounds_left_out(uint32_t rounds);
-/* `values`: one for each round. At least SOAK_MIN_ROUNDS have to count. */
+/* The first rounds fill caches: they do not count. How many these are is seen from what Lunivect itself has allocated, which is known to the byte:
+ * until it stays the same, but at least a quarter of the rounds and at most half of them, because a leak never stops. `bytes`, `blocks`: one
+ * SOAK_HEAP_BYTES and SOAK_HEAP_BLOCKS for each round. */
+uint32_t soak_rounds_left_out(const double *bytes, const double *blocks, uint32_t rounds);
+/* `values`: one for each round; the first `skip` do not count. At least SOAK_MIN_ROUNDS have to. */
 #define SOAK_MIN_ROUNDS 6u
-SoakTrend soak_judge(SoakWhat what, const double *values, uint32_t rounds);
+SoakTrend soak_judge(SoakWhat what, const double *values, uint32_t rounds, uint32_t skip);
 
 /* How many rounds come before the first one that loses the device. A device that is made anew gives back what the driver has kept for the old one,
  * and so hides that it grew: two thirds of the rounds leave it alone. `lost`, `others`: whether that load is there, and any other one. */
