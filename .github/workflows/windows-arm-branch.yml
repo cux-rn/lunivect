@@ -5,47 +5,48 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  probe:
+  bench:
+    permissions:
+      contents: read
     runs-on: windows-11-arm
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
-      - shell: pwsh
-        run: |
-          Add-Type @'
-          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
-          public static class W {
-            public delegate bool P(IntPtr h, IntPtr l);
-            [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
-            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
-            [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
-            [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
-            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
-            public static List<string> All() {
-              var o = new List<string>();
-              EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var c = new StringBuilder(200); var t = new StringBuilder(200); uint p; R r;
-                GetClassName(h, c, 200); GetWindowText(h, t, 200); GetWindowThreadProcessId(h, out p); GetWindowRect(h, out r);
-                string n = "?"; try { n = System.Diagnostics.Process.GetProcessById((int)p).ProcessName; } catch {}
-                o.Add(n + " | " + c + " | " + t + " | " + r.l + "," + r.t + " " + (r.r - r.l) + "x" + (r.b - r.t) + " | ex " + GetWindowLong(h, -20).ToString("x")); return true; }, IntPtr.Zero);
-              return o;
-            }
-          }
-          '@
-          [W]::All()
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "$s"
-          $b = [System.Drawing.Bitmap]::new($s.Width, $s.Height); $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$pwd/desk.png")
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          name: desk
-          path: desk.png
-      - shell: pwsh
+          persist-credentials: false
+      - uses: ./.github/actions/windows-arm64
+        with:
+          clang: 'yes'
+      - shell: bash
+        env:
+          LNV_SCALAR: ZGlmZiAtLWdpdCBhL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlIGIvY21ha2UvTHVuaXZlY3RDb21waWxlck9wdGlvbnMuY21ha2UKaW5kZXggMGEwZDExZGY3Li4yM2U3ZjhjMGUgMTAwNjQ0Ci0tLSBhL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlCisrKyBiL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlCkBAIC0xMjQsNiArMTI0LDcgQEAgZW5kZnVuY3Rpb24oKQogIyBsbnZfYXBwbHlfZGVmYXVsdHMoPHRhcmdldD4pCiAjICAgQzE3IChubyBleHRlbnNpb25zKSwgQysrMTcgZm9yIEMrKyBzb3VyY2VzLCB3YXJuaW5ncywgaGlkZGVuIHZpc2liaWxpdHksIHNhbml0aXplcnMuCiBmdW5jdGlvbihsbnZfYXBwbHlfZGVmYXVsdHMgdGFyZ2V0KQorICAgIHRhcmdldF9jb21waWxlX2RlZmluaXRpb25zKCR7dGFyZ2V0fSBQUklWQVRFIFdVRkZTX0NPTkZJR19fQVZPSURfQ1BVX0FSQ0gpCiAgICAgc2V0X3RhcmdldF9wcm9wZXJ0aWVzKCR7dGFyZ2V0fSBQUk9QRVJUSUVTCiAgICAgICAgIENfU1RBTkRBUkQgMTcKICAgICAgICAgQ19TVEFOREFSRF9SRVFVSVJFRCBPTgpkaWZmIC0tZ2l0IGEvaW5jbHVkZS9sdW5pdmVjdC9jb25maWcuaCBiL2luY2x1ZGUvbHVuaXZlY3QvY29uZmlnLmgKaW5kZXggNzk3Zjk5MTVlLi5jMGVmMWY1YzEgMTAwNjQ0Ci0tLSBhL2luY2x1ZGUvbHVuaXZlY3QvY29uZmlnLmgKKysrIGIvaW5jbHVkZS9sdW5pdmVjdC9jb25maWcuaApAQCAtNjQsMTAgKzY0LDggQEAKIC8qIC0tLS0gQXJjaGl0ZWN0dXJlIC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSAqLwogI2lmIGRlZmluZWQoX01fWDY0KSB8fCBkZWZpbmVkKF9feDg2XzY0X18pCiAjICBkZWZpbmUgTE5WX0FSQ0hfWDY0IDEKLSMgIGRlZmluZSBMTlZfSEFTX1NTRTIgMQogI2VsaWYgZGVmaW5lZChfTV9BUk02NCkgfHwgZGVmaW5lZChfX2FhcmNoNjRfXykKICMgIGRlZmluZSBMTlZfQVJDSF9BUk02NCAxCi0jICBkZWZpbmUgTE5WX0hBU19ORU9OIDEKICNlbGlmIGRlZmluZWQoX01fSVg4NikgfHwgZGVmaW5lZChfX2kzODZfXykKICMgIGRlZmluZSBMTlZfQVJDSF9YODYgMQogI2VsaWYgZGVmaW5lZChfTV9BUk0pIHx8IGRlZmluZWQoX19hcm1fXykKZGlmZiAtLWdpdCBhL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYyBiL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYwppbmRleCAxYWM2OWQ1NTQuLjVjZmM1NTllNCAxMDA2NDQKLS0tIGEvc3JjL2F1ZGlvL3Jlc2FtcGxlcl9zcGVleC5jCisrKyBiL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYwpAQCAtMTUyLDEwICsxNTIsMTAgQEAgc3RhdGljIHZvaWQgbG52X3NweF9mcmVlX2hvb2tfKHZvaWQgKnB0cikKICNkZWZpbmUgc3BlZXhfd2FybmluZ19pbnQocywgdikgICAoKHZvaWQpKHMpLCAodm9pZCkodikpCiAKICNkZWZpbmUgRkxPQVRJTkdfUE9JTlQKLSNpZiBkZWZpbmVkKExOVl9BUkNIX1g2NCkgfHwgZGVmaW5lZChfX1NTRTJfXykKKyNpZiAwCiAjICBkZWZpbmUgVVNFX1NTRQogIyAgZGVmaW5lIFVTRV9TU0UyCi0jZWxpZiAoZGVmaW5lZChMTlZfQVJDSF9BUk02NCkgfHwgZGVmaW5lZChfX0FSTV9ORU9OKSkgJiYgIWRlZmluZWQoTE5WX0NPTVBJTEVSX01TVkMpCisjZWxpZiAwCiAjICBkZWZpbmUgVVNFX05FT04KICAgIC8qIFVwc3RyZWFtIHJlc2FtcGxlX25lb24uaCB1c2VzIEdOVSBgYXNtICguLi4pYCB3aGljaCBpcyBkaXNhYmxlZCB1bmRlciBzdHJpY3QgLXN0ZD1jMTcsIGFuZCBpbiBjbGFuZy1jbC4gKi8KICMgIGRlZmluZSBhc20gX19hc21fXwo=
         run: |
-          $t = Get-Date
-          Get-WindowsCapability -Online -Name 'Tools.Graphics*' | Format-Table Name, State
-          Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0' | Out-String
-          "took $([int]((Get-Date) - $t).TotalSeconds) s"
-          Get-ChildItem "$env:SystemRoot\System32\d3d11*layers.dll", "$env:SystemRoot\System32\d3d12SDKLayers.dll" | Format-Table Name, Length
-          "drivers of Vulkan:"; Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue | Out-String
+          cat > $RUNNER_TEMP/pic.ps1 <<'END'
+          Add-Type -AssemblyName System.Drawing
+          $n = 1024; $b = [System.Drawing.Bitmap]::new($n, $n, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+          $d = $b.LockBits([System.Drawing.Rectangle]::new(0, 0, $n, $n), 'WriteOnly', $b.PixelFormat)
+          $p = [byte[]]::new($n * $n * 4); $r = [System.Random]::new(1)
+          for ($y = 0; $y -lt $n; $y++) { for ($x = 0; $x -lt $n; $x++) { $i = ($y * $n + $x) * 4; $v = $r.Next(24)
+            $p[$i] = ($x -shr 2) -band 255 -bxor $v; $p[$i + 1] = (($y + $v) -shr 2) -band 255; $p[$i + 2] = (($x + $y) -shr 3) -band 255 -bxor $v; $p[$i + 3] = 255 } }
+          [System.Runtime.InteropServices.Marshal]::Copy($p, 0, $d.Scan0, $p.Length); $b.UnlockBits($d)
+          $b.Save("$pwd/photo.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $b.Save("$pwd/photo.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          END
+          pwsh -File $RUNNER_TEMP/pic.ps1; ls -l photo.*
+          pics="photo.jpg photo.png tests/golden/ref/d3d11/gallery_color_100.png"
+          build() {   # <name> <cmake arguments>
+            n=$1; shift
+            cmake --preset win-msvc-release -B out/$n "$@" > $n.log 2>&1 || { tail -30 $n.log; return; }
+            cmake --build out/$n --target bench-vector >> $n.log 2>&1 || { grep -a 'error' $n.log | head -10; return; }
+          }
+          build msvc
+          build clang "-DCMAKE_C_COMPILER=$LNV_CLANG_CL" "-DCMAKE_CXX_COMPILER=$LNV_CLANG_CL"
+          build clang-gnuc "-DCMAKE_C_COMPILER=$LNV_CLANG_CL" "-DCMAKE_CXX_COMPILER=$LNV_CLANG_CL" "-DCMAKE_C_FLAGS=-fgnuc-version=4.2.1 /DWIN32 /D_WINDOWS"
+          echo "$LNV_SCALAR" | base64 -d | git apply -
+          build msvc-scalar
+          for round in 1 2; do
+            for n in msvc msvc-scalar clang clang-gnuc; do
+              echo "==== $n, round $round"
+              out/$n/benchmarks/bench-vector.exe --ms 450 $pics || true
+            done
+          done
