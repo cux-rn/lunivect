@@ -926,6 +926,7 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, VkCommandBuffer host_cb, float 
     Params p;
     LnvResult res = lnv_gpu_begin_frame(f->dev, NULL), e;
     if (res != LNV_OK) return res;
+    memset(&vt, 0, sizeof(vt));
     if (host_cb != VK_NULL_HANDLE) res = lnv_gpu_vulkan_set_command_buffer(f->dev, host_cb);
     if (res == LNV_OK) res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
     if (res == LNV_OK) res = lnv_gpu_acquire_command_buffer(f->dev, &cmd);

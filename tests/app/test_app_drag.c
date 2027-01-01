@@ -1816,7 +1816,7 @@ static void test_ad_without_memory(void)
 }
 #endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_APP_SDL3)
 LNV_EXTERN_C_BEGIN
 void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p);
 void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab);
@@ -1990,7 +1990,7 @@ static void test_ad_out_linux(void)
 LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.stays_inside", test_ad_stays_inside},
     {"conformance.app.drag.app_destroyed_in_release", test_ad_app_destroyed_in_release},
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_APP_SDL3)
     {"conformance.app.drag.out_linux", test_ad_out_linux},
 #endif
 #if defined(_WIN32)
