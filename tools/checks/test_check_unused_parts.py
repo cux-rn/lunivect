@@ -207,6 +207,31 @@ class TestCheckUnusedParts(unittest.TestCase):
         self.assertEqual(guard.check(MSVC_UNUSED + text, MSVC_USED), [])
         self.assertTrue(guard.check(MSVC_UNUSED + text.replace("??_C@_0DM@LNOGAKPD@", "").replace("?3?5out?5of?5memory@", ""), MSVC_USED))
 
+    def test_linux_drag_out(self) -> None:
+        """Linux programs that never start a drag must not link X11/Wayland drag-out functions (KI-2408)."""
+        def sec(name):
+            return f" .text.{name}\n                0x0000000000002000      0x100 liblunivect_platform.a(drag.c.o)\n"
+        names = ("lnv_x11_handle_motion_", "lnv_x11_find_target_at_", "lnv_wl_drain_lazy_sends_")
+        without = GNU_UNUSED
+        with_drag = GNU_UNUSED + "".join(sec(n) for n in names)
+        parts = guard.FUNCTION_PARTS["linux_drag_out"]
+        self.assertEqual(guard.check(without, with_drag, parts), [])
+        self.assertEqual(len(guard.check(with_drag, with_drag, parts)), 3)
+        self.assertEqual(len(guard.check(without, without, parts)), 3)
+        for leaked in names:
+            errors = guard.check(without + sec(leaked), with_drag, parts)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn(leaked, errors[0])
+        with tempfile.TemporaryDirectory() as folder:
+            u, w = pathlib.Path(folder, "u.map"), pathlib.Path(folder, "w.map")
+            u.write_text(without + sec(names[0]), encoding="utf-8")
+            w.write_text(with_drag, encoding="utf-8")
+            args = ["--of", "linux_drag_out", "--unused-map", str(u), "--used-map", str(w)]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(guard.main(args), 0)
+                self.assertEqual(guard.main(args + ["--functions=1"]), 1)
+            self.assertIn(names[0], err.getvalue())
+
     def test_wrong_file(self) -> None:
         self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))
         self.assertTrue(any("right file" in e for e in guard.check(MSVC_UNUSED, "")))

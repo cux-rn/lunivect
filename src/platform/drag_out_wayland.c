@@ -306,7 +306,11 @@ struct LnvWlDragState_ {
     bool drag_saw_leave;
     int64_t unacked_release_deadline_ns;
 
-    /* Outgoing drag session & worker thread (drag_queue + drag_send_jobs ONLY). */
+    /* Outgoing drag session & worker thread (drag_queue + drag_send_jobs ONLY; hooks stay NULL
+     * until first lnv_wayland_start_drag_ so non-dragging apps dead-strip outgoing drag code). */
+    void (*drag_out_pump)(LnvPlatform *p, LnvWlDragState_ *st);
+    void (*drag_out_destroy)(LnvWlDragState_ *st);
+    void (*drag_out_cancel_active)(LnvWlDragState_ *st);
     struct wl_data_source *active_source;
     LnvWlSourceCtx_ *active_src_ctx;
     struct wl_surface *icon_surface;
@@ -1717,8 +1721,8 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
     LNV_UNUSED(reg);
     if (st->seat != NULL && name == st->seat_name) {
-        if (st->drag_active && st->active_src_ctx != NULL) {
-            lnv_wl_complete_ctx_(st->active_src_ctx, LNV_DRAG_ACTION_NONE, LNV_OK, false);
+        if (st->drag_active && st->drag_out_cancel_active != NULL) {
+            st->drag_out_cancel_active(st);
         }
         lnv_wl_release_data_device_(st);
         if (st->pointer != NULL) {
@@ -1743,8 +1747,8 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
         st->serial_surface = NULL;
         st->serial_kind = LNV_WL_SERIAL_NONE_;
     } else if (st->ddm != NULL && name == st->ddm_name) {
-        if (st->drag_active && st->active_src_ctx != NULL) {
-            lnv_wl_complete_ctx_(st->active_src_ctx, LNV_DRAG_ACTION_NONE, LNV_OK, false);
+        if (st->drag_active && st->drag_out_cancel_active != NULL) {
+            st->drag_out_cancel_active(st);
         }
         lnv_wl_release_data_device_(st);
         st->api.proxy_destroy((struct wl_proxy *)st->ddm);
@@ -2302,21 +2306,15 @@ void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type)
     st->rx.legacy_fd = -1;
 
     if (!lnv_wl_load_api_(lib, &st->api)) goto fail;
-    if (lnv_mutex_init(&st->lazy_mu) != LNV_OK) goto fail;
-    st->lazy_mu_ok = true;
     if (st->api.display_get_fd != NULL) st->dpy_fd = st->api.display_get_fd(dpy);
-    if (pipe2(st->drag_wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
-        st->drag_wake_pipe[0] = st->drag_wake_pipe[1] = -1;
-    }
     if (pipe2(st->hover_wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
         st->hover_wake_pipe[0] = st->hover_wake_pipe[1] = -1;
     }
 
-    st->drag_queue = st->api.display_create_queue(dpy);
     st->sel_queue = st->api.display_create_queue(dpy);
     st->hover_queue = st->api.display_create_queue(dpy);
     init_q = st->api.display_create_queue(dpy);
-    if (st->drag_queue == NULL || st->sel_queue == NULL || st->hover_queue == NULL || init_q == NULL) goto fail;
+    if (st->sel_queue == NULL || st->hover_queue == NULL || init_q == NULL) goto fail;
 
     dpy_wrapper = st->api.proxy_create_wrapper(dpy);
     if (dpy_wrapper == NULL) goto fail;
@@ -2358,12 +2356,10 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)state;
     if (st == NULL) return;
-    lnv_wl_stop_worker_(st);
-    lnv_wl_free_send_list_(&st->drag_send_jobs);
-    lnv_wl_free_send_list_(&st->clip_send_jobs);
     st->keep_dd_mask = 0u;
     memset(&st->drop_hooks, 0, sizeof(st->drop_hooks));
-    lnv_wl_clear_active_(st);
+    if (st->drag_out_destroy != NULL) st->drag_out_destroy(st);
+    lnv_wl_free_send_list_(&st->clip_send_jobs);
     lnv_wl_release_data_device_(st);
     if (st->pointer != NULL) {
         lnv_wl_destroy_proxy_(&st->api, st->pointer, LNV_WL_POINTER_RELEASE_, 3u);
@@ -2409,18 +2405,8 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state)
         st->api.event_queue_destroy(st->sel_queue);
         st->sel_queue = NULL;
     }
-    if (st->drag_queue != NULL) {
-        st->api.event_queue_destroy(st->drag_queue);
-        st->drag_queue = NULL;
-    }
-    if (st->drag_wake_pipe[0] >= 0) { (void)close(st->drag_wake_pipe[0]); st->drag_wake_pipe[0] = -1; }
-    if (st->drag_wake_pipe[1] >= 0) { (void)close(st->drag_wake_pipe[1]); st->drag_wake_pipe[1] = -1; }
     if (st->hover_wake_pipe[0] >= 0) { (void)close(st->hover_wake_pipe[0]); st->hover_wake_pipe[0] = -1; }
     if (st->hover_wake_pipe[1] >= 0) { (void)close(st->hover_wake_pipe[1]); st->hover_wake_pipe[1] = -1; }
-    if (st->lazy_mu_ok) {
-        lnv_mutex_destroy(&st->lazy_mu);
-        st->lazy_mu_ok = false;
-    }
     /* Intentionally keep libwayland-client.so.0 loaded to avoid dlclose TLS/atexit crashes. */
     lnv_free(p->allocator, st, sizeof(LnvWlDragState_), LNV_ALIGNOF(LnvWlDragState_));
 }
@@ -2519,7 +2505,7 @@ void lnv_wayland_hover_pump_(LnvPlatform *p, void *state, int32_t wait_ms)
     }
 }
 
-static void lnv_wl_drain_lazy_sends_(LnvPlatform *p, LnvWlDragState_ *st)
+static __attribute__((noinline)) void lnv_wl_drain_lazy_sends_(LnvPlatform *p, LnvWlDragState_ *st)
 {
     LnvWlLazySend_ *list = NULL;
     bool drop_now;
@@ -2622,17 +2608,37 @@ static void lnv_wl_drain_lazy_sends_(LnvPlatform *p, LnvWlDragState_ *st)
     lnv_mutex_unlock(&st->lazy_mu);
 }
 
-void lnv_wayland_drag_pump_(LnvPlatform *p, void *state)
+static void lnv_wl_drag_out_cancel_active_(LnvWlDragState_ *st)
 {
-    LnvWlDragState_ *st = (LnvWlDragState_ *)state;
+    if (st != NULL && st->active_src_ctx != NULL) {
+        lnv_wl_complete_ctx_(st->active_src_ctx, LNV_DRAG_ACTION_NONE, LNV_OK, false);
+    }
+}
+
+static void lnv_wl_drag_out_destroy_(LnvWlDragState_ *st)
+{
+    lnv_wl_stop_worker_(st);
+    lnv_wl_free_send_list_(&st->drag_send_jobs);
+    lnv_wl_clear_active_(st);
+    if (st->drag_queue != NULL) {
+        st->api.event_queue_destroy(st->drag_queue);
+        st->drag_queue = NULL;
+    }
+    if (st->drag_wake_pipe[0] >= 0) { (void)close(st->drag_wake_pipe[0]); st->drag_wake_pipe[0] = -1; }
+    if (st->drag_wake_pipe[1] >= 0) { (void)close(st->drag_wake_pipe[1]); st->drag_wake_pipe[1] = -1; }
+    if (st->lazy_mu_ok) {
+        lnv_mutex_destroy(&st->lazy_mu);
+        st->lazy_mu_ok = false;
+    }
+}
+
+static void lnv_wl_drag_out_pump_(LnvPlatform *p, LnvWlDragState_ *st)
+{
     uint64_t drag_id = 0ull;
     LnvDragAction action = LNV_DRAG_ACTION_NONE;
     LnvResult res = LNV_OK;
     bool accepted = false;
-    if (st == NULL) return;
 
-    (void)lnv_wl_step_send_list_(&st->clip_send_jobs);
-    lnv_wl_rx_pump_(p, st);
     lnv_wl_drain_lazy_sends_(p, st);
 
     if (st->drag_active && st->active_src_ctx != NULL &&
@@ -2670,6 +2676,21 @@ void lnv_wayland_drag_pump_(LnvPlatform *p, void *state)
     }
 }
 
+void lnv_wayland_drag_pump_(LnvPlatform *p, void *state)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)state;
+    if (st == NULL) return;
+
+    (void)lnv_wl_step_send_list_(&st->clip_send_jobs);
+    lnv_wl_rx_pump_(p, st);
+    if (st->drag_out_pump != NULL) {
+        st->drag_out_pump(p, st);
+    } else if (st->keep_dd_mask == 0u && !st->rx.legacy_fetching &&
+               !st->rx.hover_active && st->data_device != NULL) {
+        lnv_wl_release_data_device_(st);
+    }
+}
+
 LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                   LnvDragPayload_ *payload, bool *out_is_sync)
 {
@@ -2687,10 +2708,30 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
     uint32_t wl_actions = 0u;
 
     if (out_is_sync != NULL) *out_is_sync = false;
-    if (st == NULL || st->dpy == NULL || st->drag_queue == NULL) {
+    if (st == NULL || st->dpy == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_start_drag: Wayland client library unavailable");
     }
+    if (!st->lazy_mu_ok) {
+        if (lnv_mutex_init(&st->lazy_mu) != LNV_OK) {
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: out of memory");
+        }
+        st->lazy_mu_ok = true;
+    }
+    if (st->drag_wake_pipe[0] < 0) {
+        if (pipe2(st->drag_wake_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+            st->drag_wake_pipe[0] = st->drag_wake_pipe[1] = -1;
+        }
+    }
+    if (st->drag_queue == NULL) {
+        st->drag_queue = st->api.display_create_queue(st->dpy);
+        if (st->drag_queue == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: out of memory");
+        }
+    }
+    st->drag_out_pump = lnv_wl_drag_out_pump_;
+    st->drag_out_destroy = lnv_wl_drag_out_destroy_;
+    st->drag_out_cancel_active = lnv_wl_drag_out_cancel_active_;
     lnv_wl_core_dispatch_default_nb_(st);
     if (st->seat == NULL || st->ddm == NULL || st->ddm_ver < 3u) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,

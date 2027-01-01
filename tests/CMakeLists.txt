@@ -164,6 +164,10 @@ if(NOT ANDROID AND NOT IOS)
             target_sources(lnv_reader_used PRIVATE "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c")
             target_include_directories(lnv_reader_used PRIVATE "${PROJECT_SOURCE_DIR}/src/app")
         endif()
+        if(TARGET Lunivect::App AND UNIX AND NOT APPLE AND NOT ANDROID)
+            # Outgoing drag-and-drop stays out of Linux programs that never call lnv_platform_start_drag (KI-2408).
+            lnv_add_parts_test(app.unused_drag_out_linux lnv_linux_drag_out app/unused_drag_out_main.c Lunivect::App linux_drag_out)
+        endif()
     endif()
 endif()
 
