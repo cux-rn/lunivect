@@ -6711,7 +6711,7 @@ static void test_pro_dock_space_floating_load_layout_roundtrip_and_rollback(void
     LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "inspector", lnv_rect(60.0f, 80.0f, 360.0f, 240.0f)));
     {
         LnvViewportId ins_vp = hm.last_vp;
-        lnv_ui_viewport_set_position_(f.ui, ins_vp, -480.0f, 125.0f);
+        lnv_ui_viewport_set_position_(f.ui, ins_vp, -480.0f, 125.0f, 1.0f);
         dfh_step_(&f, 960.0f, 640.0f, 16u);
     }
     LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "console", lnv_rect(420.0f, 140.0f, 410.0f, 260.0f)));
@@ -7165,7 +7165,7 @@ static void test_pro_dock_space_floating_load_reentrant_cap_units_and_ultrawide(
         ev.u.window.x = 100;
         ev.u.window.y = 100;
         LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, vp, &ev));
-        lnv_ui_viewport_set_position_(f.ui, vp, -480.0f, 125.0f);
+        lnv_ui_viewport_set_position_(f.ui, vp, -480.0f, 125.0f, 1.0f);
         dfh_step_(&f, 960.0f, 640.0f, 16u);
         LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
         LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"x\":-480,\"y\":125") != NULL);
@@ -7204,7 +7204,7 @@ static void test_pro_dock_space_floating_load_reentrant_cap_units_and_ultrawide(
         vm.width = 640.0f;
         vm.height = 360.0f;
         LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
-        lnv_ui_viewport_set_position_(f.ui, vp, -320.0f, 150.0f);
+        lnv_ui_viewport_set_position_(f.ui, vp, -320.0f, 150.0f, 1.0f);
         vm.width = 0.0f;
         vm.height = 0.0f;
         LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
@@ -7223,7 +7223,7 @@ static void test_pro_dock_space_floating_load_reentrant_cap_units_and_ultrawide(
         vm.width = 640.0f;
         vm.height = 360.0f;
         LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
-        lnv_ui_viewport_set_position_(f.ui, vp, 2400.0f, 180.0f);
+        lnv_ui_viewport_set_position_(f.ui, vp, 2400.0f, 180.0f, 1.0f);
         memset(&ev, 0, sizeof(ev));
         ev.type = LNV_EVENT_WINDOW_MOVED;
         ev.u.window.x = 1200;

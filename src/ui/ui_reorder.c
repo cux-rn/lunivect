@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_drag_internal.h"
+#include "ui_tab_drag.h"
 #include "lunivect/ui_pro.h"
 
 #include <math.h>
@@ -748,67 +749,64 @@ static void lnv_uidrag_tab_group_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t
     }
 }
 
-/* The place of the tab in `p` at `at`: the gap that is nearest to it, and not to the pointer. The others count where they are without the
- * drag, or they would move to and fro. Reorder stays strictly within the dragged tab's group (pinned vs unpinned). */
+typedef struct LnvUiDragTabs_ {
+    const LnvUi *ui;
+    const LnvUiNode_ *n;
+    const LnvUiRowsHooks_ *hooks;
+    bool horizontal;
+} LnvUiDragTabs_;
+
+static float lnv_uidrag_tab_extent_(const void *user, uint32_t i)
+{
+    const LnvUiDragTabs_ *t = (const LnvUiDragTabs_ *)user;
+    const LnvRect r = t->hooks->rect(t->ui, t->n, lnv_w_tab_view_visual_to_page_(t->ui, t->n, i));
+    return t->horizontal ? r.w : r.h;
+}
+
+/* The tabs of `n`, of which the page `up` is dragged. It stays strictly within its own group, the pinned ones or the others. */
+static void lnv_uidrag_tab_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiRows_ *rows, uint32_t up,
+                                LnvUiDragTabs_ *tabs, LnvUiTabRow_ *out)
+{
+    const LnvRect first = hooks->rect(ui, n, lnv_w_tab_view_visual_to_page_(ui, n, 0u));
+    tabs->ui = ui;
+    tabs->n = n;
+    tabs->hooks = hooks;
+    tabs->horizontal = rows->horizontal;
+    out->mirrored = rows->horizontal && n->layout_cache.direction == 2u;
+    out->first = !rows->horizontal ? first.y : out->mirrored ? first.x + first.w : first.x;
+    out->from = rows->horizontal ? rows->area.x : rows->area.y;
+    out->size = rows->horizontal ? rows->area.w : rows->area.h;
+    out->count = rows->count;
+    lnv_uidrag_tab_group_(ui, n, up, &out->up, &out->lo, &out->hi);
+    out->extent = lnv_uidrag_tab_extent_;
+    out->user = tabs;
+}
+
 static bool lnv_uidrag_tab_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiRows_ *rows,
                                   const LnvUiDragPayload_ *p, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark, bool *out_own_mark)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const uint32_t row = p->items.ranges[0].first;
-    const bool mirrored = rows->horizontal && n->layout_cache.direction == 2u, itself = (d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u;
-    const uint32_t first_pg = lnv_w_tab_view_visual_to_page_(ui, n, 0u);
-    const LnvRect a = rows->area, r = hooks->rect(ui, n, row), first = hooks->rect(ui, n, first_pg);
-    const float ext = rows->horizontal ? r.w : r.h, from = rows->horizontal ? a.x : a.y, size = rows->horizontal ? a.w : a.h;
-    float start = (rows->horizontal ? at.x : at.y) - (itself ? rows->horizontal ? d->hotspot.x : d->hotspot.y : ext * 0.5f);
-    float before_grp = 0.0f, grp_ext = 0.0f, before, best = INFINITY, gap = 0.0f, line;
-    uint32_t row_vis = 0u, grp_lo = 0u, grp_hi = rows->count, v;
-    lnv_uidrag_tab_group_(ui, n, row, &row_vis, &grp_lo, &grp_hi);
-    for (v = 0u; v < grp_hi; ++v) {
-        const LnvRect t = hooks->rect(ui, n, lnv_w_tab_view_visual_to_page_(ui, n, v));
-        const float w = rows->horizontal ? t.w : t.h;
-        if (v < grp_lo) before_grp += w;
-        else grp_ext += w;
-    }
-    start = fmaxf(from, fminf(start, from + size - ext));
-    line = mirrored ? first.x + first.w - start - ext : start - (rows->horizontal ? first.x : first.y); /* from the first one on */
-    if (grp_lo > 0u || grp_hi < rows->count) {
-        line = fmaxf(before_grp, fminf(line, before_grp + fmaxf(0.0f, grp_ext - ext)));
-        start = mirrored ? (first.x + first.w - line - ext) : ((rows->horizontal ? first.x : first.y) + line);
-        start = fmaxf(from, fminf(start, from + size - ext));
-    }
+    const bool itself = (d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u;
+    const LnvRect r = hooks->rect(ui, n, row);
+    LnvUiDragTabs_ tabs;
+    LnvUiTabRow_ t;
+    float start, gap;
+    uint32_t to;
+    lnv_uidrag_tab_row_(ui, n, hooks, rows, row, &tabs, &t);
+    start = (rows->horizontal ? at.x : at.y) -
+            (itself ? rows->horizontal ? d->hotspot.x : d->hotspot.y : (rows->horizontal ? r.w : r.h) * 0.5f);
+    to = lnv_uitabs_place_(&t, &start, &gap);
     out->where = LNV_DROP_BEFORE;
-    before = before_grp;
-    for (v = grp_lo; v <= grp_hi; ++v) { /* `before`: as much is in front of visual tab `v` when the dragged one is not there */
-        const float off = fabsf(line - before);
-        const uint32_t pg = v < grp_hi ? lnv_w_tab_view_visual_to_page_(ui, n, v) : 0u;
-        const LnvRect t = v < grp_hi ? hooks->rect(ui, n, pg) : first;
-        if (v == row_vis) continue;
-        if (off < best) {
-            best = off;
-            if (v == row_vis + 1u) {
-                out->index = row;
-                gap = before;
-            } else if (v < row_vis) {
-                out->index = pg;
-                gap = before;
-            } else if (v < grp_hi) {
-                out->index = pg;
-                gap = before + ext;
-            } else {
-                out->index = lnv_w_tab_view_visual_to_page_(ui, n, grp_hi - 1u) + 1u;
-                gap = before + ext;
-            }
-        }
-        if (v < grp_hi) before += rows->horizontal ? t.w : t.h;
-    }
+    out->index = to == t.up ? row : to < t.hi ? lnv_w_tab_view_visual_to_page_(ui, n, to) : lnv_w_tab_view_visual_to_page_(ui, n, t.hi - 1u) + 1u;
     out->key = lnv_uidrag_page_(ui, n, out->index);
     if (itself) {
         *out_mark = rows->horizontal ? lnv_rect(start, r.y, r.w, r.h) : lnv_rect(r.x, start, r.w, r.h);
         *out_own_mark = true;
     } else if (rows->horizontal) {
-        *out_mark = lnv_rect(mirrored ? first.x + first.w - gap : first.x + gap, r.y, 0.0f, r.h);
+        *out_mark = lnv_rect(t.mirrored ? t.first - gap : t.first + gap, r.y, 0.0f, r.h);
     } else {
-        *out_mark = lnv_rect(r.x, first.y + gap, r.w, 0.0f);
+        *out_mark = lnv_rect(r.x, t.first + gap, r.w, 0.0f);
     }
     return true;
 }
@@ -842,29 +840,21 @@ LnvVec2 lnv_uidrag_hook_shift_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t ro
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
     const uint32_t up = d->head.lift_row;
-    uint32_t up_vis = 0u, grp_lo = 0u, grp_hi = 0u, row_vis, to_vis;
+    LnvUiDragTabs_ tabs;
+    LnvUiTabRow_ t;
     LnvUiRows_ rows;
-    LnvRect r;
-    float by = 0.0f;
+    float by;
     if (hooks == NULL) return lnv_vec2(0.0f, 0.0f);
-    r = hooks->rect(ui, n, up);
     lnv_uidrag_info_(ui, n, hooks, &rows);
-    lnv_uidrag_tab_group_(ui, n, up, &up_vis, &grp_lo, &grp_hi);
-    row_vis = lnv_w_tab_view_page_to_visual_(ui, n, row);
-    if (d->lift_to == up) {
-        to_vis = up_vis;
-    } else if (d->lift_to < n->child_count) {
-        uint32_t cand = lnv_w_tab_view_page_to_visual_(ui, n, d->lift_to);
-        to_vis = (cand >= grp_lo && cand < grp_hi) ? cand : grp_hi;
+    if (row == up) {
+        const LnvRect r = hooks->rect(ui, n, up);
+        by = d->lift_at - (rows.horizontal ? r.x : r.y);
     } else {
-        to_vis = grp_hi;
+        uint32_t to;
+        lnv_uidrag_tab_row_(ui, n, hooks, &rows, up, &tabs, &t);
+        to = d->lift_to < n->child_count ? lnv_w_tab_view_page_to_visual_(ui, n, d->lift_to) : t.hi;
+        by = lnv_uitabs_shift_(&t, lnv_w_tab_view_page_to_visual_(ui, n, row), to >= t.lo && to < t.hi ? to : t.hi);
     }
-    if (row == up) by = d->lift_at - (rows.horizontal ? r.x : r.y);
-    else if (row_vis >= grp_lo && row_vis < grp_hi && (row_vis > up_vis) != (row_vis >= to_vis)) {
-        by = rows.horizontal ? r.w : r.h; /* between the two, within the same group */
-    }
-    if (row_vis > up_vis) by = -by;
-    if (row != up && rows.horizontal && n->layout_cache.direction == 2u) by = -by;
     return rows.horizontal ? lnv_vec2(by, 0.0f) : lnv_vec2(0.0f, by);
 }
 
@@ -1324,13 +1314,7 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
 
 void lnv_uidrag_say_(LnvUi *ui, LnvNode node, uint32_t text, uint32_t a, uint32_t b)
 {
-    LnvStrBuf out;
-    if (lnv_uidrag_get_(ui)->closing || lnv_ui_get_node_(ui, node) == NULL) return;
-    lnv_strbuf_init(&out, ui->alloc);
-    if (lnv_ui_append_builtin_str_(ui, text, a, b, &out) == LNV_OK && out.len <= LNV_UI_MAX_ANNOUNCE_BYTES) {
-        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(node), LNV_LIVE_POLITE, lnv_strbuf_cstr(&out));
-    }
-    lnv_strbuf_destroy(&out);
+    if (!lnv_uidrag_get_(ui)->closing) lnv_uiguide_say_(ui, node, text, a, b);
 }
 
 uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place)
@@ -1682,7 +1666,7 @@ LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps)
         r = lnv_ui_fail_(ui, LNV_ERR_STALE_HANDLE, "lnv_ui_move_selected: the list does not exist");
     } else if (prop == NULL || !lnv_uiprop_is_applicable_(ui, n, prop)) {
         r = lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_move_selected: this control has no canReorder");
-    } else if (ui->drag == NULL) {
+    } else if (!lnv_uidrag_is_on_(ui)) {
         r = lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
                          "lnv_ui_move_selected: call lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop first");
     } else {

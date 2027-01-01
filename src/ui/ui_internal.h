@@ -839,6 +839,7 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     LnvNode rows_of;                                     /* a built-in list whose rows are dragged; id 0: none */
     uint32_t lift_row;                                   /* the one that `rows_of`, a TabView, shows where it is dragged, or
                                                           * LNV_LIST_NO_INDEX */
+    struct LnvUiGuide_ *guide;                           /* a drag of ui_tab_drag.c, which `hooks` belong to meanwhile, or NULL */
 } LnvUiDragHead_;
 
 /* What the rest of the UI asks of ui_motion.c. LnvUi has it only after lnv_ui_enable_motion: a program that never
@@ -1033,6 +1034,7 @@ typedef struct LnvUiViewport_ {
     bool has_effective_pos;
     float last_pos_x;           /* RFC-0026 virtual desktop X (reported solely by LnvApp) */
     float last_pos_y;           /* RFC-0026 virtual desktop Y (reported solely by LnvApp) */
+    float units;                /* of the desktop in a DIP; 0: nobody knows, or the window is not to be seen */
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -1196,6 +1198,8 @@ struct LnvUi {
     bool main_ime_active;
     bool main_ime_wanted;
     bool main_window_focused;
+    LnvVec2 main_pos;            /* as LnvUiViewport_.last_pos_x and so on */
+    float main_units;
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
     LnvRect ime_caret_told;      /* the last one that a window was told */
@@ -1613,7 +1617,7 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node);     /* that it draws itself, for a screen reader (RFC-0059) */
 bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);     /* a dialog or a menu, or its class could say that it is one */
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 /* There are some that lnv_ui_update has not looked at yet. */

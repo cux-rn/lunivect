@@ -2974,17 +2974,21 @@ static void lnv_ui_viewport_release_pending_(LnvUi *ui, LnvViewportId candidate_
     }
 }
 
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y)
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units)
 {
     LnvUiViewport_ *slot;
-    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
-    if (!isfinite(desktop_x) || !isfinite(desktop_y)) return;
-    if (desktop_x < -32768.0f) desktop_x = -32768.0f;
-    else if (desktop_x > 32768.0f) desktop_x = 32768.0f;
-    if (desktop_y < -32768.0f) desktop_y = -32768.0f;
-    else if (desktop_y > 32768.0f) desktop_y = 32768.0f;
+    if (ui == NULL || !isfinite(desktop_x) || !isfinite(desktop_y)) return;
+    desktop_x = fmaxf(-32768.0f, fminf(desktop_x, 32768.0f));
+    desktop_y = fmaxf(-32768.0f, fminf(desktop_y, 32768.0f));
+    if (viewport == LNV_VIEWPORT_MAIN) {
+        ui->main_pos = lnv_vec2(desktop_x, desktop_y);
+        ui->main_units = units;
+        return;
+    }
     slot = lnv_ui_viewport_find_(ui, viewport);
     if (slot == NULL) return;
+    slot->units = units;
+    if (!(units > 0.0f)) return; /* it stays where it was, for when it comes back */
     slot->has_effective_pos = true;
     slot->last_pos_x = desktop_x;
     slot->last_pos_y = desktop_y;

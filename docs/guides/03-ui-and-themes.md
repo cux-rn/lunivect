@@ -504,7 +504,7 @@ static void on_song_drag_out(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrag
 - 预览图不超过 256×256 像素；鼠标一按下就冲出窗口时可能还没画好，那次就没有图。
 - 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上、以及 macOS 上带 `offer` 或 `session` 时要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了。
 
-标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
+要能拖到别的组、拖出去变成窗口，用 `DockSpace`（§3.13）。
 
 ## 3.8 日期和时间
 
@@ -906,6 +906,11 @@ static void spin(LnvUi *ui, LnvNode icon) /* 转一圈半：rotate 是数，不�
 - **`DockSpace` 面板标题与图标**：
   - 初始图标填在 `LnvDockPanelDesc::icon_name`（先用 `lnv_ui_icon_register` 注册；未注册的名字不画图但仍保留图标位；标签窄到放不下图标加 24 DIP 文字时自动隐藏图标；`Ctrl+Tab` MRU 弹层也会显示该图标）。
   - 运行时可随时调用 `lnv_dock_space_set_panel_title`（例如文件另存后改名；传 `NULL` 或 `""` 清除自定义标题并回退显示 `panel_id`，浮动窗口通过可选的 `LnvUiHostServices::set_floating_window_title` 同步更新标题，标题不写入布局 JSON）、`lnv_dock_space_panel_title`（未设自定义标题时写出空串、长度 0）与 `lnv_dock_space_set_panel_icon`。
+- **用鼠标拖标签不用写代码**：沿标签栏拖是换位置；拖到一组的内容上，中间出现左、右、上、下、中五个标记，四条边上还有整个窗口的，强调色盖住的就是放下以后面板占的地方；拖出窗口松开成为浮动窗，从浮动窗拖标签能停回来。手指长按开始，`Esc` 取消。
+  - 布局变了发 `onLayoutChange`，在里面用 `lnv_dock_space_save_layout` 存下来，下次启动 `lnv_dock_space_load_layout` 读回。拖动中途不发，放回原处也不发。
+  - 不想让面板出去：整个控件写 `allowFloating="false"`，或者给那个面板 `LnvDockPanelDesc::floatable = false`。
+  - 浮动窗要有宿主才开得出来：`LnvApp` 已经接好；自己接窗口系统时填 `LnvUiHostServices` 的 `create_floating_window`、`destroy_floating_window`。
+  - Linux 的 Wayland 不告诉程序窗口在哪里，所以那里能拖出来，不能从一个窗口拖到另一个，用菜单或键盘停回来。
 - **三个描述符默认值函数**：构造数组项时不要直接 `memset` 清零，统一使用头文件里的内联助手：
   - `lnv_menu_model_item_default()`（`LnvMenuModelItem`）
   - `lnv_tool_bar_item_desc_default()`（`LnvToolBarItemDesc`）

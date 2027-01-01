@@ -43,7 +43,7 @@ bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
@@ -1252,6 +1252,25 @@ static bool lnv_app_window_desktop_origin_(const LnvPlatformWindow *pw, float *o
     return true;
 }
 
+/* Tells the UI that draws in `w` where that is. Without global window positions (Wayland, host) it goes by where the window was asked for. */
+static void lnv_app_tell_place_(LnvApp *app, const LnvWindow *w)
+{
+    const LnvWindow *owner = w->is_floating_aux ? w->owner_window : w;
+    LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+    float x = 0.0f, y = 0.0f, units = 1.0f;
+    int32_t dw = 0, dh = 0;
+    if (owner == NULL || owner->dead || owner->ui == NULL || w->pw == NULL || lnv_platform_caps_ex(app->platform, &caps_ex) != LNV_OK ||
+        !caps_ex.window_position) {
+        return;
+    }
+    lnv_platform_window_size(w->pw, &dw, &dh);
+#if !defined(__APPLE__)
+    units = lnv_platform_window_content_scale(w->pw);
+#endif
+    if (w->minimized || dw <= 0 || dh <= 0 || !lnv_app_window_desktop_origin_(w->pw, &x, &y)) units = 0.0f;
+    lnv_ui_viewport_set_position_(owner->ui, w->is_floating_aux ? w->viewport_id : LNV_VIEWPORT_MAIN, x, y, units);
+}
+
 static LnvResult lnv_app_host_create_floating_window_(void *user, const char *title_utf8, LnvRect placement_hint,
                                                       LnvViewportId viewport, uint64_t *out_host_win_id)
 {
@@ -2079,21 +2098,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             break;
         case LNV_EVENT_WINDOW_MOVED:
             if (w->cap_mode != LNV_FRAME_RATE_CAP_NONE) lnv_app_refresh_window_cap_(app, w);
-            if (!w->minimized && w->is_floating_aux && w->owner_window != NULL &&
-                !w->owner_window->dead && w->owner_window->ui != NULL && w->pw != NULL) {
-                int32_t mdw = 0, mdh = 0;
-                lnv_platform_window_size(w->pw, &mdw, &mdh);
-                if (mdw > 0 && mdh > 0) {
-                    LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
-                    if (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position) {
-                        float ox = 0.0f, oy = 0.0f;
-                        if (lnv_app_window_desktop_origin_(w->pw, &ox, &oy)) {
-                            lnv_ui_viewport_set_position_(w->owner_window->ui, w->viewport_id, ox, oy);
-                        }
-                    }
-                    /* Without global window positioning (Wayland / host), keep the last placement hint. */
-                }
-            }
+            lnv_app_tell_place_(app, w);
             break;
         case LNV_EVENT_WINDOW_EXPOSED:
         case LNV_EVENT_WINDOW_RESIZED:
@@ -2484,8 +2489,6 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     if (owner == NULL || owner->dead || owner->ui == NULL) return;
 
     {
-        LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
-        bool can_pos = (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position);
         for (aux = app->windows; aux != NULL; aux = aux->next) {
             int32_t apw = 0, aph = 0, adw = 0, adh = 0;
             float ascale;
@@ -2502,15 +2505,11 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
             vm.height = adh > 0 ? (float)adh : 0.0f;
             vm.content_scale = ascale;
             (void)lnv_ui_set_viewport_metrics(owner->ui, aux->viewport_id, &vm);
-            if (can_pos && !aux->minimized && adw > 0 && adh > 0) {
-                float ox = 0.0f, oy = 0.0f;
-                if (lnv_app_window_desktop_origin_(aux->pw, &ox, &oy)) {
-                    lnv_ui_viewport_set_position_(owner->ui, aux->viewport_id, ox, oy);
-                }
-            }
+            lnv_app_tell_place_(app, aux);
         }
     }
 
+    lnv_app_tell_place_(app, owner);
     lnv_platform_window_pixel_size(owner->pw, &pw, &ph);
     scale = lnv_platform_window_content_scale(owner->pw);
     if (scale <= 0.0f) scale = 1.0f;

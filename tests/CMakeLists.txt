@@ -1282,7 +1282,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_dock_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
         app/test_pipelines.c "${PROJECT_SOURCE_DIR}/src/app/pipelines.c"   # in App on Android only
         unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
@@ -1314,6 +1314,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.args PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.oom COMMAND lnv_app_tests app.oom.)   # out-of-memory paths that need no display
     set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.dock COMMAND lnv_app_tests app.dock.)
+    set_tests_properties(app.dock PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.menu COMMAND lnv_app_tests app.menu.)
     set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_material COMMAND lnv_app_tests material.)   # no window
