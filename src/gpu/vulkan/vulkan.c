@@ -751,7 +751,8 @@ static LnvResult lnv_vk_frame_enter_(LnvVk_ *d, uint64_t frame)
             VkResult vr = d->dt.vkResetCommandPool(d->device, f->cmd_pool, 0);
             if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkResetCommandPool");
         }
-        for (i = 0; i < f->pool_used && i < f->pool_count; ++i) (void)d->dt.vkResetDescriptorPool(d->device, f->pools[i], 0);
+        /* Up to and with the pool that was in use last: `pool_used` is its index, and only goes on when it is full. */
+        for (i = 0; i <= f->pool_used && i < f->pool_count; ++i) (void)d->dt.vkResetDescriptorPool(d->device, f->pools[i], 0);
         for (i = 0; i < f->temp_view_count; ++i) d->dt.vkDestroyImageView(d->device, f->temp_views[i], NULL);
         f->temp_view_count = 0;
     }

@@ -914,8 +914,8 @@ static void test_vulkan_embed(void)
 /* ---- device loss recovery (T2-GPU-01 step 1, RFC-0001) ------------------------------------------ */
 
 /* One frame: clear f->rt to black and draw a centered quad over pixels 16..47 in (r, g, b).
- * Ends the frame even when a call fails; returns the first error. */
-static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
+ * Ends the frame even when a call fails; returns the first error. `host_cb`: of an imported device, otherwise NULL. */
+static LnvResult vk_draw_quad_frame(RenderFx *f, VkCommandBuffer host_cb, float r, float g, float b)
 {
     LnvGpuCommandBuffer *cmd = NULL;
     LnvGpuColorAttachment att;
@@ -924,7 +924,8 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
     Params p;
     LnvResult res = lnv_gpu_begin_frame(f->dev, NULL), e;
     if (res != LNV_OK) return res;
-    res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
+    if (host_cb != VK_NULL_HANDLE) res = lnv_gpu_vulkan_set_command_buffer(f->dev, host_cb);
+    if (res == LNV_OK) res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
     if (res == LNV_OK) res = lnv_gpu_acquire_command_buffer(f->dev, &cmd);
     if (res == LNV_OK) {
         render_quad((Vtx *)vt.data, -0.5f, -0.5f, 0.5f, 0.5f);
@@ -949,6 +950,132 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
     }
     e = lnv_gpu_end_frame(f->dev);
     return res != LNV_OK ? res : e;
+}
+
+/* ---- the descriptor pools of a frame (KI-2407) ------------------------------------------------------ */
+
+enum { POOLS_MOST = 32 };
+
+typedef struct PoolWatch {
+    PFN_vkGetInstanceProcAddr gipa;
+    PFN_vkGetDeviceProcAddr gdpa;
+    PFN_vkAllocateDescriptorSets allocate;
+    PFN_vkResetDescriptorPool reset;
+    VkDescriptorPool pools[POOLS_MOST];
+    uint32_t sets[POOLS_MOST];   /* given out since the last reset */
+    uint32_t count, total, most;
+} PoolWatch;
+
+static PoolWatch g_pools;
+
+static uint32_t pools_find(VkDescriptorPool pool)
+{
+    uint32_t i;
+    for (i = 0; i < g_pools.count; ++i) {
+        if (g_pools.pools[i] == pool) return i;
+    }
+    if (g_pools.count == POOLS_MOST) return 0;
+    g_pools.pools[g_pools.count] = pool;
+    return g_pools.count++;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL pools_allocate(VkDevice device, const VkDescriptorSetAllocateInfo *info, VkDescriptorSet *sets)
+{
+    const VkResult vr = g_pools.allocate(device, info, sets);
+    if (vr == VK_SUCCESS) {
+        uint32_t *alive = &g_pools.sets[pools_find(info->descriptorPool)];
+        *alive += info->descriptorSetCount;
+        g_pools.total += info->descriptorSetCount;
+        if (*alive > g_pools.most) g_pools.most = *alive;
+    }
+    return vr;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL pools_reset(VkDevice device, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags)
+{
+    g_pools.sets[pools_find(pool)] = 0;
+    return g_pools.reset(device, pool, flags);
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL pools_gdpa(VkDevice device, const char *name)
+{
+    PFN_vkVoidFunction fn = g_pools.gdpa(device, name);
+    if (strcmp(name, "vkAllocateDescriptorSets") == 0) {
+        g_pools.allocate = (PFN_vkAllocateDescriptorSets)fn;
+        return (PFN_vkVoidFunction)pools_allocate;
+    }
+    if (strcmp(name, "vkResetDescriptorPool") == 0) {
+        g_pools.reset = (PFN_vkResetDescriptorPool)fn;
+        return (PFN_vkVoidFunction)pools_reset;
+    }
+    return fn;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL pools_gipa(VkInstance instance, const char *name)
+{
+    PFN_vkVoidFunction fn = g_pools.gipa(instance, name);
+    if (strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        g_pools.gdpa = (PFN_vkGetDeviceProcAddr)fn;
+        return (PFN_vkVoidFunction)pools_gdpa;
+    }
+    return fn;
+}
+
+/* A frame starts with empty pools. The last one in use was left as it was, and a driver that does not stop at the size a pool was made for
+ * (lavapipe) gave out more and more sets, for as long as the program ran. */
+static void test_vulkan_descriptor_pools_reset(void)
+{
+    RenderFx f;
+    Host h;
+    LnvGpuVulkanImport imp;
+    uint32_t frame, first = 0;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_context(&f));
+    if (!host_create(&h)) {
+        host_destroy(&h);
+        lnv_test_failf(__FILE__, __LINE__, "the test host could not create its Vulkan instance and device");
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+    memset(&g_pools, 0, sizeof(g_pools));
+    g_pools.gipa = h.gipa;
+    memset(&imp, 0, sizeof(imp));
+    imp.size = (uint32_t)sizeof(imp);
+    imp.get_instance_proc_addr = pools_gipa;
+    imp.instance = h.instance;
+    imp.physical_device = h.phys;
+    imp.device = h.device;
+    imp.queue_family = h.qf;
+    imp.api_version = VK_API_VERSION_1_3;
+    imp.flags = LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING;
+    LNV_REQUIRE(lnv_gpu_device_import_vulkan(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+    LNV_REQUIRE(render_fx_setup(&f));
+    for (frame = 1; frame <= 40u; ++frame) {
+        VkCommandBufferBeginInfo cbi;
+        VkSubmitInfo si;
+        memset(&cbi, 0, sizeof(cbi));
+        cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        LNV_REQUIRE(h.dt.vkBeginCommandBuffer(h.cb, &cbi) == VK_SUCCESS);
+        LNV_CHECK_OK(vk_draw_quad_frame(&f, h.cb, 1.0f, 0.5f, 0.0f));
+        LNV_REQUIRE(h.dt.vkEndCommandBuffer(h.cb) == VK_SUCCESS);
+        memset(&si, 0, sizeof(si));
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &h.cb;
+        LNV_REQUIRE(h.dt.vkQueueSubmit(h.queue, 1, &si, h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkWaitForFences(h.device, 1, &h.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetFences(h.device, 1, &h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetCommandBuffer(h.cb, 0) == VK_SUCCESS);
+        lnv_gpu_frame_completed(f.dev, frame);
+        if (frame == 1u) first = g_pools.total;
+    }
+    LNV_CHECK(first > 0);
+    LNV_CHECK_EQ_U64(g_pools.total, 40u * first);
+    LNV_CHECK_EQ_U64(g_pools.most, first);
+    render_fx_destroy(&f, __LINE__);          /* the host is idle, as the import contract requires */
+    if (h.log.messages != 0) lnv_test_failf(__FILE__, __LINE__, "%d validation message(s); the last: %s", h.log.messages, h.log.last);
+    host_destroy(&h);
 }
 
 /* Simulation method: call lnv_gpu_device_simulate_loss() on a standalone Vulkan device created by
@@ -985,7 +1112,7 @@ static void test_vulkan_recover(void)
     init.row_pitch = 8;
     LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &extra));
 
-    LNV_CHECK_OK(vk_draw_quad_frame(&f, 1, 0, 0));
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, VK_NULL_HANDLE, 1, 0, 0));
     LNV_REQUIRE(render_read_rt(&f, px));
     CHECK_PX(px, 32, 32, 255, 0, 0, 255);
 
@@ -997,7 +1124,7 @@ static void test_vulkan_recover(void)
     LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) == inst_before);
     LNV_CHECK(lnv_gpu_vulkan_device(f.dev) != VK_NULL_HANDLE && lnv_gpu_vulkan_physical_device(f.dev) != VK_NULL_HANDLE);
     LNV_CHECK(lnv_gpu_vulkan_queue_family(f.dev) != UINT32_MAX);
-    LNV_CHECK_OK(vk_draw_quad_frame(&f, 0, 1, 0));
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, VK_NULL_HANDLE, 0, 1, 0));
     LNV_REQUIRE(render_read_rt(&f, px));
     CHECK_PX(px, 32, 32, 0, 255, 0, 255);
     CHECK_PX(px, 4, 4, 0, 0, 0, 255);
@@ -1007,7 +1134,7 @@ static void test_vulkan_recover(void)
     LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
     LNV_CHECK(!lnv_gpu_device_is_lost(f.dev) && lnv_gpu_device_generation(f.dev) == 2);
     LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) == inst_before);
-    LNV_CHECK_OK(vk_draw_quad_frame(&f, 0, 0, 1));
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, VK_NULL_HANDLE, 0, 0, 1));
     LNV_REQUIRE(render_read_rt(&f, px));
     CHECK_PX(px, 32, 32, 0, 0, 255, 255);
     CHECK_PX(px, 4, 4, 0, 0, 0, 255);
@@ -1583,6 +1710,7 @@ LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.egl_first", test_vulkan_egl_first},
 #endif
     {"gpu.vulkan.recover", test_vulkan_recover},
+    {"gpu.vulkan.descriptor_pools_reset", test_vulkan_descriptor_pools_reset},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},
     {"gpu.vulkan.ki2162_swapchain_wait_no_present_wait", test_vulkan_ki2162_swapchain_wait_no_present_wait},
