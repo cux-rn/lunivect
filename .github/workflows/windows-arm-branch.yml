@@ -5,27 +5,53 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  sdk:
+  front:
     runs-on: windows-11-arm
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-arm64
-        with:
-          graphics: 'no'
-      - shell: bash
-        run: |
-          echo "pkgconf==3.0.7.post0 --hash=sha256:3716a2a2b2dca3466589b371e5bfa88bb5a4e84e4e7a3771ce14b112a0965f05" > "$RUNNER_TEMP/pkgconf.txt"
-          python -m pip install -q --require-hashes -r "$RUNNER_TEMP/pkgconf.txt"
-          python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
       - shell: pwsh
         run: |
-          cmake --preset win-msvc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_TESTS=OFF
-          cmake --build --preset win-msvc-release
-          $t = Get-Date
-          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
-          $code = $LASTEXITCODE
-          "the check took $([int]((Get-Date) - $t).TotalSeconds) s, and ended with $code"
-          exit $code
+          Add-Type @'
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class Look {
+            delegate bool Each(IntPtr w, IntPtr l);
+            public struct R { public int l, t, r, b; }
+            public struct P { public int x, y; }
+            [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out R r);
+            [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+            [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w, int how);
+            [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr w, int i);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+            [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr w, int a, out int v, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+            static string One(IntPtr w) {
+              var name = new StringBuilder(200); GetClassName(w, name, 200); R r; GetWindowRect(w, out r); uint pid; GetWindowThreadProcessId(w, out pid);
+              int cloaked; DwmGetWindowAttribute(w, 14, out cloaked, 4); string p = "?"; try { p = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch {}
+              return String.Format("{0} of {1} {2},{3} to {4},{5} ex {6:x} cloaked {7}", name, p, r.l, r.t, r.r, r.b, GetWindowLong(w, -20), cloaked);
+            }
+            public static List<string> All() {
+              var all = new List<string>();
+              P p; p.x = 512; p.y = 360; var f = WindowFromPoint(p);
+              all.Add("IN FRONT: " + (f == IntPtr.Zero ? "nothing" : One(f) + " / root " + One(GetAncestor(f, 2))));
+              EnumWindows((w, l) => { if (IsWindowVisible(w)) all.Add("   " + One(w)); return true; }, IntPtr.Zero);
+              return all;
+            }
+          }
+          '@
+          Get-Process | Where-Object { $_.Name -match 'OOBE|CloudExp|WWAHost|UserOOBE|Logon|Shell.*Host' } | ForEach-Object { "process $($_.Name) $($_.Id)" }
+          "before"; [Look]::All()
+          Stop-Process -Name WWAHost -Force -ErrorAction Continue
+          Start-Sleep 2
+          "after"
+          $t = Get-Date; $last = ''
+          while (((Get-Date) - $t).TotalSeconds -lt 100) {
+            $now = [Look]::All() -join "`n"
+            if ($now -ne $last) { "=== {0:n0} s" -f ((Get-Date) - $t).TotalSeconds; $now; $last = $now }
+            Start-Sleep 3
+          }
