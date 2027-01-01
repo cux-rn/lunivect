@@ -504,10 +504,10 @@ bool lnv_xdnd_in_position_(LnvXdndIn_ *st, uint64_t target_win, const int64_t l[
 
     /* RFC-0040 §6.3: on X11, MOVE tells an external file manager to delete the source file after
      * XdndFinished, before the app finishes copying from the received paths. Never allow MOVE for
-     * external file drags. */
-    if (!st->is_own_drag && st->has_files) {
-        allowed &= ~(LnvDragAction)LNV_DRAG_ACTION_MOVE;
-        proposed &= ~(LnvDragAction)LNV_DRAG_ACTION_MOVE;
+     * external file drags: COPY takes its place, which every source has to support. */
+    if (!st->is_own_drag && st->has_files && (allowed & LNV_DRAG_ACTION_MOVE) != 0u) {
+        allowed = (allowed & ~(LnvDragAction)LNV_DRAG_ACTION_MOVE) | LNV_DRAG_ACTION_COPY;
+        if (proposed == LNV_DRAG_ACTION_MOVE) proposed = LNV_DRAG_ACTION_COPY;
     }
 
     st->last_root_x = rx;

@@ -933,7 +933,7 @@ void lnv_x11_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 /* Internal test hooks for Xvfb XDND v5 verification. */
 void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p);
 void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab);
-unsigned long lnv_x11_drag_owner_window_for_test_(void *state);
+unsigned long lnv_x11_drag_owner_window_(const void *state);
 void lnv_x11_drag_dispatch_motion_for_test_(void *state, int root_x, int root_y, unsigned long ev_time);
 void lnv_x11_drag_dispatch_release_for_test_(void *state, unsigned long ev_time);
 void lnv_x11_drag_dispatch_release_button_for_test_(void *state, unsigned int button, unsigned long ev_time);

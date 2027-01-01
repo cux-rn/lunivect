@@ -28,7 +28,9 @@ typedef struct LnvClipReader_ {
     LnvX11CAtom_ a_clip;
     LnvX11CAtom_ a_targets;
     LnvX11CAtom_ a_incr;
-    LnvX11CAtom_ a_prop;
+    LnvX11CAtom_ a_prop;               /* what we have asked for last, and where the answer is written to */
+    LnvX11CAtom_ target;
+    uint32_t turn;
 
     uint64_t active_id;
     LnvX11AsyncStage_ stage;
@@ -58,7 +60,7 @@ static uint32_t lnv_x11co_list_atoms_(LnvPlatform *p, LnvX11CAtom_ *out, uint32_
     void *dpy = NULL;
     uint32_t i, n = 0u;
     if (o == NULL || o->lost) return 0u;
-    if (!lnv_x11_clip_ensure_bridge_(p, NULL, &api, &dpy, NULL, NULL, NULL, NULL, NULL)) return 0u;
+    if (!lnv_x11_clip_ensure_bridge_(p, NULL, &api, &dpy, NULL, NULL, NULL, NULL)) return 0u;
     for (i = 0u; i < o->offer.type_count && n < cap; ++i) {
         LnvX11CAtom_ a = api->intern_atom(dpy, o->canon[i], 0);
         if (a != 0ul) out[n++] = a;
@@ -85,7 +87,7 @@ static bool lnv_x11co_provide_atom_(LnvPlatform *p, LnvX11CAtom_ target, uint8_t
     *out_type = target;
     *out_free = false;
     if (o == NULL || o->lost) return false;
-    if (!lnv_x11_clip_ensure_bridge_(p, NULL, &api, &dpy, NULL, NULL, NULL, NULL, NULL)) return false;
+    if (!lnv_x11_clip_ensure_bridge_(p, NULL, &api, &dpy, NULL, NULL, NULL, NULL)) return false;
 
     {
         LnvX11ErrorHandlerFn_ prev = lnv_x11c_trap_begin_(api);
@@ -143,6 +145,19 @@ static bool lnv_x11co_provide_atom_(LnvPlatform *p, LnvX11CAtom_ target, uint8_t
     return true;
 }
 
+static void lnv_x11a_ask_(LnvClipReader_ *rd, LnvX11CAtom_ target, LnvX11AsyncStage_ stage)
+{
+    lnv_unix_recv_free_(&rd->buf);
+    lnv_unix_recv_init_(&rd->buf, rd->p->allocator, lnv_time_now_ns(),
+                        LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
+    rd->stage = stage;
+    rd->target = target;
+    rd->a_prop = lnv_x11c_answer_prop_(rd->api, rd->dpy, 'A', &rd->turn);
+    (void)rd->api->delete_property(rd->dpy, rd->win, rd->a_prop);
+    (void)rd->api->convert_selection(rd->dpy, rd->a_clip, target, rd->a_prop, rd->win, LNV_X11C_CURRENT_TIME_);
+    (void)rd->api->flush(rd->dpy);
+}
+
 static void lnv_x11a_finish_(LnvClipReader_ *rd, LnvResult r)
 {
     rd->result = r;
@@ -188,14 +203,7 @@ static void lnv_x11a_handle_targets_(LnvClipReader_ *rd, const uint8_t *raw, siz
     } else {
         memcpy(rd->resolved_type, e->canon, strlen(e->canon) + 1u);
     }
-    lnv_unix_recv_free_(&rd->buf);
-    lnv_unix_recv_init_(&rd->buf, rd->p->allocator, lnv_time_now_ns(),
-                        LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
-    rd->stage = LNV_X11A_WAIT_DATA_;
-    (void)rd->api->delete_property(rd->dpy, rd->win, rd->a_prop);
-    (void)rd->api->convert_selection(rd->dpy, rd->a_clip, (LnvX11CAtom_)e->wire_id, rd->a_prop,
-                                     rd->win, LNV_X11C_CURRENT_TIME_);
-    (void)rd->api->flush(rd->dpy);
+    lnv_x11a_ask_(rd, (LnvX11CAtom_)e->wire_id, LNV_X11A_WAIT_DATA_);
 }
 
 static bool lnv_x11a_read_prop_(LnvClipReader_ *rd, int64_t now_ns)
@@ -242,6 +250,10 @@ static bool lnv_x11a_read_prop_(LnvClipReader_ *rd, int64_t now_ns)
         size_t elem_sz = (af == 32) ? sizeof(unsigned long) : ((af == 16) ? 2u : 1u);
         size_t bytes = (size_t)nitems * elem_sz;
         if (rd->stage == LNV_X11A_WAIT_INCR_) {
+            if (at == 0ul) {                                  /* it is gone already: the end has a type and no length */
+                if (data != NULL) rd->api->xfree(data);
+                return true;
+            }
             if (nitems == 0ul) {
                 if (data != NULL) rd->api->xfree(data);
                 lnv_x11a_finish_(rd, LNV_OK);
@@ -274,7 +286,7 @@ static bool lnv_x11co_on_async_sel_(LnvPlatform *p, const LnvX11CSelEvent_ *ev)
         return false;
     }
     if (ev->selection != rd->a_clip) return false;
-    if (ev->property != rd->a_prop && ev->property != 0ul) return false;
+    if (ev->property != rd->a_prop && (ev->property != 0ul || ev->target != rd->target)) return false;
     if (ev->property == 0ul) {
         lnv_x11a_finish_(rd, LNV_ERR_NOT_FOUND);
         return true;
@@ -306,50 +318,28 @@ static const LnvX11ClipHooks_ lnv_x11co_hooks_ = {
     lnv_x11co_has_async_active_
 };
 
-static void lnv_x11a_begin_next_(LnvPlatform *p, LnvClipReads_ *reads)
+static void lnv_x11a_begin_(LnvClipReader_ *rd, const LnvClipRead_ *read)
 {
-    LnvClipReader_ *rd = reads->reader;
-    LnvClipRead_ *it;
+    const size_t wlen = strlen(read->want);
     LnvX11Xid_ owner;
-    size_t wlen;
-    if (rd == NULL || rd->active_id != 0u) return;
-
-    for (it = reads->first; it != NULL; it = it->next) {
-        if (!it->cancelled) break;
-    }
-    if (it == NULL) return;
-
-    rd->active_id = it->id;
+    rd->active_id = read->id;
     rd->result = LNV_OK;
     rd->self_read = false;
     rd->kind = LNV_UNIX_TYPE_BYTES_;
-    memcpy(rd->want, it->want, sizeof(rd->want));
-    memcpy(rd->resolved_type, it->want, sizeof(rd->resolved_type));
-    wlen = strlen(rd->want);
+    memcpy(rd->want, read->want, sizeof(rd->want));
+    memcpy(rd->resolved_type, read->want, sizeof(rd->resolved_type));
     rd->is_wildcard = (wlen >= 2u && rd->want[wlen - 1u] == '*' && rd->want[wlen - 2u] == '/');
 
     owner = rd->api->get_selection_owner(rd->dpy, rd->a_clip);
-    if (owner == 0ul) {
-        rd->stage = LNV_X11A_DONE_;
-        rd->result = LNV_ERR_NOT_FOUND;
-        p->be->wake(p);
+    if (owner != 0ul && owner != rd->win) {
+        lnv_x11a_ask_(rd, rd->a_targets, LNV_X11A_WAIT_TARGETS_);
         return;
     }
-    if (owner == rd->win) {
-        /* Self-owned clipboard: resolve safely on next pump tick without X11 roundtrip. */
-        rd->self_read = true;
-        rd->stage = LNV_X11A_DONE_;
-        p->be->wake(p);
-        return;
-    }
-
-    lnv_unix_recv_free_(&rd->buf);
-    lnv_unix_recv_init_(&rd->buf, p->allocator, lnv_time_now_ns(),
-                        LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
-    rd->stage = LNV_X11A_WAIT_TARGETS_;
-    (void)rd->api->delete_property(rd->dpy, rd->win, rd->a_prop);
-    (void)rd->api->convert_selection(rd->dpy, rd->a_clip, rd->a_targets, rd->a_prop, rd->win, LNV_X11C_CURRENT_TIME_);
-    (void)rd->api->flush(rd->dpy);
+    /* Empty, or our own: that is answered in lnv_clip_aside_take_ without asking the X server. */
+    if (owner == 0ul) rd->result = LNV_ERR_NOT_FOUND;
+    else rd->self_read = true;
+    rd->stage = LNV_X11A_DONE_;
+    rd->p->be->wake(rd->p);
 }
 
 /* ---- Entry points called by clipboard_offer.c ---------------------------------------------- */
@@ -357,7 +347,7 @@ static void lnv_x11a_begin_next_(LnvPlatform *p, LnvClipReads_ *reads)
 LnvResult lnv_x11_clip_offer_put_(LnvPlatform *p, LnvClipOffer_ *o, const char *fn)
 {
     LnvResult r;
-    if (!lnv_x11_clip_ensure_bridge_(p, &lnv_x11co_hooks_, NULL, NULL, NULL, NULL, NULL, NULL, NULL)) {
+    if (!lnv_x11_clip_ensure_bridge_(p, &lnv_x11co_hooks_, NULL, NULL, NULL, NULL, NULL, NULL)) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "%s: X11 display unavailable", fn);
     }
     r = lnv_x11_clip_take_owner_(p, fn);
@@ -375,49 +365,19 @@ LnvResult lnv_x11_clip_offer_flush_(LnvPlatform *p, uint32_t timeout_ms, const c
 LnvResult lnv_clip_aside_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read)
 {
     LnvClipReader_ *rd = reads->reader;
-    LNV_UNUSED(read);
     if (rd == NULL) {
         rd = (LnvClipReader_ *)lnv_alloc(p->allocator, sizeof(*rd), LNV_ALIGNOF(LnvClipReader_));
         if (rd == NULL) return LNV_ERR_OUT_OF_MEMORY;
         memset(rd, 0, sizeof(*rd));
         rd->p = p;
         if (!lnv_x11_clip_ensure_bridge_(p, &lnv_x11co_hooks_, &rd->api, &rd->dpy, &rd->win,
-                                         &rd->a_clip, &rd->a_targets, &rd->a_incr, &rd->a_prop)) {
+                                         &rd->a_clip, &rd->a_targets, &rd->a_incr)) {
             lnv_free(p->allocator, rd, sizeof(*rd), LNV_ALIGNOF(LnvClipReader_));
             return LNV_ERR_IO;
         }
         reads->reader = rd;
     }
-    /* Note: `read` is linked into `reads->first/last` right after aside_start returns; if idle, kick off on next pump or right here. */
-    if (rd->active_id == 0u) {
-        LnvX11Xid_ owner;
-        size_t wlen = strlen(read->want);
-        rd->active_id = read->id;
-        rd->result = LNV_OK;
-        rd->self_read = false;
-        rd->kind = LNV_UNIX_TYPE_BYTES_;
-        memcpy(rd->want, read->want, sizeof(rd->want));
-        memcpy(rd->resolved_type, read->want, sizeof(rd->resolved_type));
-        rd->is_wildcard = (wlen >= 2u && rd->want[wlen - 1u] == '*' && rd->want[wlen - 2u] == '/');
-        owner = rd->api->get_selection_owner(rd->dpy, rd->a_clip);
-        if (owner == 0ul) {
-            rd->stage = LNV_X11A_DONE_;
-            rd->result = LNV_ERR_NOT_FOUND;
-            p->be->wake(p);
-        } else if (owner == rd->win) {
-            rd->self_read = true;
-            rd->stage = LNV_X11A_DONE_;
-            p->be->wake(p);
-        } else {
-            lnv_unix_recv_init_(&rd->buf, p->allocator, lnv_time_now_ns(),
-                                LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
-            rd->stage = LNV_X11A_WAIT_TARGETS_;
-            (void)rd->api->delete_property(rd->dpy, rd->win, rd->a_prop);
-            (void)rd->api->convert_selection(rd->dpy, rd->a_clip, rd->a_targets, rd->a_prop,
-                                             rd->win, LNV_X11C_CURRENT_TIME_);
-            (void)rd->api->flush(rd->dpy);
-        }
-    }
+    if (rd->active_id == 0u) lnv_x11a_begin_(rd, read);       /* else it waits for its turn in `reads` */
     return LNV_OK;
 }
 
@@ -497,7 +457,9 @@ void lnv_clip_aside_take_(LnvPlatform *p, LnvClipReads_ *reads)
     }
 
     if (reads->reader != NULL && reads->reader->active_id == 0u) {
-        lnv_x11a_begin_next_(p, reads);
+        const LnvClipRead_ *next = reads->first;
+        while (next != NULL && next->cancelled) next = next->next;
+        if (next != NULL) lnv_x11a_begin_(reads->reader, next);
     }
 }
 

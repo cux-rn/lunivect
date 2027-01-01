@@ -249,7 +249,13 @@ static void test_xdnd_state_machine_and_forgeries(void)
     LNV_CHECK_EQ_INT(ry, 25);
     LNV_CHECK_EQ_U64(ev_time, 42u);
     LNV_CHECK_EQ_U64(allowed, (uint64_t)(LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK));
-    LNV_CHECK_EQ_U64(proposed, (uint64_t)LNV_DRAG_ACTION_NONE);
+    LNV_CHECK_EQ_U64(proposed, (uint64_t)LNV_DRAG_ACTION_COPY);
+
+    /* A source that says nothing but MOVE: the files can still be copied. */
+    lnv_xdnd_in_set_action_list_(&st, NULL, 0u, &aa);
+    LNV_CHECK(lnv_xdnd_in_position_(&st, 10u, l, &aa, &allowed, &proposed, &rx, &ry, &ev_time));
+    LNV_CHECK_EQ_U64(allowed, (uint64_t)LNV_DRAG_ACTION_COPY);
+    LNV_CHECK_EQ_U64(proposed, (uint64_t)LNV_DRAG_ACTION_COPY);
 
     /* Handler attempting MOVE on external files is clamped to NONE. */
     rep.action = LNV_DRAG_ACTION_MOVE;

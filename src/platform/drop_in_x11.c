@@ -37,7 +37,8 @@ struct LnvDropIn_ {
     LnvX11CAtom_ a_xdnd_action_list;
     LnvX11CAtom_ a_xdnd_selection;
     LnvX11CAtom_ a_incr;
-    LnvX11CAtom_ a_prop;
+    LnvX11CAtom_ a_prop;               /* where the answer to our last question is written to */
+    uint32_t turn;
     LnvXdndActionAtoms_ act_atoms;
     LnvXdndIn_ xdnd;
     LnvUnixRecvBuf_ recv;
@@ -286,10 +287,8 @@ static void lnv_x11i_finish_fetch_(LnvPlatform *p, LnvResult fetch_res)
 
     w = lnv_x11i_find_window_(p, tgt_win);
     if (w != NULL && has_entry) {
-        LnvDragAction allowed = d->last_allowed;
+        const LnvDragAction allowed = d->last_allowed;
         LnvDropInput in;
-        if (allowed == LNV_DRAG_ACTION_NONE) allowed = LNV_DRAG_ACTION_COPY;
-        if (d->xdnd.has_files && !d->xdnd.is_own_drag) allowed &= ~LNV_DRAG_ACTION_MOVE;
         in = lnv_x11i_make_input_(p, w, LNV_DROP_PHASE_DROP, allowed, d->xdnd.accepted_action);
         (void)lnv_x11i_query_place_(d, w, d->xdnd.last_root_x, d->xdnd.last_root_y, &in);
         in.type = entry.canon;
@@ -347,7 +346,7 @@ static bool lnv_x11i_read_selection_prop_(LnvPlatform *p, LnvX11Xid_ win, LnvX11
     struct LnvDropIn_ *d = p->drop_in;
     int64_t now_ns = lnv_time_now_ns();
     long off_longs = 0L;
-    bool got_any = false;
+    bool there = false, got_any = false;
     *out_done = false;
     *out_res = LNV_OK;
     *out_empty = false;
@@ -371,6 +370,7 @@ static bool lnv_x11i_read_selection_prop_(LnvPlatform *p, LnvX11Xid_ win, LnvX11
             *out_res = LNV_ERR_IO;
             return false;
         }
+        if (actual_type != 0ul) there = true;
         if (allow_incr && off_longs == 0L && actual_type == d->a_incr) {
             uint64_t claimed = 0ull;
             LnvResult hr;
@@ -420,13 +420,13 @@ static bool lnv_x11i_read_selection_prop_(LnvPlatform *p, LnvX11Xid_ win, LnvX11
         }
     }
 
-    {
+    if (there) {                                              /* else the next piece may be there by now */
         LnvX11ErrorHandlerFn_ prev = lnv_x11c_trap_begin_(d->api);
         (void)d->api->delete_property(d->dpy, win, prop);
         (void)d->api->flush(d->dpy);
         (void)lnv_x11c_trap_end_(d->api, d->dpy, prev);
     }
-    *out_empty = !got_any;
+    *out_empty = there && !got_any;                           /* the end of INCR has a type and no length */
     *out_done = true;
     *out_res = LNV_OK;
     return true;
@@ -496,7 +496,7 @@ static void lnv_x11i_on_position_(LnvPlatform *p, LnvX11Xid_ target_win, const i
     }
     d->last_allowed = allowed;
     w = lnv_x11i_find_window_(p, target_win);
-    if (w == NULL || d->xdnd.types.count == 0u || allowed == LNV_DRAG_ACTION_NONE) {
+    if (w == NULL || d->xdnd.types.count == 0u) {
         lnv_x11i_send_status_(d, (LnvX11Xid_)d->xdnd.source_win, target_win, 0ull);
         return;
     }
@@ -559,13 +559,11 @@ static void lnv_x11i_on_drop_(LnvPlatform *p, LnvX11Xid_ target_win, const int64
 
     /* Re-ask OVER right before DROP (RFC-0040 §6.1), matching drop_in_win32.c. */
     {
-        LnvDragAction allowed = d->last_allowed;
+        const LnvDragAction allowed = d->last_allowed;
         LnvDropInput in;
         LnvDropReply reply;
         uint64_t wire_act;
         bool own_moves = false;
-        if (allowed == LNV_DRAG_ACTION_NONE) allowed = LNV_DRAG_ACTION_COPY;
-        if (d->xdnd.has_files && !d->xdnd.is_own_drag) allowed &= ~LNV_DRAG_ACTION_MOVE;
         in = lnv_x11i_make_input_(p, w, LNV_DROP_PHASE_OVER, allowed, d->xdnd.accepted_action);
         if (!lnv_x11i_query_place_(d, w, d->xdnd.last_root_x, d->xdnd.last_root_y, &in)) {
             lnv_x11i_send_finished_(d, src_win, target_win, false, 0ull);
@@ -615,7 +613,9 @@ static void lnv_x11i_on_drop_(LnvPlatform *p, LnvX11Xid_ target_win, const int64
     lnv_unix_recv_init_(&d->recv, p->allocator, lnv_time_now_ns(),
                         LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
     {
-        LnvX11ErrorHandlerFn_ prev = lnv_x11c_trap_begin_(d->api);
+        LnvX11ErrorHandlerFn_ prev;
+        d->a_prop = lnv_x11c_answer_prop_(d->api, d->dpy, 'D', &d->turn);
+        prev = lnv_x11c_trap_begin_(d->api);
         (void)d->api->delete_property(d->dpy, target_win, d->a_prop);
         (void)d->api->convert_selection(d->dpy, d->a_xdnd_selection,
                                         (LnvX11CAtom_)d->xdnd.types.items[type_idx].wire_id,
@@ -662,8 +662,11 @@ static bool lnv_x11i_hook_(void *user, const void *xevent)
         ev->xselection.selection == d->a_xdnd_selection &&
         ev->xselection.requestor == d->fetch_target_win) {
         if (ev->xselection.property == 0ul) {
-            lnv_x11i_finish_fetch_(p, LNV_ERR_IO);
-        } else {
+            if (d->fetch_type_idx < d->xdnd.types.count &&
+                ev->xselection.target == (LnvX11CAtom_)d->xdnd.types.items[d->fetch_type_idx].wire_id) {
+                lnv_x11i_finish_fetch_(p, LNV_ERR_IO);
+            }
+        } else if (ev->xselection.property == d->a_prop) {
             bool done = false, empty = false;
             LnvResult res = LNV_OK;
             (void)lnv_x11i_read_selection_prop_(p, ev->xselection.requestor, ev->xselection.property,
@@ -824,7 +827,6 @@ LnvResult lnv_x11_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, co
     d->a_xdnd_action_list = api->intern_atom(dpy, "XdndActionList", 0);
     d->a_xdnd_selection = api->intern_atom(dpy, "XdndSelection", 0);
     d->a_incr = api->intern_atom(dpy, "INCR", 0);
-    d->a_prop = api->intern_atom(dpy, "_LNV_XDND_DATA", 0);
     d->act_atoms.copy = (uint64_t)api->intern_atom(dpy, "XdndActionCopy", 0);
     d->act_atoms.move = (uint64_t)api->intern_atom(dpy, "XdndActionMove", 0);
     d->act_atoms.link = (uint64_t)api->intern_atom(dpy, "XdndActionLink", 0);
@@ -832,7 +834,7 @@ LnvResult lnv_x11_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, co
     d->act_atoms.priv = (uint64_t)api->intern_atom(dpy, "XdndActionPrivate", 0);
     if (d->a_xdnd_aware == 0ul || d->a_xdnd_enter == 0ul || d->a_xdnd_position == 0ul ||
         d->a_xdnd_status == 0ul || d->a_xdnd_leave == 0ul || d->a_xdnd_drop == 0ul ||
-        d->a_xdnd_finished == 0ul || d->a_xdnd_selection == 0ul || d->a_prop == 0ul) {
+        d->a_xdnd_finished == 0ul || d->a_xdnd_selection == 0ul) {
         lnv_free(p->allocator, d, sizeof(struct LnvDropIn_), LNV_ALIGNOF(struct LnvDropIn_));
         return lnv_platform_fail_(p, LNV_ERR_IO, "%s: failed to intern X11 XDND atoms", name);
     }
