@@ -53,7 +53,8 @@ static const LnvInspFlagName_ lnv_insp_state_bits_[] = {
     {LNV_SEM_FLAG_IS_PASSWORD << 16,   "password"},
     {LNV_SEM_FLAG_MULTISELECT << 16,   "multiselect"},
     {LNV_SEM_FLAG_HORIZONTAL << 16,    "horizontal"},
-    {LNV_SEM_FLAG_VERTICAL << 16,      "vertical"}
+    {LNV_SEM_FLAG_VERTICAL << 16,      "vertical"},
+    {LNV_SEM_FLAG_CHECKABLE << 16,     "checkable"}
 };
 
 typedef struct LnvInspEmit_ {

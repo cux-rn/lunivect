@@ -99,6 +99,14 @@ static UIAccessibilityTraits ai_field_(LnvA11yBridge_ *b)
     return b->like.accessibilityTraits;
 }
 
+static bool ai_is_toggle_(const LnvA11yNode_ *n)
+{
+    return n->role == LNV_ROLE_CHECKBOX || n->role == LNV_ROLE_SWITCH ||
+           ((n->role == LNV_ROLE_BUTTON || n->role == LNV_ROLE_MENU_ITEM) &&
+            ((n->flags & LNV_SEM_FLAG_CHECKABLE) != 0u ||
+             (n->states & (LNV_SEM_STATE_CHECKED | LNV_SEM_STATE_MIXED)) != 0u));
+}
+
 static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n)
 {
     UIAccessibilityTraits t = UIAccessibilityTraitNone;
@@ -112,10 +120,6 @@ static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n
         break;
     case LNV_ROLE_CHECKBOX: case LNV_ROLE_SWITCH:
         t = UIAccessibilityTraitButton;
-        if (@available(iOS 17.0, *)) {
-            t |= UIAccessibilityTraitToggleButton;             /* says "on" and "off" for its value, in the language of the system */
-            on = false;
-        }
         break;
     case LNV_ROLE_SLIDER: case LNV_ROLE_SPIN_BUTTON: t = UIAccessibilityTraitAdjustable; break;
     case LNV_ROLE_PROGRESS: t = UIAccessibilityTraitUpdatesFrequently; break;
@@ -124,6 +128,12 @@ static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n
     case LNV_ROLE_TEXT: t = UIAccessibilityTraitStaticText; break;
     case LNV_ROLE_TEXT_FIELD: case LNV_ROLE_TEXT_AREA: t = ai_field_(b); break;
     default: break;
+    }
+    if (ai_is_toggle_(n)) {
+        if (@available(iOS 17.0, *)) {
+            t |= UIAccessibilityTraitToggleButton;             /* says "on" and "off" for its value, in the language of the system */
+            on = false;
+        }
     }
     if (n->level != 0u && n->role != LNV_ROLE_TREE_ITEM) t |= UIAccessibilityTraitHeader;
     if (on) t |= UIAccessibilityTraitSelected;
@@ -134,7 +144,7 @@ static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n
 static NSString *ai_value_(const LnvUi *ui, const LnvA11yNode_ *n)
 {
     NSString *s = ai_string_(n->value);
-    if ((n->role == LNV_ROLE_CHECKBOX || n->role == LNV_ROLE_SWITCH) && (n->states & LNV_SEM_STATE_MIXED) == 0u) {
+    if (ai_is_toggle_(n) && (n->states & LNV_SEM_STATE_MIXED) == 0u) {
         if (@available(iOS 17.0, *)) return (n->states & LNV_SEM_STATE_CHECKED) != 0u ? @"1" : @"0";
     }
     if (n->place == 0u || n->places < n->place) return s;
