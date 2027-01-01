@@ -454,6 +454,13 @@ bool lnv_w_list_ranges_change_(LnvVec *ranges, LnvVec *tmp, const LnvListChange 
 /* The number of a row after LNV_LIST_CHANGE_MOVE. */
 uint32_t lnv_wlv_map_move_index_(uint32_t idx, uint32_t from, uint32_t cnt, uint32_t to);
 
+/* Optional container-level semantic augmentation for direct realized children (e.g. TableView cells, KI-1075),
+ * registered per class so unused widgets stay zero-linked. */
+typedef struct LnvUiChildSemHooks_ {
+    bool (*info)(const LnvUi *ui, const struct LnvUiNode_ *parent, LnvNode child, LnvSemanticInfo *io_info);
+    LnvResult (*action)(LnvUi *ui, LnvNode parent, LnvNode child, uint32_t action, const LnvValue *arg);
+} LnvUiChildSemHooks_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -484,6 +491,7 @@ typedef struct LnvUiClassEntry_ {
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
     const LnvUiProject_ *project;    /* NULL: the children lie flat in the widget */
     LnvUiGroundFn_ ground;           /* NULL: as every widget */
+    const LnvUiChildSemHooks_ *child_sem; /* NULL: direct children need no parent-supplied grid/cell semantics */
     size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
     size_t own_state_at;         /* where its own begins */
@@ -1792,6 +1800,7 @@ void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ 
 void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
+void lnv_uireg_set_child_sem_(LnvUi *ui, LnvWidgetClassId id, const LnvUiChildSemHooks_ *child_sem);
 void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id);
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
 bool lnv_uitouch_no_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);

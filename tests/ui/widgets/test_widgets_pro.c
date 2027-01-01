@@ -23559,7 +23559,190 @@ static void test_pro_text_field_undo_of_a_mark(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct Ki1075ListModel_ {
+    LnvListModel base;
+    uint32_t count;
+} Ki1075ListModel_;
+
+static uint32_t ki1075_count_(const LnvListModel *m) { return ((const Ki1075ListModel_ *)m)->count; }
+static LnvResult ki1075_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    if (tok != NULL) *tok = 1u;
+    return LNV_OK;
+}
+static void ki1075_unsub_(LnvListModel *m, uint64_t tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(tok);
+}
+
+static LnvResult ki1075_create_cell_(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out)
+{
+    LNV_UNUSED(user);
+    if (column_id == 30u) {
+        LnvNode box = {0u}, txt = {0u};
+        LnvResult r = lnv_node_create(ui, LNV_WIDGET_ROW, &box);
+        if (r != LNV_OK) return r;
+        r = lnv_node_create(ui, LNV_WIDGET_TEXT, &txt);
+        if (r != LNV_OK) {
+            (void)lnv_node_destroy(ui, box);
+            return r;
+        }
+        r = lnv_node_append(ui, box, txt);
+        if (r != LNV_OK) {
+            (void)lnv_node_destroy(ui, box);
+            return r;
+        }
+        *out = box;
+        return LNV_OK;
+    }
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+
+static void ki1075_bind_cell_(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row, uint32_t column_id,
+                              void *user)
+{
+    char buf[32];
+    LNV_UNUSED(m);
+    LNV_UNUSED(user);
+    (void)snprintf(buf, sizeof(buf), "R%uC%u", (unsigned)(row + 1u), (unsigned)column_id);
+    if (column_id == 30u) {
+        LnvNode ch = lnv_node_first_child(ui, cell);
+        if (ch.id != 0u) (void)lnv_node_set_string(ui, ch, LNV_PROP_TEXT, buf);
+        (void)lnv_node_set_string(ui, cell, LNV_PROP_ACCESSIBLE_NAME, buf);
+    } else {
+        (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, buf);
+    }
+}
+
+/* KI-1075: TableView exposes row_count/col_count, header col_index, row row_index + SCROLL_INTO_VIEW,
+ * and 1-based (row_index, col_index) on realized cell child nodes (skipping hidden columns). */
+static void test_pro_table_view_grid_cell_semantics(void)
+{
+    static const LnvListModelVtbl k_vtbl = {
+        (uint32_t)sizeof(LnvListModelVtbl), ki1075_count_, NULL, NULL, NULL, ki1075_sub_, ki1075_unsub_
+    };
+    ProFx_ f;
+    Ki1075ListModel_ lm;
+    LnvTableCellDelegate del = lnv_table_cell_delegate_default();
+    LnvTableColumnDesc cols[3];
+    LnvNode tbl = {0u};
+    LnvSemanticInfo ti, ci;
+    LnvSemanticId kids[64];
+    uint32_t n_kids, i;
+    uint32_t found_hdrs = 0u, found_rows = 0u, found_cells = 0u;
+    bool saw_row1_col1 = false, saw_row1_col2_cell_role = false;
+    LnvSemanticId far_row = {{0u}, 0u, 0u}, col2_cell = {{0u}, 0u, 0u};
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &k_vtbl;
+    lm.count = 40u;
+
+    cols[0] = lnv_table_column_desc_default();
+    cols[0].column_id = 10u;
+    cols[0].title_utf8 = "Name";
+    cols[0].width_dip = 160.0f;
+    cols[0].sortable = true;
+
+    cols[1] = lnv_table_column_desc_default();
+    cols[1].column_id = 20u;
+    cols[1].title_utf8 = "HiddenCol";
+    cols[1].width_dip = 120.0f;
+    cols[1].hidden = true;
+
+    cols[2] = lnv_table_column_desc_default();
+    cols[2].column_id = 30u;
+    cols[2].title_utf8 = "Size";
+    cols[2].width_dip = 160.0f;
+
+    del.create_cell = ki1075_create_cell_;
+    del.bind_cell = ki1075_bind_cell_;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_ROW_HEIGHT, 28.0f));
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, cols, 3u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &del));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+    pro_step_frame_(f.ui, 240.0f, 180.0f, 16000000LL);
+
+    ti = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tbl), &ti));
+    LNV_CHECK_EQ_U64(ti.row_count, 40u);
+    LNV_CHECK_EQ_U64(ti.col_count, 2u);
+
+    n_kids = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(tbl), kids, 64u);
+    LNV_CHECK(n_kids > 4u);
+    for (i = 0u; i < n_kids && i < 64u; ++i) {
+        ci = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[i], &ci));
+        if (ci.base.role == LNV_ROLE_TABLE_HEADER) {
+            found_hdrs++;
+            if (ci.base.name != NULL && strcmp(ci.base.name, "Name") == 0) LNV_CHECK_EQ_U64(ci.col_index, 1u);
+            if (ci.base.name != NULL && strcmp(ci.base.name, "Size") == 0) LNV_CHECK_EQ_U64(ci.col_index, 2u);
+        } else if (ci.base.role == LNV_ROLE_TABLE_ROW) {
+            found_rows++;
+            LNV_CHECK_EQ_U64(ci.row_index, kids[i].sub_id);
+            LNV_CHECK((ci.base.actions & LNV_SEM_ACTION_SCROLL_INTO_VIEW) != 0u);
+        } else if (ci.row_index > 0u && ci.col_index > 0u) {
+            found_cells++;
+            if (ci.row_index == 1u && ci.col_index == 1u) {
+                saw_row1_col1 = true;
+                LNV_CHECK_EQ_U64(ci.base.role, LNV_ROLE_TEXT);
+                LNV_CHECK(ci.base.name != NULL && strcmp(ci.base.name, "R1C10") == 0);
+            }
+            if (ci.row_index == 1u && ci.col_index == 2u) {
+                saw_row1_col2_cell_role = (ci.base.role == LNV_ROLE_TABLE_CELL);
+                col2_cell = kids[i];
+            }
+        }
+    }
+    LNV_CHECK_EQ_U64(found_hdrs, 2u);
+    LNV_CHECK(found_rows >= 4u);
+    LNV_CHECK(found_cells >= 4u);
+    LNV_CHECK(saw_row1_col1);
+    LNV_CHECK(saw_row1_col2_cell_role);
+
+    /* SCROLL_INTO_VIEW on an offscreen row scrolls vertically. */
+    far_row = lnv_semantic_id_virtual(tbl, 30u);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, far_row, LNV_SEM_ACTION_SCROLL_INTO_VIEW, NULL));
+    pro_step_frame_(f.ui, 240.0f, 180.0f, 32000000LL);
+    LNV_CHECK(scan_get_scroll_(f.ui, tbl).y > 100.0f);
+
+    /* SCROLL_INTO_VIEW on a column-2 cell scrolls horizontally to reveal column 2. */
+    LNV_CHECK(col2_cell.node.id != 0u);
+    if (col2_cell.node.id != 0u) {
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(tbl, 1u), LNV_SEM_ACTION_SCROLL_INTO_VIEW, NULL));
+        pro_step_frame_(f.ui, 240.0f, 180.0f, 48000000LL);
+        /* Refresh cell id after scrolling back to row 1. */
+        col2_cell.node.id = 0u;
+        n_kids = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(tbl), kids, 64u);
+        for (i = 0u; i < n_kids && i < 64u; ++i) {
+            ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(f.ui, kids[i], &ci) == LNV_OK && ci.row_index == 1u && ci.col_index == 2u) {
+                col2_cell = kids[i];
+                break;
+            }
+        }
+        LNV_REQUIRE(col2_cell.node.id != 0u);
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, col2_cell, LNV_SEM_ACTION_SCROLL_INTO_VIEW, NULL));
+        pro_step_frame_(f.ui, 240.0f, 180.0f, 64000000LL);
+        LNV_CHECK(scan_get_scroll_(f.ui, tbl).x > 10.0f);
+    }
+
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
+    {"ui.pro.table_view_grid_cell_semantics", test_pro_table_view_grid_cell_semantics},
     {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},

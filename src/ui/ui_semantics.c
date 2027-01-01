@@ -90,6 +90,10 @@ static uint32_t lnv_uisem_role_(const LnvUi *ui, const LnvUiNode_ *n)
      * LNV_ROLE_TAB_PANEL (RFC-0017 §2.5). */
     if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, NULL)) return LNV_ROLE_LIST_ITEM;
     if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TAB_VIEW, NULL)) return LNV_ROLE_TAB_PANEL;
+    if ((cls == NULL || cls->semantic_role == LNV_ROLE_GENERIC) &&
+        lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TABLE_VIEW, NULL)) {
+        return LNV_ROLE_TABLE_CELL;
+    }
     return cls != NULL ? cls->semantic_role : LNV_ROLE_GENERIC;
 }
 
@@ -717,6 +721,13 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
             (void)lnv_w_list_view_row_semantic_info_(ui, lv_parent, id.node, &tmp);
         }
+        if (n->parent.id != 0u) {
+            const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+            const LnvUiClassEntry_ *pcls = pn != NULL ? lnv_uisem_class_(ui, pn) : NULL;
+            if (pcls != NULL && pcls->child_sem != NULL && pcls->child_sem->info != NULL) {
+                (void)pcls->child_sem->info(ui, pn, id.node, &tmp);
+            }
+        }
         if (cls != NULL && cls->resolved_cb.semantic_info != NULL) {
             const LnvUiSemStrings_ was = lnv_uisem_strings_(ui, n, lnv_uisem_role_(ui, n));
             LnvWidgetSelf self;
@@ -1081,6 +1092,16 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
             r = lnv_w_list_view_row_semantic_action_(ui, lv_parent->self_handle, id.node, action, arg);
             if (r != LNV_ERR_UNSUPPORTED) return r;
+        }
+    }
+    if (n->parent.id != 0u) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+        const LnvUiClassEntry_ *pcls = pn != NULL ? lnv_uisem_class_(ui, pn) : NULL;
+        if (pcls != NULL && pcls->child_sem != NULL && pcls->child_sem->action != NULL) {
+            r = pcls->child_sem->action(ui, pn->self_handle, id.node, action, arg);
+            if (r != LNV_ERR_UNSUPPORTED) return r;
+            n = lnv_ui_get_node_(ui, id.node);
+            if (n == NULL) return LNV_ERR_STALE_HANDLE;
         }
     }
 

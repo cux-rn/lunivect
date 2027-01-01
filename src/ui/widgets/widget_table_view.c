@@ -2768,10 +2768,15 @@ static LnvResult lnv_wtb_header_info_(const LnvWidgetSelf *self, const LnvUiNode
 {
     const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
     const LnvWtbColumn_ *col;
+    uint32_t vis_col = 0u, ci;
     if (!lnv_wtb_is_header_(self->ui, n, col_idx)) return LNV_ERR_NOT_FOUND;
     col = &st->columns[col_idx];
+    for (ci = 0u; ci <= col_idx; ++ci) {
+        if (!st->columns[ci].desc.hidden) vis_col++;
+    }
     io_info->base.role = LNV_ROLE_TABLE_HEADER;
     io_info->base.name = col->title_copy != NULL ? col->title_copy : "";
+    io_info->col_index = vis_col;
     io_info->base.actions = LNV_SEM_ACTION_SCROLL_INTO_VIEW;
     if (col->desc.sortable) io_info->base.actions |= LNV_SEM_ACTION_CLICK;
     if (st->sort_dir != LNV_SORT_NONE && st->sort_col_id == col->desc.column_id) {
@@ -2849,7 +2854,13 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         LnvRect cr = lnv_wtb_local_cr_(n);
         LnvVec2 avail, total, max = lnv_wtb_extents_(self->ui, n, &avail, &total);
         LnvVec2 scroll = lnv_wtb_scroll_offset_(self->ui, n);
+        uint32_t vis_cols = 0u, ci;
+        for (ci = 0u; ci < st->col_count; ++ci) {
+            if (!st->columns[ci].desc.hidden) vis_cols++;
+        }
         io_info->set_size = st->row_count;
+        io_info->row_count = st->row_count;
+        io_info->col_count = vis_cols;
         if (sel_mode == 2u) io_info->flags |= LNV_SEM_FLAG_MULTISELECT;
         if (max.x > 0.0f && cr.w > 0.0f) {
             double p = ((double)scroll.x / (double)max.x) * 100.0;
@@ -2893,7 +2904,9 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         if (n == NULL) return LNV_ERR_STALE_HANDLE;
         io_info->set_size = st->row_count;
         io_info->pos_in_set = row_idx + 1u;
+        io_info->row_index = row_idx + 1u;
         io_info->base.states = LNV_SEM_STATE_FOCUSABLE;
+        io_info->base.actions = LNV_SEM_ACTION_SCROLL_INTO_VIEW;
         if (lnv_hashmap_u64_get(&st->selected_keys, key, &dummy)) {
             io_info->base.states |= LNV_SEM_STATE_SELECTED;
         }
@@ -2963,6 +2976,10 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     }
     row_idx = sub_id - 1u;
     if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
+    if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
+        lnv_wtb_ensure_row_visible_(self->ui, self->node, st, n, row_idx);
+        return lnv_ui_get_node_(self->ui, self->node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
+    }
     if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
         return lnv_uiev_reorder_action_(self->ui, n, row_idx, action);
     }
@@ -3219,6 +3236,64 @@ static bool lnv_wtb_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at
     return true;
 }
 
+static bool lnv_wtb_child_sem_info_(const LnvUi *ui, const LnvUiNode_ *tv_node, LnvNode cell_node,
+                                    LnvSemanticInfo *io_info)
+{
+    const LnvUiTableViewState_ *st =
+        (const LnvUiTableViewState_ *)lnv_ui_builtin_state_(ui, tv_node, LNV_WIDGET_TABLE_VIEW);
+    uint32_t i, c, vis_col;
+    if (st == NULL) return false;
+    for (i = 0u; i < st->pool_count; ++i) {
+        const LnvWtbCellSlot_ *slot = &st->pool[i];
+        if (!slot->in_use || !slot->bound_valid || slot->node.id != cell_node.id) continue;
+        vis_col = 0u;
+        for (c = 0u; c < st->col_count; ++c) {
+            if (st->columns[c].desc.hidden) continue;
+            vis_col++;
+            if (st->columns[c].desc.column_id == slot->column_id) {
+                io_info->row_index = slot->bound_row + 1u;
+                io_info->col_index = vis_col;
+                io_info->base.actions |= LNV_SEM_ACTION_SCROLL_INTO_VIEW;
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+static LnvResult lnv_wtb_child_sem_action_(LnvUi *ui, LnvNode tv_handle, LnvNode cell_node, uint32_t action,
+                                           const LnvValue *arg)
+{
+    const LnvUiNode_ *tv_node;
+    LnvUiTableViewState_ *st;
+    uint32_t i, c;
+    LNV_UNUSED(arg);
+    if (action != LNV_SEM_ACTION_SCROLL_INTO_VIEW) return LNV_ERR_UNSUPPORTED;
+    tv_node = lnv_ui_get_node_(ui, tv_handle);
+    st = tv_node != NULL ? (LnvUiTableViewState_ *)lnv_ui_builtin_state_(ui, tv_node, LNV_WIDGET_TABLE_VIEW) : NULL;
+    if (st == NULL) return LNV_ERR_UNSUPPORTED;
+    for (i = 0u; i < st->pool_count; ++i) {
+        const LnvWtbCellSlot_ *slot = &st->pool[i];
+        if (!slot->in_use || !slot->bound_valid || slot->node.id != cell_node.id) continue;
+        for (c = 0u; c < st->col_count; ++c) {
+            if (!st->columns[c].desc.hidden && st->columns[c].desc.column_id == slot->column_id) {
+                uint32_t row = slot->bound_row;
+                lnv_wtb_ensure_row_visible_(ui, tv_handle, st, tv_node, row);
+                tv_node = lnv_ui_get_node_(ui, tv_handle);
+                if (tv_node == NULL) return LNV_ERR_STALE_HANDLE;
+                st = (LnvUiTableViewState_ *)lnv_ui_builtin_state_(ui, tv_node, LNV_WIDGET_TABLE_VIEW);
+                if (st != NULL && c < st->col_count) lnv_wtb_ensure_col_visible_(ui, tv_handle, st, tv_node, c);
+                return lnv_ui_get_node_(ui, tv_handle) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
+            }
+        }
+        break;
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static const LnvUiChildSemHooks_ lnv_child_sem_table_view_ = {lnv_wtb_child_sem_info_, lnv_wtb_child_sem_action_};
+
 LnvResult lnv_ui_register_widget_table_view(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_table_view_, &lnv_cb_table_view_,
@@ -3226,5 +3301,6 @@ LnvResult lnv_ui_register_widget_table_view(LnvUi *ui)
                                              LNV_ALIGNOF(LnvUiTableViewState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TABLE_VIEW, &lnv_hooks_table_view_);
     if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TABLE_VIEW, lnv_wtb_touch_part_);
+    if (r == LNV_OK) lnv_uireg_set_child_sem_(ui, LNV_WIDGET_TABLE_VIEW, &lnv_child_sem_table_view_);
     return r;
 }
