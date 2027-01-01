@@ -2435,9 +2435,11 @@ LnvDragOutEventData.remove_source is true on Windows if the source has to delete
 returns, and "Performed DropEffect". One that has moved them by itself, as Explorer does, reports only LNV_DRAG_ACTION_MOVE. Without
 files the first way is enough if the program does not use the second one at all and has read something of the content after the
 button was released: WordPad and others move text like that. On macOS it is true if the other program has taken the content to move it;
-On Linux `remove_source` is true when an external target finishes with LNV_DRAG_ACTION_MOVE and no files (`file_paths_utf8` or
-"text/uri-list") were offered. After a drag that nobody has taken, LnvDragOutEventData.dropped tells on Windows, macOS, and Linux
-whether the button was released or the drag was cancelled.
+with files it is never true, because whoever moves files there moves them by itself. On Linux `remove_source` is true when an external
+target finishes with LNV_DRAG_ACTION_MOVE and no files (`file_paths_utf8` or "text/uri-list") were offered. After a drag that nobody has
+taken, LnvDragOutEventData.dropped tells on Windows, macOS, and Linux whether the button was released or the drag was cancelled; on
+Wayland some compositors send only `cancelled` without `dnd_drop_performed` when released outside any surface, which cannot be
+distinguished from Esc and reports `dropped = false`.
 @thread platform-thread
 @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
            LNV_OK, else leaves it to the caller. Borrows `desc->session` until LNV_EVENT_DRAG_OUT_COMPLETE.

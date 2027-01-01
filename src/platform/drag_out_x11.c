@@ -70,7 +70,6 @@
 #define LNV_X11_XDND_VERSION_       5L
 #define LNV_X11_FINISH_TIMEOUT_NS_  (2000LL * LNV_NS_PER_MS)
 #define LNV_X11_INCR_TIMEOUT_NS_    (5000LL * LNV_NS_PER_MS)
-#define LNV_X11_TREE_CACHE_TTL_NS_  (100LL * LNV_NS_PER_MS)
 #define LNV_X11_INCR_CHUNK_MAX_     (256u * 1024u)
 #define LNV_X11_MAX_HIT_DEPTH_      64
 #define LNV_X11_AWARE_CACHE_CAP_    128u
@@ -436,13 +435,9 @@ typedef struct LnvX11DragState_ {
     unsigned int escape_keycode;
     /* In-flight ICCCM INCR transfers (independent malloc buffers; survive drag finish). */
     LnvX11IncrTransfer_ *incr_list;
-    /* Per-drag XdndAware & short-TTL top-level tree cache to minimize X11 roundtrips. */
+    /* Per-drag XdndAware cache to minimize X11 roundtrips. */
     LnvX11AwareCacheEntry_ aware_cache[LNV_X11_AWARE_CACHE_CAP_];
     uint32_t aware_cache_next;
-    LnvX11Xid_ root_cached;
-    LnvX11Xid_ *root_children;
-    unsigned int root_nchildren;
-    int64_t root_cache_expire_ns;
 } LnvX11DragState_;
 
 static bool lnv_x11_last_error_ = false;
@@ -588,20 +583,10 @@ static bool lnv_x11_find_xi2_master_pair_(LnvX11DragState_ *st, void *dpy, LnvX1
     return true;
 }
 
-static void lnv_x11_invalidate_tree_cache_(LnvX11DragState_ *st)
-{
-    free(st->root_children);
-    st->root_children = NULL;
-    st->root_nchildren = 0u;
-    st->root_cached = 0ul;
-    st->root_cache_expire_ns = 0;
-}
-
 static void lnv_x11_clear_caches_(LnvX11DragState_ *st)
 {
     memset(st->aware_cache, 0, sizeof(st->aware_cache));
     st->aware_cache_next = 0u;
-    lnv_x11_invalidate_tree_cache_(st);
 }
 
 static void lnv_x11_invalidate_aware_win_(LnvX11DragState_ *st, LnvX11Xid_ win)
@@ -842,20 +827,17 @@ static LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int 
     LnvX11Xid_ found = 0ul;
     long found_ver = 0;
     LnvX11Xid_ found_proxy = 0ul;
-    int64_t now = lnv_time_now_ns();
     int depth;
 
     *out_ver = 0;
     *out_proxy = 0ul;
 
+    /* Walk down using XTranslateCoordinates: one round-trip per depth level and respects
+     * XShape bounding & input shapes so click-through overlays never steal hit-testing. */
     for (depth = 0; depth < LNV_X11_MAX_HIT_DEPTH_ && cur != 0ul; ++depth) {
-        LnvX11Xid_ root_ret = root, parent_ret = 0ul;
-        LnvX11Xid_ *children = NULL;
-        LnvX11Xid_ *xfree_children = NULL;
-        unsigned int nchildren = 0u;
         LnvX11Xid_ hit_child = 0ul;
+        int dx = 0, dy = 0;
         LnvX11ErrorHandlerFn_ prev;
-        int i;
         long ver = 0;
         LnvX11Xid_ proxy = 0ul;
 
@@ -865,73 +847,15 @@ static LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int 
             found_proxy = proxy;
         }
 
-        if (cur == root && st->root_cached == root && now < st->root_cache_expire_ns &&
-            st->root_children != NULL) {
-            children = st->root_children;
-            nchildren = st->root_nchildren;
-        } else {
-            lnv_x11_last_error_ = false;
-            prev = st->api.set_error_handler(lnv_x11_trap_handler_);
-            if (st->api.query_tree(st->dpy, cur, &root_ret, &parent_ret,
-                                   &xfree_children, &nchildren) == 0 || lnv_x11_last_error_) {
-                if (xfree_children != NULL) st->api.free_mem(xfree_children);
-                (void)st->api.sync(st->dpy, 0);
-                (void)st->api.set_error_handler(prev);
-                break;
-            }
-            (void)st->api.sync(st->dpy, 0);
-            (void)st->api.set_error_handler(prev);
-            children = xfree_children;
-            if (cur == root) {
-                lnv_x11_invalidate_tree_cache_(st);
-                if (nchildren > 0u) {
-                    LnvX11Xid_ *copy = (LnvX11Xid_ *)malloc((size_t)nchildren * sizeof(LnvX11Xid_));
-                    if (copy != NULL) {
-                        memcpy(copy, xfree_children, (size_t)nchildren * sizeof(LnvX11Xid_));
-                        st->root_children = copy;
-                        st->root_nchildren = nchildren;
-                        st->root_cached = root;
-                        st->root_cache_expire_ns = now + LNV_X11_TREE_CACHE_TTL_NS_;
-                    }
-                }
-            }
+        lnv_x11_last_error_ = false;
+        prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+        if (st->api.translate_coords(st->dpy, root, cur, root_x, root_y, &dx, &dy, &hit_child) == 0 ||
+            lnv_x11_last_error_) {
+            hit_child = 0ul;
         }
-
-        {
-            bool tree_dirty = false;
-            prev = st->api.set_error_handler(lnv_x11_trap_handler_);
-            for (i = (int)nchildren - 1; i >= 0; --i) {
-                LnvX11Xid_ ch = children[i];
-                LnvX11WindowAttributes_ attr;
-                int tx = 0, ty = 0;
-                LnvX11Xid_ dummy_child = 0ul;
-                if (ch == st->owner_win || ch == 0ul) continue;
-                /* Trap errors per child so one vanished window never aborts the entire walk. */
-                lnv_x11_last_error_ = false;
-                memset(&attr, 0, sizeof(attr));
-                if (st->api.get_window_attributes(st->dpy, ch, &attr) == 0 || lnv_x11_last_error_) {
-                    lnv_x11_invalidate_aware_win_(st, ch);
-                    if (cur == root) tree_dirty = true;
-                    continue;
-                }
-                if (attr.map_state != LNV_X11_IS_VIEWABLE_) {
-                    continue;
-                }
-                lnv_x11_last_error_ = false;
-                if (st->api.translate_coords(st->dpy, root_ret, ch, root_x, root_y,
-                                             &tx, &ty, &dummy_child) != 0 && !lnv_x11_last_error_ &&
-                    tx >= 0 && ty >= 0 && tx < attr.width && ty < attr.height) {
-                    hit_child = ch;
-                    break;
-                }
-            }
-            (void)st->api.sync(st->dpy, 0);
-            (void)st->api.set_error_handler(prev);
-            if (tree_dirty) lnv_x11_invalidate_tree_cache_(st);
-        }
-
-        if (xfree_children != NULL) st->api.free_mem(xfree_children);
-        if (hit_child == 0ul) break;
+        (void)st->api.sync(st->dpy, 0);
+        (void)st->api.set_error_handler(prev);
+        if (hit_child == 0ul || hit_child == cur || hit_child == st->owner_win) break;
         cur = hit_child;
     }
 
@@ -970,45 +894,20 @@ static LnvX11Xid_ lnv_x11_toplevel_of_(const LnvX11DragState_ *st, void *dpy, Ln
 static LnvX11Xid_ lnv_x11_top_child_at_(const LnvX11DragState_ *st, void *dpy, LnvX11Xid_ root,
                                         int root_x, int root_y)
 {
-    LnvX11Xid_ r_ret = root, p_ret = 0ul;
-    LnvX11Xid_ *children = NULL;
-    unsigned int nch = 0u;
+    int dx = 0, dy = 0;
     LnvX11Xid_ hit = 0ul;
     LnvX11ErrorHandlerFn_ prev;
-    int i;
 
     if (st == NULL || dpy == NULL || root == 0ul) return 0ul;
     lnv_x11_last_error_ = false;
     prev = st->api.set_error_handler(lnv_x11_trap_handler_);
-    if (st->api.query_tree(dpy, root, &r_ret, &p_ret, &children, &nch) == 0 || lnv_x11_last_error_) {
-        if (children != NULL) st->api.free_mem(children);
-        (void)st->api.sync(dpy, 0);
-        (void)st->api.set_error_handler(prev);
-        return 0ul;
+    if (st->api.translate_coords(dpy, root, root, root_x, root_y, &dx, &dy, &hit) == 0 ||
+        lnv_x11_last_error_) {
+        hit = 0ul;
     }
-    for (i = (int)nch - 1; i >= 0; --i) {
-        LnvX11Xid_ ch = children[i];
-        LnvX11WindowAttributes_ attr;
-        int tx = 0, ty = 0;
-        LnvX11Xid_ dummy = 0ul;
-        if (ch == 0ul || ch == st->owner_win) continue;
-        lnv_x11_last_error_ = false;
-        memset(&attr, 0, sizeof(attr));
-        if (st->api.get_window_attributes(dpy, ch, &attr) == 0 || lnv_x11_last_error_ ||
-            attr.map_state != LNV_X11_IS_VIEWABLE_) {
-            continue;
-        }
-        lnv_x11_last_error_ = false;
-        if (st->api.translate_coords(dpy, root, ch, root_x, root_y, &tx, &ty, &dummy) != 0 &&
-            !lnv_x11_last_error_ && tx >= 0 && ty >= 0 && tx < attr.width && ty < attr.height) {
-            hit = ch;
-            break;
-        }
-    }
-    if (children != NULL) st->api.free_mem(children);
     (void)st->api.sync(dpy, 0);
     (void)st->api.set_error_handler(prev);
-    return hit;
+    return hit == st->owner_win ? 0ul : hit;
 }
 
 static bool lnv_x11_is_own_top_(const LnvX11DragState_ *st, void *dpy, LnvX11Xid_ root, LnvX11Xid_ top)
@@ -1040,7 +939,7 @@ bool lnv_x11_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_o
     const LnvX11DragState_ *st;
     SDL_Window *sdlWin;
     void *dpy;
-    LnvX11Xid_ xwin, root, hit, own_top, dummy = 0ul;
+    LnvX11Xid_ xwin, root, hit = 0ul, own_top;
     float scale;
     int px, py, rx = 0, ry = 0;
     LnvX11ErrorHandlerFn_ prev;
@@ -1062,15 +961,14 @@ bool lnv_x11_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_o
     py = (int)floor((double)at.y * (double)scale);
     lnv_x11_last_error_ = false;
     prev = st->api.set_error_handler(lnv_x11_trap_handler_);
-    if (st->api.translate_coords(dpy, xwin, root, px, py, &rx, &ry, &dummy) == 0 || lnv_x11_last_error_) {
+    if (st->api.translate_coords(dpy, xwin, root, px, py, &rx, &ry, &hit) == 0 || lnv_x11_last_error_) {
         (void)st->api.sync(dpy, 0);
         (void)st->api.set_error_handler(prev);
         return false;
     }
     (void)st->api.sync(dpy, 0);
     (void)st->api.set_error_handler(prev);
-    hit = lnv_x11_top_child_at_(st, dpy, root, rx, ry);
-    if (hit == 0ul) return false;
+    if (hit == 0ul || hit == st->owner_win) return false;
     own_top = lnv_x11_toplevel_of_(st, dpy, root, xwin);
     if (hit == own_top) {
         *out_ours = true;
@@ -1604,12 +1502,10 @@ static bool lnv_x11_event_hook_(void *userdata, const void *xevent)
     if (ev->type == LNV_X11_DESTROY_NOTIFY_) {
         lnv_x11_abort_incr_for_win_(st, ev->xdestroywindow.window);
         lnv_x11_invalidate_aware_win_(st, ev->xdestroywindow.window);
-        lnv_x11_invalidate_tree_cache_(st);
         return true;
     }
     if (ev->type == LNV_X11_UNMAP_NOTIFY_ || ev->type == LNV_X11_MAP_NOTIFY_ ||
         ev->type == LNV_X11_CONFIGURE_NOTIFY_) {
-        if (st->active_shell != NULL) lnv_x11_invalidate_tree_cache_(st);
         return true;
     }
 

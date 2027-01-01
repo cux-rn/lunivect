@@ -1233,6 +1233,7 @@ typedef struct TX11DropCap {
     uint32_t over_count;
     uint32_t leave_count;
     uint32_t drop_count;
+    uint64_t last_window_id;
     LnvDragAction last_allowed;
     LnvDragAction last_proposed;
     uint32_t last_type_count;
@@ -1265,6 +1266,7 @@ static void tx11_drop_cb_(void *user, const LnvDropInput *in, LnvDropReply *out)
     uint32_t i;
     if (in->phase == LNV_DROP_PHASE_OVER) {
         c->over_count++;
+        c->last_window_id = in->window_id;
         c->last_allowed = in->allowed;
         c->last_proposed = in->proposed;
         c->last_type_count = in->type_count;
@@ -3388,6 +3390,63 @@ static void test_x11_drag_out_offer_and_session(void)
         LNV_CHECK_EQ_U64(ost.release_count, 1u);
         tx11_drop_cap_reset_(&cap);
         LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    }
+
+    /* 5. Click-through window covering `w` must NOT be reported as covering it and must NOT
+     * steal XDND hit-testing (XTranslateCoordinates respects XShape ShapeInput). */
+    {
+        LnvPlatformWindowDesc cwd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *cover = NULL;
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        bool ours = false;
+        LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+        if (cx.window_click_through) {
+            cwd.title = "x11-click-through-cover";
+            cwd.width = 300;
+            cwd.height = 240;
+            cwd.flags = LNV_PLATFORM_WINDOW_BORDERLESS;
+            LNV_REQUIRE(lnv_platform_window_create(p, &cwd, &cover) == LNV_OK);
+            LNV_CHECK_OK(lnv_platform_window_set_position(cover, 0, 0));
+            LNV_CHECK_OK(lnv_platform_window_raise(p, cover, NULL));
+            tx11_pump_platform_(p, 60);
+            LNV_CHECK(lnv_x11_window_covered_(w, lnv_vec2(60.0f, 60.0f), &ours));
+            LNV_CHECK(ours);
+
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(p, cover, true));
+            tx11_pump_platform_(p, 40);
+            ours = false;
+            LNV_CHECK(!lnv_x11_window_covered_(w, lnv_vec2(60.0f, 60.0f), &ours));
+            LNV_CHECK(ours);
+
+            /* Dragging over `w` through the click-through cover must still reach `w`. */
+            {
+                TX11DropCap cap;
+                int session_tok = 101;
+                memset(&cap, 0, sizeof(cap));
+                cap.reply_action = LNV_DRAG_ACTION_COPY;
+                LNV_CHECK_OK(lnv_platform_set_drop_handler(p, tx11_drop_cb_, &cap));
+                memset(&ost, 0, sizeof(ost));
+                off = lnv_data_offer_default();
+                off.types = k_text_types;
+                off.type_count = 1u;
+                off.provide = tx11_drag_offer_provide_;
+                off.release = tx11_drag_offer_release_;
+                off.user = &ost;
+                dd = lnv_drag_desc_default();
+                dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+                dd.offer = &off;
+                dd.session = &session_tok;
+                LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK);
+                lnv_x11_drag_dispatch_motion_for_test_(xstate, rx, ry, 5000ul);
+                tx11_pump_platform_(p, 60);
+                LNV_CHECK(cap.over_count > 0u && cap.last_window_id == w->id);
+                LNV_CHECK_OK(lnv_platform_cancel_drag(p, did));
+                LNV_REQUIRE(tx11_wait_drag_complete_(p, did, &end));
+                tx11_drop_cap_reset_(&cap);
+                LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+            }
+            lnv_platform_window_destroy(cover);
+        }
     }
 
     lnv_x11_drag_set_no_grab_for_test_(xstate, false);

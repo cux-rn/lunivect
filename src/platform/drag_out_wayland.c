@@ -312,6 +312,8 @@ struct LnvWlDragState_ {
     bool lazy_mu_ok;
     LnvWlLazySend_ *lazy_head;
     LnvWlLazySend_ *lazy_tail;
+    LnvWlSendJob_ *lazy_ready_head;
+    LnvWlSendJob_ *lazy_ready_tail;
     LnvAtomicU32 has_lazy_work;
     LnvAtomicU32 lazy_make_files_pending;
     bool offer_gave_files;
@@ -520,14 +522,16 @@ static bool lnv_wl_enqueue_send_to_(LnvWlSendJob_ **head, int fd, uint8_t *bytes
     return false;
 }
 
-static void lnv_wl_step_send_list_(LnvWlSendJob_ **head)
+static bool lnv_wl_step_send_list_(LnvWlSendJob_ **head)
 {
     LnvWlSendJob_ **pp = head;
     int64_t now = lnv_time_now_ns();
+    bool progressed = false;
     while (*pp != NULL) {
         LnvWlSendJob_ *job = *pp;
         size_t before = job->off;
         int wr = lnv_wl_write_chunk_nonblock_(job->fd, job->bytes, job->len, &job->off);
+        if (job->off > before || wr == 1) progressed = true;
         if (wr == 0 && job->off > before) {
             job->deadline_ns = now + LNV_WL_SEND_IDLE_TIMEOUT_MS_ * LNV_NS_PER_MS;
         }
@@ -540,6 +544,7 @@ static void lnv_wl_step_send_list_(LnvWlSendJob_ **head)
             pp = &job->next;
         }
     }
+    return progressed;
 }
 
 static void lnv_wl_free_send_list_(LnvWlSendJob_ **head)
@@ -1718,6 +1723,15 @@ static void lnv_wl_ds_cancelled_(void *data, struct wl_data_source *src)
     }
 }
 
+static uint32_t lnv_wl_drop_finish_timeout_ms_override_ = 0u;
+void lnv_wl_set_drop_finish_timeout_ms_for_test_(uint32_t ms) { lnv_wl_drop_finish_timeout_ms_override_ = ms; }
+
+static int64_t lnv_wl_drop_finish_timeout_ns_(void)
+{
+    uint32_t ms = lnv_wl_drop_finish_timeout_ms_override_;
+    return (int64_t)(ms > 0u ? ms : LNV_WL_DROP_FINISH_TIMEOUT_MS_) * LNV_NS_PER_MS;
+}
+
 static void lnv_wl_ds_drop_performed_(void *data, struct wl_data_source *src)
 {
     LnvWlSourceCtx_ *ctx = (LnvWlSourceCtx_ *)data;
@@ -1725,7 +1739,7 @@ static void lnv_wl_ds_drop_performed_(void *data, struct wl_data_source *src)
     if (ctx != NULL) {
         ctx->saw_source_event = true;
         lnv_atomic_store_u32(&ctx->drop_performed, 1u, LNV_ORDER_RELEASE);
-        ctx->drop_finish_deadline_ns = lnv_time_now_ns() + LNV_WL_DROP_FINISH_TIMEOUT_MS_ * LNV_NS_PER_MS;
+        ctx->drop_finish_deadline_ns = lnv_time_now_ns() + lnv_wl_drop_finish_timeout_ns_();
         if (ctx->has_offer && ctx->owner != NULL) {
             lnv_atomic_store_u32(&ctx->owner->lazy_make_files_pending, 1u, LNV_ORDER_RELEASE);
             lnv_atomic_store_u32(&ctx->owner->has_lazy_work, 1u, LNV_ORDER_RELEASE);
@@ -1929,11 +1943,54 @@ static void lnv_wl_commit_icon_surface_(LnvWlDragState_ *st, const LnvWlIconInfo
 
 /* ==== Outgoing-drag worker thread (drag_queue + drag_send_jobs ONLY) ========================== */
 
+static void lnv_wl_wake_worker_(LnvWlDragState_ *st)
+{
+    if (st != NULL && st->drag_wake_pipe[1] >= 0) {
+        char b = 1;
+        ssize_t wr = write(st->drag_wake_pipe[1], &b, 1u);
+        LNV_UNUSED(wr);
+    }
+}
+
+/* Adopt lazy provide() payloads completed on the platform thread into the worker's drag_send_jobs
+ * so large transfers stream at 2 ms cadence unaffected by UI rendering and slide the drop deadline. */
+static void lnv_wl_adopt_ready_sends_(LnvWlDragState_ *st)
+{
+    LnvWlSendJob_ *ready = NULL;
+    bool adopted = false;
+    if (st == NULL || !st->lazy_mu_ok) return;
+    lnv_mutex_lock(&st->lazy_mu);
+    ready = st->lazy_ready_head;
+    st->lazy_ready_head = NULL;
+    st->lazy_ready_tail = NULL;
+    lnv_mutex_unlock(&st->lazy_mu);
+
+    while (ready != NULL) {
+        LnvWlSendJob_ *job = ready;
+        ready = job->next;
+        (void)lnv_wl_enqueue_send_to_(&st->drag_send_jobs, job->fd, job->bytes, job->len);
+        free(job);
+        adopted = true;
+    }
+    if (adopted && st->active_src_ctx != NULL && st->active_src_ctx->drop_finish_deadline_ns > 0) {
+        st->active_src_ctx->drop_finish_deadline_ns = lnv_time_now_ns() + lnv_wl_drop_finish_timeout_ns_();
+    }
+    if (adopted) {
+        lnv_mutex_lock(&st->lazy_mu);
+        if (st->lazy_head == NULL && st->lazy_ready_head == NULL &&
+            lnv_atomic_load_u32(&st->lazy_make_files_pending, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_atomic_store_u32(&st->has_lazy_work, 0u, LNV_ORDER_RELEASE);
+        }
+        lnv_mutex_unlock(&st->lazy_mu);
+    }
+}
+
 static void lnv_wl_worker_fn_(void *user)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)user;
     while (lnv_atomic_load_u32(&st->worker_stop, LNV_ORDER_ACQUIRE) == 0u) {
         bool drained = false;
+        lnv_wl_adopt_ready_sends_(st);
         while (st->api.display_dispatch_queue_pending(st->dpy, st->drag_queue) > 0) {
             drained = true;
         }
@@ -1971,7 +2028,11 @@ static void lnv_wl_worker_fn_(void *user)
         } else if (!drained) {
             lnv_sleep_ns(2 * LNV_NS_PER_MS);
         }
-        lnv_wl_step_send_list_(&st->drag_send_jobs);
+        lnv_wl_adopt_ready_sends_(st);
+        if (lnv_wl_step_send_list_(&st->drag_send_jobs) &&
+            st->active_src_ctx != NULL && st->active_src_ctx->drop_finish_deadline_ns > 0) {
+            st->active_src_ctx->drop_finish_deadline_ns = lnv_time_now_ns() + lnv_wl_drop_finish_timeout_ns_();
+        }
         if (st->active_src_ctx != NULL &&
             st->active_src_ctx->drop_finish_deadline_ns > 0 &&
             lnv_time_now_ns() >= st->active_src_ctx->drop_finish_deadline_ns &&
@@ -2010,11 +2071,15 @@ static void lnv_wl_stop_worker_(LnvWlDragState_ *st)
 static void lnv_wl_free_lazy_sends_(LnvWlDragState_ *st)
 {
     LnvWlLazySend_ *cur = NULL;
+    LnvWlSendJob_ *ready = NULL;
     if (st->lazy_mu_ok) {
         lnv_mutex_lock(&st->lazy_mu);
         cur = st->lazy_head;
         st->lazy_head = NULL;
         st->lazy_tail = NULL;
+        ready = st->lazy_ready_head;
+        st->lazy_ready_head = NULL;
+        st->lazy_ready_tail = NULL;
         lnv_atomic_store_u32(&st->lazy_make_files_pending, 0u, LNV_ORDER_RELEASE);
         lnv_atomic_store_u32(&st->has_lazy_work, 0u, LNV_ORDER_RELEASE);
         lnv_mutex_unlock(&st->lazy_mu);
@@ -2024,6 +2089,13 @@ static void lnv_wl_free_lazy_sends_(LnvWlDragState_ *st)
         if (cur->fd >= 0) (void)close(cur->fd);
         free(cur);
         cur = next;
+    }
+    while (ready != NULL) {
+        LnvWlSendJob_ *next = ready->next;
+        if (ready->fd >= 0) (void)close(ready->fd);
+        free(ready->bytes);
+        free(ready);
+        ready = next;
     }
 }
 
@@ -2350,37 +2422,62 @@ static void lnv_wl_drain_lazy_sends_(LnvPlatform *p, LnvWlDragState_ *st)
         if (p->active_drag_id == active_id) pl = p->active_drag_payload;
     }
 
-    if (drop_now && !st->own_drop && st->offer_gave_files &&
-        pl != NULL && pl->offer != NULL && pl->offer_ops != NULL && pl->offer_ops->make_files != NULL) {
-        LnvResult mr = pl->offer_ops->make_files(p, pl);
-        if (mr != LNV_OK && st->active_src_ctx != NULL) {
-            lnv_wl_complete_ctx_(st->active_src_ctx, LNV_DRAG_ACTION_NONE, mr, false);
-        }
-        pl = (p->active_drag_id == active_id) ? p->active_drag_payload : NULL;
-    }
-
-    while (list != NULL) {
-        LnvWlLazySend_ *req = list;
-        uint8_t *bytes = NULL;
-        size_t len = 0u;
-        bool is_files = false;
-        list = req->next;
-        if (pl != NULL && pl->offer != NULL && pl->offer_ops != NULL &&
-            pl->offer_ops->provide_malloc != NULL) {
-            bool dropped_ext = is_dropped && !(st->own_drop && pl->session != NULL);
-            if (pl->offer_ops->provide_malloc(p, pl, req->mime, dropped_ext, &bytes, &len, &is_files)) {
-                if (is_files) st->offer_gave_files = true;
-                lnv_wl_core_enqueue_clip_send_(st, req->fd, bytes, len);
-                req->fd = -1;
+    {
+        /* Count an active hover on one of our own windows (enter without leave) as our own drop
+         * even if the worker thread saw dnd_drop_performed before hover_queue dispatched drop. */
+        bool own_target = st->own_drop ||
+                          (st->drag_active && st->rx.hover_active &&
+                           (st->rx.pending_events & LNV_WL_DND_EV_LEAVE_) == 0u);
+        if (drop_now && !own_target && st->offer_gave_files &&
+            pl != NULL && pl->offer != NULL && pl->offer_ops != NULL && pl->offer_ops->make_files != NULL) {
+            LnvResult mr = pl->offer_ops->make_files(p, pl);
+            if (mr != LNV_OK && st->active_src_ctx != NULL) {
+                lnv_wl_complete_ctx_(st->active_src_ctx, LNV_DRAG_ACTION_NONE, mr, false);
             }
             pl = (p->active_drag_id == active_id) ? p->active_drag_payload : NULL;
         }
-        if (req->fd >= 0) (void)close(req->fd);
-        free(req);
+
+        while (list != NULL) {
+            LnvWlLazySend_ *req = list;
+            uint8_t *bytes = NULL;
+            size_t len = 0u;
+            bool is_files = false;
+            list = req->next;
+            if (pl != NULL && pl->offer != NULL && pl->offer_ops != NULL &&
+                pl->offer_ops->provide_malloc != NULL) {
+                bool dropped_ext = is_dropped && !(own_target && pl->session != NULL);
+                if (pl->offer_ops->provide_malloc(p, pl, req->mime, dropped_ext, &bytes, &len, &is_files)) {
+                    if (is_files) st->offer_gave_files = true;
+                    if (len > 0u && bytes != NULL) {
+                        LnvWlSendJob_ *job = (LnvWlSendJob_ *)calloc(1u, sizeof(LnvWlSendJob_));
+                        if (job != NULL) {
+                            job->fd = req->fd;
+                            job->bytes = bytes;
+                            job->len = len;
+                            req->fd = -1;
+                            lnv_mutex_lock(&st->lazy_mu);
+                            if (st->lazy_ready_tail != NULL) st->lazy_ready_tail->next = job;
+                            else st->lazy_ready_head = job;
+                            st->lazy_ready_tail = job;
+                            lnv_atomic_store_u32(&st->has_lazy_work, 1u, LNV_ORDER_RELEASE);
+                            lnv_mutex_unlock(&st->lazy_mu);
+                            lnv_wl_wake_worker_(st);
+                        } else {
+                            free(bytes);
+                        }
+                    } else {
+                        free(bytes);
+                    }
+                }
+                pl = (p->active_drag_id == active_id) ? p->active_drag_payload : NULL;
+            }
+            if (req->fd >= 0) (void)close(req->fd);
+            free(req);
+        }
     }
 
     lnv_mutex_lock(&st->lazy_mu);
-    if (st->lazy_head == NULL &&
+    if (st->lazy_head == NULL && st->lazy_ready_head == NULL &&
         lnv_atomic_load_u32(&st->lazy_make_files_pending, LNV_ORDER_ACQUIRE) == 0u) {
         lnv_atomic_store_u32(&st->has_lazy_work, 0u, LNV_ORDER_RELEASE);
     }
@@ -2396,7 +2493,7 @@ void lnv_wayland_drag_pump_(LnvPlatform *p, void *state)
     bool accepted = false;
     if (st == NULL) return;
 
-    lnv_wl_step_send_list_(&st->clip_send_jobs);
+    (void)lnv_wl_step_send_list_(&st->clip_send_jobs);
     lnv_wl_rx_pump_(p, st);
     lnv_wl_drain_lazy_sends_(p, st);
 

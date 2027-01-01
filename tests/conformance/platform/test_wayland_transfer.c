@@ -5126,6 +5126,19 @@ static LnvResult twl_drag_offer_provide_(void *user, const char *type, LnvStrBuf
         }
         return lnv_strbuf_append(out, lnv_str_from_cstr("wl-after-oom"));
     }
+    if (strcmp(type, "application/octet-stream") == 0) {
+        static const size_t k_total = 32u * 1024u * 1024u;
+        char chunk[4096];
+        size_t i, rem = k_total;
+        for (i = 0u; i < sizeof(chunk); ++i) chunk[i] = (char)((i * 37u + 13u) & 0xFFu);
+        while (rem > 0u) {
+            size_t n = rem < sizeof(chunk) ? rem : sizeof(chunk);
+            LnvResult r = lnv_strbuf_append(out, lnv_str_make(chunk, n));
+            if (r != LNV_OK) return r;
+            rem -= n;
+        }
+        return LNV_OK;
+    }
     return LNV_ERR_IO;
 }
 
@@ -5446,6 +5459,164 @@ static void test_wayland_drag_out_offer_and_session(void)
         LNV_CHECK_EQ_U64(ost.release_count, 1u);
         LNV_CHECK(ost.all_on_platform_thread);
         LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    }
+
+    /* 4b. Own-window race: worker sees dnd_drop_performed BEFORE platform thread processes
+     * wl_data_device.drop while hovering our window -> must NOT spuriously call make_files. */
+    {
+        TWlDropCap cap;
+        int session_tok = 88;
+        memset(&cap, 0, sizeof(cap));
+        cap.reply_action = LNV_DRAG_ACTION_COPY;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_POINTER_PRESS;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+
+        memset(&ost, 0, sizeof(ost));
+        ost.expected_tid = main_tid;
+        ost.all_on_platform_thread = true;
+        ost.make_files_rc = LNV_OK;
+        off = lnv_data_offer_default();
+        off.types = k_file_types;
+        off.type_count = 1u;
+        off.provide = twl_drag_offer_provide_;
+        off.make_files = twl_drag_offer_make_files_;
+        off.release = twl_drag_offer_release_;
+        off.user = &ost;
+        dd = lnv_drag_desc_default();
+        dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+        dd.offer = &off;
+        dd.session = &session_tok;
+        LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK);
+        twl_pump_ms_(p, 30u);
+
+        /* Hover over own window and peek text/uri-list (sets offer_gave_files = true). */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DRAG_OWN_ENTER;
+        cmd.x = 50; cmd.y = 50; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        LNV_CHECK(twl_read_drag_pipe_(&srv, p, "text/uri-list", buf, sizeof(buf), &got_len));
+        LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+
+        /* Deliver dnd_drop_performed to worker BEFORE wl_data_device.drop reaches platform thread. */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DRAG_ACTION_AND_DROP;
+        cmd.action = 1u;
+        cmd.actions = 1u; /* dnd_drop_performed only */
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 50u);
+        LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+
+        /* Now deliver wl_data_device.drop on our window; session drop completes cleanly. */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        LNV_REQUIRE(twl_wait_drag_complete_(p, did, &end));
+        LNV_CHECK(end.accepted && end.dropped && !end.outside && end.result == LNV_OK);
+        LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    }
+
+    /* 5. Large 32 MiB lazy provide with a slow reader spanning past the drop-finish timeout:
+     * worker thread must own the send job and slide the deadline on progress so finish reports accepted. */
+    {
+        static const char *const k_bin_types[1] = {"application/octet-stream"};
+        static const size_t k_expect = 32u * 1024u * 1024u;
+        uint8_t *rbuf = (uint8_t *)malloc(256u * 1024u);
+        int rfd = -1;
+        size_t total = 0u;
+        bool bad_byte = false;
+        bool early_end = false;
+        int64_t t_end;
+        LNV_REQUIRE(rbuf != NULL);
+
+        lnv_wl_set_drop_finish_timeout_ms_for_test_(300u);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_POINTER_PRESS;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+
+        memset(&ost, 0, sizeof(ost));
+        ost.expected_tid = main_tid;
+        ost.all_on_platform_thread = true;
+        off = lnv_data_offer_default();
+        off.types = k_bin_types;
+        off.type_count = 1u;
+        off.provide = twl_drag_offer_provide_;
+        off.release = twl_drag_offer_release_;
+        off.user = &ost;
+        dd = lnv_drag_desc_default();
+        dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+        dd.offer = &off;
+        LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK);
+        twl_pump_ms_(p, 30u);
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DRAG_ACTION_AND_DROP;
+        cmd.action = 1u;  /* COPY */
+        cmd.actions = 1u; /* dnd_drop_performed */
+        twl_srv_exec_(&srv, cmd);
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DRAG_SEND_MIME;
+        (void)snprintf(cmd.mime, sizeof(cmd.mime), "%s", "application/octet-stream");
+        twl_srv_exec_(&srv, cmd);
+        pthread_mutex_lock(&srv.mu);
+        rfd = srv.drag_send_read_fd;
+        srv.drag_send_read_fd = -1;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_REQUIRE(rfd >= 0);
+
+        /* Pump once so platform thread runs provide() and hands off the 32 MiB send job. */
+        twl_pump_ms_(p, 40u);
+
+        /* Read slowly (~64 chunks * 10 ms = ~640 ms > 300 ms timeout) without constantly pumping p. */
+        t_end = lnv_time_now_ns() + 10000LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < t_end) {
+            ssize_t n = read(rfd, rbuf, 256u * 1024u);
+            if (n > 0) {
+                size_t k;
+                for (k = 0u; k < (size_t)n; k += 4096u) {
+                    uint8_t want = (uint8_t)((((total + k) & 4095u) * 37u + 13u) & 0xFFu);
+                    if (rbuf[k] != want) bad_byte = true;
+                }
+                total += (size_t)n;
+                if ((total % (512u * 1024u)) < (size_t)n) {
+                    LnvEvent ev;
+                    lnv_sleep_ns(10LL * LNV_NS_PER_MS);
+                    while (lnv_platform_poll_event(p, &ev)) {
+                        if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE && ev.u.drag_out.drag_id == did) {
+                            early_end = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (n == 0) break;
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+            lnv_sleep_ns(2LL * LNV_NS_PER_MS);
+        }
+        (void)close(rfd);
+        free(rbuf);
+
+        LNV_CHECK(!early_end);
+        LNV_CHECK_EQ_U64(total, k_expect);
+        LNV_CHECK(!bad_byte);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DRAG_ACTION_AND_DROP;
+        cmd.actions = 2u; /* dnd_finished */
+        twl_srv_exec_(&srv, cmd);
+        LNV_REQUIRE(twl_wait_drag_complete_(p, did, &end));
+        LNV_CHECK(end.accepted && end.dropped && end.outside && end.result == LNV_OK);
+        LNV_CHECK_EQ_U64(ost.provide_count, 1u);
+        LNV_CHECK_EQ_U64(ost.release_count, 1u);
+        LNV_CHECK(ost.all_on_platform_thread);
+        lnv_wl_set_drop_finish_timeout_ms_for_test_(0u);
     }
 
     pthread_mutex_lock(&srv.mu);

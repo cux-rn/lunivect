@@ -1008,6 +1008,7 @@ void lnv_wayland_wake_pipe_(void *state);
 void lnv_wayland_drain_wake_pipe_(void *state);
 LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                   LnvDragPayload_ *payload, bool *out_is_sync);
+void lnv_wl_set_drop_finish_timeout_ms_for_test_(uint32_t ms);
 LnvResult lnv_wayland_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_wayland_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 LnvResult lnv_x11_window_raise_(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token);
