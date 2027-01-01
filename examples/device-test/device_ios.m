@@ -14,6 +14,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -355,6 +356,78 @@ static UIView<UITextInput> *dt_typing(void)
     return g_typing;
 }
 
+static UILabel *g_words;
+
+bool dt_device_after(uint32_t ms, void (*fn)(void *user), void *user)
+{
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), user, fn);
+    return true;
+}
+
+void dt_device_words(const LnvPlatformWindow *window, const char *text)
+{
+    UIView *view = dt_view(window);
+    [g_words removeFromSuperview];
+    [g_words release];
+    g_words = nil;
+    if (text == NULL || view == nil) return;
+    g_words = [[UILabel alloc] initWithFrame:CGRectInset(view.bounds, 40.0, 160.0)];
+    g_words.numberOfLines = 0;
+    g_words.textAlignment = NSTextAlignmentCenter;
+    g_words.textColor = UIColor.labelColor;
+    g_words.backgroundColor = UIColor.systemBackgroundColor;
+    g_words.text = [NSString stringWithUTF8String:text];
+    [view addSubview:g_words];
+}
+
+/* The key on the keyboard. This is private, and the library has nothing of the kind: a program that calls deleteBackward itself never sees
+ * that the keyboard selects something first, and it was there that a flag was cut in two. */
+static LnvResult dt_press_delete(void)
+{
+    const Class keyboard = NSClassFromString(@"UIKeyboardImpl");
+    const SEL active = NSSelectorFromString(@"activeInstance"), press = NSSelectorFromString(@"handleDelete");
+    id k = [keyboard respondsToSelector:active] ? ((id(*)(id, SEL))objc_msgSend)(keyboard, active) : nil;
+    if (![k respondsToSelector:press]) return LNV_ERR_UNSUPPORTED;
+    ((void (*)(id, SEL))objc_msgSend)(k, press);
+    return LNV_OK;
+}
+
+static UITextField *g_plain;
+
+LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
+{
+    UIView *view = dt_view(window), *around = view.window;
+    if (g_plain != nil || around == nil) return LNV_ERR_PRECONDITION;
+    g_plain = [[UITextField alloc] initWithFrame:CGRectMake(20.0, 120.0, 280.0, 44.0)];
+    g_plain.backgroundColor = UIColor.systemBackgroundColor;
+    g_plain.borderStyle = UITextBorderStyleRoundedRect;
+    g_plain.autocorrectionType = UITextAutocorrectionTypeNo;
+    g_plain.spellCheckingType = UITextSpellCheckingTypeNo;
+    g_plain.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    g_plain.accessibilityLabel = @"系统的框";
+    /* Next to our view and not in it: that says itself what is in it, and a reader does not look for more. */
+    [around addSubview:g_plain];
+    if ([g_plain becomeFirstResponder]) return LNV_OK;
+    dt_device_plain_end();
+    return LNV_ERR_IO;
+}
+
+LnvResult dt_device_plain_set(const char *text)
+{
+    if (g_plain == nil) return LNV_ERR_PRECONDITION;
+    g_plain.text = [NSString stringWithUTF8String:text];
+    g_plain.selectedTextRange = [g_plain textRangeFromPosition:g_plain.endOfDocument toPosition:g_plain.endOfDocument];
+    return LNV_OK;
+}
+
+void dt_device_plain_end(void)
+{
+    (void)[g_plain resignFirstResponder];
+    [g_plain removeFromSuperview];
+    [g_plain release];
+    g_plain = nil;
+}
+
 LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
 {
     UIView<UITextInput> *v = dt_typing();
@@ -366,6 +439,7 @@ LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
     case DT_TYPE_MARK: [v setMarkedText:s selectedRange:NSMakeRange(s.length, 0u)]; break;
     case DT_TYPE_UNMARK: [v unmarkText]; break;
     case DT_TYPE_DELETE: [v deleteBackward]; break;
+    case DT_TYPE_PRESS_DELETE: return dt_press_delete();
     case DT_TYPE_REPLACE:
     case DT_TYPE_SELECT:
         range = [v textRangeFromPosition:[v positionFromPosition:v.beginningOfDocument offset:(NSInteger)at.x]
@@ -392,6 +466,9 @@ LnvResult dt_device_typed(LnvStrBuf *out)
     if (v == nil) return LNV_ERR_PRECONDITION;
     return out == NULL ? LNV_OK : lnv_strbuf_append_cstr(out, dt_between(v, v.beginningOfDocument, v.endOfDocument));
 }
+
+bool dt_device_takes_locale(void) { return false; }
+bool dt_device_keeps_typed(void) { return false; }
 
 LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
 {
@@ -422,6 +499,20 @@ static UIDocumentPickerViewController *dt_picker(const LnvPlatformWindow *window
     if (![top isKindOfClass:[UIDocumentPickerViewController class]] || top.isBeingPresented || top.isBeingDismissed) return nil;
     return (UIDocumentPickerViewController *)top;
 }
+
+LnvResult dt_device_open_with(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;                                 /* only another program can */
+}
+
+const char *dt_device_slow_file(uint32_t *out_size)
+{
+    *out_size = 0u;
+    return NULL;
+}
+
+void dt_device_pick_next(const char *path) { LNV_UNUSED(path); }
 
 bool dt_device_picking(const LnvPlatformWindow *window) { return dt_picker(window) != nil; }
 
@@ -465,6 +556,29 @@ static id dt_heard(NSArray *all, NSString *name, uint32_t *places, uint32_t *nam
     return found;
 }
 
+/* What the two fields say that they are: [0] the system's, [1] ours; [][1] while it is edited. */
+static UIAccessibilityTraits g_kinds[2][2];
+static BOOL g_kind_known[2][2];
+
+static BOOL dt_same_kind(id ours, uint32_t *out_system, uint32_t *out_ours)
+{
+    const NSUInteger typing = g_plain.isFirstResponder ? 1u : 0u, edited = [ours conformsToProtocol:@protocol(UITextInput)] ? 1u : 0u;
+    UITextView *lines = [[UITextView alloc] initWithFrame:CGRectZero];
+    BOOL same = YES;
+    NSUInteger i;
+    g_kinds[0][typing] = g_plain.accessibilityTraits;
+    g_kinds[1][edited] = [ours accessibilityTraits];
+    g_kind_known[0][typing] = g_kind_known[1][edited] = YES;
+    fprintf(stderr, "traits: the system's %llx (edited %u), ours %llx (edited %u), a UITextView %llx\n", (unsigned long long)g_kinds[0][typing],
+            (unsigned)typing, (unsigned long long)g_kinds[1][edited], (unsigned)edited, (unsigned long long)lines.accessibilityTraits);
+    [lines release];
+    if (out_system != NULL) *out_system = (uint32_t)g_kinds[0][typing];
+    if (out_ours != NULL) *out_ours = (uint32_t)g_kinds[1][edited];
+    /* UIKit gives a view that is a UITextInput more than a UITextField says: that it has several lines, and that a reader can work with its text. */
+    for (i = 0u; i < 2u; ++i) same = same && (!g_kind_known[0][i] || !g_kind_known[1][i] || (g_kinds[0][i] & ~g_kinds[1][i]) == 0u);
+    return same;
+}
+
 LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless)
 {
     UIView *view = dt_view(window);
@@ -476,6 +590,7 @@ LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const c
     if (what == DT_HEAR_ALL) return LNV_OK;
     if (what == DT_HEAR_BACK) return [view accessibilityPerformEscape] ? LNV_OK : LNV_ERR_PRECONDITION;
     if (e == nil) return LNV_ERR_NOT_FOUND;
+    if (what == DT_HEAR_KIND) return g_plain != nil && dt_same_kind(e, out_places, out_nameless) ? LNV_OK : LNV_ERR_PRECONDITION;
     if (what != DT_HEAR_EDITED && [e isAccessibilityElement]) [e accessibilityElementDidBecomeFocused];
     switch (what) {
     case DT_HEAR_PRESS: done = [e isAccessibilityElement] && [e accessibilityActivate]; break;
@@ -498,6 +613,8 @@ LnvResult dt_device_sound(uint32_t what)
         [c postNotificationName:AVAudioSessionInterruptionNotification object:[AVAudioSession sharedInstance]
                        userInfo:@{AVAudioSessionInterruptionTypeKey : @(AVAudioSessionInterruptionTypeEnded),
                                   AVAudioSessionInterruptionOptionKey : @(AVAudioSessionInterruptionOptionShouldResume)}];
+    } else if (what != DT_UNPLUGGED) {
+        return LNV_ERR_UNSUPPORTED;
     } else {
         [c postNotificationName:AVAudioSessionRouteChangeNotification object:[AVAudioSession sharedInstance]
                        userInfo:@{AVAudioSessionRouteChangeReasonKey : @(AVAudioSessionRouteChangeReasonOldDeviceUnavailable)}];

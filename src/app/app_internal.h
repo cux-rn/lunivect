@@ -84,6 +84,7 @@ int64_t lnv_app_clamp_ui_time_ns_(int64_t *last_ns, int64_t candidate_ns);
 /* Bounded ordered pending presentation feedback queue (RFC-0033 §2.2, capacity = 64). */
 #define LNV_APP_PRESENT_QUEUE_CAP 64u
 #define LNV_APP_PRESENT_MAX_WAIT_NS (100 * LNV_NS_PER_MS)
+#define LNV_APP_PRESENT_LATE_FRAMES 10u    /* Android's Vulkan tells of a frame up to eight frames later (KI-2275) */
 
 typedef struct LnvAppPendingPresent_ {
     uint64_t frame_number;

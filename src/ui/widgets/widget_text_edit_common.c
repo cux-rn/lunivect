@@ -528,6 +528,99 @@ bool lnv_te_ime_part_idle_(const LnvWidgetSelf *self, LnvTeImePart_ *part)
     return false;
 }
 
+/* ==== What the keyboard writes about a text that is gone ====================================== */
+
+void lnv_te_late_other_(LnvTeLate_ *late)
+{
+    late->other = true;
+    late->placing = false;
+    late->len = 0u;
+    late->comp_from = late->comp_to = 0u;
+}
+
+void lnv_te_late_told_(LnvTeLate_ *late, const char *secret, LnvTextInputConfig *cfg)
+{
+    const size_t origin = cfg->mirror_origin_byte;
+    if (late->other) late->changed = cfg->revision;
+    late->other = false;
+    if (late->comp_from < late->comp_to && late->comp_from >= origin) {
+        const size_t from = late->comp_from - origin, to = late->comp_to - origin;
+        const uint32_t s = secret != NULL ? lnv_te_count_cps_(secret + origin, from) : (uint32_t)from;
+        const uint32_t e = secret != NULL ? lnv_te_count_cps_(secret + origin, to) : (uint32_t)to;
+        if (e <= cfg->mirror_len) {
+            cfg->composing_start = (int32_t)s;
+            cfg->composing_end = (int32_t)e;
+        }
+    }
+    late->comp_from = late->comp_to = 0u;
+}
+
+/* The place in the text of the unit `unit` of what the keyboard has added. */
+static size_t late_at_(const LnvTeLate_ *late, const char *secret, size_t len, uint32_t unit)
+{
+    if (secret != NULL) return lnv_te_mirror_to_doc_offset_(secret, len, (uint32_t)late->at, unit, true);
+    return late->at <= len && unit <= len - late->at ? late->at + unit : len;
+}
+
+/* A place in the text of the keyboard: which unit of what it has added that is, or the end of that that is nearer. */
+static uint32_t late_unit_(const LnvTeLate_ *late, int64_t place)
+{
+    const int64_t unit = place - (int64_t)late->from;
+    return unit <= 0 ? 0u : unit < (int64_t)late->len ? (uint32_t)unit : late->len;
+}
+
+bool lnv_te_late_place_(LnvTeLate_ *late, const LnvTextReplaceEventData *tr, const char *secret, size_t len, size_t lo, size_t hi,
+                        size_t *out_from, size_t *out_to)
+{
+    const uint32_t from = tr->replace_start, to = tr->replace_end;
+    if (tr->revision == 0u || tr->revision >= late->changed || tr->revision < late->revision || from > to) return false;
+    if (tr->revision != late->revision) {
+        late->revision = tr->revision;
+        late->len = 0u;
+        late->cut = false;
+    }
+    if (late->cut) return false;
+    if (late->len != 0u && from >= late->from && to - late->from <= late->len) {      /* in what it has added: that is its own */
+        *out_from = late_at_(late, secret, len, from - late->from);
+        *out_to = late_at_(late, secret, len, to - late->from);
+    } else if (from != to) {
+        late->cut = true;
+        return false;
+    } else {
+        if (tr->text == NULL || tr->text[0] == '\0') return false;                    /* only the caret has moved, there */
+        late->from = from;
+        late->len = 0u;
+        late->at = lo;
+        *out_from = lo;
+        *out_to = hi;
+    }
+    late->placing = true;
+    return true;
+}
+
+bool lnv_te_late_placed_(LnvTeLate_ *late, const LnvTextReplaceEventData *tr, bool whole, const char *secret, size_t len, size_t *out_anchor,
+                         size_t *out_caret)
+{
+    const char *text = tr->text != NULL ? tr->text : "";
+    const uint32_t units = secret != NULL ? lnv_te_count_cps_(text, strlen(text)) : (uint32_t)strlen(text);
+    if (!late->placing) return false;                                                 /* the application has set yet another text */
+    late->placing = false;
+    late->other = true;                                                               /* a newer revision does not know this either */
+    if (!whole) {
+        late->cut = true;
+        late->len = 0u;
+        return false;
+    }
+    late->len = late->len - (tr->replace_end - tr->replace_start) + units;
+    *out_anchor = late_at_(late, secret, len, late_unit_(late, tr->selection_start));
+    *out_caret = late_at_(late, secret, len, late_unit_(late, tr->selection_end));
+    if (tr->composing_start >= 0 && tr->composing_end > tr->composing_start) {
+        late->comp_from = late_at_(late, secret, len, late_unit_(late, tr->composing_start));
+        late->comp_to = late_at_(late, secret, len, late_unit_(late, tr->composing_end));
+    }
+    return true;
+}
+
 /* ==== Shared Right-Click Context Menu (Cut / Copy / Paste / Select All) ====================== */
 
 static void lnv_te_menu_item_cb_(LnvUi *ui, LnvUiEvent *event, void *user)

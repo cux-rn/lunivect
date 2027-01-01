@@ -44,6 +44,10 @@ RENDER2D_PARTS = {
     "particle homes from pixels": r"\b_?lnv_particle_homes_from_pixels\b",
     "particle homes from text": r"\b_?lnv_particle_homes_from_text\b",
     "ready-made effects": r"\b_?lnv_(?:effect_[a-z_]+|filter_effect_fx_[a-z_]+)\b",
+    # Filters of LnvFilterOp whose shaders are in a file of their own (LnvFilterCode).
+    "look-up tables": r"\b_?lnv_filter_color_lut_code\b",
+    "outlines of layers": r"\b_?lnv_filter_outline_code\b",
+    "bloom": r"\b_?lnv_filter_bloom_code\b",
     "bent layers": r"\b_?lnv_canvas_push_warp_layer\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
@@ -80,6 +84,18 @@ VIEWPORT3D_PARTS = {
     "Render3D": r"\b_?lnv_r3d_\w+",
 }
 VIEWPORT3D_CONTROL_PARTS = {"Viewport3D": VIEWPORT3D_PARTS["Viewport3D"], "the user interface": r"\b_?lnv_ui_(?:create|draw|register_\w+)\b"}
+
+
+def widget_groups(header):
+    """{LNV_WIDGETS_*: pattern}: what registers the widgets of a group. metagen checks that the comments in ui.h name them all."""
+    groups = {}
+    for group, names in re.findall(r"^#define (LNV_WIDGETS_\w+) \w+ +/\* (.*?) \(\d+[;)]", header, re.M):
+        snake = "|".join(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).lower() for name in names.split(", "))
+        groups[group] = rf"\b_?lnv_ui_register_(?:{group[len('LNV_WIDGETS_'):].lower()}_widgets|widget_(?:{snake}))\b"
+    return groups
+
+
+WIDGET_GROUPS = widget_groups((pathlib.Path(__file__).resolve().parents[2] / "include" / "lunivect" / "ui.h").read_text(encoding="utf-8"))
 # In a Debug build a file of the library is in the program as a whole or not at all, and these are called from a file that every program
 # has: only a build that leaves out single functions is without them (--functions=1). `prepare` is for classes that a program registers
 # itself, and for Viewport3D. The two halves of a layout are one file each as well: what a layout has only with a state machine goes
@@ -91,11 +107,14 @@ FUNCTION_PARTS = {
         "state machines in the text of a layout": r"\b_?(?:sema_parse_machine_|lnvl_sema_doc_push_mach\w+)\b",
         "state machines in a compiled layout": r"\b_?lnvl_binary_machines_\b",
     },
+    # Which groups a program asks for is known when it is compiled, but only an optimizing compiler leaves out the calls for the others.
+    "ui_layout_only": {g: p for g, p in WIDGET_GROUPS.items() if g != "LNV_WIDGETS_LAYOUT"},
+    "ui_basic_only": {g: p for g, p in WIDGET_GROUPS.items() if g not in ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC")},
     "layout_binary": {"the checker of layouts": r"\b_?(?:lnvl_sema_analyze_with_|sema_parse_(?:machine|typed_value|style_block)_|lnvl_bind_compile)\b"},
 }
 # What the bridges of iOS, macOS and Android share has no place in a program for Windows or Linux (RFC-0059 section 2).
 APP_PARTS = {"what a screen reader stops at": r"\b_?lnv_a11y_(?:tree_init|stops|news|reached|number)_\b"}
-ALL_PARTS = {"app": APP_PARTS, "layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
+ALL_PARTS = {"app": APP_PARTS, "ui_layout_only": {}, "ui_basic_only": {}, "layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
              "drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 

@@ -14,12 +14,16 @@
 #include "lunivect/app.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
-#include "a11y_apple.h"
+#include "a11y_bridge.h"
 #include "app_internal.h"
 #include "drag_image.h"
 #include "window_color.h"
 #include "window_material.h"
 #include "../core/os_path.h"
+#if defined(__ANDROID__)
+#  include "lunivect/folders.h"
+#  include "pipelines.h"
+#endif
 
 #include <limits.h>
 #include <math.h>
@@ -63,6 +67,7 @@ bool lnv_platform_in_callback_(const LnvPlatform *p);
 bool lnv_platform_in_drag_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
+void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
@@ -82,10 +87,14 @@ LNV_EXTERN_C_END
 #define LNV_APP_RETRY_NS (250 * LNV_NS_PER_MS)          /* device recovery retry while the driver resets */
 #define LNV_APP_SLOT_WAIT_NS (1000 * LNV_NS_PER_MS)     /* longest wait for a swapchain slot */
 #define LNV_APP_CALLED_WAIT_NS (2 * LNV_NS_PER_MS)      /* the same where the display calls: it says a little after its call what it shows */
+#define LNV_APP_STUCK_NS (900 * LNV_NS_PER_MS)          /* the display has given no image back for so long: nobody looks at the window */
+#define LNV_APP_STUCK_HOLD_NS (500 * LNV_NS_PER_MS)     /* the next try, and twice as long after each that is no better... */
+#define LNV_APP_STUCK_HOLD_MOST_NS (4 * LNV_NS_PER_SEC)
+#define LNV_APP_STUCK_LOOK_NS (100 * LNV_NS_PER_MS)     /* ...but this often: has the display used one? */
 #define LNV_APP_SKIP_NS (500 * LNV_NS_PER_MS)           /* a frame is left out to empty the queue at most this often... */
 #define LNV_APP_SKIP_MOST_NS (16 * LNV_NS_PER_SEC)      /* ...and in the end this often if that does not help */
 
-#if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX) || defined(__ANDROID__)
 #  define LNV_APP_HAS_READER_ 1
 #endif
 
@@ -98,7 +107,7 @@ struct LnvWindow {
     LnvUi *ui;                   /* NULL unless LnvWindowDesc::ui (floating aux borrows owner_window->ui) */
     LnvA11yWin32Bridge *a11y;    /* Windows UIA bridge (RFC-0017 §4); NULL when inactive */
 #if defined(LNV_APP_HAS_READER_)
-    LnvA11yApple_ *reader;       /* VoiceOver (RFC-0059); NULL with LNV_PLATFORM_WINDOW_NO_A11Y */
+    LnvA11yBridge_ *reader;       /* VoiceOver, TalkBack (RFC-0059); NULL with LNV_PLATFORM_WINDOW_NO_A11Y */
 #endif
     LnvCommand cmd_minimize;
     LnvCommand cmd_maximize;
@@ -117,11 +126,17 @@ struct LnvWindow {
     LnvAppFrameCapState_ cap;     /* zero overhead when cap_mode == NONE (period_ns == 0) */
     int64_t cap_wake_ns;          /* earliest due time while deferred in current iteration */
     int64_t skip_next_ns, skip_hold_ns; /* lnv_app_skip_ */
+    int64_t stuck_ns, stuck_hold_ns;    /* lnv_app_stuck_: no frame before this time; 0: the display takes them */
+    bool stuck_slow;                    /* and the last try has taken as long as a system waits */
     int32_t drawn_w, drawn_h;     /* pixels of the last frame */
     LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
     void *present_cb_user;
-    LnvAppPresentQueue_ present_q; /* only touched when present_cb != NULL */
+    LnvAppPresentQueue_ present_q; /* empty unless there is a present_cb or it is back_again */
     bool present_feedback_active;  /* true while swapchain feedback is enabled on w->sc */
+    /* The application is back, and the system may not have used the frame that was drawn at once: it is drawn again when the window has the
+     * focus, and once more if the display then says that it left it out. */
+    bool back;                     /* and has not had the focus since */
+    bool back_again;               /* until the display has used a frame: one that is left out is drawn again */
     LnvColor8 platform_bg;       /* last colour given to the platform window (RFC-0003 Rev 2) */
     LnvAppMaterial_ material;    /* RFC-0054 §4; all zero without one */
     LnvAppColor_ *color;         /* RFC-0055; NULL until something else than sRGB is asked for */
@@ -231,6 +246,9 @@ struct LnvApp {
     LnvAppAudioSuspendFn audio_fn; /* lnv_app_set_audio_suspend_hook */
     void *audio_user;
     bool audio_held;              /* fn(user, true) was for an interruption that has not ended */
+#if defined(__ANDROID__)
+    LnvAppPipelines_ pipelines;   /* RFC-0060 */
+#endif
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -305,10 +323,11 @@ static LnvWindow *lnv_app_find_floating_by_host_id_(const LnvApp *app, const Lnv
     return NULL;
 }
 
-static bool lnv_app_wants_frame_(const LnvWindow *w, int64_t now_ns)
+/* If the display would take one. */
+static bool lnv_app_has_frame_(const LnvWindow *w, int64_t now_ns)
 {
     const LnvWindow *ui_owner;
-    if (w->dead || !w->visible || w->minimized || w->blocked || w->surface_lost) return false;
+    if (w->dead || !w->visible || w->minimized || w->surface_lost) return false;
     if (w->app != NULL && w->app->backgrounded) return false;
     ui_owner = w->is_floating_aux ? w->owner_window : w;
     if (ui_owner != NULL && !ui_owner->dead && ui_owner->ui_retry_ns > 0) {
@@ -324,6 +343,11 @@ static bool lnv_app_wants_frame_(const LnvWindow *w, int64_t now_ns)
         }
     }
     return false;
+}
+
+static bool lnv_app_wants_frame_(const LnvWindow *w, int64_t now_ns)
+{
+    return !w->blocked && (w->stuck_ns == 0 || now_ns >= w->stuck_ns) && lnv_app_has_frame_(w, now_ns);
 }
 
 static bool lnv_app_ui_owner_has_drawable_(const LnvApp *app, const LnvWindow *owner)
@@ -778,10 +802,13 @@ static void lnv_app_maybe_ack_sync_(LnvApp *app, uint32_t window_id, uint32_t ev
 
 static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t now_ns, bool flush_all);
 
+/* Whether anybody wants to know what became of the frames: the application, or we do for a while. */
+static bool lnv_app_listens_(const LnvWindow *w) { return w->present_cb != NULL || w->stuck_slow || w->back_again; }
+
 static void lnv_app_sync_present_feedback_(LnvWindow *w)
 {
     if (w == NULL) return;
-    if (w->present_cb != NULL && w->sc != NULL) {
+    if (lnv_app_listens_(w) && w->sc != NULL) {
         if (!w->present_feedback_active) {
             if (lnv_app_set_feedback_(w->sc, true) == LNV_OK) {
                 w->present_feedback_active = true;
@@ -793,6 +820,40 @@ static void lnv_app_sync_present_feedback_(LnvWindow *w)
     }
 }
 
+/* The window can be drawn again, as far as we know. */
+static void lnv_app_free_(LnvWindow *w)
+{
+    w->blocked = false;
+    w->stuck_ns = w->stuck_hold_ns = 0;
+    if (!w->stuck_slow) return;
+    w->stuck_slow = false;
+    lnv_app_sync_present_feedback_(w);
+}
+
+/* It is shown, or nobody can tell. */
+static void lnv_app_seen_again_(LnvWindow *w)
+{
+    w->back_again = false;
+    if (w->present_cb == NULL) lnv_app_present_queue_clear_(&w->present_q);
+    lnv_app_sync_present_feedback_(w);
+}
+
+/* What came of asking for an image, after `took_ns`. A window that nobody looks at gets none (it is covered, the display sleeps, the
+ * system has not connected it yet), and there need not be an event when that is over. Some systems let us wait for a second each time, and
+ * touches with us. So it is asked more and more seldom, until the display says that it has used a frame. */
+static void lnv_app_stuck_(LnvWindow *w, bool none, int64_t took_ns, int64_t now_ns)
+{
+    if (!none && took_ns < LNV_APP_STUCK_NS) {
+        if (w->stuck_ns != 0) lnv_app_free_(w);
+        return;
+    }
+    w->stuck_hold_ns = w->stuck_hold_ns == 0 ? LNV_APP_STUCK_HOLD_NS : 2 * w->stuck_hold_ns;
+    if (w->stuck_hold_ns > LNV_APP_STUCK_HOLD_MOST_NS) w->stuck_hold_ns = LNV_APP_STUCK_HOLD_MOST_NS;
+    w->stuck_ns = now_ns + w->stuck_hold_ns;
+    w->stuck_slow = took_ns >= LNV_APP_STUCK_NS;
+    lnv_app_sync_present_feedback_(w);
+}
+
 static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
 {
     if (app == NULL || w == NULL || w->sc == NULL) return;
@@ -800,7 +861,7 @@ static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
         w->sc_retire_pending = true;
         return;
     }
-    if (w->present_cb != NULL && w->present_q.count > 0u) {
+    if (w->present_q.count > 0u) {
         lnv_app_poll_present_feedback_(app, w, lnv_time_now_ns(), true);
     }
     w->present_feedback_active = false;
@@ -1394,7 +1455,7 @@ static void lnv_app_restore_owner_floating_(LnvApp *app, LnvWindow *owner)
             if (lnv_platform_window_show(aux->pw) == LNV_OK) {
                 aux->visible = true;
                 aux->hidden_with_owner = false;
-                aux->blocked = false;
+                lnv_app_free_(aux);
                 aux->dirty = true;
             } else {
                 LNV_LOG_WARNF(app->ctx, "app",
@@ -1748,13 +1809,21 @@ bool lnv_app_present_queue_apply_feedback_(LnvAppPresentQueue_ *q, uint64_t sc_p
     return matched;
 }
 
+/* How long the first one is waited for. As long as others follow it, the display may still speak of it with one of those; after the last one
+ * nothing takes longer than that one's own time. */
+static int64_t lnv_app_present_queue_patience_(const LnvAppPresentQueue_ *q)
+{
+    const uint32_t later = q->count - 1u < LNV_APP_PRESENT_LATE_FRAMES ? q->count - 1u : LNV_APP_PRESENT_LATE_FRAMES;
+    return q->items[(q->head + later) % LNV_APP_PRESENT_QUEUE_CAP].deadline_ns;
+}
+
 bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                       int64_t now_ns, LnvPresentInfo *out_info)
 {
     LnvAppPendingPresent_ *e;
     if (q == NULL || q->count == 0u) return false;
     e = &q->items[q->head];
-    if (!e->feedback_ready && now_ns < e->deadline_ns) return false;
+    if (!e->feedback_ready && now_ns < lnv_app_present_queue_patience_(q)) return false;
     if (out_info != NULL) {
         lnv_app_present_fill_info_(e, window_id, e->feedback_ready, out_info);
     }
@@ -1783,7 +1852,7 @@ int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, i
     if (q == NULL || q->count == 0u) return INT64_MAX;
     e = &q->items[q->head];
     if (e->feedback_ready) return now_ns;
-    return e->deadline_ns;
+    return lnv_app_present_queue_patience_(q);
 }
 
 static void lnv_app_deliver_present_info_(LnvApp *app, LnvWindow *w, const LnvPresentInfo *info)
@@ -1801,23 +1870,31 @@ static void lnv_app_deliver_present_info_(LnvApp *app, LnvWindow *w, const LnvPr
 static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t now_ns, bool flush_all)
 {
     LnvPresentInfo info;
-    if (app == NULL || w == NULL || w->dead || w->present_cb == NULL) return;
-    if (w->present_q.count == 0u) return;
+    if (app == NULL || w == NULL || w->dead || !lnv_app_listens_(w)) return;
+    if (w->present_q.count == 0u && !w->stuck_slow) return;
     if (w->present_feedback_active && w->sc != NULL) {
         LnvGpuPresentFeedback fb[64];
         uint32_t i, n = g_app_present_hooks_for_test_.poll_feedback != NULL
                             ? g_app_present_hooks_for_test_.poll_feedback(w->sc, fb, 64u)
                             : lnv_gpu_swapchain_poll_present_feedback(w->sc, fb, 64u);
         for (i = 0u; i < n; ++i) {
+            if (w->stuck_slow && (fb[i].flags & LNV_GPU_PRESENT_FEEDBACK_DROPPED) == 0u && fb[i].display_ns >= 0) lnv_app_free_(w);
             (void)lnv_app_present_queue_apply_feedback_(&w->present_q, fb[i].present,
                                                         fb[i].display_ns, fb[i].flags);
         }
     }
-    while (!w->dead && w->present_cb != NULL) {
+    while (!w->dead) {
         bool ok = flush_all ? lnv_app_present_queue_pop_force_(&w->present_q, w->id, &info)
                             : lnv_app_present_queue_pop_ready_(&w->present_q, w->id, now_ns, &info);
         if (!ok) break;
         lnv_app_deliver_present_info_(app, w, &info);
+        if (w->dead || !w->back_again || flush_all) continue;
+        if ((info.flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u) {
+            lnv_app_seen_again_(w);
+        } else if (info.frame_number == w->frame_number && !lnv_app_has_frame_(w, now_ns)) {   /* nothing else comes after it */
+            if ((info.flags & LNV_PRESENT_INFO_DROPPED) != 0u) w->dirty = true;
+            lnv_app_seen_again_(w);
+        }
     }
 }
 
@@ -1960,7 +2037,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
 #if defined(LNV_APP_HAS_READER_)
     if (ev->type == LNV_EVENT_DID_ENTER_BACKGROUND || ev->type == LNV_EVENT_LOW_MEMORY) {
         LnvWindow *it;
-        for (it = app->windows; it != NULL; it = it->next) lnv_a11y_apple_rest_(it->reader);
+        for (it = app->windows; it != NULL; it = it->next) lnv_a11y_bridge_rest_(it->reader);
     }
 #endif
     if (w != NULL) {
@@ -1989,7 +2066,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         case LNV_EVENT_WINDOW_RESTORED:
         case LNV_EVENT_WINDOW_MAXIMIZED:
             w->minimized = false;
-            w->blocked = false;
+            lnv_app_free_(w);
             w->dirty = true;
             break;
         case LNV_EVENT_WINDOW_MOVED:
@@ -2017,7 +2094,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             /* fall through */
         case LNV_EVENT_WINDOW_ENTER_FULLSCREEN:
         case LNV_EVENT_WINDOW_LEAVE_FULLSCREEN:
-            w->blocked = false;
+            lnv_app_free_(w);
             w->dirty = true;
             if (w->is_floating_aux && w->owner_window != NULL && !w->owner_window->dead) {
                 w->owner_window->dirty = true;
@@ -2025,6 +2102,14 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             break;
         case LNV_EVENT_WINDOW_FOCUS_GAINED:
             app->focused_window_id = w->id;
+            if (w->back) {
+                w->back = false;
+                if (w->visible && !w->surface_lost) {
+                    w->dirty = w->back_again = true;
+                    lnv_app_free_(w);
+                    lnv_app_sync_present_feedback_(w);
+                }
+            }
             w->focus_edit_version++;
             if (w->pw != NULL) lnv_platform_window_bump_focus_edit_gen_(w->pw);
             lnv_app_menu_bridge_on_window_focus_(app, w);
@@ -2036,7 +2121,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             break;
         case LNV_EVENT_SURFACE_CREATED:
             w->surface_lost = false;
-            w->blocked = false;
+            lnv_app_free_(w);
             w->dirty = true;
             break;
         case LNV_EVENT_SURFACE_DESTROYED:
@@ -2133,12 +2218,20 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         for (it = app->windows; it != NULL; it = it->next) {
             if (!it->dead) lnv_app_out_of_view_(it);
         }
-        if (app->device != NULL && !app->lost) (void)lnv_gpu_wait_idle(app->device);
+        if (app->device != NULL && !app->lost) {
+            (void)lnv_gpu_wait_idle(app->device);
+#if defined(__ANDROID__)
+            lnv_app_pipelines_keep_(&app->pipelines);      /* the program may end without another word */
+#endif
+        }
     } else if (ev->type == LNV_EVENT_DID_ENTER_FOREGROUND) {
         LnvWindow *it;
         app->backgrounded = false;
         for (it = app->windows; it != NULL; it = it->next) {
-            if (!it->dead && it->visible && !it->surface_lost) it->dirty = true;
+            if (it->dead || !it->visible || it->surface_lost) continue;
+            it->dirty = it->back = it->back_again = true;
+            lnv_app_free_(it);                         /* what kept it from drawing was on the way out */
+            lnv_app_sync_present_feedback_(it);
         }
     }
     if (ev->type == LNV_EVENT_DISPLAYS_CHANGED) {
@@ -2307,7 +2400,7 @@ static void lnv_app_recover_(LnvApp *app)
         app->counters.device_recoveries++;
         for (w = app->windows; w != NULL; w = w->next) {
             w->dirty = true;
-            w->blocked = false;
+            lnv_app_free_(w);
             if (w->color != NULL) w->color->stale = w->color->renewed = true;
             if (!w->dead) {
                 if (w->ui != NULL) lnv_ui_invalidate(w->ui);
@@ -2427,12 +2520,12 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     app->depth++;
     lnv_app_menu_bridge_bind_new_bars_(app, owner);   /* or a new MenuBar would be empty for a frame */
 #if defined(LNV_APP_HAS_READER_)
-    lnv_a11y_apple_hold_(owner->reader);
+    lnv_a11y_bridge_hold_(owner->reader);
 #endif
     r = lnv_ui_begin_frame(owner->ui, &ufi);
     if (r == LNV_OK) r = lnv_ui_update(owner->ui);
 #if defined(LNV_APP_HAS_READER_)
-    lnv_a11y_apple_update_(owner->reader, ufi.time_ns);
+    lnv_a11y_bridge_update_(owner->reader, ufi.time_ns, scale);
 #endif
     app->depth--;
     if (r != LNV_OK) {
@@ -2474,6 +2567,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     LnvGpuTexture screen;
     LnvResult r, r2;
     bool acquired = false, again = false, recorded = false, wide = false;
+    int64_t t_acquire;
     if (w->dead || !w->visible || w->minimized || w->surface_lost || app->backgrounded) {
         w->dirty = false;
         return LNV_OK;
@@ -2530,9 +2624,14 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     app->in_frame = true;
     memset(&st, 0, sizeof(st));
     st.gpu_time_ns = -1;
+    t_acquire = lnv_time_now_ns();
     r = g_app_present_hooks_for_test_.acquire_swapchain != NULL
             ? g_app_present_hooks_for_test_.acquire_swapchain(w->sc, &target)
             : lnv_gpu_swapchain_acquire(w->sc, &target);
+    if (r == LNV_OK || r == LNV_ERR_BUSY) {
+        const int64_t now = lnv_time_now_ns();
+        lnv_app_stuck_(w, r != LNV_OK, now - t_acquire, now);
+    }
     screen = target;
     if (r == LNV_OK) {
         acquired = true;
@@ -2635,6 +2734,9 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     r2 = lnv_gpu_end_frame(app->device);
     if (r == LNV_OK || r2 == LNV_ERR_DEVICE_LOST) r = r2;
     app->in_frame = false;
+#if defined(__ANDROID__)
+    if (acquired && r == LNV_OK) lnv_app_pipelines_shown_(&app->pipelines);
+#endif
     lnv_app_flush_deferred_retires_(app);
     if (r == LNV_ERR_BUSY) {   /* not presentable now (e.g. minimized): wait for a window event */
         w->blocked = true;
@@ -2648,7 +2750,9 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             app->counters.frames++;
             if (live) app->counters.live_resize_frames++;
             lnv_app_record_stats_(app, &st, finfo.frame);
-            if (w->present_cb != NULL) {
+            lnv_platform_frame_drawn_(app->platform, lnv_app_frame_limit_(app));
+            if (w->present_cb == NULL && w->back_again && !w->present_feedback_active) lnv_app_seen_again_(w);
+            if (w->present_cb != NULL || w->back_again) {
                 /* RFC-0033 §2.2 / §2.3: deliver strictly once per presented frame after end_frame. */
                 int64_t refresh_ns = (w->cap_mode != LNV_FRAME_RATE_CAP_NONE && w->cap.period_ns > 0)
                                          ? w->cap.period_ns
@@ -2701,7 +2805,7 @@ static void lnv_window_free_(LnvWindow *w)
         w->a11y = NULL;
     }
 #if defined(LNV_APP_HAS_READER_)
-    lnv_a11y_apple_destroy_(w->reader);
+    lnv_a11y_bridge_destroy_(w->reader);
     w->reader = NULL;
 #endif
     if (w->has_hit_test && w->pw != NULL) {
@@ -2844,7 +2948,7 @@ static void lnv_app_live_resize_(void *user, LnvPlatform *platform, uint32_t win
     if (w != NULL && w->visible && !w->minimized) {
         LnvWindow *ui_owner = w->is_floating_aux ? w->owner_window : w;
         t = lnv_time_now_ns();
-        w->blocked = false;
+        lnv_app_free_(w);
         /* Such a drag can have begun in an event handler of the UI. */
         if (ui_owner != NULL && !ui_owner->dead && ui_owner->ui != NULL && !lnv_ui_is_in_callback_for_app_(ui_owner->ui)) {
             lnv_app_update_ui_(app, ui_owner, t + app->refresh_ns);
@@ -2879,11 +2983,16 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
             if (cap_t < 0) cap_t = 0;
             if (timeout < 0 || cap_t < timeout) timeout = cap_t;
         }
+        if (w->stuck_ns != 0 && lnv_app_has_frame_(w, now_ns)) {
+            int64_t look = w->stuck_ns > now_ns ? w->stuck_ns - now_ns : 0;
+            if (w->stuck_slow && w->present_feedback_active && look > LNV_APP_STUCK_LOOK_NS) look = LNV_APP_STUCK_LOOK_NS;
+            if (timeout < 0 || look < timeout) timeout = look;
+        }
         if (w->color != NULL && w->color->off_ns != 0) {
             const int64_t dark = w->color->off_ns > now_ns ? w->color->off_ns - now_ns : 0;
             if (timeout < 0 || dark < timeout) timeout = dark;
         }
-        if (w->present_cb != NULL && w->present_q.count > 0u) {
+        if (w->present_q.count > 0u) {
             int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, now_ns);
             if (p_dl < INT64_MAX) {
                 int64_t p_t = p_dl - now_ns;
@@ -2915,9 +3024,10 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     LnvResult r;
     t_wait_end = lnv_time_now_ns();
     for (w = app->windows; w != NULL; w = w->next) {
-        if (!w->dead && w->present_cb != NULL) {
+        if (!w->dead && lnv_app_listens_(w)) {
             lnv_app_poll_present_feedback_(app, w, t_wait_end, false);
         }
+        if (w->stuck_ns != 0 && t_wait_end >= w->stuck_ns) w->blocked = false;       /* another try */
     }
     lnv_app_reap_(app);
     app->depth++;
@@ -2981,7 +3091,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     t_input = lnv_time_now_ns();
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
-            if (!w->dead && w->present_cb != NULL && w->present_q.count > 0u) {
+            if (!w->dead && w->present_q.count > 0u) {
                 lnv_app_poll_present_feedback_(app, w, t_input, false);
             }
         }
@@ -3171,6 +3281,9 @@ static void lnv_app_create_undo_(LnvApp *app)
 {
     lnv_theme_release(app->user_theme);
     lnv_theme_release(app->sys_theme);
+#if defined(__ANDROID__)
+    lnv_app_pipelines_close_(&app->pipelines);
+#endif
     lnv_gpu_device_destroy(app->device);
     if (app->single_instance != NULL) (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
     lnv_platform_destroy(app->platform);
@@ -3343,6 +3456,17 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
             app->timing_enabled = true;
         }
     }
+#if defined(__ANDROID__)
+    if (r == LNV_OK) {
+        LnvStrBuf folder;
+        lnv_strbuf_init(&folder, app->allocator);
+        if (lnv_folder_path(app->platform, LNV_FOLDER_CACHE, "lunivect", &folder) == LNV_OK &&
+            lnv_strbuf_append_cstr(&folder, "/lunivect") == LNV_OK) {        /* the folder of the application itself: ours is in it */
+            lnv_app_pipelines_open_(&app->pipelines, ctx, app->device, folder.data);
+        }
+        lnv_strbuf_destroy(&folder);
+    }
+#endif
     if (r == LNV_OK) r = lnv_platform_set_live_resize_callback(app->platform, lnv_app_live_resize_, app);
     if (r == LNV_OK) {
         LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
@@ -3392,6 +3516,9 @@ void lnv_app_destroy(LnvApp *app)
     lnv_theme_release(app->sys_theme);
     if (app->render2d != NULL) lnv_render2d_destroy(app->render2d);
     if (app->text_engine != NULL) lnv_text_engine_destroy(app->text_engine);
+#if defined(__ANDROID__)
+    lnv_app_pipelines_close_(&app->pipelines);
+#endif
     lnv_gpu_device_destroy(app->device);
     if (app->single_instance != NULL) {
         (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
@@ -3728,11 +3855,15 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
         }
 #endif
 #if defined(LNV_APP_HAS_READER_)
-        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u && sd.surface.window != NULL &&
-            (sd.surface.kind == LNV_NATIVE_SURFACE_UIKIT || sd.surface.kind == LNV_NATIVE_SURFACE_COCOA)) {
+        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u) {
             const LnvA11yHost_ host = {w, lnv_app_reader_kick_, lnv_app_reader_back_};
-            w->reader = lnv_a11y_apple_create_(w->ui, app->allocator, sd.surface.window, &host);
-            if (w->reader == NULL) LNV_LOG_WARNF(app->ctx, "app", "no memory: a screen reader finds nothing in window %u", (unsigned)w->id);
+#  if defined(__ANDROID__)
+            void *view = app->platform;                    /* the view may not be there yet; Java finds it */
+#  else
+            void *view = sd.surface.kind == LNV_NATIVE_SURFACE_UIKIT || sd.surface.kind == LNV_NATIVE_SURFACE_COCOA ? sd.surface.window : NULL;
+#  endif
+            if (view != NULL) w->reader = lnv_a11y_bridge_create_(w->ui, app->allocator, view, &host);
+            if (view != NULL && w->reader == NULL) LNV_LOG_WARNF(app->ctx, "app", "a screen reader finds nothing in window %u", (unsigned)w->id);
         }
 #endif
     }
@@ -3841,7 +3972,7 @@ void lnv_window_request_frame(LnvWindow *window)
     if (lnv_app_enter_(window->app, "lnv_window_request_frame") != LNV_OK) return;
     if (window->dead) return;
     window->dirty = true;   /* on this thread the loop is not sleeping: no wake needed */
-    window->blocked = false;
+    if (!window->stuck_slow) lnv_app_free_(window);
 }
 
 void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode)
@@ -3905,7 +4036,7 @@ LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color)
         w->color->off_ns = 0;
         w->color->stale = true;
         w->dirty = true;
-        w->blocked = false;
+        lnv_app_free_(w);
     }
     return LNV_OK;
 }
@@ -4000,11 +4131,12 @@ LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback 
         return lnv_context_fail(window->app->ctx, LNV_ERR_PRECONDITION,
                                 "lnv_window_set_present_callback: window already destroyed");
     }
+    if ((callback == NULL || window->present_cb == NULL) && window->present_q.count > 0u) {   /* not of frames from before */
+        lnv_app_present_queue_clear_(&window->present_q);
+        if (window->back_again) window->dirty = true;                                          /* nobody would tell of the last one */
+    }
     window->present_cb = callback;
     window->present_cb_user = (callback != NULL) ? user : NULL;
-    if (callback == NULL) {
-        lnv_app_present_queue_clear_(&window->present_q);
-    }
     lnv_app_sync_present_feedback_(window);
     return LNV_OK;
 }

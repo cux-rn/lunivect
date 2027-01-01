@@ -98,14 +98,20 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
     LnvGpuFormat view_format;      /* plane 0: R8_UNORM / R16_UNORM; plane 1: RG8_UNORM / RG16_UNORM */
     uint32_t     plane_index;      /* 0 (Y) or 1 (UV) */
     const char  *debug_name;       /* optional, copied */
+    uint32_t     crop_x, crop_y;   /* the part that is a picture, in pixels of plane 0 (even numbers): decoders round the size up */
+    uint32_t     width, height;    /* its size; 0 = the whole buffer. The texture of plane 1 is half as large, rounded up */
 } LnvGpuVulkanAhbPlaneImport;
 
 /**
  * Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan
  * LnvGpuDevice via VK_ANDROID_external_memory_android_hardware_buffer (ADR-0008, RFC-0019 §2.4).
- * Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks
- * external AHB NV12/P010 planar support (LnvGpuCaps::external_texture_nv12 == false), or when the
- * buffer uses an opaque vendor-private format (caller falls back to CPU upload).
+ * A buffer of NV12 or P010 is read where it is. One in a layout that only the driver knows, which is what
+ * decoders usually give, and a part of a buffer are copied by the GPU at the beginning of the next submit.
+ * Either way the buffer must not be written until the frames that use the texture are complete: an AImage
+ * goes back to its reader only then.
+ * Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks support
+ * for AHardwareBuffer (LnvGpuCaps::external_texture_nv12 == false), or when it cannot read the format of the
+ * buffer (caller falls back to CPU upload).
  *
  * @thread owner thread
  * @ownership Retains `ahardware_buffer` until GPU retirement after lnv_gpu_texture_destroy.

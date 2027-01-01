@@ -111,6 +111,22 @@ static double fw_cpu(const LnvFrameStats *s) { return (double)(s->t_present_end_
 static double fw_gpu(const LnvFrameStats *s) { return s->gpu_time_ns >= 0 ? (double)s->gpu_time_ns * 1e-6 : -1.0; }
 static double fw_seen(const LnvFrameStats *s) { return fw_when_shown(s) != 0 ? (double)(fw_when_shown(s) - s->t_input_ns) * 1e-6 : -1.0; }
 
+/* How many of the frames before it are still to be seen when a frame takes its input: what a frame has to wait behind. */
+static uint32_t fw_behind(uint32_t n)
+{
+    uint32_t i, k, count = 0u;
+    for (i = 8u; i < n; ++i) {
+        uint32_t ahead = 0u;
+        for (k = 1u; k <= 8u && ahead <= 8u; ++k) {
+            const int64_t at = fw_when_shown(&fw_stats[i - k]);
+            if (at == 0) ahead = 9u;
+            else if (at > fw_stats[i].t_input_ns) ++ahead;
+        }
+        if (ahead <= 8u) fw_v[count++] = (double)ahead;
+    }
+    return count;
+}
+
 static uint32_t fw_take(uint32_t n, FwPart part)
 {
     uint32_t i, count = 0u;
@@ -162,6 +178,7 @@ static void fw_report(const FwRun *run)
     fw_part(run, "all of the CPU", fw_take(n, fw_cpu), "ms");
     fw_part(run, "GPU", fw_take(n, fw_gpu), "ms");
     fw_part(run, "input to display", fw_take(n, fw_seen), "ms");
+    fw_part(run, "unseen at the input", fw_behind(n), "frames");
     if (c != 0u) {
         const FwCanvas *last = &fw_canvases[(run->seen - 1u) % (uint32_t)FW_FRAMES];
         for (i = 0u; i < c; ++i) fw_v[i] = fw_canvases[i].layer_mb;
@@ -197,7 +214,7 @@ static void fw_note_canvas(FwRun *run)
     lnv_render2d_stats(run->fp.r2d, &st);
     c->translate_ms = (double)st.end_ns * 1e-6;
     c->layer_mb = (double)st.layer_bytes / (1024.0 * 1024.0);
-    c->passes = 1u + st.layers + st.filter_passes;
+    c->passes = st.render_passes;
     c->layer_textures = st.layer_textures;
     c->batches = st.batches;
     run->seen++;

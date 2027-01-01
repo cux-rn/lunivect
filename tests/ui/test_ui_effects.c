@@ -275,7 +275,7 @@ static void test_value_errors(void)
     v = lnv_value_color(lnv_color8(1u, 2u, 3u, 4u));
     LNV_CHECK_EQ_INT(lnv_node_set(f.ui, f.panel, LNV_PROP_FILTER, &v), LNV_ERR_INVALID_ARGUMENT);
 
-    for (i = 0u; i < 17u; ++i) {
+    for (i = 0u; i < 20u; ++i) {
         LnvFilterOp b[2];
         b[0] = lnv_filter_blur(1.0f);
         b[1] = lnv_filter_blur(2.0f);
@@ -296,6 +296,9 @@ static void test_value_errors(void)
         case 14u: b[1] = lnv_filter_bloom(4.0f, -1.0f); break;
         case 15u: b[1] = lnv_filter_bloom(4.0f, 1.0f); b[1].u.bloom.flags = 2u; break;
         case 12u: { LnvGpuTexture none = {0u}; b[1] = lnv_filter_color_lut(none, LNV_FILTER_LUT_CUBE); break; }
+        case 16u: b[1].kind = LNV_FILTER_BLOOM; break;                     /* by hand: nothing names its code */
+        case 17u: b[1] = lnv_filter_outline(1.0f, lnv_color8(0u, 0u, 0u, 1u)); b[1].u.outline.code = lnv_filter_bloom_code; break;
+        case 18u: { LnvGpuTexture some = {5u}; b[1] = lnv_filter_color_lut(some, LNV_FILTER_LUT_CUBE); b[1].u.lut.code = NULL; break; }
         default: b[1] = lnv_filter_inner_shadow(lnv_vec2(0.0f, 0.0f), 1.0f, lnv_color8(0u, 0u, 0u, 1u));
                  b[1].u.shadow.flags = LNV_FILTER_SHADOW_ONLY; break;
         }
@@ -986,20 +989,54 @@ static void test_animate_custom_filters(void)
     fxt_close(&f);
 }
 
+/* As an application sees it that uses the library as a DLL: another address, the same answer. */
+static const void *fxt_far_lut(void) { return lnv_filter_color_lut_code(); }
+static const void *fxt_far_outline(void) { return lnv_filter_outline_code(); }
+static const void *fxt_far_bloom(void) { return lnv_filter_bloom_code(); }
+
+static void test_filter_code(void)
+{
+    const LnvGpuTexture lut = {5u};
+    LnvFilterOp a[3], b[3];
+    LnvValue v, w;
+    FxUi f;
+    LNV_REQUIRE(fxt_open(&f));
+    a[0] = lnv_filter_color_lut(lut, LNV_FILTER_LUT_CURVES);
+    a[1] = lnv_filter_outline(2.0f, lnv_color8(1u, 2u, 3u, 255u));
+    a[2] = lnv_filter_bloom(4.0f, 1.0f);
+    memcpy(b, a, sizeof(b));
+    b[0].u.lut.code = fxt_far_lut;
+    b[1].u.outline.code = fxt_far_outline;
+    b[2].u.bloom.code = fxt_far_bloom;
+    v = lnv_value_filters(a, 3u);
+    w = lnv_value_filters(b, 3u);
+    LNV_CHECK(lnv_uifx_equals_(&v, &w));   /* no transition between two that look the same */
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, b, 3u));
+    b[1].u.outline.flags = LNV_FILTER_OUTLINE_ONLY;   /* the last thing in front of it still counts */
+    LNV_CHECK(!lnv_uifx_equals_(&v, &w));
+    b[1] = a[1];
+    b[2].u.bloom.flags = LNV_FILTER_BLOOM_ONLY;
+    LNV_CHECK(!lnv_uifx_equals_(&v, &w));
+    b[2] = a[2];
+    b[0].u.lut.amount = 0.5f;
+    LNV_CHECK(!lnv_uifx_equals_(&v, &w));
+    fxt_close(&f);
+}
+
 static void test_animate_filters(void)
 {
     const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
     FxUi f;
     LnvFilterOp a[10], b[10];
+    LnvGpuTexture lut;
     LnvValue v;
     const LnvFilterOp *o;
     uint32_t i, k;
     LNV_REQUIRE(fxt_open(&f));
     fxt_step(&f, 16);
     LNV_CHECK_EQ_INT(fxt_all_filters(a), 9u);
-    memset(&a[9], 0, sizeof(a[9]));
-    a[9].kind = LNV_FILTER_COLOR_LUT;
-    a[9].u.lut.texture.id = 5u;                   /* there is no device here to check it with */
+    lut.id = 5u;                                  /* there is no device here to check it with */
+    a[9] = lnv_filter_color_lut(lut, LNV_FILTER_LUT_CURVES);
     a[9].u.lut.amount = 0.8f;
     a[6].u.fade.from_opacity = 0.0f;
     a[6].u.fade.to_opacity = 0.5f;
@@ -2949,6 +2986,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.transition_jump", test_transition_jump},
     {"ui.effects.animate_shadows", test_animate_shadows},
     {"ui.effects.animation_begins_at_once", test_animation_begins_at_once},
+    {"ui.effects.filter_code", test_filter_code},
     {"ui.effects.animate_filters", test_animate_filters},
     {"ui.effects.animate_custom_filters", test_animate_custom_filters},
     {"ui.effects.animate_oom", test_animate_oom},

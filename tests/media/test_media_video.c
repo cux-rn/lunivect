@@ -3739,6 +3739,30 @@ static void test_media_video_ffmpeg_probe_and_fallback(void)
     lnv_context_destroy(ctx);
 }
 
+/* What of a decoded picture is to be seen: decoders round the size up, 360 lines to 368. */
+static void test_media_video_visible(void)
+{
+    const int32_t none[4] = {0, 0, 0, 0}, all[4] = {0, 0, 640, 360}, odd[4] = {5, 3, 645, 363};
+    const int32_t outside[4] = {0, 0, 641, 360}, before[4] = {-2, 0, 638, 360}, turned[4] = {640, 0, 0, 360};
+    const int32_t beside[4] = {8, 0, 648, 360}, below[4] = {0, 16, 640, 376};
+    LnvMediaVisible_ v;
+    LNV_CHECK(lnv_media_visible_(640u, 368u, all, 0u, 0u, &v));
+    LNV_CHECK(v.x == 0u && v.y == 0u && v.width == 640u && v.height == 360u);
+    LNV_CHECK(lnv_media_visible_(656u, 368u, odd, 640u, 360u, &v));          /* from an even place on, so one more */
+    LNV_CHECK(v.x == 4u && v.y == 2u && v.width == 641u && v.height == 361u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, none, 640u, 360u, &v) && v.height == 360u); /* it does not say: what the file says */
+    LNV_CHECK(lnv_media_visible_(640u, 368u, NULL, 640u, 360u, &v) && v.height == 360u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, outside, 640u, 360u, &v) && v.width == 640u && v.height == 360u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, before, 640u, 360u, &v) && v.x == 0u && v.width == 640u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, turned, 640u, 360u, &v) && v.x == 0u && v.width == 640u);
+    /* As large as the picture, and yet not in it: nothing is read beside the memory. */
+    LNV_CHECK(lnv_media_visible_(640u, 368u, beside, 640u, 360u, &v) && v.x == 0u && v.width == 640u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, below, 640u, 360u, &v) && v.y == 0u && v.height == 360u);
+    LNV_CHECK(lnv_media_visible_(640u, 368u, NULL, 0u, 0u, &v) && v.height == 368u);
+    LNV_CHECK(!lnv_media_visible_(0u, 368u, all, 640u, 360u, &v) && v.width == 0u && v.height == 0u);
+    LNV_CHECK(!lnv_media_visible_(0xffffffffu, 368u, NULL, 0u, 0u, &v));
+}
+
 static void test_media_video_qa_nv12_bounds_and_copy(void)
 {
     uint32_t w = 0u, h = 0u;
@@ -4116,6 +4140,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.h264_kept_pictures", test_media_video_h264_kept_pictures},
     {"media.video.caps", test_media_video_caps},
     {"media.video.qa_nv12_bounds_and_copy", test_media_video_qa_nv12_bounds_and_copy},
+    {"media.video.visible", test_media_video_visible},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
 #if defined(LNV_TEST_MEDIA_DAV1D)

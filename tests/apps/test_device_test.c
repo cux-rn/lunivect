@@ -178,6 +178,7 @@ static void test_frames(void)
     LNV_CHECK(f.count > 235u && f.late <= 1u);
     LNV_CHECK_NEAR(dt_frames_per_second(&f), 120.0, 1.0);
     LNV_CHECK(dt_frames_full_speed(&f));
+    LNV_CHECK(dt_frames_at(&f, 60.0f) && dt_frames_at(&f, 120.0f) && !dt_frames_at(&f, 130.0f) && !dt_frames_at(&f, 0.0f));
     LNV_CHECK(f.lagged == 0u);
     dt_frames_lag(&f, 0);                              /* nobody knows */
     dt_frames_lag(&f, t + 1);                          /* not before it was seen */
@@ -429,6 +430,20 @@ static void test_fits(void)
     fix_end(&f);
 }
 
+/* The page that is open is the button that looks different. Somebody who cannot see that hears it. */
+static bool one_tab_selected(Fix *f, uint32_t page)
+{
+    uint32_t i;
+    for (i = 0u; i < DT_PAGE_COUNT; ++i) {
+        char name[] = "tab0";
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        name[3] = (char)('0' + i);
+        if (lnv_ui_semantic_info(f->ui, lnv_semantic_id_node(lnv_ui_find(f->ui, lnv_ui_root(f->ui), name)), &info) != LNV_OK) return false;
+        if (((info.base.states & LNV_SEM_STATE_SELECTED) != 0u) != (i == page)) return false;
+    }
+    return true;
+}
+
 static void test_use(void)
 {
     Fix f;
@@ -441,9 +456,11 @@ static void test_use(void)
     fix_frame(&f);
     LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DEVICE);
     LNV_CHECK(!dt_pages_moves(&f.pages));
+    LNV_CHECK(one_tab_selected(&f, DT_PAGE_DEVICE));
 
     /* Drawing: a frame each 8.3 ms for six seconds. */
     tap(&f, "tab1");
+    LNV_CHECK(one_tab_selected(&f, DT_PAGE_DRAW));
     LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DRAW);
     LNV_CHECK_EQ_U64(f.opened, DT_PAGE_DRAW);
     LNV_CHECK(dt_pages_moves(&f.pages));
@@ -957,6 +974,72 @@ static void test_away(void)
     LNV_CHECK(away(10.0, 5.0, 3.0, &good) && !good);
     LNV_CHECK(away(10.0, 0.0, 3.0, &good) && !good);
     LNV_CHECK(!away(3.0, 99.0, 3.0, &good));             /* too short to tell */
+    /* The bar on the lock screen is pulled 20 s further, and back to the beginning: that has not been listened to. */
+    memset(&none, 0, sizeof(none));
+    dt_away_jump(&none, 7 * LNV_NS_PER_SEC);
+    LNV_CHECK(!none.on);
+    dt_away_begin(&none, 0, 10 * LNV_NS_PER_SEC);
+    dt_away_look(&none, 14 * LNV_NS_PER_SEC, 48 * LNV_NS_PER_SEC);
+    dt_away_jump(&none, 34 * LNV_NS_PER_SEC);
+    dt_away_look(&none, 35 * LNV_NS_PER_SEC, 48 * LNV_NS_PER_SEC);
+    dt_away_jump(&none, 0);
+    dt_away_look(&none, LNV_NS_PER_SEC, 48 * LNV_NS_PER_SEC);
+    LNV_CHECK(none.heard_ns == 6 * LNV_NS_PER_SEC);
+    LNV_CHECK(dt_away_end(&none, 18 * LNV_NS_PER_SEC, &good) && !good);
+}
+
+/* A film of 60 pictures a second, one of them in each frame, and what an onlooker says of it. */
+static void film_run(DtFilm *f, uint64_t *frame, uint32_t from, uint32_t count, uint32_t step, uint32_t held)
+{
+    uint32_t i, k;
+    for (i = 0u; i < count; ++i) {
+        for (k = 0u; k < held; ++k) {
+            const int64_t at = (int64_t)((from + i * step) % 120u) * LNV_NS_PER_SEC / 60;
+            *frame += 1u;
+            dt_film_drawn(f, *frame, at + 3000);                             /* the file has not quite the same times */
+            dt_film_shown(f, *frame, (int64_t)*frame * LNV_NS_PER_SEC / (int64_t)(60u * held));
+        }
+    }
+}
+
+static void test_film(void)
+{
+    DtFilm f;
+    uint64_t frame = 0u;
+    dt_film_begin(&f, 120u, 60u);
+    LNV_CHECK(!dt_film_whole(&f));                                           /* nothing to see */
+    film_run(&f, &frame, 100u, 100u, 1u, 1u);                                /* over the end of the film: the first one comes after the last */
+    LNV_CHECK(f.steps == 99u && f.missed == 0u && f.longest_ns < 17 * LNV_NS_PER_MS && dt_film_whole(&f));
+    dt_film_begin(&f, 120u, 60u);
+    film_run(&f, &frame, 0u, 100u, 1u, 2u);                                  /* the display is faster: the same picture twice */
+    LNV_CHECK(f.steps == 99u && f.missed == 0u && f.longest_ns < 17 * LNV_NS_PER_MS && dt_film_whole(&f));
+    dt_film_begin(&f, 120u, 60u);
+    film_run(&f, &frame, 0u, 100u, 2u, 1u);                                  /* every other one: that is what 30 look like */
+    LNV_CHECK(f.steps == 99u && f.missed == 99u && !dt_film_whole(&f));
+    dt_film_begin(&f, 120u, 60u);
+    film_run(&f, &frame, 0u, 50u, 1u, 1u);
+    dt_film_drawn(&f, frame + 1u, 50 * LNV_NS_PER_SEC / 60);                 /* the display never says that it has used this one */
+    dt_film_drawn(&f, frame + 2u, 51 * LNV_NS_PER_SEC / 60);
+    dt_film_shown(&f, frame + 2u, (int64_t)(frame + 2u) * LNV_NS_PER_SEC / 60);
+    LNV_CHECK(f.steps == 50u && f.missed == 1u && f.longest_ns > 33 * LNV_NS_PER_MS);
+    dt_film_shown(&f, frame + 1u, 0);                                        /* or says it late */
+    dt_film_shown(&f, 77777u, 0);                                            /* a frame without the film */
+    LNV_CHECK_EQ_U64(f.steps, 50u);
+    /* It stops for a while: that is not a picture that comes late. */
+    dt_film_begin(&f, 120u, 60u);
+    film_run(&f, &frame, 0u, 10u, 1u, 1u);
+    dt_film_drawn(&f, frame + 1u, 10 * LNV_NS_PER_SEC / 60);
+    dt_film_rest(&f);
+    dt_film_shown(&f, frame + 1u, 0);
+    frame += 600u;
+    film_run(&f, &frame, 40u, 10u, 1u, 1u);
+    LNV_CHECK(f.steps == 18u && f.missed == 0u && f.longest_ns < 17 * LNV_NS_PER_MS);
+    LNV_CHECK(!dt_film_whole(&f));                                           /* and that is too little to say anything */
+    /* Four looks at most, and the first good one is enough. */
+    LNV_CHECK(dt_film_again(&f, 0u) && f.steps == 0u && f.pictures == 120u && f.fps == 60u);
+    LNV_CHECK(!dt_film_again(&f, DT_FILM_LOOKS - 1u));
+    film_run(&f, &frame, 0u, 100u, 1u, 1u);
+    LNV_CHECK(!dt_film_again(&f, 0u) && f.steps == 99u);
 }
 
 static LnvResult no_film(const char *path)
@@ -986,7 +1069,7 @@ static void test_sound(void)
         fix_frame(&f);
         lnv_sleep_ns(LNV_NS_PER_MS);
     }
-    LNV_CHECK(!f.pages.sound.making && f.pages.sound.film == NULL && !dt_sound_frame(&f.pages));
+    LNV_CHECK(!f.pages.sound.making && f.pages.sound.film == NULL && !dt_sound_frame(&f.pages, 1u, 0));
     LNV_CHECK_EQ_INT(f.pages.sound.film_result, LNV_ERR_UNSUPPORTED);
     for (i = 0u; i < LNV_ARRAY_COUNT(type); ++i) {
         LnvEvent ev;
@@ -1107,6 +1190,49 @@ static void choose_song(Fix *f, const char *name)
     lnv_strbuf_destroy(&text);
 }
 
+static bool g_listening;
+static bool maybe_listens(void) { return g_listening; }
+
+/* Who has not turned VoiceOver on has not tried it: the page says so before anything else, and nothing is ticked off. */
+static void test_voice_off(void)
+{
+    Fix f;
+    char *text;
+    const char *at;
+    size_t len;
+    uint32_t i;
+    fix_begin(&f, false);
+    dt_pages_open(&f.pages, DT_PAGE_VOICE);
+    g_listening = false;
+    dt_voice_set(&f.pages, maybe_listens);
+    fix_frame(&f);
+    LNV_CHECK(says(&f, "hear.on", "读屏还没有打开，先打开再做。") && says(&f, "hear.off", "1"));
+    for (i = 0u; i < 2u; ++i) do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
+    do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
+    LNV_CHECK(!f.pages.voice.done[DT_VOICE_LAMP]);
+    LNV_CHECK(says(&f, "hear.t0", "1. 把“灯”打开"));
+    dt_voice_look(&f.pages);
+    LNV_CHECK(says(&f, "hear.off", "1"));
+    g_listening = true;                                                      /* with the button at the side */
+    LNV_CHECK(says(&f, "hear.off", "1"));
+    dt_voice_look(&f.pages);
+    LNV_CHECK(says(&f, "hear.on", "读屏开着，可以做了。") && says(&f, "hear.off", ""));
+    do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
+    do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
+    LNV_CHECK(f.pages.voice.done[DT_VOICE_LAMP]);
+    LNV_CHECK(says(&f, "hear.t0", "1. 把“灯”打开：做到了"));
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    at = strstr(text, "读屏：把“灯”打开：做了，可是读屏没有开，不算");
+    LNV_REQUIRE(at != NULL);
+    LNV_CHECK(strstr(strstr(at, "不算") + 1, "不算") == NULL);               /* one line, however often it is done */
+    LNV_CHECK(strstr(text, "读屏：把“灯”打开：做到了（读屏开着）") != NULL);
+    g_listening = false;
+    dt_pages_open(&f.pages, DT_PAGE_DEVICE);                                 /* nobody looks at the page */
+    dt_voice_look(&f.pages);
+    LNV_CHECK(says(&f, "hear.off", ""));
+    fix_end(&f);
+}
+
 static void test_voice(void)
 {
     Fix f;
@@ -1140,7 +1266,7 @@ static void test_voice(void)
     for (i = 0u; i < 60u; ++i) fix_frame(&f);
     LNV_CHECK(f.pages.voice.done[DT_VOICE_DIALOG]);
     text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
-    LNV_CHECK(strstr(text, "旁白：把“灯”打开：做到了（旁白开着）") != NULL && strstr(text, "Secret") == NULL && strstr(text, "Hello") == NULL);
+    LNV_CHECK(strstr(text, "读屏：把“灯”打开：做到了（读屏开着）") != NULL && strstr(text, "Secret") == NULL && strstr(text, "Hello") == NULL);
     LNV_CHECK_OK(lnv_store_get(f.pages.store, "hear.t4", &shown));
     LNV_CHECK(shown.type == LNV_VALUE_STRING && shown.u.str.len > 9u && memcmp(shown.u.str.ptr + shown.u.str.len - 9u, "做到了", 9u) == 0);
     fix_end(&f);
@@ -1151,7 +1277,9 @@ static struct {
     Fix *f;
     LnvA11yTree_ tree;
     LnvStrBuf text;
-    uint32_t wrong;
+    uint32_t wrong, shots;
+    uint32_t plain;                                            /* 1: the field of the system is there; 2: it has been */
+    uint32_t kinds;                                            /* how often the two were compared */
 } g_reads;
 
 static uint32_t read_named(const char *name, uint32_t *places, uint32_t *nameless)
@@ -1191,6 +1319,12 @@ static LnvResult reads_hear(const LnvPlatformWindow *window, uint32_t what, cons
         return LNV_OK;
     }
     if (number == 0u) return LNV_ERR_NOT_FOUND;
+    if (what == DT_HEAR_KIND) {
+        LNV_CHECK_EQ_U64(g_reads.plain, 1u);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id == id.node.id ? 1u : 0u, g_reads.kinds);        /* first the one, then the other */
+        g_reads.kinds += 1u;
+        return LNV_OK;
+    }
     if (what == DT_HEAR_EDITED) return lnv_ui_focused(ui).id == id.node.id ? LNV_OK : LNV_ERR_PRECONDITION;
     if (what == DT_HEAR_PAGE) return lnv_a11y_scroll_(&g_reads.tree, number, 0, 1, &page, &pages) ? LNV_OK : LNV_ERR_PRECONDITION;
     lnv_strbuf_clear(&g_reads.text);
@@ -1207,6 +1341,19 @@ static LnvResult reads_type(DtTypeWhat what, const char *text, LnvVec2 at)
     return LNV_OK;
 }
 
+static LnvResult reads_plain(const LnvPlatformWindow *window)
+{
+    LNV_UNUSED(window);
+    LNV_CHECK_EQ_U64(g_reads.plain, 0u);
+    g_reads.plain = 1u;
+    return LNV_OK;
+}
+static void reads_plain_end(void)
+{
+    LNV_CHECK_EQ_U64(g_reads.plain, 1u);
+    g_reads.plain = 2u;
+}
+
 static void reads_expect(bool good, const char *what)
 {
     if (good) return;
@@ -1217,7 +1364,7 @@ static void reads_expect(bool good, const char *what)
 /* The steps of --self-test for that page: in a simulator it takes an hour to see that one is wrong. */
 static void test_voice_steps(void)
 {
-    static const DtReader reader = {reads_hear, reads_type};
+    static const DtReader reader = {reads_hear, reads_type, reads_plain, reads_plain_end};
     Fix f;
     uint32_t step = 0u, waited = 0u, turns;
     bool done = false;
@@ -1240,8 +1387,11 @@ static void test_voice_steps(void)
         waited = s.stay ? waited + s.wait_ms : 0u;
         step += s.stay ? 0u : 1u;
         done = s.done;
+        if (s.shot != NULL) g_reads.shots += 1u;
+        if (s.shot != NULL && (strcmp(s.shot, "plain") == 0 || strcmp(s.shot, "edited") == 0)) LNV_CHECK_EQ_U64(g_reads.plain, 1u);       /* both are in the picture */
     }
-    LNV_CHECK(done && step == 9u && g_reads.wrong == 0u);
+    LNV_CHECK(done && step == 11u && g_reads.wrong == 0u);
+    LNV_CHECK(g_reads.plain == 2u && g_reads.shots == 3u && g_reads.kinds == 2u);
     LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
     lnv_a11y_tree_destroy_(&g_reads.tree);
     lnv_strbuf_destroy(&g_reads.text);
@@ -1252,13 +1402,14 @@ static void test_color(void)
 {
     Fix f;
     char *text;
+    double built_ms = 0.0;
     size_t len;
     uint32_t i;
     fix_begin(&f, false);
     colors_begin(&f, LNV_DISPLAY_COLOR_HDR, 1.0f, 8.0f);
     dt_color_set(&f.pages, NULL, NULL, NULL);
     dt_pages_open(&f.pages, DT_PAGE_COLOR);
-    LNV_CHECK(!dt_color_frame(&f.pages));
+    LNV_CHECK(!dt_color_frame(&f.pages, 1u, 0));
     colors_tell();
     LNV_CHECK(says(&f, "col.lights", "现在不能比白更亮：八格一样白。"));
     /* The system gives more and more: the page follows, and the report has only where it went. */
@@ -1283,14 +1434,24 @@ static void test_color(void)
     tap(&f, "wide");
     LNV_CHECK(g_colors.wide && !f.pages.color.narrow && g_colors.asked == 2u);
     /* Frames while nothing plays are not counted. */
-    dt_color_shown(&f.pages, 1000000000);
-    dt_color_shown(&f.pages, 1100000000);
+    dt_color_shown(&f.pages, 1u, 995000000, 1000000000);
+    dt_color_shown(&f.pages, 1u, 1095000000, 1100000000);
     LNV_CHECK_EQ_U64(f.pages.color.gaps, 0u);
     f.pages.color.plays = true;
-    dt_color_shown(&f.pages, 1200000000);
-    dt_color_shown(&f.pages, 1208000000);
-    dt_color_shown(&f.pages, 1240000000);
+    /* And of those that came late in the first seconds it is written whose fault it was. */
+    f.pages.built_ms = &built_ms;
+    f.pages.color.opened_ns = 1000000000;
+    dt_color_shown(&f.pages, 5u, 1195000000, 1200000000);
+    dt_color_shown(&f.pages, 6u, 1203000000, 1208000000);
+    built_ms = 7.0;
+    dt_color_shown(&f.pages, 9u, 1229000000, 1240000000);
     LNV_CHECK(f.pages.color.gaps == 2u && f.pages.color.worst_gap_ns == 32000000 && f.pages.color.gaps_ns == 40000000);
+    dt_color_shown(&f.pages, 10u, 4095000000, 4100000000);
+    LNV_CHECK_EQ_U64(f.pages.color.late_count, 1u);               /* later than that it is not looked at */
+    dt_color_late(&f.pages);
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "颜色：打开或拨开关后 0.24 秒慢了：隔 32.0 毫秒，我们交出去隔 26.0 毫秒，中间画了没显示 2 帧，建管线 7 毫秒，那时余量 8.00 倍") != NULL);
+    LNV_CHECK_EQ_U64(f.pages.color.late_count, 0u);               /* once */
     f.pages.color.plays = false;
     fix_end(&f);
 }
@@ -1410,6 +1571,8 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.voice_steps", test_voice_steps},
     {"device_test.all_is_heard", test_all_is_heard},
     {"device_test.voice", test_voice},
+    {"device_test.voice_off", test_voice_off},
+    {"device_test.film", test_film},
     {"device_test.music", test_music},
     {"device_test.away", test_away},
     {"device_test.sound", test_sound},

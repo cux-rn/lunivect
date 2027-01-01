@@ -272,7 +272,7 @@ typedef struct LnvAudioRouteEventData {
 - Android 的 `AccessibilityNodeProvider`（`createAccessibilityNodeInfo`、`performAction`、`findFocus`、`findAccessibilityNodeInfosByText`）在 **Java 主线程同步调用**，严禁跨线程直接读取 `LnvUi` 内部树，也严禁按 §3.1.1 死锁预防规则同步阻塞等 Lunivect 线程。
 - **按需不可变快照协议**：
   1. 当系统未启用无障碍服务（`AccessibilityManager.isEnabled() == false`）或窗口带 `LNV_PLATFORM_WINDOW_NO_A11Y` 时，**完全不生成快照、不挂载语义观察者，零分配、零每帧开销**；
-  2. 当无障碍服务启用时，Lunivect 线程在每次 `lnv_ui_update` 结束且语义树存在变更时，在锁外构建一份**不可变引用计数语义快照**（扁平节点数组、虚拟 ID、角色、标签、状态、物理像素边界、密码字段按 `RFC-0023` §4.3 脱敏、子节点区间索引），再通过一把**极小互斥锁（`LnvMutex`）**保护且**仅保护**两个 O(1) 操作：（a）Java 主线程“读取当前快照指针并递增引用计数”；（b）Lunivect 线程“将当前快照指针替换为新快照”。锁内绝不执行节点读取、快照构建、引用计数归零释放、JNI 或回调（旧快照释放与树遍历均在锁外进行），从而彻底消除“先读指针后增引用”的 UAF 竞态。**不违反 §3.1.1 死锁预防规则**：持有该极小互斥锁期间，任一线程绝不等待另一线程、绝不获取第二把锁，仅做数条内存指令即刻解锁；
+  2. 当无障碍服务启用时，Lunivect 线程在 `lnv_ui_update` 以后、有东西变了时，把要答的都写进一整块连续的内存（节点、角色、名字、状态、物理像素外框；密码按 `RFC-0023` §4.3 脱敏），作为一个 `byte[]` 交给 Java。交出去以后没有人再改，主线程只留最后一块，旧的由 Java 回收，所以没有引用计数，也没有锁着读的时候（实际做法见 `RFC-0059` §3，2027-01-01）；
   3. `AccessibilityNodeProvider.performAction` 不直接改写 UI，而是核对快照中该节点是否声明了对应动作位，若支持则将动作请求经 `lnv_ui_post` + `lnv_platform_wake` 异步派发回 Lunivect 线程执行并返回 `true`。
 
 ### 3.2 生命周期状态机（Pause ≠ Background，表面销毁 ≠ 设备丢失）
@@ -558,12 +558,21 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
    - **同版本原样应用不递增 `revision`**：当 `LnvUi` 收到版本号匹配的 `LNV_EVENT_TEXT_REPLACE` 并将其原样应用到控件文档与镜像后，UI **绝不递增 `revision`，也绝不回发镜像**。
    - **同一次编辑只发一种事件**：会话由 `set_text_input_ex` 开启且携带镜像（`mirror_utf8 != NULL`）时，平台对每次编辑**仅发 `LNV_EVENT_TEXT_REPLACE`**，不得再同时发 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING`；会话由旧接口 `set_text_input` 开启（或未携带镜像）时，平台**仅发 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING`**。UI 侧叠加一层防护：镜像会话活跃期间，聚焦控件收到的 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING` 静默丢弃（物理按键产生的 `KEY_DOWN` 照常处理）。
    - **仅更新光标矩形 vs 完整重同步**：布局变化、滚动、`ime_pan_y` 变化以及不分歧的 `LNV_EVENT_TEXT_REPLACE` 之后，UI 仅上报新的 `caret_dip`（沿用当前 `revision`，`mirror_utf8 = NULL`、`mirror_len = 0`），不递增 `revision`、不重发镜像；平台收到活跃会话下相同 `revision` 的 `set_text_input_ex` 时仅更新光标矩形，**不得调用 `GameTextInput_setState`**，以免打断输入法正在进行的组合。只有下列分歧情形才递增 `revision` 并重发镜像。
-   - **仅在分歧时递增 `revision` 并重同步**：只有当 UI 侧状态与平台镜像发生**分歧**（例如应用代码改写文本、撤销/重做、输入被 `maxLength`/校验器过滤或截断、用户通过点击/方向键外部移动光标或选区，或满足第 1 条空闲 500 ms 无组合重滑窗条件）时，UI 才递增 `revision` 并下发最新镜像；仅此时，队列中仍携带旧 `revision` 的迟到 `LNV_EVENT_TEXT_REPLACE` 才会被丢弃。例外是只换了窗口、文字没有变（第 1 条）：带着换之前那个 `revision` 的编辑按旧窗口的位置照做，然后再发一次镜像，不丢字；键盘开始按新窗口写、或者应用改了文字以后，旧的就不再收（KI-2269）。
+   - **仅在分歧时递增 `revision` 并重同步**：只有当 UI 侧状态与平台镜像发生**分歧**（例如应用代码改写文本、撤销/重做、输入被 `maxLength`/校验器过滤或截断、用户通过点击/方向键外部移动光标或选区，或满足第 1 条空闲 500 ms 无组合重滑窗条件）时，UI 才递增 `revision` 并下发最新镜像；仅此时，队列中仍携带旧 `revision` 的迟到 `LNV_EVENT_TEXT_REPLACE` 才会被丢弃。例外是只换了窗口、文字没有变（第 1 条）：带着换之前那个 `revision` 的编辑按旧窗口的位置照做，然后再发一次镜像，不丢字；键盘开始按新窗口写以后，旧的就不再收（KI-2269）。
+   - **应用换了文字以后才到的字**（KI-2296）：聊天程序发送以后清空输入框，用户接着打字，键盘可能还没听说清空。旧 `revision` 的编辑在下面几条**都**成立时收下，其余照旧丢掉：
+     1. 它带的 `revision` 比最后一次改掉文字的那一份旧，而且还是同一次得到焦点。只是光标或选区动过、文字没有换，不算，照旧丢掉。改文字的可以是应用、撤销、粘贴、键盘以外的任何一方。
+     2. 和它自己那一份比只多了字，一个都没少。只要有一次编辑删掉或换掉了那一份里原来的字，那一份从此作废，后面再来的也不收。
+     3. 多出来的字放在现在的光标处，有选中就替换选中的。接着改这些新字（拼音变成汉字、删掉刚打的）算在它们自己身上，不算“少了字”。应用又换了一次文字，它们就跟着没了，再改它们等于第 2 条的作废。
+     4. 正在拼写的一段如果跨着旧字和新字，只有新字那一半接着拼写，随新镜像的 `composing_start`、`composing_end` 交回键盘，不当成已经确定的字。
+     5. 收下以后总是发一份新镜像。因 `maxLength` 等没有原样放进去的，那一份作废。
+
+     密码框一样，位置按字符数。这条规则在控件里（`lnv_te_late_place_`），所有平台共用。
 3. **统一 UTF-8 偏移与平台 UTF-16 换算**：
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：
    - `LNV_EVENT_TEXT_REPLACE` 完全纳入 `RFC-0026` §2.3 的 `text_input_epoch`、`text_input_started_ns`、失焦提交截止点以及 `A → B → A` 过期事件静默丢弃契约；关闭或切换输入会话后滞留的旧 `LNV_EVENT_TEXT_REPLACE` 必须静默丢弃且不得关闭新会话。
-   - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像。依据上一份、而且还是同一个控件的（会话没有关过，`revision` 正好多一），后端在它留着的上一份上算出这次编辑，带着上一份的 `revision` 交给控件，要不要由控件定（第 3 条的例外）；其余一律丢弃（KI-2259、KI-2273）。
+   - **Android 的三处补充（2026-12-31）**：退格键删多少由系统自己的规则定（`TextKeyListener`，和系统的文本框一样），`GameTextInput` 只删一个码点，会把国旗、家庭删成半个；输入法只移动光标、不改字时 `GameTextInput` 不说，由 `LnvSystem` 看着选区补报；没有镜像的会话里删掉几个字就发几次 `LNV_KEY_BACKSPACE`（`KI-2115`）。
+   - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像。依据上一份、而且还是同一个控件的（会话没有关过，`revision` 正好多一），后端在它留着的上一份上算出这次编辑，带着上一份的 `revision` 交给控件，要不要由控件定（第 2 条的两个例外）；其余一律丢弃（KI-2259、KI-2273）。还没有被键盘取走就被换掉的镜像，键盘不可能写过，不占“上一份”的位置（KI-2296）。
 5. **密码字段红线（对齐 `RFC-0023` §4.3）**：
    - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **严格按 Unicode 码点 1:1 映射为占位字符 `'*'`**（1 个 Unicode 码点严格对应 1 个 `'*'` 字节，上限 4 KiB），保证光标/选区偏移映射直接无歧义且退格正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
 6. **桌面行为不变与 `host` 后端尾扩展**：
@@ -605,11 +614,13 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 2. **谁先谁后**：从系统来的编辑不告诉 `inputDelegate`；应用自己改了文字或光标才告诉，而且在换上新镜像之前先判断变的是文字还是只有选区（`lnv_mobile_text_news_`）。它在这期间反过来发的编辑不理。
 3. **回车和 Tab**：单行框里软键盘的回车是 `LNV_KEY_RETURN` 的按下和松开，多行框里插入 `"\n"`；制表符是 `LNV_KEY_TAB`。Android 的动作键照此（`KI-2263`）。应用独占的键之后紧跟着的文字，先让应用处理完那个键，不然会插在旧的光标处。
 4. **硬件键盘**：没有文字会话时所有键给应用。编辑时，字符键两边都给；回车、Tab、Esc、方向键、功能键、带 Command 或 Control 的只给应用；不带这些的 Backspace 只给输入法（韩文要它拆字）；换输入法的键只给系统。组合时所有键只给输入法。系统不给重复：按住 400 毫秒以后每 40 毫秒一次，迟到了只补一次；松手、失去焦点、进后台时全部松开。硬件键盘的回车不经过系统，所以最后一个词不会被自动更正。
-5. **按住空格移动光标**：后端不知道一行有多长，所以不算位置，而是看着走：离手指还差半个字以上就发一个左或右方向键，下一帧看控件报的光标到了哪里；多行框里上下也一样。光标跨过手指就停；到了行尾也停，不绕到下一行；手指在框的边上时每 45 毫秒走一步。这期间不把光标的移动告诉系统，松手时补一次，否则系统会结束这次拖动。
+5. **按住空格移动光标**：后端不知道一行有多长，所以不算位置，而是看着走：离手指还差半个字以上就发一个左或右方向键，下一帧看控件报的光标到了哪里；多行框里上下也一样。光标跨过手指就停；到了行尾也停，不绕到下一行；手指在框的边上时每 45 毫秒走一步。手指拖出头以后一往回走，就从光标现在的地方接着跟，多走的那段不用还（KI-2283）；上下经过短的一行，横向的位置留着。这期间不把光标的移动告诉系统，松手时补一次，否则系统会结束这次拖动。
 6. **密码**：会话是密码时，系统刚交来的字在控件重报镜像之前也先换成 `*`。
 7. **键盘的种类**：数字用只有数字的键盘，它没有回车键，所以写了 `action` 时换成数字和标点；小数总用数字和标点，因为小数键盘没有负号。拼写检查关（没有人画那条红线），行内预测关（它对系统来说是组合中的文字）。
 8. **高度**：只有和屏幕一样宽、贴着底边的键盘算遮挡，接着硬件键盘时的快捷栏也算；浮动的、拆开的不算。动画的曲线不公开，所以让一个看不见的视图跟系统的键盘用同一条曲线变高，每帧读它现在的高度。用户自己收起键盘以后，要碰了屏幕才再弹出。
 9. **`TextField` 的三个新属性**，两个系统都用：`keyboard`（`text`、`email`、`url`、`number`、`decimal`、`search`）、`enterKey`（`default`、`done`、`next`、`search`、`send`、`go`）、`autocorrect`；`TextArea` 有 `autocorrect`。§5.1 的配置以前只能由自己写的控件给。`enterKey` 是 `next` 时回车到下一个控件，是 `done` 时收起键盘；`onSubmit` 里设 `handled` 就都不做。有焦点时改 `password` 或这三个，会话马上跟着变。
+10. **删除键**（2026-12-31，KI-2284）：键盘先往回数一个 UTF-16 单位、选中、再叫 `deleteBackward`，所以选区的头尾可能在一个字的中间，要扩到整个字。什么算一个照系统的输入框：U+0530 到 U+194F 一个码位一个码位删，别的按用户看见的一个删。规则是 `lnv_mobile_text_back_`，对不对由检查程序和 `UITextField` 对照。桌面上的 Backspace 不变（§3 的 `MOVE_PREV`，RFC-0008）。
+11. **查毛病用的跟踪**：系统叫了哪个函数、从几到几、多长，写成 `LNV_LOG_TRACE`、模块 `ime`；从不写内容，密码框只写函数名。
 
 ---
 
@@ -781,7 +792,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
   - **iOS 上写的是我们自己的临时文件**，关闭时才在 `NSFileCoordinator` 里换掉用户的文件：在同一个盘上的 `NSItemReplacementDirectory` 里放好完整的新文件，再 `replaceItemAtURL:`，所以旧文件要么原样，要么整个换成新的。换不成时（没有权限、网盘或别的程序提供的文件夹不支持，错误各不相同），除了空间不够，都先留一份旧的再原地写，写失败就写回去；两条路都不成时报后一条的原因。整段放在后台任务里，切到后台也能写完。有一次写失败就不动旧文件。
   - **还在云上的文件**：别的线程上打开会等它下载；在界面线程上只启动下载，返回 `LNV_ERR_BUSY`，应用过一会儿再试。别的程序正占着文件时，界面线程最多等 1 秒，也是 `LNV_ERR_BUSY`。
   - iOS 同时只能有一个文件对话框，第二个返回 `LNV_ERR_BUSY`。`SAVE` 时系统要求先有文件，所以用户选好以后那里已经有一个空文件；`default_location` 只用最后一段当名字，没有扩展名就用第一个过滤器的。
-  - Android 的 `content:` 还没有做，返回 `LNV_ERR_UNSUPPORTED`（文件对话框也没有）。
+  - **Android（2026-12-31，`T7-AND-01`）**：文件属于别的程序，打开时由它给，可能先从网上取。所以在界面线程上最多等 1 秒（写已经在那里的文件最多 9 秒），没好就返回 `LNV_ERR_BUSY`，在后台接着取，同一个调用再来一次就拿到；别的线程直接等。写用 `"wt"`，不用 `"w"`（那样长的换成短的会留下旧的尾巴）。给的不是文件而是管道时，先拷进一个已经删掉的临时文件，所以可以跳着读。写是直接写进去的，写到一半失败，旧文件就没有了：系统没有给别的办法。令牌就是那个 URI，同时向系统要长期权限，要不到返回 `LNV_ERR_ACCESS_DENIED`。同时只能有一个文件对话框，第二个返回 `LNV_ERR_BUSY`；`FOLDER` 返回 `LNV_ERR_UNSUPPORTED`。
 
 ---
 
@@ -918,8 +929,10 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 
 | 平台 | 帧节拍机制 | 60 / 90 / 120 Hz 支持 | 静止零空转保证 |
 |---|---|---|---|
-| Android | `AChoreographer_postFrameCallback64`（API 29+；API 26–28 用 `AChoreographer_postFrameCallback`） | 默认跟随系统刷新率（60 / 90 / 120 Hz） | 仅在 `lnv_ui_needs_frame() || frame_mode == CONTINUOUS || 动画/惯性滑行活跃` 时注册下一帧回调；静止时不调用 `postFrameCallback`，Lunivect 线程阻塞在等待唤醒处零 CPU 休眠 |
+| Android | `AChoreographer_postFrameCallback64`（API 29+；API 26–28 用 `AChoreographer_postFrameCallback`） | 画面在动时向系统要屏幕的最高档（窗口设了帧率上限时是不低于它的整除数），一秒没有新画面就放掉：API 31 起 `ANativeWindow_setFrameRateWithChangeStrategy`（只在不闪时换），API 30 `ANativeWindow_setFrameRate`，再早跟随系统。给不给由系统定：手机给 120，平板的厂商把整台机器压在 60（`KI-2275`） | 仅在 `lnv_ui_needs_frame() || frame_mode == CONTINUOUS || 动画/惯性滑行活跃` 时注册下一帧回调；静止时不调用 `postFrameCallback`，Lunivect 线程阻塞在等待唤醒处零 CPU 休眠 |
 | iOS | `CADisplayLink`（主 RunLoop `NSRunLoopCommonModes`） | iOS 15+ 设 `preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120)`，窗口设了帧率上限时换成屏幕速度的整除数里不低于上限的最小一个，不低于每秒 20 次；**iPhone 120 Hz 必须在 `Info.plist` 中声明 `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`**（否则系统锁定 60 Hz，见 §10） | 静止时设 `displayLink.paused = YES`，有输入或请求帧时解除暂停 |
+
+**画布拿不到时**（2026-12-31，KI-2281，所有后端）：等一张画布花了 0.9 秒以上，或者后端说现在没有，就不再每帧去要，歇 0.5、1、2、4 秒再试；屏幕用上了哪一帧、窗口变了大小、回到前台或得到焦点，马上恢复。回到前台后第一帧要是屏幕说没用上，再画一次，最多一次（KI-2285）。
 
 ### 8.5 屏幕方向、触觉反馈、音频焦点/路由、系统字体缩放与外接输入设备
 
@@ -1009,7 +1022,13 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
   4. **到后台**：`Info.plist` 没有 `UIBackgroundModes: audio` 时当场停设备，回前台自动接着放；有就不停，能不能出声由系统按类别定（`AMBIENT` 不能）。
   5. **`lnv_app_set_timer`（新的公共接口）**：后台没有帧，照看播放器、换下一首要有人叫。每个 App 一个，间隔 1 毫秒到一年，错过的不补。桌面上窗口最小化时一样有用。
   6. **会话的类别由应用定**，没有定过时 `LnvMediaControlsDesc.enable_bg_audio` 当作 `PLAYBACK`。
-  7. Android 还没有：`lnv_platform_set_audio_session` 返回 `LNV_ERR_NOT_IMPLEMENTED`，不发这两个事件（音频焦点和 `ACTION_AUDIO_BECOMING_NOISY`，归 `T7-AND-01`）。
+  7. **Android 照上面六条做（2026-12-31，`T7-AND-01`）**，规则是同一份 C（`audio_session.c`），下面只写不同的：
+     - 第一次放声音时请求 `AUDIOFOCUS_GAIN`，没有东西放 3 秒以后停设备；焦点留到最后一个输出关掉。
+     - **三种失去分开**：短暂失去（来电、闹钟、导航）停在原处，系统还回来时接着放；**永久失去**（别的播放器开始放）停下，不再自己接着放，用户再按播放时重新请求；**可以压低**的由系统压（API 26 起），我们不停也不再压一遍，应用不会听说。
+     - 拔耳机（`ACTION_AUDIO_BECOMING_NOISY`）停下，不自动继续。
+     - 到后台：清单里没有 `mediaPlayback` 类型的服务时停设备，回前台接着放；有就不停。
+     - `AMBIENT` 不请求焦点，别人放声音也不停它。正在放的时候换用途当场生效：换成 `AMBIENT` 就还掉焦点，换回来马上去要，要不到按被拿走处理；别人正拿着焦点时，等他们还了再说。`RECORD` 和 `PLAYBACK` 一样请求焦点，录音本身还没有（`Audio` 没有录音）。
+     - **Java 从 Core 拿**：`lunivect/core/android.h` 的 `lnv_android_set_java(vm, activity)`。用 Platform 的程序不用管，建平台时自动说；只用 Audio 的程序自己说一次，没说就照放，只是不请求焦点。`Audio` 因此不依赖 `Platform`。
 
 #### 8.5.3 系统字体缩放（扩展 `RFC-0026` `LnvSystemPrefs`）
 
@@ -1039,7 +1058,9 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 - **锁定方向**：`Info.plist` 不允许的方向返回 `LNV_ERR_UNSUPPORTED`（交给 UIKit 会崩）。iOS 16 起用 `requestGeometryUpdate`，15 用旧办法。`LANDSCAPE` 是两个横向里的一个，已经横着就不翻。
 - **触觉**：iPhone 有，iPad 返回 `LNV_ERR_UNSUPPORTED`，`caps_ex.haptics` 说的就是这个。
 - **`open_url`**：打不开（没有邮件程序）时系统过后才说，只写一条日志。
-- Android 一列里剪贴板的 HTML 和图片、文件对话框、`open_url` 等还没有的，见 `docs/status/feature-matrix.md`。
+- **Android 一列**也照这张表做完了（2026-12-31，`T7-AND-01`），由 `org.lunivect.platform.LnvSystem` 做；没有这个类的程序，这些函数返回 `LNV_ERR_UNSUPPORTED`。写图片到剪贴板要清单里有 `LnvClipProvider`（AAR 带着）。
+- **`window_raise`**：两边都是 `LNV_ERR_UNSUPPORTED`：程序不能自己到前面来，到了前面窗口就占满屏幕。
+- **`set_keep_awake`**：两边都只有 `DISPLAY`；`SYSTEM` 返回 `LNV_ERR_UNSUPPORTED`。
 
 下表穷举 `include/lunivect/platform.h`（含 `RFC-0026` 已定案桌面集成函数）在 Android 与 iOS 上的确定性行为（`正常` = 按契约工作；`空操作 LNV_OK` = 无副作用返回 `LNV_OK`；`UNSUPPORTED` = 返回 `LNV_ERR_UNSUPPORTED`）：
 
@@ -1058,7 +1079,10 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 | `window_minimize` | 正常（`moveTaskToBack(true)`，`LNV_OK`） | `UNSUPPORTED` | iOS HIG 禁止应用主动退后台 |
 | `window_maximize` / `window_restore` / `window_is_maximized` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | 移动端主窗口已处于正常显示态，`restore` 空操作返回 `LNV_OK` 保障桌面代码兼容 |
 | `window_set_fullscreen` | 正常（沉浸式隐藏/显示系统栏，`LNV_OK`） | 正常（隐藏/显示状态栏与 Home 指示条，`LNV_OK`） | 通过 `WindowInsetsControllerCompat` / `UIViewController` 控制 |
-| `window_set_background` | `UNSUPPORTED` | 正常 | 窗口还没画、转屏时看见的底色；iOS 上状态栏的字也跟着它选深浅 |
+| `window_set_background` | 正常 | 正常 | 窗口还没画、转屏时看见的底色；状态栏的字也跟着它选深浅 |
+| `window_raise` | `UNSUPPORTED` | `UNSUPPORTED` | 见上 |
+| `set_keep_awake`（`DISPLAY` / `SYSTEM`） | 正常 / `UNSUPPORTED` | 正常 / `UNSUPPORTED` | 见上 |
+| `set_audio_session` | 正常 | 正常 | §8.5.2 |
 | `window_set_icon` / `set_always_on_top` / `set_parent` / `set_modal` / `set_hit_test` / `set_a11y_get_object` | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | 桌面多窗/自绘标题栏/Win32 UIA 专用 |
 | `window_set_cursor` | 空操作 `LNV_OK`（外接鼠标时可选映射 `PointerIcon`） | 空操作 `LNV_OK` | `LnvPlatformCaps::cursors = false` |
 | `window_set_text_input` / `window_set_text_input_ex` | 正常（`GameTextInput`） | 正常（`UITextInput`） | 见 §5 镜像同步协议 |
@@ -1066,7 +1090,7 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 | `clipboard_set_data` / `get_data`（`text/html`） | 正常（`ClipData.newHtmlText`） | 正常（`public.html`） | HTML 片段互通 |
 | `clipboard_set_data` / `get_data`（`image/*`）及 `set/get_image_rgba8` | 正常（读：经 `ContentResolver` 直接打开 `content://` 图片 URI，零应用配置；写：由 AAR 内置 `${applicationId}` 前缀 `ContentProvider` 经 manifest merger 自动合并提供，仅未用 AAR 且未声明该 provider 时返回 `UNSUPPORTED`） | 正常（`public.png` / `image/bmp` 桥接） | Android 1.0 完整支持图片剪贴板读写 |
 | `clipboard_has_format` / `list_formats` / `clear` | 正常（覆盖上述受支持类型；未支持自定义二进制 MIME 写返回 `UNSUPPORTED`） | 正常 | — |
-| `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写（§7）；Android 还没有 |
+| `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写（§7） |
 | `show_file_dialog`（`FOLDER`） | **`UNSUPPORTED`（1.0）** | **`UNSUPPORTED`（1.0）** | 1.0 不支持移动端目录选择器 |
 | `display_count` / `display_info` / `display_info_ex` | 正常 | 正常 | `usable_bounds` 扣除安全区，`refresh_rate` 上报 60/90/120 Hz |
 | `system_theme` / `system_prefs` / `preferred_locales` / `default_text_direction` | 正常 | 正常 | `system_prefs` 含 `font_scale` 与 `reduced_motion` / `high_contrast` / `reduced_transparency` |
@@ -1105,9 +1129,10 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
      - 对 APK 内未压缩 `.so` 额外检查其在 zip 内的文件偏移满足 `offset % 16384 == 0`；
      - 接入 `.github/workflows/ci.yml` 与 `tools/release/check_release.py` 硬门禁；
    - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`AndroidManifest.xml` 包名 `org.lunivect.sdk`、Prefab 包名 `lunivect`，未来发布 Maven 时沿用同一套坐标；不含 `<activity>` 声明）：
-     - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.LnvBackHelper`；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
+     - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.*` 的全部类；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
      - Prefab 模块一 `lunivect`：`jni/{arm64-v8a,x86_64}/liblunivect.so`（`static: false`、`stl: "none"`）+ 公开头文件。
      - Prefab 模块二 `lunivect_android_entry`：`libs/android.{arm64-v8a,x86_64}/liblunivect_android_entry.a`（`static: true`，`stl: "c++_static"`，含 `backend_android_entry.c` 与锁定版 `lnv_agdk`），在 `LNV_ANDROID_DEFAULT_ENTRY=ON` 时导出 `GameActivity_onCreate`，在 `ON`/`OFF` 下均提供 `lnv_android_entry_default_agdk_ops()`，并经 `LnvAndroidAgdkOps` / `lnv_platform_android_entry_start` / `lnv_platform_android_attach_activity_ex`（`@stability experimental`，Claude 2026-12-21 确认）桥接 `liblunivect.so`。消费方必须使用 **`ANDROID_STL=c++_static`**，1.0 不支持 `c++_shared` 消费方。
+     - `proguard.txt`（2027-01-01）：上面的 Java 类和 `GameActivity` 按名字找的两个 AndroidX 类不许删、不许改名，消费方的 R8 自动照着做（KI-2298）。用法和三个完整的程序见 `docs/guides/10-android-app.md`、`examples/android-app`。
 
 ### 10.2 iOS：UIKit / Metal / ProMotion 120 Hz / `PrivacyInfo.xcprivacy` / `XCFramework`
 

@@ -418,6 +418,16 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/guides/own_filter.md:1: unknown API identifier 'lnv_not_there'")
         (self.t.root / "docs/guides/own_filter.md").unlink()
 
+        # So are the Java classes that a manifest names, and the library of GameActivity.
+        self.t.write("docs/guides/android.md", "`org.lunivect.platform.LnvThing`, `lnv_agdk`\n")
+        self.assertFlags("docs/guides/android.md:1: unknown API identifier 'LnvThing'")
+        self.t.write("src/platform/android/java/org/lunivect/platform/LnvThing.java", "/* LnvOther */\npublic final class LnvThing {}\n")
+        self.t.write("third_party/CMakeLists.txt", "add_library(lnv_agdk STATIC a.c)\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("docs/guides/android.md", "`LnvOther`\n")
+        self.assertFlags("docs/guides/android.md:1: unknown API identifier 'LnvOther'")
+        (self.t.root / "docs/guides/android.md").unlink()
+
         # So is the function that compiles .svg files, but not what its file only talks about.
         self.t.write("docs/guides/icons.md", "`lnv_add_svg(my-app)`\n")
         self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_add_svg'")
@@ -772,7 +782,7 @@ class CheckRepoTest(unittest.TestCase):
 
     def test_hlsl_components(self):
         head = "// SPDX-License-Identifier: MIT\n"
-        self.t.write("src/core/ok.hlsl", head + "// not [i >> 2][i & 3]\nfloat a = v[i >> 2].x + w[j][0] + w[j][ 3u ] + u[k[i]];\n/* a[i]\n [j] */\n")
+        self.t.write("src/core/ok.hlsl", head + "// not [i >> 2][i & 3]\nfloat a = v[i >> 2].x + w[j][0] + w[j][ 3u ] + u[k[i]];\n/* a[i]\n [j] */\n[[vk::a]] [[vk::b(0)]] int c;\n")
         self.assertEqual(self.t.errors(), [])
         self.t.write("src/core/bad.hlsli", head + "float a = v[i >> 2][i & 3];\nfloat b = v[0] [j];\n")
         found = self.t.errors()
@@ -849,6 +859,16 @@ class CheckRepoTest(unittest.TestCase):
             self.assertEqual(self.t.errors(), [], (init, more))
         self.t.write("src/core/use.c", use % ("", "    if (d) "))
         self.assertFlags("src/core/use.c:4: caps goes to lnv_caps_get with whatever was in its `size`")
+
+    def test_macros_of_two_files(self):
+        one, two = "src/core/one.c", "src/core/two.c"
+        self.t.write(one, SPDX + "#define LNV_ONE_ 1u  /* a */\n#if defined(_WIN32)\n#  define LNV_SAME_(a) \\\n    (a)\n#endif\n")
+        self.t.write(two, SPDX + "#define LNV_ONE_ 1u\n#define LNV_SAME_(a) (a)\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write(two, SPDX + "#if defined(__APPLE__)\n#  define LNV_ONE_(what) f_##what\n#endif\n")
+        self.assertFlags("src/core/one.c, src/core/two.c: LNV_ONE_ is a macro in each of them, and not the same")
+        self.t.write(two, SPDX + "#define LNV_ONE_ 2u\n#undef LNV_ONE_\n")
+        self.assertEqual(self.t.errors(), [])
 
     def test_property_without_a_type(self):
         mods = json.loads(json.dumps(MODULES))

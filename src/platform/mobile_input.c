@@ -249,6 +249,7 @@ float lnv_mobile_keyboard_cover_(LnvRect window, LnvRect screen, LnvRect keyboar
 
 #define MI_ANSWER_NS (100 * LNV_NS_PER_MS)     /* an arrow that changes nothing gets none */
 #define MI_EDGE_NS (45 * LNV_NS_PER_MS)        /* the text goes under a caret that stands at the edge: not with every frame */
+#define MI_STEP 0.6f                           /* of a character or a line: as far as that the finger goes before the caret does */
 
 static float mi_mid_x_(const LnvRect *r)
 {
@@ -271,9 +272,19 @@ void lnv_mobile_drag_begin_(LnvMobileDrag_ *d, const LnvMobileText_ *t, bool lin
     d->caret = t->caret;
     d->want_x = mi_mid_x_(&t->caret);
     d->want_y = d->line_y = mi_mid_y_(&t->caret);
-    d->line_h = fmaxf(t->caret.h * 1.2f, 8.0f);
-    d->char_w = fmaxf(t->caret.h * 0.5f, 4.0f);
+    d->line_h = d->line_h_was = fmaxf(t->caret.h * 1.2f, 8.0f);
+    d->char_w = d->char_w_was = fmaxf(t->caret.h * 0.5f, 4.0f);
     d->revision = t->revision;
+}
+
+/* The finger has gone on, or is on its way back from the farthest place. */
+static void mi_out_(LnvMobileDrag_ *d)
+{
+    const float back = (d->out_x - d->want_x) * (float)d->out_way_x, most = d->line_h * 0.5f;
+    if (back <= 0.0f) d->out_x = d->want_x;
+    /* Whether it goes back to the side or down over a short line with a little to the side shows in the last bit of the way. */
+    d->out_x_line = back <= 2.0f ? d->want_y : fmaxf(d->want_y - most, fminf(d->out_x_line, d->want_y + most));
+    if ((d->out_y - d->want_y) * (float)d->out_way_y <= 0.0f) d->out_y = d->want_y;
 }
 
 void lnv_mobile_drag_move_(LnvMobileDrag_ *d, float x, float y)
@@ -283,10 +294,8 @@ void lnv_mobile_drag_move_(LnvMobileDrag_ *d, float x, float y)
     d->want_y += y - d->finger_y;
     d->finger_x = x;
     d->finger_y = y;
-    if (d->between && fabsf(d->want_x - d->shut_at_x) > 2.0f) d->between = false;
-    /* The way is free again as soon as the finger turns back. */
-    if (d->shut_x != 0 && (d->want_x - d->shut_at_x) * (float)d->shut_x < -2.0f) d->shut_x = 0;
-    if (d->shut_y != 0 && (d->want_y - d->shut_at_y) * (float)d->shut_y < -2.0f) d->shut_y = 0;
+    if (d->between && fabsf(d->want_x - d->between_x) > 2.0f) d->between = false;
+    mi_out_(d);
 }
 
 void lnv_mobile_drag_end_(LnvMobileDrag_ *d)
@@ -294,10 +303,25 @@ void lnv_mobile_drag_end_(LnvMobileDrag_ *d)
     d->on = false;
 }
 
-static void mi_shut_x_(LnvMobileDrag_ *d, int32_t way)
+/* On its way back the finger has gone as far as the caret goes with one arrow: from here on the two go together again. */
+static void mi_turn_(LnvMobileDrag_ *d, const LnvMobileText_ *t)
 {
-    d->shut_x = way;
-    d->shut_at_x = d->want_x;
+    const float back_x = (d->out_x - d->want_x) * (float)d->out_way_x, back_y = (d->out_y - d->want_y) * (float)d->out_way_y;
+    if ((d->shut_x != 0 || d->edge_x != 0) && back_x > d->char_w * MI_STEP && (!d->lines || back_x > fabsf(d->want_y - d->out_x_line))) {
+        d->want_x = mi_mid_x_(&t->caret) - back_x * (float)d->out_way_x;
+        d->shut_x = d->edge_x = 0;
+        d->between = false;
+    }
+    if ((d->shut_y != 0 || d->edge_y != 0) && back_y > d->line_h * MI_STEP) {
+        d->want_y = mi_mid_y_(&t->caret) - back_y * (float)d->out_way_y;
+        d->shut_y = d->edge_y = 0;
+    }
+}
+
+/* Nothing more goes that way: there is nothing, or the text went by under a caret at the edge and the finger has begun to turn back. */
+static bool mi_shut_(int32_t way, int32_t shut, int32_t edge, int32_t out_way, float out, float want)
+{
+    return shut == way || (edge == way && (out - want) * (float)out_way > 2.0f);
 }
 
 static void mi_arrows_(LnvPlatform *p, uint32_t window_id, LnvMobileDrag_ *d, const LnvMobileText_ *t, int64_t now, int32_t way_x,
@@ -310,9 +334,30 @@ static void mi_arrows_(LnvPlatform *p, uint32_t window_id, LnvMobileDrag_ *d, co
     d->asked_ns = now;
     d->revision = t->revision;
     d->caret = t->caret;
+    d->len = t->len;
+    d->at = t->sel_start;
     d->way_x = way_x;
     d->way_y = way_y;
     d->many = many;
+}
+
+/* How many characters the caret has gone by. At an end that is less than there were arrows, which only the text can tell. */
+static uint32_t mi_went_(const LnvMobileDrag_ *d, const LnvMobileText_ *t)
+{
+    const uint32_t from = d->at < t->sel_start ? d->at : t->sel_start, to = d->at < t->sel_start ? t->sel_start : d->at;
+    uint32_t i, n = 0u;
+    if (!t->mirrored || t->len != d->len || to > t->len) return d->many;
+    for (i = from; i < to && n < d->many; ++i) n += ((unsigned char)t->text[i] & 0xC0u) != 0x80u ? 1u : 0u;
+    return n > 0u ? n : d->many;
+}
+
+/* The text says that the line ends here, where it is known. An arrow would go around the end into the next line and have to come back. */
+static bool mi_line_ends_(const LnvMobileText_ *t, int32_t way)
+{
+    const uint32_t at = t->sel_start;
+    if (!t->mirrored || t->sel_end != at || at > t->len) return false;
+    if (way > 0) return at < t->len && (t->text[at] == '\n' || t->text[at] == '\r');
+    return at > 0u && t->text[at - 1u] == '\n';
 }
 
 /* The caret has gone somewhere, or not. */
@@ -322,31 +367,49 @@ static void mi_learn_(LnvMobileDrag_ *d, const LnvMobileText_ *t, int64_t now, b
     const bool other_line = fabsf(gone_y) > d->line_h * 0.5f;
     d->asked = false;
     if (!answered) {                                    /* the beginning or the end of the text */
-        if (d->way_x != 0) mi_shut_x_(d, d->way_x);
+        if (d->way_x != 0) {
+            d->shut_x = d->way_x;
+            d->char_w = d->char_w_was;                  /* the arrows before these may not all have gone anywhere */
+        }
         if (d->way_y != 0) {
             d->shut_y = d->way_y;
-            d->shut_at_y = d->want_y;
+            d->line_h = d->line_h_was;
         }
         return;
     }
     if (d->way_y != 0) {
         const float pitch = fabsf(gone_y) / (float)d->many;
         d->line_y = mi_mid_y_(&t->caret);
-        if (pitch > d->line_h * 0.5f && pitch < d->line_h * 3.0f) d->line_h = pitch;
-    } else if (!other_line && fabsf(gone_x) > 0.0f) {
-        d->char_w = fmaxf(2.0f, fminf(fabsf(gone_x) / (float)d->many, d->line_h * 2.0f));
-        /* One arrow has gone past the finger: it is between two characters, and the other way would go past it again. */
-        if (d->many == 1u && (d->want_x - mi_mid_x_(&t->caret)) * (float)d->way_x <= 0.0f) {
-            d->between = true;
-            d->shut_at_x = d->want_x;
+        d->edge_y = fabsf(gone_y) < 0.5f ? d->way_y : 0;
+        if (d->edge_y != 0) {
+            d->line_h = d->line_h_was;
+            d->not_before_ns = now + MI_EDGE_NS;
+        } else if (pitch > d->line_h * 0.5f && pitch < d->line_h * 3.0f) {
+            d->line_h_was = d->line_h;
+            d->line_h = pitch;
         }
+        return;
     }
-    if (d->way_y != 0 ? fabsf(gone_y) < 0.5f : fabsf(gone_x) < 0.5f && !other_line) d->not_before_ns = now + MI_EDGE_NS;
+    if (other_line || (d->lines && fabsf(mi_mid_y_(&t->caret) - d->line_y) > d->line_h * 0.5f)) return;      /* of another line: other characters */
+    d->edge_x = fabsf(gone_x) < 0.5f ? d->way_x : 0;
+    if (d->edge_x != 0) {
+        d->char_w = d->char_w_was;                      /* it had come to the edge with the arrows before these */
+        d->not_before_ns = now + MI_EDGE_NS;
+        return;
+    }
+    d->char_w_was = d->char_w;
+    d->char_w = fmaxf(2.0f, fminf(fabsf(gone_x) / (float)mi_went_(d, t), d->line_h * 2.0f));
+    /* One arrow has gone past the finger: it is between two characters, and the other way would go past it again. */
+    if (d->many == 1u && (d->want_x - mi_mid_x_(&t->caret)) * (float)d->way_x <= 0.0f) {
+        d->between = true;
+        d->between_x = d->want_x;
+    }
 }
 
 bool lnv_mobile_drag_step_(LnvPlatform *p, uint32_t window_id, LnvMobileDrag_ *d, const LnvMobileText_ *t, int64_t now)
 {
     float far_x, far_y;
+    int32_t way;
     if (!d->on) return false;
     if (!t->open) {
         d->on = false;
@@ -357,29 +420,46 @@ bool lnv_mobile_drag_step_(LnvPlatform *p, uint32_t window_id, LnvMobileDrag_ *d
         if (!answered && now - d->asked_ns < MI_ANSWER_NS) return true;
         mi_learn_(d, t, now, answered);
     }
-    if (now < d->not_before_ns) return true;
+    mi_turn_(d, t);
+    if (now < d->not_before_ns && (d->edge_x != 0 || d->edge_y != 0)) return true;
     if (d->lines) {
         const float off_line = mi_mid_y_(&t->caret) - d->line_y;
         if (fabsf(off_line) > d->line_h * 0.5f) {
             /* An arrow to the side has gone around the end of the line: back, and no further this way. */
-            const int32_t way = off_line > 0.0f ? 1 : -1;
-            if (d->shut_x != way) mi_shut_x_(d, way);
+            way = off_line > 0.0f ? 1 : -1;
+            d->shut_x = way;
             mi_arrows_(p, window_id, d, t, now, -way, 0, 1u);
             return true;
         }
         far_y = d->want_y - mi_mid_y_(&t->caret);
-        if (fabsf(far_y) > d->line_h * 0.6f && d->shut_y != (far_y > 0.0f ? 1 : -1)) {
+        way = far_y > 0.0f ? 1 : -1;
+        if (fabsf(far_y) > d->line_h * MI_STEP && !mi_shut_(way, d->shut_y, d->edge_y, d->out_way_y, d->out_y, d->want_y)) {
             const uint32_t many = (uint32_t)fminf(fabsf(far_y) / d->line_h + 0.4f, 4.0f);
-            d->shut_x = 0;                              /* another line, other characters */
+            d->shut_x = d->edge_x = 0;                  /* another line, other characters */
             d->between = false;
-            mi_arrows_(p, window_id, d, t, now, 0, far_y > 0.0f ? 1 : -1, many > 0u ? many : 1u);
+            if (d->edge_y != way) {
+                d->out_way_y = way;
+                d->out_y = d->want_y;
+            }
+            mi_arrows_(p, window_id, d, t, now, 0, way, many > 0u ? many : 1u);
             return true;
         }
     }
     far_x = d->want_x - mi_mid_x_(&t->caret);
-    if (!d->between && fabsf(far_x) > d->char_w * 0.6f && d->shut_x != (far_x > 0.0f ? 1 : -1)) {
+    way = far_x > 0.0f ? 1 : -1;
+    if (!d->between && fabsf(far_x) > d->char_w * MI_STEP && !mi_shut_(way, d->shut_x, d->edge_x, d->out_way_x, d->out_x, d->want_x)) {
         const uint32_t many = (uint32_t)fminf(fabsf(far_x) / d->char_w * 0.75f, 8.0f);
-        mi_arrows_(p, window_id, d, t, now, far_x > 0.0f ? 1 : -1, 0, many > 0u ? many : 1u);
+        if (d->edge_x != way) {
+            d->out_way_x = way;
+            d->out_x = d->want_x;
+            d->out_x_line = d->want_y;
+        }
+        if (d->lines && mi_line_ends_(t, way)) {
+            d->shut_x = way;
+            d->edge_x = 0;
+            return false;
+        }
+        mi_arrows_(p, window_id, d, t, now, way, 0, many > 0u ? many : 1u);
         return true;
     }
     return false;

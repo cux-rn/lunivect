@@ -8,6 +8,9 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#if defined(__ANDROID__)
+#  include <android/log.h>
+#endif
 
 #define LNV_BASE_STR2_(x) #x
 #define LNV_BASE_STR_(x) LNV_BASE_STR2_(x)
@@ -110,13 +113,21 @@ void lnv_panic(const char *file, int line, const char *message)
     }
     fprintf(stderr, "lunivect panic: %s (%s:%d)\n", message ? message : "(null)", file ? file : "?", line);
     fflush(stderr);
+#if defined(__ANDROID__)
+    /* It is in the report of the crash, too. */
+    __android_log_assert(NULL, "Lunivect", "panic: %s (%s:%d)", message ? message : "(null)", file ? file : "?", line);
+#else
     abort();
+#endif
 }
 
 LnvResult lnv_verify_arg_failed_(const char *file, int line, const char *expression)
 {
 #if defined(LNV_DEBUG)
     fprintf(stderr, "lunivect: invalid argument: %s (%s:%d)\n", expression, file, line);
+#  if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_ERROR, "Lunivect", "invalid argument: %s (%s:%d)", expression, file, line);
+#  endif
 #else
     LNV_UNUSED(file);
     LNV_UNUSED(line);

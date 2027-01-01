@@ -22,6 +22,7 @@
  *    buffer; the host submits and reports frame completion.
  */
 #include "../common/gpu_internal.h"
+#include "../common/unseen.h"
 #include "lunivect/core/overflow.h"
 #include "lunivect/gpu_vulkan.h"
 
@@ -36,6 +37,7 @@
 #elif defined(__ANDROID__)
 #  include <android/api-level.h>
 #  include <android/hardware_buffer.h>
+#  include <dlfcn.h>
 #endif
 
 #include "lnv_volk.h"
@@ -49,6 +51,10 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#if LNV_VK_HAS_ANDROID_AHB
+#  include "shaders/generated/picture_plane.h"
+#endif
 
 #if VK_USE_64_BIT_PTR_DEFINES == 1
 #  define LNV_VK_U64(h) ((uint64_t)(uintptr_t)(h))
@@ -98,6 +104,10 @@ typedef struct LnvVkTexture_ {
     VkDeviceMemory external_memory; /* LNV_VK_TEX_AHB_IMPORTED */
     AHardwareBuffer *ahb;           /* retained while imported */
     bool needs_foreign_acquire;     /* first transition acquires from FOREIGN/EXTERNAL (KI-159) */
+    struct LnvVkTexture_ *picture;  /* an owned one: the plane is still to be copied out of this (init_pending) */
+    float copy[6];                  /* and with these constants of picture_plane.hlsl */
+    uint32_t picture_refs;          /* a picture: so many planes are still to be copied */
+    uint32_t picture_kind;          /* and its place in LnvVk_::kinds */
 #endif
     VkImageView view;              /* all mips, for sampling */
     VkImageView rt_view;           /* mip 0, for rendering */
@@ -113,6 +123,20 @@ typedef struct LnvVkTexture_ {
     uint64_t busy_frame;
     struct LnvVkSwapchain_ *swapchain;
 } LnvVkTexture_;
+
+#if LNV_VK_HAS_ANDROID_AHB
+/* How pictures of a format are read whose layout only the driver knows. The numbers come out as they are stored. */
+#define LNV_VK_PICTURE_KINDS 8u
+typedef struct LnvVkPictureKind_ {
+    uint64_t external;             /* VkExternalFormatANDROID; 0: `format` says it */
+    VkFormat format;
+    VkSamplerYcbcrConversion conversion;
+    VkSampler sampler;
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout layout;
+    VkPipeline pipelines[4];       /* for textures of R8, RG8, R16, RG16 */
+} LnvVkPictureKind_;
+#endif
 
 typedef struct LnvVkShader_ {
     VkShaderModule module;
@@ -156,6 +180,8 @@ typedef struct LnvVkSwapchain_ {
     VkExtent2D surface_extent;
     uint64_t present_id;           /* VK_KHR_present_id: id of the last present */
     bool slot_ready;               /* swapchain_wait already waited for present_id */
+    uint32_t time_id;              /* VK_GOOGLE_display_timing: what the last present is called; never 0 */
+    LnvGpuUnseen_ unseen;          /* used if the device has that */
 } LnvVkSwapchain_;
 
 /* Per frame slot (frame % frames_in_flight). */
@@ -212,13 +238,18 @@ typedef struct LnvVk_ {
     VkDebugUtilsMessengerEXT messenger;
     VmaAllocator vma;
     bool surface_color_spaces;     /* VK_EXT_swapchain_colorspace is enabled on the instance */
-    bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
+    bool swapchain_ext, present_wait, display_timing, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
     bool queue_supports_compute, draw_indirect_first_instance, storage_image_write_no_fmt;
 #if LNV_VK_HAS_ANDROID_AHB
     bool ahb_ext;
     bool foreign_ext;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID vkGetAndroidHardwareBufferPropertiesANDROID;
+    bool ycbcr;                    /* the feature samplerYcbcrConversion */
+    LnvVkPictureKind_ kinds[LNV_VK_PICTURE_KINDS];
+    uint32_t kind_count;
+    LnvVkTexture_ *last_picture;   /* the second plane is copied out of the same image as the first; NULL: that is done */
 #endif
+    VkPipelineCache made;          /* of every pipeline so far (RFC-0060); NULL: the driver did not want one */
     PFN_vkCmdBeginRendering begin_rendering;
     PFN_vkCmdEndRendering end_rendering;
     VkPhysicalDeviceProperties props;
@@ -649,6 +680,11 @@ static void lnv_vk_staging_free_(LnvVk_ *d, LnvVkStaging_ *s)
 
 static void lnv_vk_buffer_free_(LnvVk_ *d, LnvVkBuffer_ *b);
 static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t);
+#if LNV_VK_HAS_ANDROID_AHB
+static void lnv_vk_picture_done_(LnvVk_ *d, LnvVkTexture_ *picture);
+static void lnv_vk_draw_plane_(LnvVk_ *d, const LnvVkTexture_ *t);
+static void lnv_vk_kinds_free_(LnvVk_ *d);
+#endif
 
 static void lnv_vk_defer_(LnvVk_ *d, uint64_t frame, LnvVkDeferredKind_ kind, void *object, const LnvVkStaging_ *staging)
 {
@@ -792,7 +828,8 @@ static LnvResult lnv_vk_alloc_set_(LnvVk_ *d, VkDescriptorSetLayout layout, VkDe
         VkDescriptorSetAllocateInfo ai;
         VkResult vr;
         if (f->pool_used == f->pool_count) {
-            VkDescriptorPoolSize sizes[5];
+            VkDescriptorPoolSize sizes[6];
+            uint32_t size_count = 5u;
             VkDescriptorPoolCreateInfo pi;
             if (!lnv_vk_grow_(d, (void **)&f->pools, &f->pool_cap, f->pool_count + 1u, sizeof(VkDescriptorPool))) {
                 return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
@@ -807,10 +844,16 @@ static LnvResult lnv_vk_alloc_set_(LnvVk_ *d, VkDescriptorSetLayout layout, VkDe
             sizes[3].descriptorCount = LNV_VK_POOL_SETS * 4u;
             sizes[4].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             sizes[4].descriptorCount = LNV_VK_POOL_SETS * 4u;
+#if LNV_VK_HAS_ANDROID_AHB
+            if (d->ycbcr) {        /* for pictures: one of them may take several */
+                sizes[size_count].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                sizes[size_count++].descriptorCount = 64u;
+            }
+#endif
             LNV_VK_ZERO(pi);
             pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             pi.maxSets = LNV_VK_POOL_SETS;
-            pi.poolSizeCount = 5;
+            pi.poolSizeCount = size_count;
             pi.pPoolSizes = sizes;
             vr = d->dt.vkCreateDescriptorPool(d->device, &pi, NULL, &f->pools[f->pool_count]);
             if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateDescriptorPool");
@@ -856,12 +899,24 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     if (d->device != VK_NULL_HANDLE) {
         if (!d->imported) (void)d->dt.vkDeviceWaitIdle(d->device);
         for (i = 0; i < d->init_count; ++i) {   /* initial data never recorded */
+#if LNV_VK_HAS_ANDROID_AHB
+            if (d->inits[i].texture && ((LnvVkTexture_ *)d->inits[i].object)->picture != NULL) {
+                LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
+                lnv_vk_picture_done_(d, t->picture);
+                t->picture = NULL;
+                continue;
+            }
+#endif
             if (d->inits[i].texture) lnv_vk_staging_free_(d, &((LnvVkTexture_ *)d->inits[i].object)->init);
             else lnv_vk_staging_free_(d, &((LnvVkBuffer_ *)d->inits[i].object)->init);
         }
         d->init_count = 0;
         lnv_vk_collect_(d, true);
         lnv_vk_frames_destroy_(d);
+#if LNV_VK_HAS_ANDROID_AHB
+        lnv_vk_kinds_free_(d);
+#endif
+        if (d->made != VK_NULL_HANDLE) d->dt.vkDestroyPipelineCache(d->device, d->made, NULL);
         if (d->vma != NULL) {
             vmaDestroyAllocator(d->vma);
             d->vma = NULL;
@@ -876,6 +931,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     LNV_VK_ZERO(d->dt);
     d->swapchain_ext = false;
     d->present_wait = false;
+    d->display_timing = false;
     d->anisotropy = false;
     d->independent_blend = false;
     d->depth_bias_clamp = false;
@@ -887,7 +943,11 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->ahb_ext = false;
     d->foreign_ext = false;
     d->vkGetAndroidHardwareBufferPropertiesANDROID = NULL;
+    d->ycbcr = false;
+    d->kind_count = 0u;
+    d->last_picture = NULL;
 #endif
+    d->made = VK_NULL_HANDLE;
     d->begin_rendering = NULL;
     d->end_rendering = NULL;
     LNV_VK_ZERO(d->props);
@@ -1239,6 +1299,17 @@ static VkImageView lnv_vk_mip_array_view_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t 
     return v;
 }
 
+#if LNV_VK_HAS_ANDROID_AHB
+/* A plane has been copied out of it, or will not be. */
+static void lnv_vk_picture_done_(LnvVk_ *d, LnvVkTexture_ *picture)
+{
+    if (--picture->picture_refs != 0u) return;
+    if (d->last_picture == picture) d->last_picture = NULL;
+    if (picture->busy_frame > lnv_vk_safe_frame_(d)) lnv_vk_defer_(d, picture->busy_frame, LNV_VK_DEFER_TEXTURE, picture, NULL);
+    else lnv_vk_texture_free_(d, picture);
+}
+#endif
+
 static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t)
 {
     if (t->view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, t->view, NULL);
@@ -1251,6 +1322,7 @@ static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t)
         if (t->external_memory != VK_NULL_HANDLE) d->dt.vkFreeMemory(d->device, t->external_memory, NULL);
         if (t->ahb != NULL) AHardwareBuffer_release(t->ahb);
     }
+    if (t->picture != NULL) lnv_vk_picture_done_(d, t->picture);
 #endif
     if (t->kind != LNV_VK_TEX_SWAPCHAIN) lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
 }
@@ -1613,6 +1685,7 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     VkPipelineLayoutCreateInfo li;
     VkGraphicsPipelineCreateInfo gi;
     LnvVkPipeline_ *p;
+    int64_t began;
     uint32_t i, g, s, stage_count;
     VkResult vr;
     shaders[0] = LNV_VK_PTR(const LnvVkShader_, vsn);
@@ -1814,11 +1887,14 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &dyn;
     gi.layout = p->layout;
-    vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &gi, NULL, &p->pipeline);
+    began = lnv_time_now_ns();
+    vr = d->dt.vkCreateGraphicsPipelines(d->device, d->made, 1, &gi, NULL, &p->pipeline);
     if (vr != VK_SUCCESS) {
         lnv_vk_pipeline_free_(d, p);
         return lnv_vk_fail_(d, vr, "vkCreateGraphicsPipelines");
     }
+    LNV_LOG_DEBUGF(d->ctx, "gpu", "Vulkan: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6,
+                   desc->debug_name != NULL ? desc->debug_name : "");
     *out = LNV_VK_NATIVE(p);
     return LNV_OK;
 }
@@ -1887,7 +1963,7 @@ static LnvResult lnv_vk_compute_pipeline_create(void *self, const LnvGpuComputeP
     ci.stage.module = cs->module;
     ci.stage.pName = cs->entry;
     ci.layout = p->layout;
-    vr = d->dt.vkCreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &ci, NULL, &p->pipeline);
+    vr = d->dt.vkCreateComputePipelines(d->device, d->made, 1, &ci, NULL, &p->pipeline);
     if (vr != VK_SUCCESS) {
         lnv_vk_pipeline_free_(d, p);
         return lnv_vk_fail_(d, vr, "vkCreateComputePipelines");
@@ -1954,6 +2030,13 @@ static void lnv_vk_emit_inits_(LnvVk_ *d)
     for (i = 0; i < d->init_count; ++i) {
         if (d->inits[i].texture) {
             LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
+#if LNV_VK_HAS_ANDROID_AHB
+            if (t->picture != NULL) {
+                lnv_vk_transition_(d, t->picture, 0, 1u, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+                lnv_vk_transition_(d, t, 0, 1u, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
+                continue;
+            }
+#endif
             lnv_vk_transition_(d, t, 0, t->mips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
         }
     }
@@ -1962,6 +2045,12 @@ static void lnv_vk_emit_inits_(LnvVk_ *d)
         if (d->inits[i].texture) {
             LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
             VkBufferImageCopy c;
+#if LNV_VK_HAS_ANDROID_AHB
+            if (t->picture != NULL) {
+                lnv_vk_draw_plane_(d, t);
+                continue;
+            }
+#endif
             LNV_VK_ZERO(c);
             c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             c.imageSubresource.baseArrayLayer = 0;
@@ -1989,6 +2078,14 @@ static void lnv_vk_commit_inits_(LnvVk_ *d, uint64_t frame)
             LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
             t->init_pending = false;
             t->busy_frame = frame;
+#if LNV_VK_HAS_ANDROID_AHB
+            if (t->picture != NULL) {
+                t->picture->busy_frame = frame;
+                lnv_vk_picture_done_(d, t->picture);
+                t->picture = NULL;
+                continue;
+            }
+#endif
             lnv_vk_defer_(d, frame, LNV_VK_DEFER_STAGING, NULL, &t->init);
             LNV_VK_ZERO(t->init);
         } else {
@@ -2009,6 +2106,12 @@ static void lnv_vk_rollback_inits_(LnvVk_ *d)
         if (d->inits[i].texture) {
             LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
             for (m = 0; m < t->mips; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
+#if LNV_VK_HAS_ANDROID_AHB
+            if (t->picture != NULL) {
+                t->picture->layout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
+                t->picture->needs_foreign_acquire = true;
+            }
+#endif
         }
     }
 }
@@ -3117,6 +3220,7 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     memset(s, 0, sizeof(*s));
     s->current = UINT32_MAX;
+    lnv_gpu_unseen_reset_(&s->unseen, 0u);
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
     s->width = desc->width;
     s->height = desc->height;
@@ -3242,13 +3346,39 @@ static LnvResult lnv_vk_swapchain_set_color_space(void *self, LnvGpuNative n, Ln
     return LNV_OK;
 }
 
-/* Frame pacing (RFC-0003): wait until the last presented image is on screen (VK_KHR_present_wait).
- * Without present_wait there is nothing to wait for outside acquire. */
+/* What VK_GOOGLE_display_timing has to say. It tells of each present once; Android does so with the fifth after it, and so never of the
+ * last ones. */
+static void lnv_vk_swapchain_ask_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    VkPastPresentationTimingGOOGLE told[16];
+    uint32_t i, count = (uint32_t)LNV_ARRAY_COUNT(told);
+    VkResult vr;
+    if (s->swapchain == VK_NULL_HANDLE || s->unseen.count == 0u) return;
+    if (lnv_gpu_unseen_wants_refresh_(&s->unseen)) {
+        VkRefreshCycleDurationGOOGLE cycle;
+        LNV_VK_ZERO(cycle);
+        vr = d->dt.vkGetRefreshCycleDurationGOOGLE(d->device, s->swapchain, &cycle);
+        lnv_gpu_unseen_refresh_(&s->unseen, vr == VK_SUCCESS && cycle.refreshDuration <= (uint64_t)INT64_MAX ? (int64_t)cycle.refreshDuration : 0);
+    }
+    vr = d->dt.vkGetPastPresentationTimingGOOGLE(d->device, s->swapchain, &count, told);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return;
+    for (i = 0u; i < count; ++i) {
+        const uint64_t at = told[i].actualPresentTime;
+        lnv_gpu_unseen_told_(&s->unseen, told[i].presentID, at == 0u || at > (uint64_t)INT64_MAX ? -1 : (int64_t)at, 0u);
+    }
+}
+
+/* Frame pacing (RFC-0003): wait until the last presented image is on screen (VK_KHR_present_wait), or on Android until few enough of them
+ * are on their way there (unseen.h). Without either there is nothing to wait for outside acquire. */
 static LnvResult lnv_vk_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
 {
     LnvVk_ *d = lnv_vk_(self);
     LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
     VkResult vr;
+    if (d->display_timing && s->mode == VK_PRESENT_MODE_FIFO_KHR) {
+        lnv_vk_swapchain_ask_(d, s);
+        return lnv_gpu_unseen_sleep_(&s->unseen, timeout_ns);
+    }
     if (!d->present_wait || s->swapchain == VK_NULL_HANDLE || s->present_id == 0 || s->slot_ready) return LNV_OK;
     vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id,
                                    timeout_ns < 0 ? UINT64_MAX : (uint64_t)timeout_ns);
@@ -3287,6 +3417,7 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
             if (vr == VK_ERROR_DEVICE_LOST) return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
         }
         s->slot_ready = false;
+        if (d->display_timing && attempt == 0u) (void)lnv_vk_swapchain_wait(self, n, LNV_NS_PER_SEC);
         sem = s->acquire_sem[s->acquire_next % LNV_VK_ACQUIRE_RING];
         /* Bounded acquire timeout (KI-056): prevents an unmapped/occluded Wayland surface without
          * frame callbacks from deadlocking indefinitely; returns LNV_ERR_BUSY so App skips rendering. */
@@ -3320,6 +3451,8 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
     LnvVkTexture_ *t;
     VkPresentInfoKHR pi;
     VkPresentIdKHR pid;
+    VkPresentTimesInfoGOOGLE times;
+    VkPresentTimeGOOGLE time;
     uint64_t id;
     VkSemaphore wait;
     LnvResult r;
@@ -3351,18 +3484,50 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
         pid.pPresentIds = &id;
         pi.pNext = &pid;
     }
+    if (d->display_timing) {
+        if (++s->time_id == 0u) s->time_id = 1u;
+        time.presentID = s->time_id;
+        time.desiredPresentTime = 0u;    /* as soon as it can */
+        LNV_VK_ZERO(times);
+        times.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE;
+        times.pNext = pi.pNext;
+        times.swapchainCount = 1;
+        times.pTimes = &time;
+        pi.pNext = &times;
+    }
     vr = d->dt.vkQueuePresentKHR(d->queue, &pi);
     s->current = UINT32_MAX;
     if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
         if (d->present_wait) s->present_id++;
+        if (d->display_timing) lnv_gpu_unseen_given_(&s->unseen, true, s->time_id, lnv_time_now_ns());
         if (vr == VK_SUBOPTIMAL_KHR) lnv_vk_handle_suboptimal_(d, s);
         return LNV_OK;
     }
     if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
         s->needs_recreate = true;
+        if (d->display_timing) lnv_gpu_unseen_given_(&s->unseen, false, 0u, lnv_time_now_ns());
         return LNV_OK;
     }
     return lnv_vk_fail_(d, vr, "vkQueuePresentKHR");
+}
+
+static LnvResult lnv_vk_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled, uint64_t present_count)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    if (!d->display_timing) return enabled ? LNV_ERR_UNSUPPORTED : LNV_OK;
+    if (present_count != s->unseen.presents) lnv_gpu_unseen_reset_(&s->unseen, present_count);   /* the first one of a new device */
+    lnv_gpu_unseen_report_(&s->unseen, enabled);
+    return LNV_OK;
+}
+
+static uint32_t lnv_vk_swapchain_poll_present_feedback(void *self, LnvGpuNative n, LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    if (!d->display_timing) return 0u;
+    lnv_vk_swapchain_ask_(d, s);
+    return lnv_gpu_unseen_take_(&s->unseen, out, capacity);
 }
 
 /* ==== GPU timing (RFC-0005) ==================================================================================== */
@@ -3475,6 +3640,53 @@ static LnvResult lnv_vk_timing_read(void *self, uint64_t frame, uint64_t *out_ns
 static void lnv_vk_device_release(void *self);
 static LnvResult lnv_vk_device_recreate(void *self, const void *import, uint64_t completed);
 
+/* ==== What the driver has made of the pipelines (RFC-0060) =========================================================== */
+
+static VkPipelineCache lnv_vk_pipeline_cache_new_(const LnvVk_ *d, const void *data, size_t size, VkResult *out_vr)
+{
+    VkPipelineCacheCreateInfo ci;
+    VkPipelineCache made = VK_NULL_HANDLE;
+    LNV_VK_ZERO(ci);
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    ci.initialDataSize = size;
+    ci.pInitialData = data;
+    *out_vr = d->dt.vkCreatePipelineCache(d->device, &ci, NULL, &made);
+    return *out_vr == VK_SUCCESS ? made : VK_NULL_HANDLE;
+}
+
+static void lnv_vk_pipeline_cache_key(void *self, LnvGpuPipelineCacheKey *out)
+{
+    const LnvVk_ *d = lnv_vk_(self);
+    out->vendor_id = d->props.vendorID;
+    out->device_id = d->props.deviceID;
+    out->driver_version = d->props.driverVersion;
+    memcpy(out->uuid, d->props.pipelineCacheUUID, sizeof(out->uuid));
+}
+
+static LnvResult lnv_vk_pipeline_cache_get(void *self, void *buf, size_t cap, size_t *out_len)
+{
+    const LnvVk_ *d = lnv_vk_(self);
+    size_t n = buf != NULL ? cap : 0u;
+    VkResult vr;
+    *out_len = 0u;
+    if (d->made == VK_NULL_HANDLE) return LNV_OK;
+    vr = d->dt.vkGetPipelineCacheData(d->device, d->made, &n, buf);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkGetPipelineCacheData");
+    *out_len = n;                  /* VK_INCOMPLETE: what has been written can be used all the same */
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_pipeline_cache_set(void *self, const void *data, size_t size)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    VkResult vr;
+    const VkPipelineCache made = lnv_vk_pipeline_cache_new_(d, data, size, &vr);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreatePipelineCache");
+    if (d->made != VK_NULL_HANDLE) d->dt.vkDestroyPipelineCache(d->device, d->made, NULL);
+    d->made = made;
+    return LNV_OK;
+}
+
 static const LnvGpuBackendInterface lnv_vk_iface_ = {
     sizeof(LnvGpuBackendInterface),
     LNV_GPU_BACKEND_VULKAN,
@@ -3515,10 +3727,13 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_format_features,
     lnv_vk_compute_pipeline_create,
     lnv_vk_compute_pipeline_destroy,
-    NULL,   /* swapchain_set_present_feedback (RFC-0033 §3.3: v1 unsupported) */
-    NULL,   /* swapchain_poll_present_feedback */
+    lnv_vk_swapchain_set_present_feedback,
+    lnv_vk_swapchain_poll_present_feedback,
     lnv_vk_surface_color_spaces,
     lnv_vk_swapchain_set_color_space,
+    lnv_vk_pipeline_cache_key,
+    lnv_vk_pipeline_cache_get,
+    lnv_vk_pipeline_cache_set,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -3566,6 +3781,9 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     NULL,   /* swapchain_poll_present_feedback */
     NULL,   /* surface_color_spaces */
     NULL,   /* swapchain_set_color_space */
+    lnv_vk_pipeline_cache_key,
+    lnv_vk_pipeline_cache_get,
+    lnv_vk_pipeline_cache_set,
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -3725,6 +3943,27 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
     }
     return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
 }
+
+#if defined(__ANDROID__)
+/* Qualcomm's drivers read what they have to do for this very program as soon as either API comes into them, and guard that by nothing: a
+ * program has ended there when the system's own drawing thread began with EGL while this one began with Vulkan (KI-2288). Android lets one
+ * thread at a time into eglInitialize, and the second one finds it done. So after this nobody else is in there. */
+static void lnv_vk_egl_first_(void)
+{
+    typedef void *(*GetDisplay)(void *);
+    typedef unsigned (*Initialize)(void *, int32_t *, int32_t *);
+    void *lib = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);          /* it stays: the system has it as well */
+    GetDisplay get = NULL;
+    Initialize init = NULL;
+    void *sym;
+    if (lib == NULL) return;
+    sym = dlsym(lib, "eglGetDisplay");
+    memcpy(&get, &sym, sizeof(get));
+    sym = dlsym(lib, "eglInitialize");
+    memcpy(&init, &sym, sizeof(init));
+    if (get != NULL && init != NULL) (void)init(get(NULL), NULL, NULL);      /* nobody ends it, as the system does not either */
+}
+#endif
 
 static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc)
 {
@@ -3995,7 +4234,7 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     VkExtensionProperties *exts = NULL;
     uint32_t ne = 0;
     size_t exts_bytes = 0;
-    const char *enabled[12];
+    const char *enabled[13];
     uint32_t n_enabled = 0;
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi;
@@ -4004,6 +4243,9 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     VkPhysicalDeviceDynamicRenderingFeaturesKHR fdr;
     VkPhysicalDevicePresentIdFeaturesKHR fpid, fpid_have;
     VkPhysicalDevicePresentWaitFeaturesKHR fpw, fpw_have;
+#if LNV_VK_HAS_ANDROID_AHB
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures fyc;
+#endif
     VkDeviceCreateInfo ci;
     bool core13 = !c->dynamic_rendering_ext;
     void **tail;
@@ -4026,9 +4268,21 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     fpw_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
     have.pNext = &fpid_have;
     fpid_have.pNext = &fpw_have;
+#if LNV_VK_HAS_ANDROID_AHB
+    LNV_VK_ZERO(fyc);
+    fyc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+    fpw_have.pNext = &fyc;
+#endif
     d->it.vkGetPhysicalDeviceFeatures2(c->phys, &have);
     d->present_wait = d->swapchain_ext && lnv_vk_has_ext_(exts, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                       lnv_vk_has_ext_(exts, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) && fpid_have.presentId && fpw_have.presentWait;
+#if defined(LNV_PLATFORM_ANDROID)
+    /* Only there its times are known to be of the clock of lnv_time_now_ns. There the way to the display takes two refreshes at least, so that
+     * to wait for the last present to be seen, as present_wait does, would leave out every second one. */
+    d->display_timing = d->swapchain_ext && lnv_vk_has_ext_(exts, ne, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    if (d->display_timing) d->present_wait = false;
+#endif
+    if (d->display_timing) enabled[n_enabled++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
     if (d->present_wait) {
         enabled[n_enabled++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
         enabled[n_enabled++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
@@ -4042,6 +4296,7 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
             d->foreign_ext = true;
         }
         d->ahb_ext = true;
+        d->ycbcr = fyc.samplerYcbcrConversion == VK_TRUE;
     }
 #endif
     lnv_vk_free_(d, exts, exts_bytes);
@@ -4083,7 +4338,16 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
         fpw.presentWait = VK_TRUE;
         *tail = &fpid;
         fpid.pNext = &fpw;
+        tail = &fpw.pNext;
     }
+#if LNV_VK_HAS_ANDROID_AHB
+    if (d->ycbcr) {
+        fyc.pNext = NULL;
+        *tail = &fyc;
+    }
+#else
+    LNV_UNUSED(tail);
+#endif
     LNV_VK_ZERO(qi);
     qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     qi.queueFamilyIndex = c->queue_family;
@@ -4149,6 +4413,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
     }
     if (d->debug_names && d->it.vkSetDebugUtilsObjectNameEXT == NULL) d->debug_names = false;
+    d->made = lnv_vk_pipeline_cache_new_(d, NULL, 0u, &vr);      /* without one each pipeline is made from the start, as ever */
 
     LNV_VK_ZERO(vf);
     vf.vkGetInstanceProcAddr = d->gipa;
@@ -4265,7 +4530,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     c->max_samplers_per_stage = d->props.limits.maxPerStageDescriptorSamplers < LNV_GPU_MAX_SAMPLER_SLOTS
                                     ? d->props.limits.maxPerStageDescriptorSamplers
                                     : LNV_GPU_MAX_SAMPLER_SLOTS;
-    c->present_wait = d->present_wait;
+    c->present_wait = d->present_wait || d->display_timing;
 #if LNV_VK_HAS_ANDROID_AHB
     if (d->ahb_ext && d->it.vkGetDeviceProcAddr != NULL) {
         d->vkGetAndroidHardwareBufferPropertiesANDROID =
@@ -4408,6 +4673,9 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
 #endif
     } else {
         LnvVkCandidate_ cand;
+#if defined(__ANDROID__)
+        lnv_vk_egl_first_();
+#endif
         if (lnv_volk_load_loader(&d->gipa) != VK_SUCCESS || d->gipa == NULL) {
             r = lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
         }
@@ -4583,6 +4851,433 @@ LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkan
     return r;
 }
 
+#if LNV_VK_HAS_ANDROID_AHB
+/* Decoders give their pictures in a layout of their own (on phones with a Qualcomm chip always, KI-2172), an "external format". Vulkan reads
+ * one only through a sampler that converts, and a pipeline that was made for this sampler. So that everybody else sees two ordinary textures,
+ * the planes are copied out of it once, at the beginning of the next commands. */
+
+static void lnv_vk_kinds_free_(LnvVk_ *d)
+{
+    uint32_t i, k;
+    for (i = 0u; i < d->kind_count; ++i) {
+        LnvVkPictureKind_ *kind = &d->kinds[i];
+        for (k = 0u; k < LNV_ARRAY_COUNT(kind->pipelines); ++k) d->dt.vkDestroyPipeline(d->device, kind->pipelines[k], NULL);
+        d->dt.vkDestroyPipelineLayout(d->device, kind->layout, NULL);
+        d->dt.vkDestroyDescriptorSetLayout(d->device, kind->set_layout, NULL);
+        d->dt.vkDestroySampler(d->device, kind->sampler, NULL);
+        d->dt.vkDestroySamplerYcbcrConversion(d->device, kind->conversion, NULL);
+        LNV_VK_ZERO(*kind);
+    }
+    d->kind_count = 0u;
+}
+
+/* *out: its place in d->kinds, which are kept until the device goes. */
+static LnvResult lnv_vk_picture_kind_(LnvVk_ *d, const VkAndroidHardwareBufferFormatPropertiesANDROID *of, uint32_t *out)
+{
+    const uint64_t external = of->format == VK_FORMAT_UNDEFINED ? of->externalFormat : 0u;
+    LnvVkPictureKind_ *kind;
+    VkExternalFormatANDROID ef;
+    VkSamplerYcbcrConversionCreateInfo cc;
+    VkSamplerYcbcrConversionInfo use;
+    VkSamplerCreateInfo sc;
+    VkDescriptorSetLayoutBinding binding;
+    VkDescriptorSetLayoutCreateInfo dc;
+    VkPushConstantRange range;
+    VkPipelineLayoutCreateInfo pc;
+    VkResult vr;
+    for (*out = 0u; *out < d->kind_count; ++*out) {
+        if (d->kinds[*out].external == external && d->kinds[*out].format == of->format) return LNV_OK;
+    }
+    if (d->kind_count == LNV_VK_PICTURE_KINDS || d->dt.vkCreateSamplerYcbcrConversion == NULL) return LNV_ERR_UNSUPPORTED;
+    if ((of->formatFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0u ||
+        (of->formatFeatures & (VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT | VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT)) == 0u) {
+        return LNV_ERR_UNSUPPORTED;
+    }
+    kind = &d->kinds[d->kind_count];
+    LNV_VK_ZERO(*kind);
+    d->kind_count++;               /* whatever fails: lnv_vk_kinds_free_ takes what is there */
+    kind->external = external;
+    kind->format = of->format;
+    LNV_VK_ZERO(ef);
+    ef.sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID;
+    ef.externalFormat = external;
+    LNV_VK_ZERO(cc);
+    cc.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO;
+    cc.pNext = &ef;
+    cc.format = of->format;
+    cc.ycbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_RGB_IDENTITY;
+    cc.ycbcrRange = VK_SAMPLER_YCBCR_RANGE_ITU_FULL;
+    cc.components = of->samplerYcbcrConversionComponents;
+    cc.xChromaOffset = of->suggestedXChromaOffset;
+    cc.yChromaOffset = of->suggestedYChromaOffset;
+    cc.chromaFilter = VK_FILTER_NEAREST;
+    vr = d->dt.vkCreateSamplerYcbcrConversion(d->device, &cc, NULL, &kind->conversion);
+    if (vr == VK_SUCCESS) {
+        LNV_VK_ZERO(use);
+        use.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO;
+        use.conversion = kind->conversion;
+        LNV_VK_ZERO(sc);
+        sc.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sc.pNext = &use;
+        sc.magFilter = sc.minFilter = VK_FILTER_NEAREST;
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        vr = d->dt.vkCreateSampler(d->device, &sc, NULL, &kind->sampler);
+    }
+    if (vr == VK_SUCCESS) {
+        LNV_VK_ZERO(binding);
+        binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        binding.descriptorCount = 1u;
+        binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        binding.pImmutableSamplers = &kind->sampler;
+        LNV_VK_ZERO(dc);
+        dc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dc.bindingCount = 1u;
+        dc.pBindings = &binding;
+        vr = d->dt.vkCreateDescriptorSetLayout(d->device, &dc, NULL, &kind->set_layout);
+    }
+    if (vr == VK_SUCCESS) {
+        range.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        range.offset = 0u;
+        range.size = (uint32_t)sizeof(((LnvVkTexture_ *)NULL)->copy);
+        LNV_VK_ZERO(pc);
+        pc.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pc.setLayoutCount = 1u;
+        pc.pSetLayouts = &kind->set_layout;
+        pc.pushConstantRangeCount = 1u;
+        pc.pPushConstantRanges = &range;
+        vr = d->dt.vkCreatePipelineLayout(d->device, &pc, NULL, &kind->layout);
+    }
+    if (vr == VK_SUCCESS) return LNV_OK;
+    d->kind_count--;               /* the other kinds stay: only this one goes */
+    d->dt.vkDestroyDescriptorSetLayout(d->device, kind->set_layout, NULL);
+    d->dt.vkDestroySampler(d->device, kind->sampler, NULL);
+    d->dt.vkDestroySamplerYcbcrConversion(d->device, kind->conversion, NULL);
+    LNV_VK_ZERO(*kind);
+    return lnv_vk_fail_(d, vr, "vkCreateSamplerYcbcrConversion");
+}
+
+static int lnv_vk_plane_format_(LnvGpuFormat f)
+{
+    return f == LNV_GPU_FORMAT_R8_UNORM ? 0 : f == LNV_GPU_FORMAT_RG8_UNORM ? 1 : f == LNV_GPU_FORMAT_R16_UNORM ? 2 : 3;
+}
+
+static LnvResult lnv_vk_picture_pipeline_(LnvVk_ *d, LnvVkPictureKind_ *kind, LnvGpuFormat format)
+{
+    static const VkDynamicState moving[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipeline *out = &kind->pipelines[lnv_vk_plane_format_(format)];
+    const VkFormat vf = lnv_vk_format_(format);
+    VkShaderModuleCreateInfo mc;
+    VkPipelineShaderStageCreateInfo stages[2];
+    VkPipelineVertexInputStateCreateInfo vi;
+    VkPipelineInputAssemblyStateCreateInfo ia;
+    VkPipelineViewportStateCreateInfo vp;
+    VkPipelineRasterizationStateCreateInfo rs;
+    VkPipelineMultisampleStateCreateInfo ms;
+    VkPipelineColorBlendAttachmentState att;
+    VkPipelineColorBlendStateCreateInfo cb;
+    VkPipelineDynamicStateCreateInfo dy;
+    VkPipelineRenderingCreateInfo ri;
+    VkGraphicsPipelineCreateInfo gi;
+    VkResult vr;
+    if (*out != VK_NULL_HANDLE) return LNV_OK;
+    LNV_VK_ZERO(stages);
+    LNV_VK_ZERO(mc);
+    mc.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    mc.codeSize = sizeof(lnv_shader_picture_plane_vs_main_spirv);
+    mc.pCode = lnv_shader_picture_plane_vs_main_spirv;
+    vr = d->dt.vkCreateShaderModule(d->device, &mc, NULL, &stages[0].module);
+    if (vr == VK_SUCCESS) {
+        mc.codeSize = sizeof(lnv_shader_picture_plane_fs_main_spirv);
+        mc.pCode = lnv_shader_picture_plane_fs_main_spirv;
+        vr = d->dt.vkCreateShaderModule(d->device, &mc, NULL, &stages[1].module);
+    }
+    if (vr == VK_SUCCESS) {
+        stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].pName = "vs_main";
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].pName = "fs_main";
+        LNV_VK_ZERO(vi);
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        LNV_VK_ZERO(ia);
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        LNV_VK_ZERO(vp);
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        vp.viewportCount = vp.scissorCount = 1u;
+        LNV_VK_ZERO(rs);
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.lineWidth = 1.0f;
+        LNV_VK_ZERO(ms);
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        LNV_VK_ZERO(att);
+        att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        LNV_VK_ZERO(cb);
+        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        cb.attachmentCount = 1u;
+        cb.pAttachments = &att;
+        LNV_VK_ZERO(dy);
+        dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dy.dynamicStateCount = 2u;
+        dy.pDynamicStates = moving;
+        LNV_VK_ZERO(ri);
+        ri.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        ri.colorAttachmentCount = 1u;
+        ri.pColorAttachmentFormats = &vf;
+        LNV_VK_ZERO(gi);
+        gi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        gi.pNext = &ri;
+        gi.stageCount = 2u;
+        gi.pStages = stages;
+        gi.pVertexInputState = &vi;
+        gi.pInputAssemblyState = &ia;
+        gi.pViewportState = &vp;
+        gi.pRasterizationState = &rs;
+        gi.pMultisampleState = &ms;
+        gi.pColorBlendState = &cb;
+        gi.pDynamicState = &dy;
+        gi.layout = kind->layout;
+        {
+            const int64_t began = lnv_time_now_ns();
+            vr = d->dt.vkCreateGraphicsPipelines(d->device, d->made, 1u, &gi, NULL, out);
+            LNV_LOG_DEBUGF(d->ctx, "gpu", "Vulkan: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6, "picture_plane");
+        }
+    }
+    d->dt.vkDestroyShaderModule(d->device, stages[0].module, NULL);
+    d->dt.vkDestroyShaderModule(d->device, stages[1].module, NULL);
+    if (vr == VK_SUCCESS) return LNV_OK;
+    *out = VK_NULL_HANDLE;
+    return lnv_vk_fail_(d, vr, "vkCreateGraphicsPipelines");
+}
+
+/* Into d->cb: `t` is the target, and its picture can be read. */
+static void lnv_vk_draw_plane_(LnvVk_ *d, const LnvVkTexture_ *t)
+{
+    const LnvVkPictureKind_ *kind = &d->kinds[t->picture->picture_kind];
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorImageInfo image;
+    VkWriteDescriptorSet write;
+    VkRenderingAttachmentInfo att;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    LnvResult r = lnv_vk_alloc_set_(d, kind->set_layout, &set);
+    if (r != LNV_OK) {
+        if (d->exec_error == LNV_OK) d->exec_error = r;
+        return;
+    }
+    image.sampler = VK_NULL_HANDLE;
+    image.imageView = t->picture->view;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    LNV_VK_ZERO(write);
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = set;
+    write.descriptorCount = 1u;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image;
+    d->dt.vkUpdateDescriptorSets(d->device, 1u, &write, 0u, NULL);
+    LNV_VK_ZERO(att);
+    att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    att.imageView = t->rt_view;
+    att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    LNV_VK_ZERO(ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = t->width;
+    ri.renderArea.extent.height = t->height;
+    ri.layerCount = 1u;
+    ri.colorAttachmentCount = 1u;
+    ri.pColorAttachments = &att;
+    vp.x = vp.y = vp.minDepth = 0.0f;
+    vp.width = (float)t->width;
+    vp.height = (float)t->height;
+    vp.maxDepth = 1.0f;
+    d->begin_rendering(d->cb, &ri);
+    d->dt.vkCmdBindPipeline(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, kind->pipelines[lnv_vk_plane_format_(t->format)]);
+    d->dt.vkCmdSetViewport(d->cb, 0u, 1u, &vp);
+    d->dt.vkCmdSetScissor(d->cb, 0u, 1u, &ri.renderArea);
+    d->dt.vkCmdBindDescriptorSets(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, kind->layout, 0u, 1u, &set, 0u, NULL);
+    d->dt.vkCmdPushConstants(d->cb, kind->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0u, (uint32_t)sizeof(t->copy), t->copy);
+    d->dt.vkCmdDraw(d->cb, 3u, 1u, 0u, 0u);
+    d->end_rendering(d->cb);
+}
+
+/* The memory of the buffer as an image of `t`, which is zeroed. If it fails, lnv_vk_texture_free_(t) takes what is there. */
+static LnvResult lnv_vk_ahb_image_(LnvVk_ *d, LnvGpuDevice *device, const char *fn, AHardwareBuffer *ahb, const AHardwareBuffer_Desc *desc,
+                                   const VkAndroidHardwareBufferPropertiesANDROID *props,
+                                   const VkAndroidHardwareBufferFormatPropertiesANDROID *of, VkSamplerYcbcrConversion conversion,
+                                   VkFormat view_format, VkImageAspectFlags aspect, LnvVkTexture_ *t)
+{
+    VkExternalFormatANDROID ef;
+    VkExternalMemoryImageCreateInfo ext_ci;
+    VkImageCreateInfo img_ci;
+    VkImportAndroidHardwareBufferInfoANDROID imp_info;
+    VkMemoryDedicatedAllocateInfo ded_ai;
+    VkMemoryAllocateInfo mem_ai;
+    VkSamplerYcbcrConversionInfo use;
+    VkImageViewCreateInfo view_ci;
+    VkPhysicalDeviceMemoryProperties mp;
+    VkResult vr;
+    uint32_t type = 0u;
+    t->kind = LNV_VK_TEX_AHB_IMPORTED;
+    t->vk_format = view_format;
+    t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    t->mips = 1u;
+    t->layers = 1u;
+    t->layout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
+    t->needs_foreign_acquire = true;
+    d->it.vkGetPhysicalDeviceMemoryProperties(d->phys, &mp);
+    while (type < mp.memoryTypeCount && (props->memoryTypeBits & (1u << type)) == 0u) type++;
+    if (type == mp.memoryTypeCount) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: no compatible Vulkan memory type for AHB", fn);
+
+    LNV_VK_ZERO(ef);
+    ef.sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID;
+    ef.externalFormat = of->format == VK_FORMAT_UNDEFINED ? of->externalFormat : 0u;
+    LNV_VK_ZERO(ext_ci);
+    ext_ci.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    ext_ci.pNext = &ef;
+    ext_ci.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    LNV_VK_ZERO(img_ci);
+    img_ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    img_ci.pNext = &ext_ci;
+    img_ci.flags = conversion == VK_NULL_HANDLE ? (VkImageCreateFlags)(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT) : 0u;
+    img_ci.imageType = VK_IMAGE_TYPE_2D;
+    img_ci.format = of->format;
+    img_ci.extent.width = desc->width;
+    img_ci.extent.height = desc->height;
+    img_ci.extent.depth = 1u;
+    img_ci.mipLevels = 1u;
+    img_ci.arrayLayers = 1u;
+    img_ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    img_ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    img_ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    img_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    img_ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    vr = d->dt.vkCreateImage(d->device, &img_ci, NULL, &t->image);
+    if (vr != VK_SUCCESS) {
+        t->image = VK_NULL_HANDLE;
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkCreateImage for AHB failed (%d)", fn, (int)vr);
+    }
+
+    LNV_VK_ZERO(imp_info);
+    imp_info.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
+    imp_info.buffer = ahb;
+    LNV_VK_ZERO(ded_ai);
+    ded_ai.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    ded_ai.pNext = &imp_info;
+    ded_ai.image = t->image;
+    LNV_VK_ZERO(mem_ai);
+    mem_ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mem_ai.pNext = &ded_ai;
+    mem_ai.allocationSize = props->allocationSize;
+    mem_ai.memoryTypeIndex = type;
+    vr = d->dt.vkAllocateMemory(d->device, &mem_ai, NULL, &t->external_memory);
+    if (vr != VK_SUCCESS) {
+        t->external_memory = VK_NULL_HANDLE;
+        return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: vkAllocateMemory for AHB failed (%d)", fn, (int)vr);
+    }
+    vr = d->dt.vkBindImageMemory(d->device, t->image, t->external_memory, 0);
+    if (vr != VK_SUCCESS) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkBindImageMemory for AHB failed (%d)", fn, (int)vr);
+
+    LNV_VK_ZERO(use);
+    use.sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO;
+    use.conversion = conversion;
+    LNV_VK_ZERO(view_ci);
+    view_ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_ci.pNext = conversion != VK_NULL_HANDLE ? &use : NULL;
+    view_ci.image = t->image;
+    view_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_ci.format = view_format;
+    view_ci.subresourceRange.aspectMask = aspect;
+    view_ci.subresourceRange.levelCount = 1u;
+    view_ci.subresourceRange.layerCount = 1u;
+    vr = d->dt.vkCreateImageView(d->device, &view_ci, NULL, &t->view);
+    if (vr != VK_SUCCESS) {
+        t->view = VK_NULL_HANDLE;
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkCreateImageView for AHB plane failed (%d)", fn, (int)vr);
+    }
+    AHardwareBuffer_acquire(ahb);
+    t->ahb = ahb;
+    return LNV_OK;
+}
+
+/* A plane as a texture of its own. crop: x, y, width, height in the picture. */
+static LnvResult lnv_vk_import_plane_copy_(LnvVk_ *d, LnvGpuDevice *device, const char *fn, const LnvGpuVulkanAhbPlaneImport *import,
+                                           const AHardwareBuffer_Desc *desc, const VkAndroidHardwareBufferPropertiesANDROID *props,
+                                           const VkAndroidHardwareBufferFormatPropertiesANDROID *of, const uint32_t crop[4],
+                                           LnvGpuTexture *out_texture)
+{
+    AHardwareBuffer *ahb = (AHardwareBuffer *)import->ahardware_buffer;
+    const float step = import->plane_index == 0u ? 1.0f : 2.0f, back = import->plane_index == 0u ? 0.0f : 0.5f;
+    LnvVkTexture_ *picture = d->last_picture, *t;
+    LnvGpuTextureDesc td;
+    LnvGpuNative native = 0;
+    uint32_t kind = 0u;
+    LnvResult r;
+    if (!d->ycbcr) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: this device cannot read such a picture", fn);
+    r = lnv_vk_picture_kind_(d, of, &kind);
+    if (r == LNV_OK) r = lnv_vk_picture_pipeline_(d, &d->kinds[kind], import->view_format);
+    if (r == LNV_ERR_UNSUPPORTED) return lnv_gpu_fail_(device, r, "%s: this device cannot read such a picture", fn);
+    if (r != LNV_OK) return r;
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = import->view_format;
+    td.width = import->plane_index == 0u ? crop[2] : (crop[2] + 1u) / 2u;
+    td.height = import->plane_index == 0u ? crop[3] : (crop[3] + 1u) / 2u;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET;
+    td.debug_name = import->debug_name;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.array_layers = 1u;
+    r = lnv_vk_texture_create(d, &td, NULL, &native);
+    if (r != LNV_OK) return r;
+    t = LNV_VK_PTR(LnvVkTexture_, native);
+
+    if (picture == NULL || picture->ahb != ahb || picture->picture_kind != kind) {
+        picture = (LnvVkTexture_ *)lnv_vk_alloc_(d, sizeof(*picture));
+        if (picture == NULL) {
+            lnv_vk_texture_free_(d, t);
+            return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+        memset(picture, 0, sizeof(*picture));
+        picture->picture_kind = kind;
+        r = lnv_vk_ahb_image_(d, device, fn, ahb, desc, props, of, d->kinds[kind].conversion, of->format, VK_IMAGE_ASPECT_COLOR_BIT, picture);
+        if (r != LNV_OK) {
+            lnv_vk_texture_free_(d, picture);
+            lnv_vk_texture_free_(d, t);
+            return r;
+        }
+        d->last_picture = picture;
+    }
+    picture->picture_refs++;
+    t->picture = picture;          /* from here on lnv_vk_texture_free_(t) gives it back */
+    /* A pixel of the chroma plane is where the upper left of its four pixels is, whichever way the chroma lies between them. */
+    t->copy[0] = step / (float)desc->width;
+    t->copy[1] = step / (float)desc->height;
+    t->copy[2] = ((float)crop[0] - back) / (float)desc->width;
+    t->copy[3] = ((float)crop[1] - back) / (float)desc->height;
+    t->copy[4] = lnv_vk_plane_format_(import->view_format) >= 2 ? 1023.0f * 64.0f / 65535.0f : 1.0f;
+    t->copy[5] = import->plane_index == 0u ? 0.0f : 1.0f;
+    if (!lnv_vk_add_init_(d, true, t)) {
+        lnv_vk_texture_free_(d, t);
+        return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    }
+    t->init_pending = true;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    r = lnv_gpu_texture_adopt_(device, &td, native, out_texture);
+    if (r != LNV_OK) {
+        lnv_vk_drop_init_(d, t);
+        lnv_vk_texture_free_(d, t);
+    }
+    return r;
+}
+#endif
+
 LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const LnvGpuVulkanAhbPlaneImport *import,
                                                   LnvGpuTexture *out_texture)
 {
@@ -4625,21 +5320,9 @@ LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const Ln
         AHardwareBuffer_Desc ahb_desc;
         VkAndroidHardwareBufferFormatPropertiesANDROID fmt_props;
         VkAndroidHardwareBufferPropertiesANDROID ahb_props;
-        VkExternalMemoryImageCreateInfo ext_ci;
-        VkImageCreateInfo img_ci;
-        VkImportAndroidHardwareBufferInfoANDROID imp_info;
-        VkMemoryDedicatedAllocateInfo ded_ai;
-        VkMemoryAllocateInfo mem_ai;
-        VkImageViewCreateInfo view_ci;
-        VkPhysicalDeviceMemoryProperties mp;
-        VkImage img = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
         VkResult vr;
-        uint32_t mem_type_idx = UINT32_MAX;
-        uint32_t i;
-        uint32_t plane_w, plane_h;
-        bool is_p010 = false;
+        uint32_t plane_w, plane_h, crop[4];
+        bool planar = false;
         LnvVkTexture_ *t;
         LnvGpuTextureDesc tdesc;
 
@@ -4662,7 +5345,7 @@ LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const Ln
                                  "%s: vkGetAndroidHardwareBufferPropertiesANDROID failed (%d)", fn, (int)vr);
         }
         if (fmt_props.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) {
-            is_p010 = false;
+            planar = true;
             if ((import->plane_index == 0u && import->view_format != LNV_GPU_FORMAT_R8_UNORM) ||
                 (import->plane_index == 1u && import->view_format != LNV_GPU_FORMAT_RG8_UNORM)) {
                 return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
@@ -4670,129 +5353,52 @@ LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const Ln
                                      fn, (unsigned)import->plane_index);
             }
         } else if (fmt_props.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16) {
-            is_p010 = true;
+            planar = true;
             if ((import->plane_index == 0u && import->view_format != LNV_GPU_FORMAT_R16_UNORM) ||
                 (import->plane_index == 1u && import->view_format != LNV_GPU_FORMAT_RG16_UNORM)) {
                 return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
                                      "%s: P010 plane %u requires 16-bit UNORM view_format",
                                      fn, (unsigned)import->plane_index);
             }
-        } else {
-            /* Opaque vendor-private external format -> RFC-0019 §2.4: return UNSUPPORTED for CPU fallback. */
-            (void)is_p010;
+        } else if (fmt_props.externalFormat == 0u) {
             return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
-                                 "%s: AHardwareBuffer format %d is not planar 2-plane NV12/P010",
+                                 "%s: AHardwareBuffer format %d is not planar 2-plane NV12/P010, and there is no external format for it",
                                  fn, (int)fmt_props.format);
         }
 
-        d->it.vkGetPhysicalDeviceMemoryProperties(d->phys, &mp);
-        for (i = 0u; i < mp.memoryTypeCount; ++i) {
-            if ((ahb_props.memoryTypeBits & (1u << i)) != 0u) {
-                mem_type_idx = i;
-                break;
+        if (LNV_DESC_HAS(import, LnvGpuVulkanAhbPlaneImport, height) && import->width != 0u && import->height != 0u) {
+            crop[0] = import->crop_x;
+            crop[1] = import->crop_y;
+            crop[2] = import->width;
+            crop[3] = import->height;
+            if (crop[0] >= ahb_desc.width || crop[2] > ahb_desc.width - crop[0] || crop[1] >= ahb_desc.height ||
+                crop[3] > ahb_desc.height - crop[1]) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: %ux%u at %u, %u is not inside %ux%u", fn, (unsigned)crop[2],
+                                     (unsigned)crop[3], (unsigned)crop[0], (unsigned)crop[1], (unsigned)ahb_desc.width, (unsigned)ahb_desc.height);
             }
+        } else {
+            crop[0] = crop[1] = 0u;
+            crop[2] = ahb_desc.width;
+            crop[3] = ahb_desc.height;
         }
-        if (mem_type_idx == UINT32_MAX) {
-            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: no compatible Vulkan memory type for AHB", fn);
-        }
-
-        LNV_VK_ZERO(ext_ci);
-        ext_ci.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-        ext_ci.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
-
-        LNV_VK_ZERO(img_ci);
-        img_ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        img_ci.pNext = &ext_ci;
-        img_ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
-        img_ci.imageType = VK_IMAGE_TYPE_2D;
-        img_ci.format = fmt_props.format;
-        img_ci.extent.width = ahb_desc.width;
-        img_ci.extent.height = ahb_desc.height;
-        img_ci.extent.depth = 1u;
-        img_ci.mipLevels = 1u;
-        img_ci.arrayLayers = 1u;
-        img_ci.samples = VK_SAMPLE_COUNT_1_BIT;
-        img_ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-        img_ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
-        img_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        img_ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-        vr = d->dt.vkCreateImage(d->device, &img_ci, NULL, &img);
-        if (vr != VK_SUCCESS) {
-            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkCreateImage for AHB failed (%d)", fn, (int)vr);
-        }
-
-        LNV_VK_ZERO(imp_info);
-        imp_info.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
-        imp_info.buffer = ahb;
-
-        LNV_VK_ZERO(ded_ai);
-        ded_ai.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
-        ded_ai.pNext = &imp_info;
-        ded_ai.image = img;
-
-        LNV_VK_ZERO(mem_ai);
-        mem_ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        mem_ai.pNext = &ded_ai;
-        mem_ai.allocationSize = ahb_props.allocationSize;
-        mem_ai.memoryTypeIndex = mem_type_idx;
-
-        vr = d->dt.vkAllocateMemory(d->device, &mem_ai, NULL, &mem);
-        if (vr != VK_SUCCESS) {
-            d->dt.vkDestroyImage(d->device, img, NULL);
-            return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: vkAllocateMemory for AHB failed (%d)", fn, (int)vr);
-        }
-        vr = d->dt.vkBindImageMemory(d->device, img, mem, 0);
-        if (vr != VK_SUCCESS) {
-            d->dt.vkFreeMemory(d->device, mem, NULL);
-            d->dt.vkDestroyImage(d->device, img, NULL);
-            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkBindImageMemory for AHB failed (%d)", fn, (int)vr);
-        }
-
-        LNV_VK_ZERO(view_ci);
-        view_ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        view_ci.image = img;
-        view_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view_ci.format = lnv_vk_format_(import->view_format);
-        view_ci.subresourceRange.aspectMask =
-            (import->plane_index == 0u) ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_PLANE_1_BIT;
-        view_ci.subresourceRange.baseMipLevel = 0u;
-        view_ci.subresourceRange.levelCount = 1u;
-        view_ci.subresourceRange.baseArrayLayer = 0u;
-        view_ci.subresourceRange.layerCount = 1u;
-
-        vr = d->dt.vkCreateImageView(d->device, &view_ci, NULL, &view);
-        if (vr != VK_SUCCESS) {
-            d->dt.vkFreeMemory(d->device, mem, NULL);
-            d->dt.vkDestroyImage(d->device, img, NULL);
-            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkCreateImageView for AHB plane failed (%d)", fn, (int)vr);
+        if (!planar || crop[2] != ahb_desc.width || crop[3] != ahb_desc.height) {
+            return lnv_vk_import_plane_copy_(d, device, fn, import, &ahb_desc, &ahb_props, &fmt_props, crop, out_texture);
         }
 
         t = (LnvVkTexture_ *)lnv_vk_alloc_(d, sizeof(*t));
-        if (t == NULL) {
-            d->dt.vkDestroyImageView(d->device, view, NULL);
-            d->dt.vkFreeMemory(d->device, mem, NULL);
-            d->dt.vkDestroyImage(d->device, img, NULL);
-            return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
-        }
+        if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
         memset(t, 0, sizeof(*t));
+        r = lnv_vk_ahb_image_(d, device, fn, ahb, &ahb_desc, &ahb_props, &fmt_props, VK_NULL_HANDLE, lnv_vk_format_(import->view_format),
+                              import->plane_index == 0u ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_PLANE_1_BIT, t);
+        if (r != LNV_OK) {
+            lnv_vk_texture_free_(d, t);
+            return r;
+        }
         plane_w = (import->plane_index == 0u) ? ahb_desc.width : ((ahb_desc.width + 1u) / 2u);
         plane_h = (import->plane_index == 0u) ? ahb_desc.height : ((ahb_desc.height + 1u) / 2u);
-        t->kind = LNV_VK_TEX_AHB_IMPORTED;
-        t->image = img;
-        t->external_memory = mem;
-        t->view = view;
-        t->vk_format = view_ci.format;
         t->format = import->view_format;
-        t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
         t->width = plane_w;
         t->height = plane_h;
-        t->mips = 1u;
-        t->layers = 1u;
-        t->layout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
-        t->needs_foreign_acquire = true;
-        AHardwareBuffer_acquire(ahb);
-        t->ahb = ahb;
 
         memset(&tdesc, 0, sizeof(tdesc));
         tdesc.size = (uint32_t)sizeof(tdesc);

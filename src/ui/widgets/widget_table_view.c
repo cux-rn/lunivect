@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_common.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_pro.h"
 
 #include <stdio.h>
@@ -184,6 +185,7 @@ static void lnv_wtb_close_col_menu_(LnvUi *ui, LnvUiTableViewState_ *st, bool de
 
 static void lnv_wtb_emit_col_state_change_(LnvUi *ui, LnvNode table_view)
 {
+    lnv_uisem_notify_parts_structure_(ui, table_view);
     (void)lnv_uiev_dispatch_ext_(ui, table_view, LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE, NULL);
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
 }
@@ -1644,7 +1646,8 @@ static void lnv_wtb_open_col_menu_(LnvUi *ui, LnvNode table_view, LnvUiTableView
     st->col_menu_ctx_count = st->col_count;
 }
 
-static uint32_t lnv_wtb_hit_col_at_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 scroll, float ptx, uint32_t fallback)
+/* `beside`: behind the last column; UINT32_MAX for that one itself, or `fallback` if there is none. */
+static uint32_t lnv_wtb_hit_col_at_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 scroll, float ptx, uint32_t fallback, uint32_t beside)
 {
     const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
     LnvRect cr = lnv_wtb_local_cr_(n);
@@ -1660,7 +1663,16 @@ static uint32_t lnv_wtb_hit_col_at_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
         if (ptx >= cx && ptx < cx + cw) return c;
         col_x = is_rtl ? (col_x - cw) : (col_x + cw);
     }
-    return last_vis;
+    return beside != UINT32_MAX ? beside : last_vis;
+}
+
+/* What a click on its header does. */
+static LnvResult lnv_wtb_sort_by_(LnvUi *ui, LnvNode table_view, const LnvUiTableViewState_ *st, uint32_t col_idx)
+{
+    const uint32_t col_id = st->columns[col_idx].desc.column_id;
+    const bool up = st->sort_col_id == col_id && st->sort_dir == LNV_SORT_ASC;
+    if (!st->columns[col_idx].desc.sortable) return LNV_ERR_UNSUPPORTED;
+    return lnv_table_view_request_sort(ui, table_view, col_id, up ? LNV_SORT_DESC : LNV_SORT_ASC, NULL);
 }
 
 static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -1870,7 +1882,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             st->hdr_drag_moved = true;
         }
         if (st->hdr_drag_moved) {
-            uint32_t t = lnv_wtb_hit_col_at_x_(self->ui, n, scroll, event->position.x, st->hdr_drag_col_idx);
+            uint32_t t = lnv_wtb_hit_col_at_x_(self->ui, n, scroll, event->position.x, st->hdr_drag_col_idx, UINT32_MAX);
             if (t != st->hdr_drag_target_idx) {
                 st->hdr_drag_target_idx = t;
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
@@ -1909,11 +1921,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 lnv_wtb_emit_col_state_change_(self->ui, self->node);
             } else if (!moved) {
                 int32_t ci = lnv_wtb_find_col_idx_(st, col_id);
-                if (ci >= 0 && st->columns[ci].desc.sortable) {
-                    LnvSortDirection next_dir = LNV_SORT_ASC;
-                    if (st->sort_col_id == col_id && st->sort_dir == LNV_SORT_ASC) next_dir = LNV_SORT_DESC;
-                    (void)lnv_table_view_request_sort(self->ui, self->node, col_id, next_dir, NULL);
-                }
+                if (ci >= 0) (void)lnv_wtb_sort_by_(self->ui, self->node, st, (uint32_t)ci);
             }
         }
         lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
@@ -2203,6 +2211,7 @@ static LnvResult lnv_wtb_set_columns_(LnvUi *ui, LnvNode table_view,
     st->committed_epoch = 0ull;
     (void)lnv_wtb_ensure_focused_col_(st);
 
+    lnv_uisem_notify_parts_structure_(ui, table_view);
     lnv_ui_mark_node_dirty_handle_(ui, table_view,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
@@ -2322,6 +2331,7 @@ static LnvResult lnv_wtb_set_column_states_(LnvUi *ui, LnvNode node,
         st->hdr_drag_col_id = 0u;
     }
     (void)lnv_wtb_ensure_focused_col_(st);
+    lnv_uisem_notify_parts_structure_(ui, node);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
@@ -2445,6 +2455,11 @@ static LnvResult lnv_wtb_request_sort_(LnvUi *ui, LnvNode table_view,
     }
     if (!found) return LNV_ERR_NOT_FOUND;
 
+    for (i = 0u; i < st->col_count; ++i) {                     /* a screen reader hears it of the header, and of the one that it was */
+        const uint32_t id = st->columns[i].desc.column_id;
+        if (id == column_id || (id == st->sort_col_id && st->sort_dir != LNV_SORT_NONE))
+            lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(table_view, LNV_SCROLL_PART_ID + i));
+    }
     st->sort_epoch++;
     st->sort_col_id = column_id;
     st->sort_dir = dir;
@@ -2741,14 +2756,53 @@ LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup
 
 /* ==== Registration =========================================================================== */
 
+/* The parts for screen readers are the headers, LNV_SCROLL_PART_ID and the place of the column, and the rows, from 1. */
+static bool lnv_wtb_is_header_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t col_idx)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    if (col_idx >= st->col_count || !lnv_wtb_show_header_(ui, n) || st->columns[col_idx].desc.hidden) return false;
+    return st->columns[col_idx].title_len != 0u || st->columns[col_idx].desc.sortable;
+}
+
+static LnvResult lnv_wtb_header_info_(const LnvWidgetSelf *self, const LnvUiNode_ *n, uint32_t col_idx, LnvSemanticInfo *io_info)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
+    const LnvWtbColumn_ *col;
+    if (!lnv_wtb_is_header_(self->ui, n, col_idx)) return LNV_ERR_NOT_FOUND;
+    col = &st->columns[col_idx];
+    io_info->base.role = LNV_ROLE_TABLE_HEADER;
+    io_info->base.name = col->title_copy != NULL ? col->title_copy : "";
+    io_info->base.actions = LNV_SEM_ACTION_SCROLL_INTO_VIEW;
+    if (col->desc.sortable) io_info->base.actions |= LNV_SEM_ACTION_CLICK;
+    if (st->sort_dir != LNV_SORT_NONE && st->sort_col_id == col->desc.column_id) {
+        io_info->base.value_text = lnv_ui_get_builtin_str_(self->ui, st->sort_dir == LNV_SORT_ASC ? LNV_UI_STR_SORTED_UP : LNV_UI_STR_SORTED_DOWN);
+    }
+    if (n->layout.has_arranged) {
+        const LnvRect cr = lnv_w_content_rect_(n, lnv_node_window_bounds(self->ui, self->node));
+        const float h = fmaxf(12.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f));
+        const bool is_rtl = n->layout_cache.direction == 2u;
+        float x = cr.x + lnv_wtb_first_col_x_(self->ui, n, cr.w, lnv_wtb_scroll_offset_(self->ui, n).x);
+        uint32_t c;
+        for (c = 0u; c < col_idx; ++c) if (!st->columns[c].desc.hidden) x += is_rtl ? -st->columns[c].desc.width_dip : st->columns[c].desc.width_dip;
+        io_info->bounds_dip = lnv_rect(is_rtl ? x - col->desc.width_dip : x, cr.y, col->desc.width_dip, h);
+    }
+    return LNV_OK;
+}
+
 static uint32_t lnv_wtb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
 {
     const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     float row_h, hdr_h, body_h;
     LnvVec2 scroll;
-    uint32_t first_row = 0u, last_row = 0u, count, i, emit;
-    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    uint32_t first_row = 0u, last_row = 0u, count, i, emit, heads = 0u;
+    if (st == NULL || n == NULL) return 0u;
+    for (i = 0u; i < st->col_count; ++i) {
+        if (!lnv_wtb_is_header_(self->ui, n, i)) continue;
+        if (out_sub_ids != NULL && heads < max) out_sub_ids[heads] = LNV_SCROLL_PART_ID + i;
+        heads += 1u;
+    }
+    if (st->row_count == 0u) return heads;
     row_h = fmaxf(8.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
     hdr_h = lnv_wtb_show_header_(self->ui, n)
                 ? fmaxf(12.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f))
@@ -2758,11 +2812,12 @@ static uint32_t lnv_wtb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
     scroll = lnv_wtb_scroll_offset_(self->ui, n);
     lnv_wtb_row_range_(scroll.y - lnv_uiscroll_insets_(self->ui, n).top, body_h, row_h, st->row_count, &first_row, &last_row);
     count = (last_row > first_row) ? (last_row - first_row) : 0u;
-    emit = (count < max) ? count : max;
+    emit = heads < max ? max - heads : 0u;
+    if (emit > count) emit = count;
     if (out_sub_ids != NULL) {
-        for (i = 0u; i < emit; ++i) out_sub_ids[i] = first_row + i + 1u;
+        for (i = 0u; i < emit; ++i) out_sub_ids[heads + i] = first_row + i + 1u;
     }
-    return count;
+    return heads + count;
 }
 
 /* What is in the cells of the row, in the order of the columns. Without memory for all of it: as much as there is. */
@@ -2826,6 +2881,7 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         }
         return LNV_OK;
     }
+    if (sub_id >= LNV_SCROLL_PART_ID) return lnv_wtb_header_info_(self, n, sub_id - LNV_SCROLL_PART_ID, io_info);
     {
         uint32_t row_idx = sub_id - 1u;
         uint64_t key, dummy = 0ull;
@@ -2893,6 +2949,18 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         }
         return LNV_ERR_UNSUPPORTED;
     }
+    if (sub_id >= LNV_SCROLL_PART_ID) {
+        const uint32_t col_idx = sub_id - LNV_SCROLL_PART_ID;
+        LnvResult r;
+        if (!lnv_wtb_is_header_(self->ui, n, col_idx)) return LNV_ERR_NOT_FOUND;
+        if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
+            lnv_wtb_ensure_col_visible_(self->ui, self->node, st, n, col_idx);
+            return LNV_OK;
+        }
+        if (action != LNV_SEM_ACTION_CLICK) return LNV_ERR_UNSUPPORTED;
+        r = lnv_wtb_sort_by_(self->ui, self->node, st, col_idx);
+        return r != LNV_OK || lnv_ui_get_node_(self->ui, self->node) != NULL ? r : LNV_ERR_STALE_HANDLE;
+    }
     row_idx = sub_id - 1u;
     if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
     if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
@@ -2938,7 +3006,7 @@ static uint32_t lnv_wtb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     float hdr_h, row_h;
     LnvVec2 scroll;
     double raw;
-    if (st == NULL || n == NULL || st->row_count == 0u) return 0u;
+    if (st == NULL || n == NULL) return 0u;
     if (!isfinite(local_point.x) || !isfinite(local_point.y)) return 0u;
     cr = lnv_wtb_local_cr_(n);
     if (local_point.x < cr.x || local_point.x >= cr.x + cr.w ||
@@ -2948,7 +3016,11 @@ static uint32_t lnv_wtb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     hdr_h = lnv_wtb_show_header_(self->ui, n)
                 ? fmaxf(12.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f))
                 : 0.0f;
-    if (local_point.y < cr.y + hdr_h) return 0u;
+    if (local_point.y < cr.y + hdr_h) {
+        const uint32_t col_idx = lnv_wtb_hit_col_at_x_(self->ui, n, lnv_wtb_scroll_offset_(self->ui, n), local_point.x, st->col_count, st->col_count);
+        return lnv_wtb_is_header_(self->ui, n, col_idx) ? LNV_SCROLL_PART_ID + col_idx : 0u;
+    }
+    if (st->row_count == 0u) return 0u;
     row_h = fmaxf(8.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
     scroll = lnv_wtb_scroll_offset_(self->ui, n);
     raw = floor(((double)(local_point.y - (cr.y + hdr_h)) - (double)lnv_uiscroll_insets_(self->ui, n).top + (double)scroll.y) /

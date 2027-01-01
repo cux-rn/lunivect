@@ -134,6 +134,30 @@ static bool lnv_iosk_composing_(void)
     return g_iosk_.text.comp_start >= 0 && g_iosk_.text.comp_end > g_iosk_.text.comp_start;
 }
 
+/* What UIKit calls, for the log: also if nothing comes of it. */
+static void lnv_iosk_trace_(const char *what, int32_t from, int32_t to, NSUInteger units)
+{
+    LnvPlatform *p = NULL;
+    if (lnv_ios_window_(&p) != NULL) lnv_mobile_text_trace_(p, &g_iosk_.text, what, from, to, (uint32_t)units);
+}
+
+/* The same, about what is selected. */
+static void lnv_iosk_trace_here_(const char *what, NSUInteger units)
+{
+    lnv_iosk_trace_(what, lnv_iosk_16_(g_iosk_.text.sel_start), lnv_iosk_16_(g_iosk_.text.sel_end), units);
+}
+
+/* What UIKit takes for one character. */
+static void lnv_iosk_one_(void *user, int32_t at, int32_t *from, int32_t *to)
+{
+    NSString *all = (NSString *)user;
+    if (at >= 0 && (NSUInteger)at < all.length) {
+        const NSRange one = [all rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)at];
+        *from = (int32_t)one.location;
+        *to = (int32_t)(one.location + one.length);
+    }
+}
+
 /* The text, and what kind of keyboard goes with it ---------------------------------------------- */
 
 @implementation LnvIosTyping_
@@ -219,6 +243,7 @@ static bool lnv_iosk_composing_(void)
     int64_t ns;
     const char *utf8 = text.UTF8String;
     LnvMobileText_ *t = &g_iosk_.text;
+    lnv_iosk_trace_here_("insertText", text.length);
     if (utf8 == NULL || utf8[0] == '\0' || !lnv_iosk_edit_(&p, &id, &ns)) return;
     if ((utf8[0] == '\n' && utf8[1] == '\0' && g_iosk_.kind != LNV_TEXT_INPUT_MULTILINE) || (utf8[0] == '\t' && utf8[1] == '\0')) {
         const bool tab = utf8[0] == '\t';
@@ -236,17 +261,10 @@ static bool lnv_iosk_composing_(void)
     uint32_t id;
     int64_t ns;
     LnvMobileText_ *t = &g_iosk_.text;
-    int32_t from, to;
+    int32_t from = 0, to = 0;
+    lnv_iosk_trace_here_("deleteBackward", 0u);
     if (!lnv_iosk_edit_(&p, &id, &ns)) return;
-    from = lnv_iosk_16_(t->sel_start);
-    to = lnv_iosk_16_(t->sel_end);
-    if (from == to && from > 0) {
-        /* What the user sees as one: a family, a flag, a face with its skin. */
-        NSString *all = lnv_iosk_string_(0, INT32_MAX);
-        const NSRange one = [all rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)from - 1u];
-        from = (int32_t)one.location;
-        to = (int32_t)(one.location + one.length);
-    }
+    (void)lnv_mobile_text_back_(t, lnv_iosk_one_, lnv_iosk_string_(0, INT32_MAX), &from, &to);
     if (!t->mirrored && t->comp_start < 0) {
         /* The control says nothing of its text, so it gets the key. What is kept here is only for the input method. */
         (void)lnv_mobile_text_replace_(p, id, t, ns, from, to, "", 0u);
@@ -302,6 +320,7 @@ static bool lnv_iosk_composing_(void)
     uint32_t id;
     int64_t ns;
     LnvIosRange_ *r = (LnvIosRange_ *)range;
+    if (r != nil) lnv_iosk_trace_("setSelectedTextRange", r->from, r->to, 0u);
     if (r == nil || g_iosk_.drag.on || !lnv_iosk_edit_(&p, &id, &ns)) return;
     (void)lnv_mobile_text_select_(p, id, &g_iosk_.text, ns, r->from, r->to);
     lnv_iosk_edited_();
@@ -313,6 +332,7 @@ static bool lnv_iosk_composing_(void)
     int64_t ns;
     LnvIosRange_ *r = (LnvIosRange_ *)range;
     const char *utf8 = text.UTF8String;
+    if (r != nil) lnv_iosk_trace_("replaceRange", r->from, r->to, text.length);
     if (r == nil || utf8 == NULL || !lnv_iosk_edit_(&p, &id, &ns)) return;
     (void)lnv_mobile_text_replace_(p, id, &g_iosk_.text, ns, r->from, r->to, utf8, strlen(utf8));
     lnv_iosk_edited_();
@@ -326,6 +346,7 @@ static bool lnv_iosk_composing_(void)
     const NSUInteger len = text.length;
     const NSUInteger from = selected.location <= len ? selected.location : len;           /* NSNotFound, too */
     const NSUInteger many = selected.length <= len - from ? selected.length : len - from;
+    lnv_iosk_trace_("setMarkedText", (int32_t)from, (int32_t)(from + many), len);
     if (utf8 == NULL || !lnv_iosk_edit_(&p, &id, &ns)) return;
     (void)lnv_mobile_text_mark_(p, id, &g_iosk_.text, ns, utf8, strlen(utf8), (int32_t)from, (int32_t)(from + many));
     lnv_iosk_edited_();
@@ -335,6 +356,7 @@ static bool lnv_iosk_composing_(void)
     LnvPlatform *p;
     uint32_t id;
     int64_t ns;
+    lnv_iosk_trace_("unmarkText", -1, -1, 0u);
     if (!lnv_iosk_edit_(&p, &id, &ns)) return;
     (void)lnv_mobile_text_unmark_(p, id, &g_iosk_.text, ns);
     lnv_iosk_edited_();
@@ -430,6 +452,7 @@ static bool lnv_iosk_composing_(void)
 
 - (void)beginFloatingCursorAtPoint:(CGPoint)point
 {
+    lnv_iosk_trace_here_("beginFloatingCursor", 0u);
     lnv_mobile_drag_begin_(&g_iosk_.drag, &g_iosk_.text, g_iosk_.kind == LNV_TEXT_INPUT_MULTILINE, (float)point.x, (float)point.y);
 }
 - (void)updateFloatingCursorAtPoint:(CGPoint)point
@@ -440,6 +463,7 @@ static bool lnv_iosk_composing_(void)
 - (void)endFloatingCursor
 {
     lnv_mobile_drag_end_(&g_iosk_.drag);
+    lnv_iosk_trace_here_("endFloatingCursor", 0u);
     if (!g_iosk_.untold) return;
     g_iosk_.untold = false;
     g_iosk_.telling = true;
@@ -463,6 +487,8 @@ static void lnv_iosk_will_(LnvMobileNews_ news)
 static void lnv_iosk_did_(LnvMobileNews_ news)
 {
     LnvIosTyping_ *v = g_iosk_.typing;
+    if (news == LNV_MOBILE_NEWS_TEXT_) lnv_iosk_trace_here_("told of another text,", (NSUInteger)lnv_iosk_16_(g_iosk_.text.len));
+    else if (news == LNV_MOBILE_NEWS_SELECTION_) lnv_iosk_trace_here_("told of another selection,", 0u);
     g_iosk_.telling = true;
     if (news != LNV_MOBILE_NEWS_NONE_) [[v inputDelegate] selectionDidChange:v];
     if (news == LNV_MOBILE_NEWS_TEXT_) [[v inputDelegate] textDidChange:v];

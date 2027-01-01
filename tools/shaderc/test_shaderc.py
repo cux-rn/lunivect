@@ -19,6 +19,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import shaderc  # noqa: E402
+import validate  # noqa: E402
 
 SIT_CBUFFER, SIT_TEXTURE, SIT_SAMPLER, SIT_UAV = 0, 2, 3, 4
 UB, TEX, TEX_ARR, TEX_CUBE, TEX_CUBE_ARR, SMP = (
@@ -811,6 +812,17 @@ class GlslOutputTest(unittest.TestCase):
         self.assertFalse(shaderc._supports_gles3(
             "vertex", [(0, 0, "LNV_GPU_BINDING_STORAGE_BUFFER_RO", 0, 0, "sb")]
         ))
+
+
+class GeneratedHeaders(unittest.TestCase):
+    def test_validate_finds_the_code_of_every_one(self):
+        """ci.yml and macos.yml give all of them to validate.py, which ends with an error for one that it does not understand."""
+        root = pathlib.Path(__file__).resolve().parents[2]
+        headers = [path for folder in ("src", "examples", "tests", "benchmarks", "extensions") if (root / folder).is_dir()
+                   for path in (root / folder).glob("**/shaders/generated/*.h")]
+        self.assertGreater(len(headers), 20)
+        for header in headers:
+            self.assertTrue(validate.extract(header.read_text(encoding="utf-8")), f"no shader code found in {header.relative_to(root)}")
 
 
 if __name__ == "__main__":

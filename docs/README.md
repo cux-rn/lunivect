@@ -48,6 +48,7 @@
 | Game2D 与音游时间设计 | [multimedia/04-game2d-and-rhythm.md](multimedia/04-game2d-and-rhythm.md) |
 | AI Native 开发体系 | [ai/01-ai-native.md](ai/01-ai-native.md) |
 | 官方验证项目与验收指标 | [validation/01-reference-apps.md](validation/01-reference-apps.md) |
+| 请人听一遍读屏：旁白和 TalkBack 各五分钟 | [validation/04-screen-readers.md](validation/04-screen-readers.md) |
 | 功能状态矩阵 | [status/feature-matrix.md](status/feature-matrix.md) |
 | **1.0 开发者教程** | [guides/README.md](guides/README.md)（入门/SDK/合并版、Render2D+Text、UI、Layout、Audio、嵌入引擎） |
 | **0.x → 1.0 迁移指南** | [migration/0.x-to-1.0.md](migration/0.x-to-1.0.md) |

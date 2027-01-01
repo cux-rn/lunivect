@@ -713,6 +713,7 @@ LNV_ABI_FIELD(LnvRender2DStats, approximated_gradients, 68u);
 LNV_ABI_FIELD(LnvRender2DStats, layer_textures, 72u);
 LNV_ABI_FIELD(LnvRender2DStats, layer_bytes, 80u);
 LNV_ABI_FIELD(LnvRender2DStats, end_ns, 88u);
+LNV_ABI_FIELD(LnvRender2DStats, render_passes, 96u);
 
 /* platform.h */
 LNV_ABI_SIZE_ALIGN(LnvFileDialogFilter, 16u, 8u);

@@ -4487,6 +4487,7 @@ static void test_gles3_embed_host_state_and_fbo_render(void)
     LNV_CHECK(f4[0] > 0.19f && f4[0] < 0.21f && f4[3] > 0.79f && f4[3] < 0.81f);
     hgl.GetBooleanv(LNV_GL_COLOR_WRITEMASK, b4);
     LNV_CHECK(b4[0] == LNV_GL_TRUE && b4[1] == LNV_GL_FALSE && b4[2] == LNV_GL_TRUE && b4[3] == LNV_GL_FALSE);
+    LNV_CHECK(hgl.IsEnabled(LNV_GL_DITHER) == LNV_GL_TRUE);   /* nobody touched it: on by default */
     LNV_CHECK(hgl.IsEnabled(LNV_GL_CULL_FACE) == LNV_GL_TRUE);
     hgl.GetIntegerv(LNV_GL_CULL_FACE_MODE, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_FRONT);
     hgl.GetIntegerv(LNV_GL_FRONT_FACE, &got_i); LNV_CHECK_EQ_INT(got_i, (int)LNV_GL_CW);
@@ -4573,6 +4574,7 @@ static void test_gles3_embed_host_state_and_fbo_render(void)
         lnv_gpu_cmd_end_render_pass(cmd);
         LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
         LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        LNV_CHECK(hgl2.IsEnabled(LNV_GL_DITHER) == LNV_GL_FALSE);   /* it was off while we drew, and nothing is put back */
 
         hgl2.BindFramebuffer(LNV_GL_READ_FRAMEBUFFER, fbo2);
         memset(px_out, 0, sizeof(px_out));

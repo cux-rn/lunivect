@@ -4,15 +4,16 @@
  * SPDX-License-Identifier: MIT
  *
  *   --self-test   go through all pages without anybody, write down what is wrong, and end
- *                 On iOS also if there is a file self-test in the folder of the report; it is deleted then.
- *   --hold        with it: wait on each page until the file go-<page> is in the folder of the report (tools/ios/device_test.py takes a
- *                 picture then), and wait at "away" until the program has been in the background
+ *                 On a phone also if there is a file self-test in the folder of the report; it is deleted then.
+ *   --page <page> with it: that page alone (draw, touch, typing, system, sound, color, voice, life)
+ *   --hold        with it: wait on each page until the file go-<page> is in the folder of the report (device_test.py in tools/ios and
+ *                 tools/android takes a picture then), and wait at "away" until the program has been in the background
  *
  *   --bench "ARGUMENTS"
  *                 no pages: measure how long frames take, see measure.h. On iOS also if Info.plist has the key LNVBench
  *                 (tools/ios/bench_app.py puts it there)
  *
- * On iOS it is an application of its own (Info.plist, tools/ios/package_app.py); elsewhere an ordinary program.
+ * On iOS and on Android it is an application of its own (Info.plist and tools/ios/package_app.py; android/); elsewhere an ordinary program.
  */
 #include "lunivect/app.h"
 #include "lunivect/core/file_path.h"
@@ -34,6 +35,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(LNV_PLATFORM_ANDROID)
+#include <android/log.h>
+#endif
+#if defined(LNV_PLATFORM_IOS) || defined(LNV_PLATFORM_ANDROID)
+#define DT_OWN_FOLDER 1          /* dt_device_documents belongs to this program; elsewhere it is where it was started */
+#endif
+
 typedef struct Dt {
     LnvContext *ctx;
     LnvApp *app;
@@ -49,16 +57,24 @@ typedef struct Dt {
     int64_t first_given_ns;
     int64_t app_ns, window_ns, pages_ns;            /* when each was there, for the time of the launch */
     uint32_t built[2];                              /* what the Metal backend has made until then: libraries, pipelines */
-    double built_ms[2];
+    double built_ms[2], all_built_ms;
     int64_t back_ns;             /* it comes back, and nothing has been shown yet; 0: no */
     int64_t left_ns;             /* it went away; 0: it is here */
-    uint32_t returns;
+    uint32_t locale, locales, locales_before;       /* which of k_locale; how often the system has said that there is another */
+    char locale_was[64];                            /* the first one of the user, before that */
+    uint32_t returns, returns_before;               /* a window of the system's over this one counts, too, on Android */
     float width, height;         /* DIP */
     uint32_t pixel_w, pixel_h;
     float scale;
     uint32_t turns;
     uint32_t frames_runs;
     LnvThickness safe;           /* the last one that was told */
+    uint32_t keys_told;          /* lines about the keyboard */
+    bool sound_ticks;            /* p->ticks was called: the timer is not only for the page */
+    int64_t dark_ns;             /* when to look whether anything is seen, where the timer does that; 0: not */
+    bool seen;                   /* the display has used a frame since the program came to the front */
+    bool dark;                   /* it had not when somebody looked; stays true */
+    bool words;                  /* the system's label says so */
 
     /* From the finger on the glass to the picture of it: which frame has drawn the last thing that a finger did, and when that was. */
     int64_t touched_ns, heard_ns;    /* and when we were told */
@@ -70,6 +86,7 @@ typedef struct Dt {
     uint32_t touch_lags;
 
     bool self_test, hold;
+    uint32_t only;                /* 1 + the page of k_only that --page names; 0: all */
     const char *bench;           /* --bench; NULL: the pages */
     DtDevice device;
     LnvThread *thread;
@@ -89,21 +106,38 @@ static Dt dt;
 /* The first launch after an installation is slow, and most of it may be the shaders (KI-2270): the backend writes how long each took. */
 static void dt_on_built(const char *message)
 {
-    static const char *const what[2] = {"Metal: library in ", "Metal: pipeline in "};
+    static const char *const what[3] = {"Metal: library in ", "Metal: pipeline in ", "Vulkan: pipeline in "};
     uint32_t i;
-    for (i = 0u; i < 2u && !dt.first_shown; ++i) {
+    for (i = 0u; i < 3u; ++i) {
         const size_t len = strlen(what[i]);
         if (strncmp(message, what[i], len) != 0) continue;
-        dt.built[i] += 1u;
-        dt.built_ms[i] += strtod(message + len, NULL);
+        dt.all_built_ms += strtod(message + len, NULL);
+        if (dt.first_shown) continue;
+        dt.built[i != 0u] += 1u;
+        dt.built_ms[i != 0u] += strtod(message + len, NULL);
     }
+}
+
+/* What the keyboard has called, from where to where and how long, never what is typed: what somebody saw go wrong can be read there. */
+#define DT_KEYS_TOLD 400u
+static void dt_on_keyboard(const LnvLogRecord *record)
+{
+    if (strcmp(record->module, "ime") != 0 || dt.pages.probed || dt.keys_told > DT_KEYS_TOLD) return;
+    dt.keys_told += 1u;
+    if (dt.keys_told > DT_KEYS_TOLD) dt_report_line(&dt.report, "键盘：后面的不记了");
+    else dt_report_line(&dt.report, "键盘：%s", record->message);
 }
 
 static void dt_on_log(void *user, const LnvLogRecord *record)
 {
     LNV_UNUSED(user);
+    if (record->level == LNV_LOG_TRACE) {
+        dt_on_keyboard(record);
+        return;
+    }
     if (record->level < LNV_LOG_WARN) {
         dt_on_built(record->message);
+        if (strncmp(record->message, "pipelines kept: ", 16u) == 0) dt_report_line(&dt.report, "存管线：%s", record->message + 16);
         return;
     }
     fprintf(stderr, "[%s] %s\n", record->module, record->message);
@@ -193,10 +227,16 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     LNV_UNUSED(user);
     if (dt.first_given_ns == 0) dt.first_given_ns = info->t_submit_end_ns;
     if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) return;
+    dt.seen = true;
+    if (dt.words) {
+        dt.words = false;
+        dt_device_words(lnv_window_platform(dt.win), NULL);
+        dt_report_line(&dt.report, "屏幕用上我们画的了");
+    }
     if (!dt.first_shown) {
         dt.first_shown = true;
         dt_pages_set_start(&dt.pages, dt.first_given_ns - dt.main_ns, shown - dt.main_ns, (uint32_t)info->frame_number);
-        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
+        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f 毫秒；其中编着色器 %u 个 %.1f 毫秒，建管线 %u 个 %.1f 毫秒",
                        (double)(dt.app_ns - dt.main_ns) / 1e6, (double)(dt.window_ns - dt.main_ns) / 1e6, (double)(dt.pages_ns - dt.main_ns) / 1e6,
                        (unsigned)dt.built[0], dt.built_ms[0], (unsigned)dt.built[1], dt.built_ms[1]);
     }
@@ -206,7 +246,8 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     }
     if (real) dt_touch_seen(info->frame_number, shown);
     dt_pages_frame(&dt.pages, shown, real, real && dt.pages.page == DT_PAGE_DRAW ? dt_taken(info->frame_number) : 0);
-    dt_color_shown(&dt.pages, shown);
+    dt_color_shown(&dt.pages, info->frame_number, info->t_submit_end_ns, shown);
+    dt_sound_shown(&dt.pages, info->frame_number, shown);
     if (dt.pages.frames_runs != dt.frames_runs) {
         dt.frames_runs = dt.pages.frames_runs;
         dt_tell_costs();
@@ -232,9 +273,20 @@ static void dt_tell_colors(void)
     dt_color_tell(&dt.pages, &display, state.color_space);
 }
 
+static void dt_on_tick(LnvApp *app, int64_t now_ns, void *user);
+
+/* The timer is on while somebody needs it. */
+static void dt_ticks(void)
+{
+    const bool on = dt.sound_ticks || dt.dark_ns != 0 || dt.pages.page == DT_PAGE_VOICE;
+    (void)lnv_app_set_timer(dt.app, on ? 250 * LNV_NS_PER_MS : 0, on ? dt_on_tick : NULL, NULL);
+}
+
 static void dt_on_page(void *user, uint32_t page)
 {
     LNV_UNUSED(user);
+    /* VoiceOver can be turned on with the button at the side, and nothing says so to the program. */
+    dt_ticks();
     dt_on_colors(user, page == DT_PAGE_COLOR && !dt.pages.color.narrow);
     dt_tell_touches();
     dt_report_line(&dt.report, "打开第 %u 页", page + 1u);
@@ -277,6 +329,18 @@ static void dt_on_resized(const LnvWindowEventData *w)
     dt_look_at_window(true);
 }
 
+/* The user can touch the program, and the display has used nothing that was drawn: the glass is black (KI-2281). Whose fault that is, a line of
+ * the system's in the same window tells: if it cannot be seen either, the system has not connected the window. */
+#define DT_DARK_MS 3000u
+static void dt_look_dark(void *user)
+{
+    LNV_UNUSED(user);
+    if (!dt.pages_made || dt.seen || dt.words || dt.left_ns != 0) return;
+    dt.dark = dt.words = true;
+    dt_report_line(&dt.report, "可以操作 %u 秒了，屏幕一张都没有用上；放了一行系统自己的字", DT_DARK_MS / 1000u);
+    dt_device_words(lnv_window_platform(dt.win), "这一行是系统自己的字。\n看得见它、看不见别的，就是 Lunivect 画的没有上屏。");
+}
+
 static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 {
     LNV_UNUSED(user);
@@ -286,11 +350,14 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     switch (ev->type) {
     case LNV_EVENT_WILL_ENTER_BACKGROUND:
         dt.left_ns = ev->timestamp_ns;
+        dt_film_rest(&dt.pages.sound.seen);
+        dt_film_rest(&dt.pages.color.seen);
         dt_pages_log(&dt.pages, "离开");
         dt_report_mark(&dt.report, DT_MARK_BACKGROUND);
         break;
     case LNV_EVENT_WILL_ENTER_FOREGROUND:
         dt.back_ns = ev->timestamp_ns;
+        dt.seen = false;
         dt_report_mark(&dt.report, DT_MARK_ACTIVE);
         if (dt.left_ns != 0) {
             dt.returns += 1u;
@@ -303,6 +370,10 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     case LNV_EVENT_DID_ENTER_FOREGROUND: dt_report_line(&dt.report, "已经在前台"); break;
     case LNV_EVENT_WINDOW_FOCUS_GAINED:                        /* also after Siri has turned VoiceOver on */
         dt_pages_log(&dt.pages, "可以操作了");
+        if (!dt_device_after(DT_DARK_MS, dt_look_dark, NULL)) {
+            dt.dark_ns = lnv_time_now_ns() + DT_DARK_MS * LNV_NS_PER_MS;
+            dt_ticks();
+        }
         dt_voice_tell(&dt.pages);
         break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: dt_pages_log(&dt.pages, "暂时不能操作"); break;
@@ -316,9 +387,13 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
         if (ev->timestamp_ns > dt.touched_ns) dt.touched_ns = ev->timestamp_ns;
         dt.heard_ns = lnv_time_now_ns();
         break;
+    case LNV_EVENT_OPEN_FILES:
     case LNV_EVENT_FILE_DIALOG: dt_system_event(&dt.pages, ev); break;
     case LNV_EVENT_SYSTEM_PREFS_CHANGED:
-    case LNV_EVENT_LOCALE_CHANGED: dt_system_tell(&dt.pages); break;
+    case LNV_EVENT_LOCALE_CHANGED:
+        dt.locales += 1u;
+        dt_system_tell(&dt.pages);
+        break;
     case LNV_EVENT_THEME_CHANGED: dt_pages_log(&dt.pages, "系统换了深浅色"); break;
     case LNV_EVENT_LOW_MEMORY: dt_pages_log(&dt.pages, "系统说内存不够"); break;
     case LNV_EVENT_GPU_DEVICE_LOST:
@@ -338,7 +413,8 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 /* For the film, which wants a picture with each frame. The layout covers all of the window. */
 static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
 {
-    const bool sounds = dt.pages_made && dt_sound_frame(&dt.pages), shines = dt.pages_made && dt_color_frame(&dt.pages);
+    const bool sounds = dt.pages_made && dt_sound_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
+    const bool shines = dt.pages_made && dt_color_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
     LnvRender2DTarget rt;
     LnvCanvas *canvas = NULL;
     const uint32_t at = (uint32_t)(fr->frame_number % LNV_ARRAY_COUNT(dt.drawn));
@@ -364,14 +440,22 @@ static void dt_on_tick(LnvApp *app, int64_t now_ns, void *user)
 {
     LNV_UNUSED(app);
     LNV_UNUSED(user);
-    if (dt.pages_made) dt_sound_tick(&dt.pages, now_ns);
+    if (!dt.pages_made) return;
+    if (dt.dark_ns != 0 && now_ns >= dt.dark_ns) {
+        dt.dark_ns = 0;
+        dt_look_dark(NULL);
+        dt_ticks();
+    }
+    if (dt.sound_ticks) dt_sound_tick(&dt.pages, now_ns);
+    dt_voice_look(&dt.pages);
 }
 
 /* Something plays: from now on somebody looks after it, also in the background. */
 static void dt_on_ticks(void *user)
 {
     LNV_UNUSED(user);
-    (void)lnv_app_set_timer(dt.app, 250 * LNV_NS_PER_MS, dt_on_tick, NULL);
+    dt.sound_ticks = true;
+    dt_ticks();
 }
 
 static const char *dt_on_share(void *user)
@@ -392,8 +476,12 @@ static const char *dt_on_share(void *user)
 
 static void dt_say(const char *what, const char *name)
 {
+#if defined(LNV_PLATFORM_ANDROID)
+    (void)__android_log_print(ANDROID_LOG_INFO, "LunivectTest", "DEVICE-TEST %s %s", what, name);     /* nobody has its output there */
+#else
     printf("DEVICE-TEST %s %s\n", what, name);
     (void)fflush(stdout);
+#endif
 }
 
 static void dt_expect(bool good, const char *what)
@@ -418,11 +506,13 @@ static bool dt_shot(const char *name)
 {
     LnvStrBuf go;
     LnvFileInfo info = lnv_file_info_default();
-    bool there = true;
+    bool named, there;
     if (!dt.hold) return true;
-    if (dt.waited_ms == 0u) dt_say("shot", name);
     lnv_strbuf_init(&go, lnv_context_allocator(dt.ctx));
-    if (lnv_strbuf_appendf(&go, "%s/go-%s", lnv_strbuf_cstr(&dt.folder), name) == LNV_OK) there = lnv_fs_stat(lnv_strbuf_cstr(&go), 0u, &info) == LNV_OK;
+    named = lnv_strbuf_appendf(&go, "%s/go-%s", lnv_strbuf_cstr(&dt.folder), name) == LNV_OK;
+    if (named && dt.waited_ms == 0u) (void)lnv_fs_remove(lnv_strbuf_cstr(&go));     /* one from the last run is not an answer */
+    if (dt.waited_ms == 0u) dt_say("shot", name);
+    there = !named || lnv_fs_stat(lnv_strbuf_cstr(&go), 0u, &info) == LNV_OK;
     lnv_strbuf_destroy(&go);
     if (there || dt.waited_ms >= DT_PATIENCE_MS) return true;
     dt.wait_ms = 200u;
@@ -489,8 +579,11 @@ static bool dt_type_on(void)
 {
     static DtTypingStep now;
     if (now.done) {
+        static bool compared;
         dt.wait_ms = 16u;
-        dt.pages.probed = dt_probe_frame(&dt.pages, dt_expect);
+        dt.pages.probed = true;
+        if (!compared) compared = !dt_delete_frame(&dt.pages, lnv_window_platform(dt.win), dt_expect);
+        else dt.pages.probed = dt_probe_frame(&dt.pages, dt_expect);
         return dt.pages.probed;
     }
     if (now.shot != NULL) {
@@ -505,8 +598,8 @@ static bool dt_type_on(void)
     if (dt.typing == 0u) dt_say("keyboard", "asked for");  /* what the system says after this is about its keyboard */
     dt.waited_ms = 0u;
     now = dt_typing_step(&dt.pages, dt.typing, dt.covered, dt_expect);
-    dt.wait_ms = now.wait_ms;
-    dt.typing += 1u;
+    dt.wait_ms = now.wait_ms != 0u ? now.wait_ms : 1u; /* nothing is the end of it all */
+    dt.typing += 1u + now.skip;
     return true;
 }
 
@@ -526,7 +619,7 @@ static bool dt_system_on(void)
     lnv_strbuf_destroy(&file);
     waited = now.stay ? waited + now.wait_ms : 0u;
     if (!now.stay) step += 1u;
-    dt.wait_ms = now.wait_ms;
+    dt.wait_ms = now.wait_ms != 0u ? now.wait_ms : 1u; /* nothing is the end of it all */
     return !now.done;
 }
 
@@ -540,7 +633,7 @@ static bool dt_sound_on(void)
     now = dt_sound_step(&dt.pages, step, waited, dt_expect);
     waited = now.stay ? waited + now.wait_ms : 0u;
     if (!now.stay) step += 1u;
-    dt.wait_ms = now.wait_ms;
+    dt.wait_ms = now.wait_ms != 0u ? now.wait_ms : 1u; /* nothing is the end of it all */
     return !now.done;
 }
 
@@ -554,14 +647,14 @@ static bool dt_color_on(void)
     now = dt_color_step(&dt.pages, step, waited, dt_expect);
     waited = now.stay ? waited + now.wait_ms : 0u;
     if (!now.stay) step += 1u;
-    dt.wait_ms = now.wait_ms;
+    dt.wait_ms = now.wait_ms != 0u ? now.wait_ms : 1u; /* nothing is the end of it all */
     return !now.done;
 }
 
 /* The page for those who listen. False: it is through. */
 static bool dt_voice_on(void)
 {
-    static const DtReader reader = {dt_device_hear, dt_device_type};
+    static const DtReader reader = {dt_device_hear, dt_device_type, dt_device_plain_begin, dt_device_plain_end};
     static DtSystemStep now;
     static uint32_t step, waited;
     if (now.shot != NULL && !dt_shot(now.shot)) return true;
@@ -569,8 +662,39 @@ static bool dt_voice_on(void)
     now = dt_voice_step(&dt.pages, &reader, step, waited, dt_expect);
     waited = now.stay ? waited + now.wait_ms : 0u;
     if (!now.stay) step += 1u;
-    dt.wait_ms = now.wait_ms;
+    dt.wait_ms = now.wait_ms != 0u ? now.wait_ms : 1u; /* nothing is the end of it all */
     return !now.done;
+}
+
+/* For --page: where a page begins, and where the next one does. */
+static const struct {
+    const char *name;
+    uint32_t first, after;
+} k_only[] = {{"draw", 3u, 8u},    {"touch", 8u, 16u},  {"typing", 16u, 18u}, {"system", 18u, 20u},
+              {"sound", 20u, 22u}, {"color", 22u, 24u}, {"voice", 24u, 26u},  {"life", 26u, 38u}};
+#define DT_STEPS_OVER 40u
+
+/* KI-297: Arabic in Latin letters is written from left to right. "-": back to that of the system. */
+static const struct {
+    const char *tag, *what;
+    LnvLocaleTextDirection way;
+} k_locale[] = {{"ar-Latn-EG", "换语言：用拉丁字母写的阿拉伯文从左往右", LNV_LOCALE_DIRECTION_LTR},
+                {"ar-EG", "换语言：阿拉伯文从右往左", LNV_LOCALE_DIRECTION_RTL},
+                {"-", "换语言：回到系统的", LNV_LOCALE_DIRECTION_LTR}};
+
+/* The system can run the display slower than it can go although the window has asked for all of it (KI-2275: one tablet gives 60 of 120). The
+ * program has kept up then if it is as fast as that. */
+static bool dt_shared_display(void)
+{
+    LnvDisplayInfo now;
+    memset(&now, 0, sizeof(now));
+    if (dt.pages.frames_full || lnv_platform_display_info(lnv_app_platform(dt.app), 0u, &now) != LNV_OK || now.refresh_rate <= 0.0f ||
+        now.refresh_rate + 1.0f >= (float)dt.pages.max_fps) {
+        return false;
+    }
+    dt_report_line(&dt.report, "自检：系统现在只给 %.0f 帧/秒，屏幕最高 %u", (double)now.refresh_rate, dt.pages.max_fps);
+    dt_expect(dt_frames_at(&dt.pages.frames, now.refresh_rate), "画得和系统给的一样快");
+    return true;
 }
 
 /* One step after the other. It says in wait_ms how long nothing is asked before the next one. False: that was the last. */
@@ -606,7 +730,7 @@ static bool dt_next_step(void)
             excuse = dt_pages_excuse(&device);
             dt_expect(dt.pages.frames_done, "动画一直在画");
             if (excuse != NULL) dt_report_line(&dt.report, "自检：帧数不算对错：%s", excuse);
-            else dt_expect(dt.pages.frames_full, "画得和屏幕一样快");
+            else if (!dt_shared_display()) dt_expect(dt.pages.frames_full, "画得和屏幕一样快");
             /* And once more with one picture more or less for the layer: is it faster then, and how much later is everything seen? */
             if (dt_device_pace(w, &pace) == LNV_OK && dt_device_pace_begin(w, pace.drawables == 2u ? 3u : 2u) == LNV_OK) {
                 dt.drawables = pace.drawables;
@@ -678,26 +802,63 @@ static bool dt_next_step(void)
         } else {
             dt_expect(dt.turns == 2u && dt.pages.step[DT_STEP_TURNED], "转过来，再转回去");
         }
+        dt.returns_before = dt.returns;
         if (dt.hold) dt_say("away", "now");
         break;
     case 33u:                                                  /* tools/ios/device_test.py opens another program, then this one */
-        stays = !dt_until(!dt.hold || dt.returns != 0u, DT_PATIENCE_MS);
+        stays = !dt_until(!dt.hold || dt.returns != dt.returns_before, DT_PATIENCE_MS);
         if (!stays) dt.wait_ms = 1500u;
         break;
     case 34u:
-        stays = dt.hold && !dt_until(dt.returns == 1u && dt.back_ns == 0, DT_STEP_PATIENCE_MS);
+        stays = dt.hold && !dt_until(dt.returns == dt.returns_before + 1u && dt.back_ns == 0 && (!dt.pages.sound.music_on || dt.pages.sound.done[DT_SOUND_LOCKED]),
+                                     DT_STEP_PATIENCE_MS);
         if (stays) break;
-        if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
+        if (dt.hold) dt_expect(dt.returns == dt.returns_before + 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
         if (dt.hold && dt.pages.sound.music_on) dt_expect(dt.pages.sound.done[DT_SOUND_LOCKED], "在后台音乐没有停");
         break;
-    case 35u: stays = !dt_shot("life"); break;
-    case 36u:
+    case 35u:
+        dt.locales_before = dt.locales;
+        if (dt.locale == 0u) {
+            LnvStrBuf now;
+            uint32_t count = 0u;
+            lnv_strbuf_init(&now, lnv_default_allocator());
+            if (lnv_platform_preferred_locales(lnv_app_platform(dt.app), &now, &count) != LNV_OK ||
+                snprintf(dt.locale_was, sizeof(dt.locale_was), "%s", lnv_strbuf_cstr(&now)) >= (int)sizeof(dt.locale_was)) {
+                dt.locale_was[0] = '\0';
+            }
+            lnv_strbuf_destroy(&now);
+        }
+        if (dt.hold && dt_device_takes_locale()) dt_say("locale", k_locale[dt.locale].tag);
+        else dt.step = 36u;
+        break;
+    case 36u: {
+        LnvStrBuf now;
+        uint32_t count = 0u;
+        const LnvLocaleTextDirection way = lnv_platform_default_text_direction(lnv_app_platform(dt.app));
+        bool good;
+        lnv_strbuf_init(&now, lnv_default_allocator());
+        good = lnv_platform_preferred_locales(lnv_app_platform(dt.app), &now, &count) == LNV_OK && dt.locales != dt.locales_before &&
+               (k_locale[dt.locale].tag[0] == '-' ? strcmp(lnv_strbuf_cstr(&now), dt.locale_was) == 0
+                                                  : strcmp(lnv_strbuf_cstr(&now), k_locale[dt.locale].tag) == 0 && way == k_locale[dt.locale].way);
+        stays = !dt_until(good, DT_STEP_PATIENCE_MS);
+        if (!stays) {
+            dt_report_line(&dt.report, "语言：换成 %s，系统说 %s，%s", k_locale[dt.locale].tag, lnv_strbuf_cstr(&now), way == LNV_LOCALE_DIRECTION_RTL ? "从右往左" : "从左往右");
+            dt_expect(good, k_locale[dt.locale].what);
+            dt.locale += 1u;
+            if (dt.locale < LNV_ARRAY_COUNT(k_locale)) dt.step = 34u;
+        }
+        lnv_strbuf_destroy(&now);
+        break;
+    }
+    case 37u: stays = !dt_shot("life"); break;
+    case 38u:
         dt_pages_open(&dt.pages, DT_PAGE_RESULT);
         dt.wait_ms = 500u;
         break;
-    case 37u: stays = !dt_shot("result"); break;
+    case 39u: stays = !dt_shot("result"); break;
     default: {
         char text[48];
+        dt_expect(!dt.dark, "程序在前面时，屏幕用上了画的东西");
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';
         dt_report_line(&dt.report, "自检结束：%u 处不对", dt.problems);
         dt_say("done", text);
@@ -706,7 +867,8 @@ static bool dt_next_step(void)
     }
     }
     if (!stays) {
-        dt.step += 1u;
+        dt.step = dt.only != 0u && dt.step == 0u                              ? k_only[dt.only - 1u].first
+                : dt.only != 0u && dt.step + 1u == k_only[dt.only - 1u].after ? DT_STEPS_OVER : dt.step + 1u;
         dt.waited_ms = 0u;
     }
     /* Nobody touches it for minutes, and a phone that locks itself stays where it is. The page for the system lets it do so: every time. */
@@ -776,8 +938,8 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     lnv_strbuf_init(&dt.folder, lnv_default_allocator());
     lnv_strbuf_init(&dt.keep, lnv_default_allocator());
     if (dt_device_documents(&dt.folder) == LNV_OK) {
-#if defined(LNV_PLATFORM_IOS)
-        by_file = dt_report_asked(lnv_strbuf_cstr(&dt.folder));      /* elsewhere it is the folder the program was started in */
+#if defined(DT_OWN_FOLDER)
+        by_file = dt_report_asked(lnv_strbuf_cstr(&dt.folder));
         if (by_file) dt.self_test = true;
 #endif
         (void)dt_report_open(&dt.report, lnv_default_allocator(), lnv_strbuf_cstr(&dt.folder));
@@ -786,7 +948,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt_report_mark(&dt.report, DT_MARK_ACTIVE);
     dt.sink = lnv_log_sink_init();
     dt.sink.write = dt_on_log;
-    dt.sink.min_level = LNV_LOG_DEBUG;   /* dt_on_log takes the times from it, and nothing else below a warning */
+    dt.sink.min_level = LNV_LOG_TRACE;   /* dt_on_log takes the times and the keyboard from it, and nothing else below a warning */
     cd.log = &dt.sink;
     r = lnv_context_create(&cd, &dt.ctx);
     if (r != LNV_OK) return r;
@@ -822,7 +984,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
         dt_report_line(&dt.report, "开不起来：%s：%s", lnv_result_name(r), lnv_context_last_error(dt.ctx));
         return r;
     }
-    if (lnv_folder_path(NULL, LNV_FOLDER_CONFIG, "org.lunivect.devicetest", &dt.keep) == LNV_OK &&
+    if (lnv_folder_path(lnv_app_platform(dt.app), LNV_FOLDER_CONFIG, "org.lunivect.devicetest", &dt.keep) == LNV_OK &&
         lnv_fs_make_dir(lnv_strbuf_cstr(&dt.keep), LNV_FS_PARENTS) == LNV_OK) {
         LnvStrBuf film;
         lnv_strbuf_init(&film, lnv_default_allocator());
@@ -838,7 +1000,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     if (dt.keep.len != 0u) {
         LnvStrBuf film;
         lnv_strbuf_init(&film, lnv_default_allocator());
-        if (lnv_folder_path(NULL, LNV_FOLDER_CONFIG, "org.lunivect.devicetest", &film) == LNV_OK &&
+        if (lnv_folder_path(lnv_app_platform(dt.app), LNV_FOLDER_CONFIG, "org.lunivect.devicetest", &film) == LNV_OK &&
             lnv_strbuf_append_cstr(&film, "/hdr.mp4") == LNV_OK) {
             dt_color_set(&dt.pages, lnv_app_device(dt.app), lnv_strbuf_cstr(&film), dt_device_film_hdr);
         }
@@ -852,11 +1014,13 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt.pages.share = dt_on_share;
     dt.pages.ticks = dt_on_ticks;
     dt.pages.colors = dt_on_colors;
+    dt.pages.built_ms = &dt.all_built_ms;
     dt.pages_made = true;
     memset(&caps, 0, sizeof(caps));
     caps.size = (uint32_t)sizeof(caps);
     (void)lnv_gpu_device_caps(lnv_app_device(dt.app), &caps);
     dt_report_line(&dt.report, "构建 %s", dt.device.build);
+    dt.pages.simulated = dt.device.simulated;
     dt_pages_set_device(&dt.pages, &dt.device, caps.device_name, dt.report.broke_off);
     dt_first_size();
     if (dt.self_test) {
@@ -890,7 +1054,11 @@ static void dt_end(void *user, LnvApp *app)
     lnv_strbuf_destroy(&dt.folder);
 }
 
+#if defined(LNV_PLATFORM_ANDROID)
+int dt_main(int argc, char **argv)
+#else
 int main(int argc, char **argv)
+#endif
 {
     int i;
 #if !defined(LNV_PLATFORM_IOS)
@@ -898,10 +1066,15 @@ int main(int argc, char **argv)
     LnvResult r;
 #endif
     dt.main_ns = lnv_time_now_ns();
+    if (dt_plain_main(argc, argv)) return 0;
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--self-test") == 0) dt.self_test = true;
         if (strcmp(argv[i], "--hold") == 0) dt.hold = true;
         if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) dt.bench = argv[++i];
+        if (strcmp(argv[i], "--page") == 0 && i + 1 < argc) {
+            uint32_t k;
+            for (k = 0u, ++i; k < LNV_ARRAY_COUNT(k_only); ++k) if (strcmp(argv[i], k_only[k].name) == 0) dt.only = k + 1u;
+        }
     }
 #if defined(LNV_PLATFORM_IOS)
     return lnv_ios_main(argc, argv, dt_make, dt_end, NULL) == LNV_OK ? 0 : 1;

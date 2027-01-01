@@ -326,17 +326,19 @@ static void run_mesh_errors(LnvGpuBackend backend)
     memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
     for (i = 0; i < 60; i += sf_failure_step(backend, 7)) {
         LnvResult r;
+        bool whole;
         lnv_render2d_destroy(f.r2d);
         f.r2d = NULL;
         LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
         lnv_tracking_allocator_fail_after(&f.tracker, i);
         r = sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), mg_draw_some, NULL);
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        whole = sf_whole(&f, r);
         LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), mg_draw_some, NULL));
         sf_read(&f);
         sf_expect_same(&f, want, "after allocation");
-        if (r == LNV_OK) break;
+        if (whole) break;
     }
     LNV_CHECK(i > 3 && i < 60);
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));

@@ -157,6 +157,7 @@ static unsigned char *wp_copy(const SfFx *f)
 /* Glass in a layer sees the layer: what is behind that is not bent with it. */
 static void run_warp_inside(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     bool glass = false;
     unsigned char *want;
@@ -176,6 +177,7 @@ static void run_warp_inside(LnvGpuBackend backend)
 /* Nothing is bent: the same as an ordinary layer, also with a clip, a filter that goes beyond the bounds, opacity and a blend mode. */
 static void run_warp_flat(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     int i;
     LnvVec2 grid[12];
@@ -566,6 +568,7 @@ static void wp_draw_huge(LnvCanvas *c, void *user)
 /* A picture that is shown much larger than the canvas does not take memory for all of it. */
 static void run_warp_memory(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     int which;
     for (which = 0; which < 2; ++which) {
         SfFx f;
@@ -636,6 +639,7 @@ static void wp_draw_deep(LnvCanvas *c, void *user)
 
 static void run_warp_errors(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     int i;
     WpDeep deep;
@@ -671,17 +675,19 @@ static void run_warp_errors(LnvGpuBackend backend)
     LNV_REQUIRE(want != NULL);
     for (i = 0; i < 300; i += sf_failure_step(backend, 17)) {
         LnvResult r;
+        bool whole;
         lnv_render2d_destroy(f.r2d);
         f.r2d = NULL;
         LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
         lnv_tracking_allocator_fail_after(&f.tracker, i);
         r = sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), wp_draw, &s);
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        whole = sf_whole(&f, r);
         if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", i, (int)r);
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), wp_draw, &s));
         sf_read(&f);
         sf_expect_same(&f, want, "after allocation");
-        if (r == LNV_OK) break;
+        if (whole) break;
     }
     LNV_CHECK(i > 3 && i < 300);
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));

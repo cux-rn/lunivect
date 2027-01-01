@@ -135,6 +135,56 @@ LnvResult lnv_mobile_save_name_(const char *location, const LnvFileDialogFilter 
     return r;
 }
 
+LnvResult lnv_mobile_endings_(const LnvFileDialogFilter *filters, uint32_t count, LnvStrBuf *out)
+{
+    const size_t start = out->len;
+    LnvResult r = LNV_OK;
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        const char *rest = filters[i].pattern;
+        LnvStr ending;
+        while (r == LNV_OK && lnv_mobile_ending_(&rest, &ending)) {
+            if (lnv_str_eq(ending, lnv_str_from_cstr("*"))) {
+                if (out->len != start) out->data[out->len = start] = '\0';
+                return LNV_OK;
+            }
+            if (out->len != start) r = lnv_strbuf_append_char(out, '\n');
+            if (r == LNV_OK) r = lnv_strbuf_append(out, ending);
+        }
+    }
+    return r;
+}
+
+bool lnv_mobile_is_uri_(const char *uri)
+{
+    return strncmp(uri, "content:", 8u) == 0 || strncmp(uri, "file:", 5u) == 0;
+}
+
+LnvResult lnv_mobile_clip_types_(LnvClipListBuilder_ *b, LnvStr lines)
+{
+    bool plain = false, picture = false;
+    LnvResult r = LNV_OK;
+    size_t at = 0u;
+    while (at < lines.len && r == LNV_OK) {
+        char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        size_t end = at;
+        while (end < lines.len && lines.ptr[end] != '\n') ++end;
+        if (end - at <= LNV_CLIPBOARD_MAX_MIME_LEN) {
+            memcpy(type, lines.ptr + at, end - at);
+            type[end - at] = '\0';
+            /* An HTML has its text beside it, and an address is one. */
+            if (strncmp(type, "text/", 5u) == 0) plain = true;
+            if (strncmp(type, "image/", 6u) == 0) picture = true;
+            if (strchr(type, '*') == NULL) r = lnv_platform_clip_list_add_(b, type);
+        }
+        at = end + 1u;
+    }
+    if (r == LNV_OK && plain) r = lnv_platform_clip_list_add_(b, "text/plain;charset=utf-8");
+    if (r == LNV_OK && plain) r = lnv_platform_clip_list_add_(b, "text/plain");
+    if (r == LNV_OK && picture) r = lnv_platform_clip_list_add_(b, "image/bmp");      /* made from the others */
+    return r;
+}
+
 bool lnv_mobile_dark_(LnvColor8 color)
 {
     const uint32_t luma = 2126u * color.r + 7152u * color.g + 722u * color.b;      /* of 10000 * 255 */

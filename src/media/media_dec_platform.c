@@ -1652,12 +1652,25 @@ static LnvResult mac_at_go_(MacAtDecImpl_ *imp, uint64_t frame)
     return st == noErr || imp->at_end ? LNV_OK : LNV_ERR_IO;
 }
 
+/* Of a file that does not say it (raw ADTS): the system reads all of it to know, so this is only for who wants to go behind the end. */
+static uint64_t mac_at_length_(const LnvMediaAudioDecoder *dec, const MacAtDecImpl_ *imp)
+{
+    SInt64 frames = 0;
+    UInt32 size = (UInt32)sizeof(frames);
+    if (ExtAudioFileGetProperty(imp->ext, kExtAudioFileProperty_FileLengthFrames, &size, &frames) != noErr || frames <= 0) return 0u;
+    return (uint64_t)frames > imp->delay ? lnv_media_out_frames_(dec, (uint64_t)frames - imp->delay) : 0u;
+}
+
 static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
     uint64_t total = lnv_media_out_frames_(dec, lnv_media_sound_frames_(dec->source));
     (void)mode;
+    if (total == 0u) {
+        const int64_t bytes = lnv_mr_size_(&dec->source->reader);      /* no packet is that small */
+        if (bytes > 0 && target_frame / 1024u > (uint64_t)bytes) total = mac_at_length_(dec, imp);
+    }
     if (total > 0u && target_frame >= total) {
         /* The last packet can hold more than what the track says. */
         target_frame = total;
@@ -1667,6 +1680,10 @@ static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
         if (target_frame > (uint64_t)INT64_MAX - imp->delay) target_frame = (uint64_t)INT64_MAX - imp->delay;
         r = mac_at_go_(imp, target_frame);
         if (r != LNV_OK) return r;
+        if (imp->at_end) {
+            total = mac_at_length_(dec, imp);
+            if (total > 0u && target_frame > total) target_frame = total;
+        }
     }
     imp->emitted_frames = target_frame;
     if (out_actual != NULL) *out_actual = target_frame;

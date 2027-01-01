@@ -1,12 +1,17 @@
 /*
- * Lunivect Render2D - what filter.c and filter_custom.c share. Filters of the application are in a file of their own, reached through
- * LnvFilterCustom::internal, so that a program without them does not contain their code (RFC-0052 §3).
+ * Lunivect Render2D - what filter.c, filter_custom.c, filter_lut.c, filter_outline.c and filter_bloom.c share. What few programs use is in
+ * a file of its own, reached through LnvFilterCustom::internal (RFC-0052 §3) or LnvFilterCode, so that a program without it does not contain
+ * its code.
  * SPDX-License-Identifier: MIT
  */
 #ifndef LUNIVECT_RENDER2D_FILTER_INTERNAL_H
 #define LUNIVECT_RENDER2D_FILTER_INTERNAL_H
 
 #include "render2d_internal.h"
+
+/* A rectangle over the whole target, and a pipeline with it: filters, and lnv_render2d_output, which is there without them too. */
+LnvResult lnv_r2d_flt_vertex_shader_(LnvRender2D *r);
+LnvResult lnv_r2d_flt_make_pipeline_(LnvRender2D *r, LnvGpuShader ps, LnvGpuFormat fmt, const char *name, LnvGpuPipeline *out);
 
 #if LNV_RENDER2D_HAS_FILTERS
 
@@ -113,12 +118,6 @@ typedef struct LnvR2dFilterBuilder_ {
     LnvResult result;
 } LnvR2dFilterBuilder_;
 
-/* Nothing recorded from now on reads `img`: its texture may be used again (lnv_r2d_pass_release_). */
-LNV_INLINE void r2d_flt_done(LnvR2dFilterBuilder_ *b, const LnvR2dFilterImage_ *img)
-{
-    if (b->result == LNV_OK) lnv_r2d_pass_release_(b->r, img->pass);
-}
-
 /* Half extents along the pixel axes of an ellipse (rx, ry) under the linear part of `m`, at most `max`. */
 void lnv_r2d_flt_scale_radii_(const LnvMat3 *m, float rx, float ry, float max, float *out_x, float *out_y);
 void lnv_r2d_flt_scale_sigma_(const LnvMat3 *m, float sx, float sy, LnvR2dFilterStep_ *s);
@@ -134,8 +133,6 @@ LnvR2dFilterImage_ lnv_r2d_flt_blur_(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_
                                      bool coverage);
 /* Continue the image past its edges over `input`. */
 LnvR2dFilterImage_ lnv_r2d_flt_tile_(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, const LnvR2dFilterStep_ *s, LnvR2dBox_ input);
-LnvResult lnv_r2d_flt_vertex_shader_(LnvRender2D *r);
-LnvResult lnv_r2d_flt_make_pipeline_(LnvRender2D *r, LnvGpuShader ps, LnvGpuFormat fmt, const char *name, LnvGpuPipeline *out);
 
 #endif /* LNV_RENDER2D_HAS_FILTERS */
 
@@ -149,6 +146,16 @@ struct LnvR2dCustomHooks_ {
                          bool *out_used);
     LnvR2dFilterImage_ (*draw)(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s, LnvR2dBox_ out);
     LnvResult (*pipeline)(LnvRender2D *r, const LnvFilterEffect *e, LnvGpuFormat fmt, LnvGpuPipeline *out);
+#endif
+};
+
+/* ---- LnvFilterCode: filters that few programs use ------------------------------------------------- */
+
+struct LnvR2dFilterPart_ {
+    LnvFilterKind kind;
+#if LNV_RENDER2D_HAS_FILTERS
+    bool (*shader)(LnvR2dFilterShader_ which, LnvGpuShaderFormat format, LnvGpuShaderDesc *out);
+    LnvR2dFilterImage_ (*draw)(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s, LnvR2dBox_ out);
 #endif
 };
 

@@ -212,6 +212,9 @@ typedef uint64_t LnvGpuFeatureFlags;
 /** lnv_gpu_set_timing works and tells LnvGpuFrameTiming::gpu_ns. Scopes are measured only where LnvGpuCaps::timestamp_queries is true, too;
  *  elsewhere (Metal, OpenGL) all of them count as dropped. @stability experimental */
 #define LNV_GPU_FEAT_FRAME_TIMING                      (1ULL << 15)
+/** A device can give what its driver has made of the pipelines, and take it back at the next start
+ *  (lnv_gpu_device_pipeline_cache_save, RFC-0060). Vulkan. @stability experimental */
+#define LNV_GPU_FEAT_PIPELINE_CACHE                    (1ULL << 16)
 
 typedef struct LnvGpuCaps {
     uint32_t size;                      /* = sizeof(LnvGpuCaps); caller MUST set before calling lnv_gpu_device_caps */
@@ -354,6 +357,34 @@ LNV_API LnvResult lnv_gpu_device_lost(LnvGpuDevice *device);
 
 /** Block until all submitted work has completed. @thread owner thread @ownership Borrows `device`. @return LNV_OK or LNV_ERR_DEVICE_LOST. */
 LNV_API LnvResult lnv_gpu_wait_idle(LnvGpuDevice *device);
+
+#define LNV_GPU_PIPELINE_CACHE_MAX (8u * 1024u * 1024u)
+
+/**
+ * What the driver has made of the pipelines of this device so far, to give to lnv_gpu_device_pipeline_cache_load at the next
+ * start. Only this device with this driver can use it, and only the same version of Lunivect.
+ * @param buf     can be NULL when `cap` is 0: then only `*out_len` is set.
+ * @param out_len the bytes that are needed, also when `cap` is too small; at most LNV_GPU_PIPELINE_CACHE_MAX. It can grow
+ *                between two calls while other pipelines are made.
+ * @thread owner thread of the device
+ * @ownership Copies into `buf`.
+ * @return LNV_OK; LNV_ERR_LIMIT_EXCEEDED (`cap` is too small; nothing usable is in `buf`); LNV_ERR_UNSUPPORTED (no
+ *         LNV_GPU_FEAT_PIPELINE_CACHE); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
+ */
+LNV_API LnvResult lnv_gpu_device_pipeline_cache_save(LnvGpuDevice *device, void *buf, size_t cap, size_t *out_len);
+
+/**
+ * Give the device what lnv_gpu_device_pipeline_cache_save has written in an earlier run. Call it before the first pipeline.
+ * Every failure leaves the device as it was: it makes its pipelines from the start, as without this call.
+ * `data` is checked before the driver sees any of it: length, checksum, device and driver. That finds a damaged or an old
+ * file. It does not find one that somebody has made on purpose: keep it where only the program can write.
+ * @thread owner thread of the device
+ * @ownership Copies `data`.
+ * @return LNV_OK; LNV_ERR_INVALID_DATA (damaged, too long, or no such data); LNV_ERR_UNSUPPORTED (made by another device,
+ *         driver or version of Lunivect, or no LNV_GPU_FEAT_PIPELINE_CACHE); LNV_ERR_PRECONDITION (the device has made a
+ *         pipeline already); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
+ */
+LNV_API LnvResult lnv_gpu_device_pipeline_cache_load(LnvGpuDevice *device, const void *data, size_t size);
 
 /* ==== Frames ================================================================================== */
 
@@ -1129,8 +1160,9 @@ LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, 
 /**
  * Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
  * so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency
- * waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it) or what the drawables say (Metal); the next
- * lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
+ * waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it), what the drawables say (Metal), or the times that
+ * Android tells of the frames before (VK_GOOGLE_display_timing, EGL_ANDROID_get_frame_timestamps: as few of them wait for the
+ * display as possible without a refresh being missed). The next lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
  * swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
  * @param timeout_ns < 0 = no limit.
  * @ownership Borrows `swapchain`.

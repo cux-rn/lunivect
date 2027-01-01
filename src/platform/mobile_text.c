@@ -106,7 +106,7 @@ static const char *mt_mirror_(const LnvTextInputConfig *cfg, uint32_t *out_len)
     return cfg->mirror_utf8 != NULL ? cfg->mirror_utf8 : "";
 }
 
-static bool mt_has_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg)
+bool lnv_mobile_text_has_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg)
 {
     uint32_t len;
     const char *text = mt_mirror_(cfg, &len);
@@ -120,7 +120,7 @@ bool lnv_mobile_text_take_(LnvMobileText_ *t, const LnvTextInputConfig *cfg)
     t->caret = cfg->caret_dip;
     t->mirrored = cfg->mirror_utf8 != NULL;
     t->secret = cfg->kind == LNV_TEXT_INPUT_PASSWORD;
-    if (mt_has_(t, cfg)) return false;
+    if (lnv_mobile_text_has_(t, cfg)) return false;
     if (len != 0u) memcpy(t->text, text, len);
     t->text[len] = '\0';
     t->len = len;
@@ -175,21 +175,21 @@ void lnv_mobile_past_forget_(LnvMobilePast_ *past)
     memset(past, 0, sizeof(*past));                /* it may have been a password, too */
 }
 
-bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, const LnvTextInputConfig *cfg)
+bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, bool taken, LnvMobilePast_ *past, const LnvTextInputConfig *cfg)
 {
-    if (!mt_has_(t, cfg)) {
+    if (!lnv_mobile_text_has_(t, cfg)) {
         /* Another control closes the keyboard first. A revision that is not the next one is not of this control either. */
         const bool same_control = t->open && t->mirrored && cfg->mirror_utf8 != NULL && cfg->revision == t->revision + 1u;
         if (!same_control) {
             lnv_mobile_past_forget_(past);
-        } else if (!past->late) {
+        } else if (!taken) {                       /* nobody has ever seen it */
+        } else if (past->seq == 0u) {
             past->text = *t;
             past->seq = seq;
-        } else {                                   /* it is still busy with that one; it comes to `t` next, or to what follows */
+        } else {                                   /* it has not written about anything newer than that one, and may still be busy with it */
             past->given = *t;
             past->given_seq = seq;
         }
-        past->late = false;
     }
     return lnv_mobile_text_take_(t, cfg);
 }
@@ -207,9 +207,7 @@ LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobil
         memset(&past->given, 0, sizeof(past->given));
         past->given_seq = 0u;
     }
-    if (about != past->seq) return NULL;
-    past->late = true;
-    return &past->text;
+    return about == past->seq ? &past->text : NULL;
 }
 
 /* ==== Edits ================================================================================== */
@@ -315,6 +313,50 @@ bool lnv_mobile_text_becomes_(LnvPlatform *p, uint32_t window_id, LnvMobileText_
     return mt_edit_(p, window_id, t, ns, 0u, t->len, utf8, len, sel_start, sel_end, comp_start, comp_end);
 }
 
+/* Part of the character before it: accents, what chooses its look, the colour of a skin, the letters of a flag's name. */
+static bool mt_joins_(uint32_t c)
+{
+    return (c >= 0x0300u && c <= 0x036Fu) || (c >= 0x1AB0u && c <= 0x1AFFu) || (c >= 0x1DC0u && c <= 0x1DFFu) || c == 0x200Du ||
+           (c >= 0x20D0u && c <= 0x20FFu) || (c >= 0xFE00u && c <= 0xFE0Fu) || (c >= 0xFE20u && c <= 0xFE2Fu) ||
+           (c >= 0x1F3FBu && c <= 0x1F3FFu) || (c >= 0xE0020u && c <= 0xE007Fu);
+}
+
+static uint32_t mt_seen_(const char *utf8, size_t len)
+{
+    uint32_t n = 0u, before = 0u, letters = 0u;                /* `letters`: of the two that make a flag */
+    size_t i = 0u;
+    while (i < len) {
+        const size_t step = mt_step_(utf8 + i, len - i);
+        uint32_t c = (unsigned char)utf8[i];
+        size_t k;
+        if (step > 1u) c &= 0x7Fu >> step;
+        for (k = 1u; k < step; ++k) c = c << 6 | ((unsigned char)utf8[i + k] & 0x3Fu);
+        letters = c >= 0x1F1E6u && c <= 0x1F1FFu ? letters + 1u : 0u;
+        if (n == 0u || !(mt_joins_(c) || before == 0x200Du || (letters != 0u && letters % 2u == 0u))) n += 1u;
+        before = c;
+        i += step;
+    }
+    return n;
+}
+
+uint32_t lnv_mobile_text_gone_(const LnvMobileText_ *t, const char *utf8, size_t len)
+{
+    const char *added = "";
+    size_t added_len = 0u;
+    uint32_t start = 0u, end = 0u;
+    if (t->mirrored || !t->known) return 0u;
+    lnv_mobile_text_diff_(t->text, t->len, utf8, len, &start, &end, &added, &added_len);
+    if (added_len != 0u) return 0u;
+    if (t->composed && t->comp_start >= 0) {                   /* that has never been final */
+        const uint32_t from = (uint32_t)t->comp_start, to = (uint32_t)t->comp_end;
+        if (start >= from && end <= to) return 0u;
+        if (start < from && end > to) return mt_seen_(t->text + start, from - start) + mt_seen_(t->text + to, end - to);
+        if (start >= from && start < to) start = to;
+        else if (end > from && end <= to) end = from;
+    }
+    return mt_seen_(t->text + start, end - start);
+}
+
 static size_t mt_length_(const char *utf8, size_t len)
 {
     const char *nul = utf8 != NULL && len != 0u ? (const char *)memchr(utf8, 0, len) : NULL;
@@ -398,6 +440,72 @@ bool lnv_mobile_text_replace_(LnvPlatform *p, uint32_t window_id, LnvMobileText_
         if (comp_end <= comp_start) comp_start = comp_end = -1;
     }
     return mt_edit_(p, window_id, t, ns, start, end, utf8, len, sel_start, sel_end, comp_start, comp_end);
+}
+
+/* The code point at `at`, and in *next where the one after it is. */
+static uint32_t mt_code_(const LnvMobileText_ *t, uint32_t at, uint32_t *next)
+{
+    const unsigned char *s = (const unsigned char *)t->text + at;
+    const size_t n = mt_step_(t->text + at, t->len - at);
+    *next = at + (uint32_t)n;
+    if (n == 4u) return ((uint32_t)(s[0] & 0x07u) << 18) | ((uint32_t)(s[1] & 0x3Fu) << 12) | ((uint32_t)(s[2] & 0x3Fu) << 6) | (s[3] & 0x3Fu);
+    if (n == 3u) return ((uint32_t)(s[0] & 0x0Fu) << 12) | ((uint32_t)(s[1] & 0x3Fu) << 6) | (s[2] & 0x3Fu);
+    if (n == 2u) return ((uint32_t)(s[0] & 0x1Fu) << 6) | (s[1] & 0x3Fu);
+    return s[0];
+}
+
+/* What goes with the code point at `at`: the character, or the part of it. */
+static void mt_piece_(const LnvMobileText_ *t, LnvMobileOneFn_ one, void *user, uint32_t at, uint32_t *start, uint32_t *end)
+{
+    const int32_t unit = lnv_mobile_utf8_to_utf16_(t->text, t->len, at);
+    int32_t from = unit, to = unit;
+    uint32_t i, next;
+    one(user, unit, &from, &to);
+    i = lnv_mobile_utf16_to_utf8_(t->text, t->len, from);
+    *end = lnv_mobile_utf16_to_utf8_(t->text, t->len, to);
+    *start = at;
+    (void)mt_code_(t, at, &next);
+    if (*end < next) *end = next;
+    if (i > at) i = at;
+    for (*start = i; i < *end; i = next) {
+        const uint32_t c = mt_code_(t, i, &next);
+        if (c < 0x530u || c >= 0x1950u) continue;          /* it belongs to what is before it */
+        if (i > at) {
+            *end = i;
+            return;
+        }
+        *start = i;
+    }
+}
+
+bool lnv_mobile_text_back_(const LnvMobileText_ *t, LnvMobileOneFn_ one, void *user, int32_t *out_from, int32_t *out_to)
+{
+    uint32_t start = t->sel_start, end = t->sel_end, a, b;
+    if (start == end && start == 0u) {
+        *out_from = *out_to = 0;
+        return false;
+    }
+    if (start == end) {
+        for (start -= 1u; start > 0u && mt_inside_(t->text[start]); --start) {}
+    }
+    mt_piece_(t, one, user, start, &a, &b);
+    start = a;
+    if (b < end) {
+        uint32_t last = end - 1u;
+        while (last > b && mt_inside_(t->text[last])) --last;
+        mt_piece_(t, one, user, last, &a, &b);
+    }
+    if (b > end) end = b;
+    *out_from = lnv_mobile_utf8_to_utf16_(t->text, t->len, start);
+    *out_to = lnv_mobile_utf8_to_utf16_(t->text, t->len, end);
+    return true;
+}
+
+void lnv_mobile_text_trace_(const LnvPlatform *p, const LnvMobileText_ *t, const char *what, int32_t from, int32_t to, uint32_t units)
+{
+    if (p == NULL) return;
+    if (t->secret || from < 0) lnv_context_log(p->ctx, LNV_LOG_TRACE, "ime", __FILE__, __LINE__, "%s", what);
+    else lnv_context_log(p->ctx, LNV_LOG_TRACE, "ime", __FILE__, __LINE__, "%s %d..%d, %u", what, (int)from, (int)to, (unsigned)units);
 }
 
 bool lnv_mobile_text_select_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ *t, int64_t ns, int32_t from, int32_t to)

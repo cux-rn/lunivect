@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "mobile_window.h"
+#include "mobile_input.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -399,4 +400,45 @@ LnvMobilePlan_ lnv_mobile_plan_(LnvMobileLink_ *l, int64_t now_ns, int64_t next_
     plan.run = false;
     plan.wake_ns = next_ns;
     return plan;
+}
+
+/* ---- How fast the display is -------------------------------------------------------------------- */
+
+void lnv_mobile_refresh_(LnvPlatform *p, LnvMobilePace_ *pace, float hz, int64_t ns)
+{
+    const float before = pace->now_hz;
+    LnvEvent ev;
+    if (!isfinite(hz) || hz < 1.0f || hz > 1000.0f) return;
+    if (before > 0.0f && fabsf(hz - before) < before * 0.005f) return;
+    pace->now_hz = hz;
+    if (before <= 0.0f) return;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DISPLAYS_CHANGED;
+    ev.timestamp_ns = ns;
+    (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+}
+
+bool lnv_mobile_pace_frame_(LnvMobilePace_ *pace, float limit, int64_t now_ns)
+{
+    const bool moves = pace->frame_ns != 0 && now_ns - pace->frame_ns < (pace->asked_hz > 0.0f ? LNV_MOBILE_PACE_REST_NS_ : LNV_MOBILE_LINGER_NS_);
+    float want;
+    pace->frame_ns = now_ns;
+    if (!moves || pace->best_hz <= 0.0f) return false;
+    want = lnv_mobile_rate_(limit, pace->best_hz).best;
+    if (want == pace->asked_hz) return false;
+    pace->asked_hz = want;
+    return true;
+}
+
+bool lnv_mobile_pace_rest_(LnvMobilePace_ *pace, int64_t now_ns, int64_t *look_ns)
+{
+    *look_ns = INT64_MAX;
+    if (pace->asked_hz <= 0.0f) return false;
+    if (now_ns - pace->frame_ns < LNV_MOBILE_PACE_REST_NS_) {
+        *look_ns = pace->frame_ns + LNV_MOBILE_PACE_REST_NS_;
+        return false;
+    }
+    pace->asked_hz = 0.0f;
+    pace->frame_ns = 0;
+    return true;
 }

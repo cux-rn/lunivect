@@ -109,11 +109,22 @@ ALLOWED_INTERNAL_INCLUDES = {
     ("render2d", "src/text/text_pieces.h"),
     ("ui", "src/text/text_pieces.h"),
     ("ui", "src/render2d/text_draw_ex.h"),
+    # Accepted RFC-0008 §7: the bitmaps of colour glyphs are PNG, and a program with nothing but text has no use for the other formats.
+    # Text depends on Image already; the header has one function.
+    ("text", "src/image/image_png.h"),
     # Accepted RFC-0056 §2.2, §6: the UI draws a drawing through the functions that the drawing brings along, so that a program without
     # one is not linked with the code that plays it, and tells the canvas what `currentColor` is in an Image.
     ("ui", "src/render2d/drawing_ops.h"),
+    # Accepted RFC-0025 §8.5.2, §9: the classes of Lunivect in Java are found and called in one way. Both depend on Core already; the
+    # header has the functions that enter Java, leave it and find a class, and nothing on a system without it.
+    ("platform", "src/core/android_java.h"),
+    ("audio", "src/core/android_java.h"),
     # Accepted RFC-0025 §3.1.2: lnv_ios_main gives the backend that has UIKit three functions, because Platform does not know App.
     ("app", "src/platform/ios_internal.h"),
+    # Accepted RFC-0059 §3: the bridge to TalkBack is in App, which knows the UI; the activity whose window it is, and the way into Java, are
+    # those of Platform and Core.
+    ("app", "src/platform/android_parts.h"),
+    ("app", "src/core/android_java.h"),
     # Accepted RFC-0026 §8.0: a snapshot reads the tree and what is registered, and changes nothing. Inspect depends on UI already;
     # the headers have only functions that read.
     ("inspect", "src/ui/ui_class_list.h"),
@@ -557,6 +568,12 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     svg_cmake = root / "cmake" / "LunivectSvg.cmake"        # installed: its function is for applications, too
     if svg_cmake.is_file():
         idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", svg_cmake.read_text(encoding="utf-8", errors="replace"), re.M))
+    # An Android application names these in its manifest and its CMakeLists.txt.
+    for p in (root / "src" / "platform" / "android" / "java").rglob("*.java"):
+        idents.update(re.findall(r"^public (?:final )?class (Lnv\w+)", p.read_text(encoding="utf-8", errors="replace"), re.M))
+    third_party = root / "third_party" / "CMakeLists.txt"
+    if third_party.is_file():
+        idents.update(re.findall(r"^\s*add_library\((lnv_agdk)\b", third_party.read_text(encoding="utf-8", errors="replace"), re.M))
     return idents
 
 
@@ -961,7 +978,23 @@ _DECISION_ENTRY_DATE_RE = re.compile(r"^\s*-\s+(\d{4}-\d{2}-\d{2})\s*·")
 _DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·：:]+\s*[·：:]\s*\S")
 
 
-_HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\])")
+_HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\]|\[)")  # "]] [[" is between two attributes
+
+
+def check_macro_names(root, errors):
+    """One name for two macros of two source files under src/: in the single file they are one after the other. The compiler says so, but
+    only the one of the system that has both."""
+    seen = {}
+    for path in sorted((root / "src").rglob("*.c")) if (root / "src").is_dir() else ():
+        text = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+        undefined = set(re.findall(r"^[ \t]*#[ \t]*undef[ \t]+(\w+)", text, re.M))
+        for match in re.finditer(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:.*\\\n)*.*)$", text, re.M):
+            if match.group(1) not in undefined:
+                value = " ".join(match.group(2).replace("\\\n", " ").split())
+                seen.setdefault(match.group(1), {}).setdefault(path.relative_to(root).as_posix(), set()).add(value)
+    for name, files in seen.items():
+        if len({tuple(sorted(values)) for values in files.values()}) > 1:
+            errors.append(f"{', '.join(files)}: {name} is a macro in each of them, and not the same: the single-file version has both")
 
 
 def check_hlsl_components(rel_str, text, errors):
@@ -1166,6 +1199,7 @@ def run_checks(root, allow_missing_configs=False):
     check_event_routes(root, errors)
     check_property_types(root, errors)
     check_sized_structs(root, errors)
+    check_macro_names(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

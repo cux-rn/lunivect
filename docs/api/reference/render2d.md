@@ -20,6 +20,8 @@ Conventions:
    log, once and not in every frame; before lnv_render2d_end, lnv_canvas_error returns the first one, and
    lnv_context_last_error its text.
    If a push fails, nothing is drawn until the lnv_canvas_pop that belongs to it.
+   Layers, clips and filters need textures. If the GPU has no room for one, only what needs it is missing: the error is in the log,
+   and LnvRender2DStats::dropped_commands counts it.
  - Only without memory (LNV_ERR_OUT_OF_MEMORY), without a device (LNV_ERR_DEVICE_LOST) or when pushes and pops do not fit
    (LNV_ERR_PRECONDITION) the whole canvas is not drawn: later calls are ignored, and lnv_render2d_end returns the error.
  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
@@ -430,6 +432,17 @@ typedef struct LnvFilterMorphology {
 
 Parameters of LNV_FILTER_MORPHOLOGY. The element is a rectangle. @stability experimental
 
+#### `LnvFilterCode`
+
+```c
+typedef const void *(*LnvFilterCode)(void);
+```
+
+What draws LNV_FILTER_COLOR_LUT, LNV_FILTER_OUTLINE or LNV_FILTER_BLOOM: `code` of their parameters. lnv_filter_color_lut(),
+lnv_filter_outline() and lnv_filter_bloom() fill it in, and only a program that uses one of them contains its shaders. Static data that is
+written by hand names lnv_filter_color_lut_code, lnv_filter_outline_code or lnv_filter_bloom_code. Without it, or with that of another
+filter, the filter is refused with LNV_ERR_INVALID_ARGUMENT. Never call it. @stability experimental
+
 #### `LnvFilterLutMode`
 
 ```c
@@ -453,6 +466,7 @@ typedef struct LnvFilterLut {
                                             * borrowed as in lnv_canvas_draw_texture */
     LnvFilterLutMode mode;
     float amount;                          /* 0 = unchanged .. 1 = the table's colour; clamped */
+    LnvFilterCode code;                    /* lnv_filter_color_lut_code */
 } LnvFilterLut;
 ```
 
@@ -547,6 +561,7 @@ typedef struct LnvFilterOutline {
                                             * also under an uneven scale (its mean counts) */
     LnvColor8 color;
     uint32_t flags;                        /* LNV_FILTER_OUTLINE_ONLY */
+    LnvFilterCode code;                    /* lnv_filter_outline_code */
 } LnvFilterOutline;
 ```
 
@@ -605,6 +620,7 @@ typedef struct LnvFilterBloom {
     float soft_knee;                       /* 0..1, clamped: how gradually the light sets in around the threshold */
     LnvColor8 tint;                        /* multiplies the light; white = the colours of the image */
     uint32_t flags;                        /* LNV_FILTER_BLOOM_ONLY */
+    LnvFilterCode code;                    /* lnv_filter_bloom_code */
 } LnvFilterBloom;
 ```
 
@@ -733,6 +749,34 @@ of lunivect/render2d_effects.h, does not contain the code for such filters.
 @ownership Borrows `effect` for as long as the filter is used; copies `params`.
 @return The filter; what is wrong with it is said when it is used.
 @stability experimental
+
+#### `lnv_filter_color_lut_code`
+
+```c
+LNV_API const void *lnv_filter_color_lut_code(void);
+```
+
+What LNV_FILTER_COLOR_LUT, LNV_FILTER_OUTLINE and LNV_FILTER_BLOOM are drawn with; see LnvFilterCode.
+@thread any-thread
+@ownership Returns static data of the library.
+@return Never NULL.
+@stability experimental
+
+#### `lnv_filter_outline_code`
+
+```c
+LNV_API const void *lnv_filter_outline_code(void);
+```
+
+As lnv_filter_color_lut_code(). @thread any-thread @ownership Returns static data. @return Never NULL. @stability experimental
+
+#### `lnv_filter_bloom_code`
+
+```c
+LNV_API const void *lnv_filter_bloom_code(void);
+```
+
+As lnv_filter_color_lut_code(). @thread any-thread @ownership Returns static data. @return Never NULL. @stability experimental
 
 #### `lnv_filter_drop_shadow`
 
@@ -2234,12 +2278,14 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
-    uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
+    uint32_t filter_passes;          /* steps of layer filters and backdrops (not counted in layers) */
     uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the canvas is there */
     uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
     uint32_t layer_textures;         /* temporary textures behind layers and filter_passes; several of these share one where they can */
-    uint64_t layer_bytes;            /* their memory. Each of the 1 + layers + filter_passes passes draws into another texture than the one before */
+    uint64_t layer_bytes;            /* their memory */
     int64_t end_ns;                  /* how long lnv_render2d_end took, on the CPU */
+    uint32_t render_passes;          /* what the GPU was given: the target, layers and filter_passes, where those that do not need each
+                                        other are drawn side by side in one. Each draws into another texture than the one before */
 } LnvRender2DStats;
 ```
 

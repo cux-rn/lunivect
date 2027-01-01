@@ -189,7 +189,7 @@ static void test_a_call(void)
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     b.out->offline_sim_latency_ns = 20 * LNV_NS_PER_MS;
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64(b.out->offline_stops, 1u);
     LNV_CHECK_EQ_U64(b.lost, 1u);
@@ -224,7 +224,7 @@ static void test_a_call_leaves_the_paused(void)
     LNV_CHECK_OK(lnv_audio_stream_play(b.out, second));
     bed_play_(&b);
     LNV_CHECK_OK(lnv_audio_stream_pause(b.out, second));
-    lnv_audio_session_taken_(&b.eng->session);     /* before the device has heard of the pause */
+    lnv_audio_session_taken_(&b.eng->session, false);     /* before the device has heard of the pause */
     bed_wait_(&b, 0);
     lnv_audio_session_given_(&b.eng->session, true);
     bed_wait_(&b, 0);
@@ -232,7 +232,7 @@ static void test_a_call_leaves_the_paused(void)
     LNV_CHECK_EQ_INT(bed_at_(&b, second).state, LNV_AUDIO_STREAM_PAUSED);
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PLAYING);
 
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_OK(lnv_audio_stream_pause(b.out, b.s));
     lnv_audio_session_given_(&b.eng->session, true);
@@ -249,13 +249,13 @@ static void test_a_call_between_two_looks(void)
     Bed b;
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     lnv_audio_session_given_(&b.eng->session, true);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 11u);
     LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
 
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     lnv_audio_session_given_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 22u);
@@ -270,11 +270,11 @@ static void test_a_call_after_a_call(void)
     Bed b;
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 10u);
     lnv_audio_session_given_(&b.eng->session, true);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64(b.back, 0u);
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
@@ -291,7 +291,7 @@ static void test_not_told_to_go_on(void)
     Bed b;
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     lnv_audio_session_given_(&b.eng->session, false);
     bed_wait_(&b, 10 * LNV_NS_PER_SEC);
@@ -307,12 +307,43 @@ static void test_not_told_to_go_on(void)
 
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT);
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     lnv_audio_session_given_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
     bed_close_(&b);
+}
+
+/* Another player has begun, and does not give it back: nothing goes on by itself, also not what waited for the end of a call. */
+static void test_another_player(void)
+{
+    Bed b;
+    LnvAudioStream first;
+    uint32_t policy;
+    for (policy = 0u; policy < 2u; ++policy) {
+        bed_open_(&b, policy == 0u ? LNV_AUDIO_ON_DISCONNECT_PAUSE : LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT);
+        bed_play_(&b);
+        first = b.s;
+        lnv_audio_session_taken_(&b.eng->session, false);      /* a call, and during the call the other player */
+        bed_wait_(&b, 0);
+        lnv_audio_session_taken_(&b.eng->session, true);
+        bed_wait_(&b, 60 * LNV_NS_PER_SEC);
+        LNV_CHECK_EQ_INT(bed_at_(&b, first).state, LNV_AUDIO_STREAM_PAUSED);
+        LNV_CHECK_EQ_U64(b.out->offline_starts, 1u);
+        LNV_CHECK_EQ_U64(b.back, 0u);
+        b.s = bed_stream_(&b);                                  /* the user chooses something else */
+        bed_play_(&b);
+        LNV_CHECK_EQ_U64(b.out->offline_starts, 2u);
+        lnv_audio_session_taken_(&b.eng->session, false);      /* the next call is about that one alone */
+        bed_wait_(&b, 0);
+        LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
+        lnv_audio_session_given_(&b.eng->session, true);
+        bed_wait_(&b, 0);
+        LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PLAYING);
+        LNV_CHECK_EQ_INT(bed_at_(&b, first).state, LNV_AUDIO_STREAM_PAUSED);
+        bed_close_(&b);
+    }
 }
 
 /* The user presses play while the sound belongs to somebody else. */
@@ -321,7 +352,7 @@ static void test_play_during_a_call(void)
     Bed b;
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     b.out->offline_sim_start = LNV_ERR_BUSY;       /* a call: it is refused, and played when the call is over, whatever the system says then */
     LNV_CHECK_OK(lnv_audio_stream_play(b.out, b.s));
@@ -337,7 +368,7 @@ static void test_play_during_a_call(void)
     LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
 
     /* Another player, which never says that it is done: play means play. */
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_OK(lnv_audio_stream_play(b.out, b.s));
     LNV_CHECK_EQ_U64(b.out->offline_starts, 3u);
@@ -398,7 +429,7 @@ static void test_a_call_in_the_background(void)
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
     lnv_audio_session_away_(&b.eng->session, true);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     lnv_audio_session_given_(&b.eng->session, true);
     bed_wait_(&b, 0);
@@ -421,11 +452,18 @@ static void test_unplugged(void)
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 10u);
     LNV_CHECK_EQ_U64(b.out->offline_starts, 1u);
+
+    /* A call comes and ends: that is no reason to be heard from the loudspeaker. */
+    lnv_audio_session_taken_(&b.eng->session, false);
+    bed_wait_(&b, 0);
+    lnv_audio_session_given_(&b.eng->session, true);
+    bed_wait_(&b, 0);
+    LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
     LNV_CHECK_OK(lnv_audio_stream_play(b.out, b.s));
     LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
 
     /* In a call: then its end does not begin it again either. */
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     lnv_audio_session_unplugged_(&b.eng->session);
     bed_wait_(&b, 0);
@@ -495,7 +533,7 @@ static void test_asleep_the_owner_does_it(void)
     uint64_t live;
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     for (i = 0u; i < LNV_AUDIO_CMD_RING_CAP * 2u; ++i) LNV_CHECK_OK(lnv_audio_stream_set_gain(b.out, b.s, 0.5f));
     LNV_CHECK_OK(lnv_audio_stream_seek_reset(b.out, b.s, 7 * LNV_NS_PER_SEC));
@@ -532,7 +570,7 @@ static void test_a_call_between_two_songs(void)
     LNV_CHECK_OK(lnv_audio_stream_mark_eos(b.out, b.s));
     LNV_CHECK_OK(lnv_audio_stream_follow(b.out, next, b.s, NULL));
     (void)bed_run_(&b, 1u);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_INT(bed_at_(&b, next).state, LNV_AUDIO_STREAM_PAUSED);
     lnv_audio_session_given_(&b.eng->session, true);
@@ -552,7 +590,7 @@ static void test_closed_in_the_event(void)
     bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
     bed_play_(&b);
     b.close_when_lost = true;
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     lnv_audio_session_given_(&b.eng->session, true);
     LNV_CHECK_OK(lnv_audio_output_poll(b.out));
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 10u);
@@ -577,7 +615,7 @@ static void test_desktops_do_not_sleep(void)
         LNV_REQUIRE(lnv_audio_output_open(b.eng, &od, &b.out) == LNV_OK);
     }
     LNV_CHECK(!b.out->asleep);
-    lnv_audio_session_taken_(&b.eng->session);
+    lnv_audio_session_taken_(&b.eng->session, false);
     (void)bed_run_(&b, 400u);
     LNV_CHECK_EQ_U64((uint64_t)b.out->offline_stops + b.out->offline_starts, 0u);
     bed_close_(&b);
@@ -591,6 +629,7 @@ LNV_TEST_SUITE(audio_session) = {
     { "audio.session.a_call_between_two_looks", test_a_call_between_two_looks },
     { "audio.session.a_call_after_a_call", test_a_call_after_a_call },
     { "audio.session.not_told_to_go_on", test_not_told_to_go_on },
+    { "audio.session.another_player", test_another_player },
     { "audio.session.play_during_a_call", test_play_during_a_call },
     { "audio.session.background", test_background },
     { "audio.session.a_call_in_the_background", test_a_call_in_the_background },

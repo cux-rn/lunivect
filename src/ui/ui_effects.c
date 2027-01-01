@@ -41,7 +41,8 @@ LnvResult lnv_uifx_validate_(const LnvUi *ui, const LnvValue *val)
     }
 }
 
-/* The parameters of a kind: what is behind them in the union has no meaning and may differ. */
+/* The parameters of a kind: what is behind them in the union has no meaning and may differ, and an LnvFilterCode has one address in the
+ * library and another in a program that uses it as a DLL. */
 static size_t lnv_uifx_param_bytes_(LnvFilterKind kind)
 {
     switch (kind) {
@@ -50,11 +51,11 @@ static size_t lnv_uifx_param_bytes_(LnvFilterKind kind)
     case LNV_FILTER_INNER_SHADOW: return sizeof(LnvFilterShadow);
     case LNV_FILTER_COLOR_MATRIX: return sizeof(LnvFilterColorMatrix);
     case LNV_FILTER_MORPHOLOGY: return sizeof(LnvFilterMorphology);
-    case LNV_FILTER_COLOR_LUT: return sizeof(LnvFilterLut);
-    case LNV_FILTER_OUTLINE: return sizeof(LnvFilterOutline);
+    case LNV_FILTER_COLOR_LUT: return offsetof(LnvFilterLut, code);
+    case LNV_FILTER_OUTLINE: return offsetof(LnvFilterOutline, code);
     case LNV_FILTER_FADE: return sizeof(LnvFilterFade);
     case LNV_FILTER_NOISE: return sizeof(LnvFilterNoise);
-    case LNV_FILTER_BLOOM: return sizeof(LnvFilterBloom);
+    case LNV_FILTER_BLOOM: return offsetof(LnvFilterBloom, code);
     case LNV_FILTER_CUSTOM: return offsetof(LnvFilterCustom, params) + sizeof(((const LnvFilterCustom *)NULL)->params);
     default: return 0u;
     }

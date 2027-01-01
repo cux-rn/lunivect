@@ -107,7 +107,12 @@ class PackageSdkTests(unittest.TestCase):
                          "widget-test-host/host.c", "widget-test-host/host.h", "hello-ui/main.c",
                          "hello-quad/shaders/generated/quad.h"):
                 self.assertIn("examples/" + name, names)
-            self.assertFalse([n for n in names if n.startswith("examples/android")])
+            # The whole project for Gradle, and nothing that a build has left there.
+            for name in ("settings.gradle", "gradle/wrapper/gradle-wrapper.properties", "hello/build.gradle", "hello/src/main/AndroidManifest.xml",
+                         "hello/src/main/res/values/themes.xml", "permission/src/main/java/org/lunivect/example/permission/MainActivity.java"):
+                self.assertIn("examples/android-app/" + name, names)
+            self.assertFalse([n for n in names if n.startswith("examples/") and {"build", "libs", ".gradle", ".cxx"} & set(n.split("/"))])
+            self.assertNotIn("examples/android-hello/local.properties", names)
             self.assertFalse([n for n in names if n.startswith("examples/") and n.endswith((".png", ".obj", ".o"))])
 
     def check_links(self, entries) -> int:

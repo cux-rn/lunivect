@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
-#include "a11y_apple.h"
+#include "a11y_bridge.h"
 #include "a11y_macos_test.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
@@ -77,7 +77,7 @@ typedef struct Ax {
     LnvNode page;                        /* holds what a test adds */
     NSWindow *window;
     NSView *view, *picture;              /* what has the keys, and the one on top that is drawn in */
-    LnvA11yApple_ *b;
+    LnvA11yBridge_ *b;
     int64_t t;
     uint32_t kicks, backs, clicks;
 } Ax;
@@ -120,7 +120,7 @@ static bool ax_open_with(Ax *x, Class window, Class view)
     x->picture = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 400.0, 600.0)];
     x->window.contentView = x->view;
     [x->view addSubview:x->picture];
-    x->b = lnv_a11y_apple_create_(x->ui, &x->own.iface, x->picture, &host);
+    x->b = lnv_a11y_bridge_create_(x->ui, &x->own.iface, x->picture, &host);
     lnv_a11y_mac_set_post_(heard);
     heard_clear();
     if (x->window == nil || x->b == NULL) lnv_test_fail(__FILE__, __LINE__, "no window, or no bridge");
@@ -130,7 +130,7 @@ static bool ax_open(Ax *x) { return ax_open_with(x, [AxWindow class], [AxView cl
 
 static void ax_close(Ax *x)
 {
-    lnv_a11y_apple_destroy_(x->b);
+    lnv_a11y_bridge_destroy_(x->b);
     LNV_CHECK_EQ_U64(ax_blocks(x), 0u);
     LNV_CHECK_EQ_U64(x->view.accessibilityChildren.count, 0u);
     LNV_CHECK_EQ_U64(x->view.subviews.count, 1u);
@@ -152,10 +152,10 @@ static void ax_update(Ax *x)
     fi.width = 400.0f;
     fi.height = 600.0f;
     fi.time_ns = x->t;
-    lnv_a11y_apple_hold_(x->b);
+    lnv_a11y_bridge_hold_(x->b);
     LNV_CHECK_OK(lnv_ui_begin_frame(x->ui, &fi));
     LNV_CHECK_OK(lnv_ui_update(x->ui));
-    lnv_a11y_apple_update_(x->b, x->t);
+    lnv_a11y_bridge_update_(x->b, x->t, 1.0f);
 }
 
 static LnvNode ax_add(Ax *x, LnvWidgetClassId id, LnvNode parent, const char *name)
@@ -233,7 +233,7 @@ static void test_nobody_asks(void)
         [other release];
 
         if (![NSWorkspace sharedWorkspace].voiceOverEnabled) {
-            lnv_a11y_apple_rest_(x.b);
+            lnv_a11y_bridge_rest_(x.b);
             LNV_CHECK_EQ_U64(ax_blocks(&x), 1u);
             LNV_CHECK_EQ_U64(x.view.accessibilityChildren.count, 5u);       /* and it begins once more */
         }
@@ -387,7 +387,7 @@ static void test_list(void)
         group = all[1];
         LNV_CHECK(AX_IS_(group, NSAccessibilityListRole) && [[group accessibilityLabel] isEqualToString:@"Songs"] && [group accessibilityChildren].count >= 5u);
         LNV_CHECK([group accessibilityFrame].size.height == 200.0);
-        lnv_a11y_apple_hold_(x.b);                                      /* asked during an update: where it was last */
+        lnv_a11y_bridge_hold_(x.b);                                      /* asked during an update: where it was last */
         LNV_CHECK([group accessibilityFrame].size.height == 200.0 && [group accessibilityFrame].size.width == 200.0);
         ax_update(&x);
         second = ax_at(&x, @"row 2");
@@ -531,7 +531,7 @@ static void test_afterwards(void)
         LNV_CHECK([[kept[0] accessibilityLabel] isEqualToString:@"Gone"]);
 
         /* In the middle of an update it says what it said before. */
-        lnv_a11y_apple_hold_(x.b);
+        lnv_a11y_bridge_hold_(x.b);
         LNV_CHECK(x.view.accessibilityChildren == kept && [[kept[0] accessibilityLabel] isEqualToString:@"Gone"] && ![kept[0] accessibilityPerformPress]);
 
         lnv_node_destroy(x.ui, gone);

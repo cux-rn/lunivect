@@ -226,6 +226,11 @@ typedef struct LnvPlatformBackendIface {
     /* RFC-0055 §10.2: the system turns the headroom up and down by itself, in small steps. It is cheap to ask, so every question asks, and
      * only a step that somebody could see is an event. */
     bool display_color_live;
+    /* Optional addition (RFC-0025 §8.4). The application has drawn a frame and wants `limit` of them in a second at most, 0: as many as
+     * there are. NULL: the display goes as fast as it can by itself, or its speed is not ours to say. */
+    void (*frame_drawn)(LnvPlatform *p, float limit);
+    /* What the user chooses is an address, and there are paths as well: file_open and the other two only get what lnv_mobile_is_uri_ says. */
+    bool file_paths;
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -426,6 +431,7 @@ struct LnvPlatform {
     void (*mc_on_window_destroy)(LnvPlatform *p, const LnvPlatformWindow *window);
     void (*mc_destroy_all)(LnvPlatform *p);
     void (*mc_pump)(LnvPlatform *p);
+    void (*mc_told)(LnvPlatform *p, int32_t cmd, const void *data, size_t size, int64_t ns);     /* Android: a button was pressed */
     /* RFC-0042 global hotkeys (hotkeys.c): the functions are there from the first lnv_platform_hotkeys_set on, so that a
      * program that never calls it does not contain them. */
     LnvHotkeys_ *hotkeys;
@@ -692,6 +698,7 @@ uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);   /* never AUTO */
+void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);   /* LnvPlatformBackendIface::frame_drawn, where there is one */
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 bool lnv_platform_in_drag_(const LnvPlatform *p);       /* Windows runs DoDragDrop, and waits for everything that we do in there */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
@@ -765,6 +772,17 @@ LnvResult lnv_apple_media_controls_set_shuffle_repeat_(LnvMediaControls *mc, boo
 LnvResult lnv_apple_media_controls_set_metadata_(LnvMediaControls *mc, const char *title, const char *artist, const char *album,
                                                  const char *track_id, int64_t duration_ns, const LnvMcPicture_ *picture);
 LnvResult lnv_apple_media_controls_set_timeline_(LnvMediaControls *mc, int64_t position_ns, int64_t duration_ns, double rate, int64_t sampled_ns);
+#endif
+#if defined(LNV_PLATFORM_HAS_ANDROID)
+/* media_controls_android.c. */
+LnvResult lnv_android_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, const char *display_name, uint32_t flags, bool enable_bg_audio);
+void lnv_android_media_controls_destroy_(LnvMediaControls *mc);
+void lnv_android_media_controls_window_lost_(LnvMediaControls *mc);
+LnvResult lnv_android_media_controls_set_state_(LnvMediaControls *mc, LnvMediaPlaybackState state, uint32_t caps);
+LnvResult lnv_android_media_controls_set_shuffle_repeat_(LnvMediaControls *mc, bool shuffle, LnvMediaRepeatMode repeat);
+LnvResult lnv_android_media_controls_set_metadata_(LnvMediaControls *mc, const char *title, const char *artist, const char *album,
+                                                   const char *track_id, int64_t duration_ns, const LnvMcPicture_ *picture);
+LnvResult lnv_android_media_controls_set_timeline_(LnvMediaControls *mc, int64_t position_ns, int64_t duration_ns, double rate, int64_t sampled_ns);
 #endif
 #if defined(_WIN32)
 LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,

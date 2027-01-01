@@ -2991,6 +2991,13 @@ LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source)
 
 /* ==== Public Event, Hit-Test, Capture, Focus, Command & Widget Helper APIs =================== */
 
+/* An event in the queue makes the next frame. What the system tells about displays, files, sound and the GPU is not for a control, and some
+ * of it comes because nothing moves (KI-2293). The menu of the application is. */
+static bool lnv_uiev_is_for_ui_(LnvEventType type)
+{
+    return type < LNV_EVENT_CLIPBOARD_CHANGED || type >= LNV_EVENT_USER || type == LNV_EVENT_APP_MENU_ACTIVATED;
+}
+
 static LnvResult lnv_ui_push_event_viewport_impl_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event,
                                                   bool native_app_source, const char *fn)
 {
@@ -3003,6 +3010,7 @@ static LnvResult lnv_ui_push_event_viewport_impl_(LnvUi *ui, LnvViewportId viewp
     if (!lnv_ui_viewport_exists_(ui, viewport)) {
         return LNV_ERR_NOT_FOUND;
     }
+    if (!lnv_uiev_is_for_ui_(event->type)) return LNV_OK;
 
     memset(&qe, 0, sizeof(qe));
     qe.ev = *event;

@@ -8,12 +8,15 @@
  *   extra_ms   gpu_ms minus that of the same content in a plain layer (backdrops: without them)
  *   cpu_ms     recording and submitting (lnv_render2d_begin to _end)
  *   wall_ms    the whole frame until the device is idle; the only GPU figure without timestamp queries
- * and the filter passes, batches and heap allocations of one steady-state frame.
+ * the render passes besides the one of the target and the memory of their textures, and the batches and heap allocations of one
+ * steady-state frame.
  *
  * Usage: bench-render2d-filters [--backend d3d11|d3d12|vulkan|metal|gles3] [--software]
- *                               [--frames 120] [--warmup 30] [--scene NAME] [--csv]
+ *                               [--frames 120] [--warmup 30] [--scene NAME] [--queued] [--csv]
  * With --scene only that row is measured, or those: NAME,NAME. extra_ms equals gpu_ms if the plain one is not among them. --csv prints comma-separated rows instead
  * of the table.
+ * With --queued the frames follow each other as in a window, without waiting for the device: wall_ms is then the mean from the first
+ * measured frame to when all of them are done, and shows whether a frame has to wait for what the one before does.
  */
 #include "bench_render2d_filters.h"
 #include "lunivect/core.h"
@@ -332,7 +335,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
     const char *only = NULL;
     double gpu_med[SCENE_COUNT];
     static double cpu[MAX_FRAMES], gpu[MAX_FRAMES], wall[MAX_FRAMES];
-    bool timing = true, csv = false;
+    bool timing = true, csv = false, queued = false;
     int i, code = 0;
 
     out.line = line;
@@ -350,6 +353,8 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
         } else if (strcmp(argv[i], "--scene") == 0 && next != NULL) {
             only = next;
             ++i;
+        } else if (strcmp(argv[i], "--queued") == 0) {
+            queued = true;
         } else if (strcmp(argv[i], "--csv") == 0) {
             csv = true;
         } else if (strcmp(argv[i], "--no-timing") == 0) {          /* what the timing costs: see wall_ms with and without */
@@ -363,7 +368,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             else return 2;
             ++i;
         } else {
-            say(&out, "usage: bench-render2d-filters [--backend NAME] [--software] [--frames N] [--warmup N] [--scene NAME[,NAME]] [--no-timing] [--csv]");
+            say(&out, "usage: bench-render2d-filters [--backend NAME] [--software] [--frames N] [--warmup N] [--scene NAME[,NAME]] [--no-timing] [--queued] [--csv]");
             return 2;
         }
     }
@@ -392,9 +397,9 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             caps.software ? " (software)" : "", BW, BH, (unsigned)frames, timing ? "on" : "off");
     }
     if (csv) {
-        say(&out, "scene,gpu_ms,extra_ms,cpu_ms,wall_ms,filter_passes,batches,allocs");
+        say(&out, "scene,gpu_ms,extra_ms,cpu_ms,wall_ms,passes,layer_mib,batches,allocs");
     } else {
-        say(&out, "%-18s %8s %9s %8s %8s %7s %8s %7s", "scene", "gpu_ms", "extra_ms", "cpu_ms", "wall_ms", "passes", "batches", "allocs");
+        say(&out, "%-18s %8s %9s %8s %8s %7s %9s %8s %7s", "scene", "gpu_ms", "extra_ms", "cpu_ms", "wall_ms", "passes", "layer_mib", "batches", "allocs");
     }
     for (si = 0u; si < SCENE_COUNT && code == 0; ++si) {
         const Scene *s = &g_scenes[si];
@@ -402,6 +407,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
         uint32_t nc = 0u, ng = 0u, nw = 0u;
         double cpu_med, wall_med;
         uint64_t allocs = 0u;
+        int64_t from = 0;
         gpu_med[si] = 0.0;
         if (only != NULL && !among(only, s->name)) continue;
         for (f = 0u; f < warmup + frames; ++f) {
@@ -419,6 +425,10 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             t.clear_color = lnv_color8(200u, 210u, 225u, 255u);
             t.content_scale = 1.0f;
             lnv_tracking_allocator_stats(&tracker, &a0);
+            if (queued && f == warmup) {
+                if (lnv_gpu_wait_idle(dev) != LNV_OK) { code = 1; break; }
+                from = lnv_time_now_ns();
+            }
             tf = lnv_time_now_ns();
             if (lnv_gpu_begin_frame(dev, &info) != LNV_OK) { code = 1; break; }
             t0 = lnv_time_now_ns();
@@ -426,10 +436,10 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             draw_scene(c, s);
             if (lnv_render2d_end(r2d, c, NULL) != LNV_OK) { code = 1; break; }
             if (f >= warmup) cpu[nc++] = (double)(lnv_time_now_ns() - t0) * 1e-6;
-            if (lnv_gpu_end_frame(dev) != LNV_OK || lnv_gpu_wait_idle(dev) != LNV_OK) { code = 1; break; }
+            if (lnv_gpu_end_frame(dev) != LNV_OK || ((!queued || f + 1u == warmup + frames) && lnv_gpu_wait_idle(dev) != LNV_OK)) { code = 1; break; }
             if (f >= warmup) wall[nw++] = (double)(lnv_time_now_ns() - tf) * 1e-6;
             memset(&ft, 0, sizeof(ft));
-            if (timing && f >= warmup && lnv_gpu_frame_timing(dev, info.frame, &ft, NULL, 0u) == LNV_OK) {
+            if (timing && f >= warmup && lnv_gpu_frame_timing(dev, queued ? lnv_gpu_completed_frame(dev) : info.frame, &ft, NULL, 0u) == LNV_OK) {
                 gpu[ng++] = (double)ft.gpu_ns * 1e-6;
             }
             lnv_tracking_allocator_stats(&tracker, &a1);
@@ -442,9 +452,10 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
         lnv_render2d_stats(r2d, &st);
         gpu_med[si] = median(gpu, ng);
         cpu_med = median(cpu, nc);
-        wall_med = median(wall, nw);
-        say(&out, csv ? "%s,%.4f,%.4f,%.4f,%.4f,%u,%u,%llu" : "%-18s %8.3f %9.3f %8.3f %8.3f %7u %8u %7llu", s->name, gpu_med[si],
-            gpu_med[si] - gpu_med[s->plain], cpu_med, wall_med, (unsigned)st.filter_passes, (unsigned)st.batches, (unsigned long long)allocs);
+        wall_med = queued ? (double)(lnv_time_now_ns() - from) * 1e-6 / (double)frames : median(wall, nw);
+        say(&out, csv ? "%s,%.4f,%.4f,%.4f,%.4f,%u,%.2f,%u,%llu" : "%-18s %8.3f %9.3f %8.3f %8.3f %7u %9.2f %8u %7llu", s->name, gpu_med[si],
+            gpu_med[si] - gpu_med[s->plain], cpu_med, wall_med, (unsigned)st.render_passes - 1u,
+            (double)st.layer_bytes / (1024.0 * 1024.0), (unsigned)st.batches, (unsigned long long)allocs);
     }
     lnv_gpu_texture_destroy(dev, rt);
     lnv_gpu_texture_destroy(dev, g_curves);

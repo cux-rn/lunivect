@@ -15,6 +15,8 @@ set(LNV_AUDIO_SOURCES
     analysis/analysis_waveform.c)
 if(IOS)
     list(APPEND LNV_AUDIO_SOURCES session_ios.m)
+elseif(ANDROID)
+    list(APPEND LNV_AUDIO_SOURCES session_android.c)
 endif()
 list(TRANSFORM LNV_AUDIO_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_AUDIO_SOURCES ${LNV_AUDIO_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)

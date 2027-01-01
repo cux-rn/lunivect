@@ -1339,7 +1339,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 35u
+#define LNV_UI_BUILTIN_STR_COUNT_ 40u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1601,6 +1601,7 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged);
 void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host);
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);      /* the words of the application, or the built-in ones */
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
@@ -1618,6 +1619,9 @@ uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 #define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
 #define LNV_UI_EDIT_ASK     2u /* a widget of the application with `event` of its own: it is asked before the command runs */
 uint32_t lnv_ui_edit_target_for_app_(const LnvUi *ui, LnvNode node);
+/* Select from byte `from` to `to` in any text that can be selected; SIZE_MAX: its end. In a field that has the focus the keyboard comes
+ * back if somebody has put it away. */
+bool lnv_ui_text_select_for_app_(LnvUi *ui, LnvNode node, size_t from, size_t to);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
@@ -1781,6 +1785,8 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *meta_desc,
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
+/* What the functions of the groups do: `fn` is the name of the one that was called. Registered already is no error. */
+LnvResult lnv_uireg_register_group_(LnvUi *ui, LnvResult (*const *fns)(LnvUi *), uint32_t count, const char *fn);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
 void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ *project);
 void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
@@ -2246,6 +2252,8 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+bool lnv_wtf_select_(LnvUi *ui, LnvNode node, size_t from, size_t to);   /* bytes; no such widget: false */
+bool lnv_wta_select_(LnvUi *ui, LnvNode node, size_t from, size_t to);
 void lnv_wtf_move_caret_to_end_(LnvUi *ui, LnvNode node);
 void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
@@ -2385,9 +2393,6 @@ LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
 uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock);
 int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock);
 void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
-
-/* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
-const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 
 /* Drawn rect and opacity of a live child under ui_motion.c; returns arranged bounds and 1.0 when motion is off (RFC-0047). */
 LNV_INLINE LnvRect lnv_uimotion_drawn_rect_(const LnvUi *ui, const LnvUiNode_ *n, float *out_opacity)

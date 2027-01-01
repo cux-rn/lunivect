@@ -2150,6 +2150,11 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "No matching commands",/* LNV_UI_STR_PALETTE_EMPTY */
     "Results: {0}",        /* LNV_UI_STR_PALETTE_COUNT */
     "Searching\xE2\x80\xA6",/* LNV_UI_STR_PALETTE_SEARCH */
+    "Link",                /* LNV_UI_STR_LINK */
+    "Tab",                 /* LNV_UI_STR_TAB */
+    "Sorted ascending",    /* LNV_UI_STR_SORTED_UP */
+    "Sorted descending",   /* LNV_UI_STR_SORTED_DOWN */
+    "Partly checked",      /* LNV_UI_STR_PARTLY_CHECKED */
 };
 
 typedef char lnv_builtin_str_count_check_[

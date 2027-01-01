@@ -257,6 +257,7 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_CULL_FACE           0x0B44u
 #define LNV_GL_DEPTH_TEST          0x0B71u
 #define LNV_GL_STENCIL_TEST        0x0B90u
+#define LNV_GL_DITHER              0x0BD0u
 #define LNV_GL_FRAMEBUFFER_SRGB    0x8DB9u
 #define LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS 0x884Fu
 #define LNV_GL_NEVER    0x0200u
@@ -571,7 +572,9 @@ struct LnvGlPlatformCtx_ {
     bool is_es;
     bool has_robustness;
     bool has_srgb_swapchain;
+    bool has_p3_swapchain;       /* swapchain_set_p3 can work, on an Android window */
     bool has_window_surface;
+    bool has_display_times;      /* swapchain_wait and the two for feedback do something */
     LnvGlGetProcFn_ get_proc;
     void *get_proc_user;
     void (*destroy)(LnvGlPlatformCtx_ *self);
@@ -585,6 +588,13 @@ struct LnvGlPlatformCtx_ {
     bool (*swapchain_query_size)(LnvGlPlatformCtx_ *self, void *sc, uint32_t *out_w, uint32_t *out_h);
     LnvResult (*swapchain_make_current)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
     LnvResult (*swapchain_present)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
+    /* What is in it is in Display P3 (RFC-0055), with the curve applied, or sRGB again; `srgb` is that of swapchain_create. When it fails the
+     * window is as it was. NULL: it stays as it was created. */
+    LnvResult (*swapchain_set_p3)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc, bool p3, bool srgb);
+    /* When a present is seen, and to wait for that before the next one begins; NULL where nothing says it. */
+    LnvResult (*swapchain_wait)(LnvGlPlatformCtx_ *self, void *sc, int64_t timeout_ns);
+    LnvResult (*swapchain_set_present_feedback)(LnvGlPlatformCtx_ *self, void *sc, bool enabled, uint64_t present_count);
+    uint32_t (*swapchain_poll_present_feedback)(LnvGlPlatformCtx_ *self, void *sc, LnvGpuPresentFeedback *out, uint32_t capacity);
 };
 
 LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, void *user,

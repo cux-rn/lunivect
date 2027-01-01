@@ -856,6 +856,7 @@ static void co_draw_added(LnvCanvas *c, void *user)
 
 static void run_color_filters(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const float identity[20] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
     static const float middle[9] = {0, 0, 0, 0, 1, 0, 0, 0, 0};
     static const struct {

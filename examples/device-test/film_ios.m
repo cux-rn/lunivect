@@ -5,6 +5,7 @@
  */
 #include "color.h"
 #include "device.h"
+#include "sound.h"
 
 #include "lunivect/core/files.h"
 
@@ -17,12 +18,12 @@
 
 #define FILM_W 640u
 #define FILM_H 360u
-#define FILM_FPS 30u
-#define FILM_FRAMES 300u
+#define FILM_FPS DT_FILM_FPS
+#define FILM_FRAMES DT_FILM_PICTURES
 #define FILM_RATE 44100u
 #define FILM_STEP (FILM_RATE / FILM_FPS)             /* samples for each picture */
 #define FILM_PATIENCE_NS (60000 * LNV_NS_PER_MS)         /* for one picture: the system's recorder in a simulator on a busy machine */
-#define FILM_SHOWN 3u                                /* pictures that the white square and the beep last */
+#define FILM_SHOWN 6u                                /* pictures that the white square and the beep last */
 
 typedef struct Film {
     AVAssetWriter *writer;
@@ -82,7 +83,7 @@ static bool film_ready(const Film *f, AVAssetWriterInput *input)
 static bool film_picture(const Film *f, uint32_t at)
 {
     const uint32_t size = 72u, y0 = (FILM_H - size) / 2u;
-    const uint32_t way = FILM_W - size, turn = at * 8u % (2u * way), x0 = turn < way ? turn : 2u * way - turn;
+    const uint32_t way = FILM_W - size, turn = at * 4u % (2u * way), x0 = turn < way ? turn : 2u * way - turn;
     const bool white = at % FILM_FPS < FILM_SHOWN;
     CVPixelBufferRef px = NULL;
     uint32_t row[FILM_W], x, y;

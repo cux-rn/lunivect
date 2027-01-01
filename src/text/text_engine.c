@@ -2,8 +2,8 @@
  * Lunivect Text - engine, font blobs, SFNT metadata/metrics and font collections (RFC-0008).
  * SPDX-License-Identifier: MIT
  */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE) && !defined(_DARWIN_C_SOURCE)
-#  define _POSIX_C_SOURCE 200809L
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1 /* O_CLOEXEC */
 #endif
 #include "text_internal.h"
 

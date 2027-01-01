@@ -140,6 +140,12 @@ if(NOT ANDROID AND NOT IOS)
                 target_compile_definitions(lnv_ui_styles_used PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
             endif()
         endif()
+        if(TARGET Lunivect::UI)
+            # The groups that lnv_ui_register_builtin_widgets was not asked for are not in the program (KI-2276).
+            lnv_add_parts_test(ui.unused_widgets lnv_ui_layout_only ui/unused_widgets_main.c Lunivect::UI ui_layout_only)
+            lnv_add_parts_test(ui.unused_widgets_basic lnv_ui_basic_only ui/unused_widgets_main.c Lunivect::UI ui_basic_only)
+            target_compile_definitions(lnv_ui_basic_only_unused PRIVATE LNV_TEST_WITH_BASIC)
+        endif()
         if(TARGET Lunivect::Ext::Viewport3D)
             # 3D is not in a program with all built-in widgets, and the control is not in one that only draws a scene.
             lnv_add_parts_test(ext.viewport3d.unused lnv_v3d_parts viewport3d/unused_viewport3d_main.c Lunivect::Ext::Viewport3D viewport3d)
@@ -361,6 +367,11 @@ if(TARGET Lunivect::GPU)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_SWAPCHAIN_COLOR=1)
         target_link_libraries(lnv_gpu_tests PRIVATE user32)
     endif()
+    if(ANDROID AND (LNV_GPU_VULKAN OR LNV_GPU_GLES3))
+        # ... and here on an AImageReader.
+        target_sources(lnv_gpu_tests PRIVATE gpu/test_swapchain_color.c)
+        target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_SWAPCHAIN_COLOR=1)
+    endif()
     if(LNV_GPU_METAL)
         target_sources(lnv_gpu_tests PRIVATE gpu/test_metal.m)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_METAL=1)
@@ -571,13 +582,14 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_drawing.${suite} COMMAND ${target} ${_prefix}.drawing)   # RFC-0056
     if(NOT name MATCHES "^amal") # looks into Render2D
         add_test(NAME ${name}_kept.${suite} COMMAND ${target} ${_prefix}.kept)
-        list(APPEND _entries ${name}_kept.${suite})
+        add_test(NAME ${name}_passes.${suite} COMMAND ${target} ${_prefix}.passes)   # RFC-0029 section 3.8
+        list(APPEND _entries ${name}_kept.${suite} ${name}_passes.${suite})
     endif()
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
              --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.drawing --skip=${_prefix}.kept
-             --skip=${_prefix}.far_corners)
+             --skip=${_prefix}.passes --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
@@ -595,6 +607,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
         render2d/test_cube_lut.c
+        render2d/test_pass_plan.c
         render2d/test_render2d.c
         render2d/test_render2d_filters.c
         render2d/test_render2d_blend.c
@@ -604,6 +617,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
         render2d/test_render2d_kept.c
+        render2d/test_render2d_passes.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
         render2d/test_render2d_particles.c
@@ -655,7 +669,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
-    add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
+    add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut. render2d.plan.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles. render2d.warp. render2d.color. render2d.drawing.)
     set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")
@@ -1249,6 +1263,7 @@ endif()
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
         app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
+        app/test_pipelines.c "${PROJECT_SOURCE_DIR}/src/app/pipelines.c"   # in App on Android only
         unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
@@ -1285,6 +1300,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_color COMMAND lnv_app_tests color.)   # no window
     set_tests_properties(app.window_color PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.pipeline_cache COMMAND lnv_app_tests app.pipeline_cache.)   # no window, on every system
+    set_tests_properties(app.pipeline_cache PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.ios COMMAND lnv_app_tests app.ios.)   # no window, on every system
     set_tests_properties(app.ios PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
@@ -1325,6 +1342,8 @@ if(TARGET Lunivect::UI)
         ui/test_ui_rules.c
         ui/test_ui_a11y.c
         ui/test_ui_reader.c
+        ui/test_ui_shot.c
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_shot.c"
         "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"
         "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c"
         ui/test_ui_scroll.c
@@ -1441,6 +1460,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.a11y PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.reader COMMAND lnv_ui_tests ui.reader.)
     set_tests_properties(ui.reader PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.shot COMMAND lnv_ui_tests ui.shot.)
+    set_tests_properties(ui.shot PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
     add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.doc_tabs. ui.widgets.basic. ui.widgets.controls.
              ui.widgets.extended. ui.edge_fade.)
@@ -2000,6 +2021,10 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_fs_watch_queue Lunivect::Platform)
     set(LNV_FUZZ_LIB_user_dirs Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
+endif()
+if(TARGET Lunivect::GPU)
+    list(APPEND LNV_FUZZ_TARGETS pipeline_cache)   # RFC-0060
+    set(LNV_FUZZ_LIB_pipeline_cache Lunivect::GPU)
 endif()
 if(TARGET Lunivect::Render2D)
     list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes drawing) # T2-R2D-02, T6-FX-03b, T6-FX-08, T6-PAR-11

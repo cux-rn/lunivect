@@ -2207,6 +2207,20 @@ static void ft_draw_empty(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+typedef struct FtTold {
+    LnvContext *ctx;
+    const LnvCanvasLayer *layer;
+    char text[256];              /* what lnv_canvas_push_layer said */
+} FtTold;
+
+static void ft_draw_told(LnvCanvas *c, void *user)
+{
+    FtTold *t = (FtTold *)user;
+    lnv_canvas_push_layer(c, t->layer);
+    (void)snprintf(t->text, sizeof(t->text), "%s", lnv_context_last_error(t->ctx));
+    lnv_canvas_pop(c);
+}
+
 static void run_filter_validation(LnvGpuBackend backend)
 {
     FtFx f;
@@ -2258,6 +2272,23 @@ static void run_filter_validation(LnvGpuBackend backend)
     FT_BAD(ops[0] = lnv_filter_color_lut(dot, LNV_FILTER_LUT_CURVES));
     FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_CURVES));   /* two rows */
     FT_BAD(ops[0] = lnv_filter_color_lut(block, LNV_FILTER_LUT_GRADIENT));
+    /* Written by hand and without what draws it, or with that of another filter (LnvFilterCode). */
+#define FT_NO_CODE(stmt, by)                                                                                       \
+    do {                                                                                                           \
+        FtTold told;                                                                                               \
+        told.ctx = f.ctx;                                                                                          \
+        told.layer = &l;                                                                                           \
+        stmt;                                                                                                      \
+        LNV_CHECK_EQ_INT(ft_render(&f, 1.0f, ft_bg, ft_draw_told, &told), LNV_ERR_INVALID_ARGUMENT);               \
+        LNV_CHECK(strstr(told.text, "filter 0") != NULL && strstr(told.text, "not made with lnv_filter_" by "()") != NULL); \
+    } while (0)
+    FT_NO_CODE(ops[0] = lnv_filter_color_lut(row, LNV_FILTER_LUT_CURVES); ops[0].u.lut.code = NULL, "color_lut");
+    FT_NO_CODE(ops[0] = lnv_filter_color_lut(row, LNV_FILTER_LUT_CURVES); ops[0].u.lut.code = lnv_filter_bloom_code, "color_lut");
+    FT_NO_CODE(ops[0] = lnv_filter_outline(2.0f, ft_bg); ops[0].u.outline.code = NULL, "outline");
+    FT_NO_CODE(ops[0] = lnv_filter_outline(2.0f, ft_bg); ops[0].u.outline.code = lnv_filter_color_lut_code, "outline");
+    FT_NO_CODE(ops[0] = lnv_filter_bloom(4.0f, 1.0f); ops[0].u.bloom.code = NULL, "bloom");
+    FT_NO_CODE(ops[0] = lnv_filter_bloom(4.0f, 1.0f); ops[0].u.bloom.code = lnv_filter_outline_code, "bloom");
+#undef FT_NO_CODE
     lnv_gpu_texture_destroy(f.dev, dot);
     for (i = 0u; i < 4u; ++i) {
         /* sRGB would be decoded on the way in, integers cannot be interpolated, and 66 is one more than a cube may have. */
@@ -3367,6 +3398,14 @@ static void bd_draw_many(LnvCanvas *c, void *user)
     if (k->with_glass) lnv_canvas_draw_backdrop(c, &k->glass);
 }
 
+/* Nothing was left out of the last frame because there was no memory for the texture that it needs. */
+static bool ft_nothing_lost(const LnvRender2D *r2d)
+{
+    LnvRender2DStats st = lnv_render2d_stats_init();
+    lnv_render2d_stats(r2d, &st);
+    return st.dropped_commands == 0u;
+}
+
 static void run_backdrop_resources(LnvGpuBackend backend)
 {
     LnvRender2DStats st = lnv_render2d_stats_init();
@@ -3476,6 +3515,7 @@ static void run_backdrop_resources(LnvGpuBackend backend)
         LnvRender2DTarget t;
         LnvCanvas *c = NULL;
         LnvResult r;
+        bool whole;
         lnv_render2d_destroy(f.r2d);   /* its pipelines and textures are made on the way; a new device each time is slow */
         LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
         memset(&t, 0, sizeof(t));
@@ -3493,12 +3533,13 @@ static void run_backdrop_resources(LnvGpuBackend backend)
         }
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
         LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-        if (r == LNV_OK) {
+        whole = r == LNV_OK && ft_nothing_lost(f.r2d);
+        if (whole) {
             ft_read(&f);
             bd_compare(&f, want, 4, "with enough memory");
         }
-        if (r == LNV_OK) break;
-        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        if (whole) break;
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
     }
     LNV_CHECK(i > 0 && i < 200);
     f.warnings = 0;
@@ -4119,6 +4160,7 @@ static void run_glass_resources(LnvGpuBackend backend)
         LnvRender2DTarget t;
         LnvCanvas *c = NULL;
         LnvResult r;
+        bool whole;
         if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {   /* no such device here */
             i = 1;
             break;
@@ -4138,14 +4180,15 @@ static void run_glass_resources(LnvGpuBackend backend)
         }
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
         LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-        if (r == LNV_OK) {
+        whole = r == LNV_OK && ft_nothing_lost(f.r2d);
+        if (whole) {
             ft_read(&f);
             bd_compare(&f, want, 4, "with enough memory");
         }
         f.warnings = 0;
         ft_destroy(&f);
-        if (r == LNV_OK) break;
-        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        if (whole) break;
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
     }
     LNV_CHECK(i > 0 && i < 200);
     free(want.p);
@@ -6437,6 +6480,7 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
         LnvRender2DTarget t;
         LnvCanvas *c = NULL;
         LnvResult r;
+        bool whole;
         FtLayer l;
         memset(&l, 0, sizeof(l));
         l.ops = &op;
@@ -6459,12 +6503,13 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
         }
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
         LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-        if (r == LNV_OK) {
+        whole = r == LNV_OK && ft_nothing_lost(f.r2d);
+        if (whole) {
             ft_read(&f);
             bl_compare(&f, want, bl_bg, false, 2, "with enough memory");
             break;
         }
-        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
     }
     LNV_CHECK(i > 0u && i < 200u);
     f.warnings = 0;

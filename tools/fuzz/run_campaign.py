@@ -51,6 +51,7 @@ TARGETS = [
     "fs_watch_queue",
     "user_dirs",
     "collate",
+    "pipeline_cache",
     "r2d_path",
     "cube_lut",
     "particle_homes",

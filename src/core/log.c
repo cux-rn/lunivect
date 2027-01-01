@@ -8,6 +8,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#  include <android/log.h>
+#endif
 
 const char *lnv_log_level_name(LnvLogLevel level)
 {
@@ -33,9 +36,23 @@ static void lnv_log_init_mutex_(void *user)
     lnv_log_mutex_ok_ = lnv_mutex_init(&lnv_log_mutex_) == LNV_OK;
 }
 
+#if defined(__ANDROID__)
+/* The stderr of an application leads nowhere there (KI-2297). */
+static void lnv_log_system_write_(const LnvLogRecord *rec)
+{
+    static const int k_priority[] = {ANDROID_LOG_VERBOSE, ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR, ANDROID_LOG_FATAL};
+    const uint32_t level = (uint32_t)rec->level;
+    __android_log_print(level < LNV_ARRAY_COUNT(k_priority) ? k_priority[level] : ANDROID_LOG_INFO, "Lunivect", "%s: %s%s", rec->module, rec->message,
+                        rec->truncated ? "..." : "");
+}
+#endif
+
 static void lnv_log_stderr_write_(void *user, const LnvLogRecord *rec)
 {
     LNV_UNUSED(user);
+#if defined(__ANDROID__)
+    lnv_log_system_write_(rec);
+#endif
     lnv_once(&lnv_log_once_, lnv_log_init_mutex_, NULL);
     if (lnv_log_mutex_ok_) lnv_mutex_lock(&lnv_log_mutex_);
     if (rec->file != NULL && rec->level >= LNV_LOG_WARN) {

@@ -28,6 +28,54 @@ static int has_video_driver(const char *name)
     return 0;
 }
 
+/* The pictures that Lunivect hands to SDL are RGBA: a window icon becomes ARGB on the way to the system, a tray icon stays as it is or is
+ * copied. SDL is built without its fast ways to do that (src/platform/CMakeLists.txt), and what is left has to be exact, also where
+ * nothing is opaque. Then the sizes that the system asks for. */
+static void icons(void)
+{
+    static const SDL_PixelFormat to[4] = {SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_ARGB32};
+    SDL_Surface *icon = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+    int f, x, y, wrong = 0;
+    CHECK(icon != NULL);
+    if (icon == NULL) return;
+    for (y = 0; y < 64; ++y) {
+        for (x = 0; x < 64; ++x) {
+            Uint8 *p = (Uint8 *)icon->pixels + y * icon->pitch + x * 4;
+            p[0] = (Uint8)(x * 4 + y);
+            p[1] = (Uint8)(255 - x * 3);
+            p[2] = (Uint8)(x * y);
+            p[3] = (Uint8)(y * 4 + x / 16);
+        }
+    }
+    for (f = 0; f < 4; ++f) {
+        SDL_Surface *out = SDL_ConvertSurface(icon, to[f]);
+        CHECK(out != NULL && out->w == 64 && out->h == 64 && out->format == to[f]);
+        if (out == NULL) continue;
+        for (y = 0; y < 64; ++y) {
+            for (x = 0; x < 64; ++x) {
+                const Uint8 *p = (const Uint8 *)icon->pixels + y * icon->pitch + x * 4;
+                Uint8 r, g, b, a;
+                CHECK(SDL_ReadSurfacePixel(out, x, y, &r, &g, &b, &a));
+                wrong += r != p[0] || g != p[1] || b != p[2] || a != p[3];
+            }
+        }
+        SDL_DestroySurface(out);
+    }
+    CHECK(wrong == 0);
+    for (f = 1; f <= 5; ++f) {
+        SDL_Surface *out = SDL_ScaleSurface(icon, 16 * f, 16 * f, SDL_SCALEMODE_LINEAR);
+        Uint32 sum = 2166136261u;
+        CHECK(out != NULL && out->w == 16 * f);
+        if (out == NULL) continue;
+        for (y = 0; y < out->h; ++y) {
+            for (x = 0; x < out->w * 4; ++x) sum = (sum ^ ((const Uint8 *)out->pixels)[y * out->pitch + x]) * 16777619u;
+        }
+        printf("  icon at %d: %08x\n", 16 * f, (unsigned)sum);
+        SDL_DestroySurface(out);
+    }
+    SDL_DestroySurface(icon);
+}
+
 int main(void)
 {
     SDL_Event ev;
@@ -48,6 +96,7 @@ int main(void)
     CHECK(has_video_driver("x11"));
     CHECK(has_video_driver("wayland"));
 #endif
+    icons();
     if (!SDL_Init(SDL_INIT_EVENTS)) {
         fprintf(stderr, "SDL_Init(SDL_INIT_EVENTS) failed: %s\n", SDL_GetError());
         return 1;

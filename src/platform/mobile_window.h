@@ -135,6 +135,24 @@ typedef struct LnvMobilePlan_ {
 /* After each look of the application, which wants the next one at `next_ns`: 0 for the next frame, INT64_MAX for none. */
 LnvMobilePlan_ lnv_mobile_plan_(LnvMobileLink_ *l, int64_t now_ns, int64_t next_ns);
 
+/* ---- How fast the display is -------------------------------------------------------------------- */
+/* Where the application draws when it likes and the display has several speeds (Android): the system picks a slow one for whoever does not
+ * say what it needs. It is asked for the fastest while something moves, and for nothing once that has ended (RFC-0025 section 8.4). */
+#define LNV_MOBILE_PACE_REST_NS_ LNV_NS_PER_SEC          /* a display that changes its speed between two swipes is seen to do it */
+typedef struct LnvMobilePace_ {
+    float now_hz;                      /* what the display does; 0: not known */
+    float best_hz;                     /* the fastest that it can do with as many pixels; 0: not known */
+    float asked_hz;                    /* what the system has been asked for; 0: nothing */
+    int64_t frame_ns;                  /* when the last frame was drawn; 0: none, or long ago */
+} LnvMobilePace_;
+/* The system says how fast it is: DISPLAYS_CHANGED, except for the first time, when the application asks itself. Something that is no
+ * speed changes nothing. */
+void lnv_mobile_refresh_(LnvPlatform *p, LnvMobilePace_ *pace, float hz, int64_t ns);
+/* A frame was drawn. `limit`: as many in a second as the application wants, 0: as many as there are. True: ask for asked_hz now. */
+bool lnv_mobile_pace_frame_(LnvMobilePace_ *pace, float limit, int64_t now_ns);
+/* The application waits. True: ask for asked_hz now, which is nothing. `*look_ns`: when to come back; INT64_MAX: there is no need to. */
+bool lnv_mobile_pace_rest_(LnvMobilePace_ *pace, int64_t now_ns, int64_t *look_ns);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_MOBILE_WINDOW_H */

@@ -195,10 +195,8 @@ LnvResult lnv_media_apple_frame_import_metal_(const LnvMediaVideoFrame *frame, L
     out_cv_textures[0] = NULL;
     out_cv_textures[1] = NULL;
 
-    if (frame == NULL || !frame->info.is_gpu_backed || frame->gpu_native == NULL ||
-        gpu == NULL || cache == NULL) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
+    if (frame == NULL || !frame->info.is_gpu_backed || gpu == NULL || cache == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (frame->gpu_native == NULL) return LNV_ERR_UNSUPPORTED;   /* nothing there that Metal could read: the player asks the CPU */
 
     s = (const MacVtGpuSurface_ *)frame->gpu_native;
     pb = s->pixel_buffer;

@@ -372,8 +372,8 @@ typedef struct LnvFrameStats {
 ```
 
 Times are lnv_time_now_ns, except gpu_time_ns which is a GPU duration from lnv_gpu_frame_timing
-(RFC-0005; -1 when not measured yet or unsupported). The time the image actually appeared is not
-measured yet (needs present statistics; docs/status/feature-matrix.md).
+(RFC-0005; -1 when not measured yet or unsupported). When the image was seen is known only later than
+this is written: lnv_window_set_present_callback tells it, with the same frame_number.
 
 #### `lnv_app_frame_stats`
 
@@ -750,9 +750,11 @@ Register or clear (`callback == NULL`) the per-window present notification callb
 Invoked on the app thread strictly once per presented frame, in ascending `frame_number` order.
 Backends without deferred timestamps invoke right after `lnv_gpu_swapchain_present` returns (outside
 the GPU frame) with `actual_display_ns = -1` and `LNV_PRESENT_INFO_DISPLAY_TIME_VALID` clear.
-Backends with deferred timestamps (D3D11, D3D12, Metal) invoke when feedback arrives, or with
-`actual_display_ns = -1` once the `min(4 * monitor_refresh_ns, 100 ms)` deadline expires (or when an
-ordered later frame arrives first). Vulkan and GLES3 currently report no deferred timestamps.
+Backends with deferred timestamps (D3D11, D3D12, Metal; on Android also Vulkan with VK_GOOGLE_display_timing and
+GLES3 with EGL_ANDROID_get_frame_timestamps) invoke when feedback arrives, or with `actual_display_ns = -1` when an
+ordered later frame arrives first, or once nothing was said for `min(4 * monitor_refresh_ns, 100 ms)` after the last
+frame, or after the tenth one that followed. Vulkan on Android speaks of a frame only with the fifth to eighth after
+it, and so never of the last ones of an animation. Vulkan and GLES3 elsewhere report no deferred timestamps.
 Re-entrancy: calling `lnv_window_destroy` / `lnv_window_set_present_callback` inside the callback
 follows `LnvApp`'s existing `app->depth` deferred-destroy rules.
 @ownership Borrows `window` and `user`; `info` is valid only for the duration of the call.

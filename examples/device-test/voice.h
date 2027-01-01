@@ -18,11 +18,14 @@ void dt_voice_end(DtPages *p);                 /* before the UI is destroyed */
 /* Whether somebody listens now; until this is set the page says that it does not know. */
 void dt_voice_set(DtPages *p, bool (*listens)(void));
 void dt_voice_tell(DtPages *p);
+void dt_voice_look(DtPages *p);                /* now and then: it may have been turned on */
 
 /* Who reads and who types: dt_device_hear and dt_device_type, or a test. */
 typedef struct DtReader {
     LnvResult (*hear)(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless);
     LnvResult (*type)(DtTypeWhat what, const char *text, LnvVec2 at);
+    LnvResult (*plain)(const LnvPlatformWindow *window);       /* a field of the system's comes, and is typed in */
+    void (*plain_end)(void);
 } DtReader;
 /* For --self-test, voice_steps.c: one step after the other, as VoiceOver would do them. Not within an update of the UI: VoiceOver never asks
  * there, and gets no answer. */

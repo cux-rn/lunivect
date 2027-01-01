@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Of the UI, for the bridges in App (declared here as in app.c). */
+LNV_EXTERN_C_BEGIN
+const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+LNV_EXTERN_C_END
+
 LNV_EXTERN_C_BEGIN
 bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);
 LNV_EXTERN_C_END
@@ -236,6 +241,7 @@ static LnvResult at_value_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, c
         return at_dots_(text, secret != NULL ? secret : "");
     }
     if (b->value_text != NULL && b->value_text[0] != '\0') return at_text_(text, b->value_text, at);
+    if ((b->states & LNV_SEM_STATE_MIXED) != 0u) return at_text_(text, lnv_ui_get_builtin_str_(ui, LNV_UI_STR_PARTLY_CHECKED), at);
     number[0] = '\0';
     if (isfinite(b->value)) {
         const double value = (double)b->value, low = (double)b->min_value, high = (double)b->max_value;
@@ -759,7 +765,7 @@ static void at_page_(LnvA11yTree_ *t, const LnvA11yStop_ *s, const LnvSemanticIn
     (void)lnv_ui_semantic_action_ex(t->ui, s->holder, LNV_SEM_ACTION_SCROLL, &arg);
 }
 
-void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number)
+static void at_on_(LnvA11yTree_ *t, uint32_t number, bool pages)
 {
     const LnvSemanticId id = lnv_a11y_id_(&t->ids, number);
     LnvSemanticInfo info = lnv_semantic_info_init();
@@ -767,7 +773,7 @@ void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number)
     t->cursor = lnv_semantic_id_is_null(id) ? 0u : number;
     if (t->cursor == 0u || lnv_ui_semantic_info(t->ui, id, &info) != LNV_OK) return;
     if ((info.base.actions & LNV_SEM_ACTION_SCROLL_INTO_VIEW) != 0u) (void)lnv_ui_semantic_action_ex(t->ui, id, LNV_SEM_ACTION_SCROLL_INTO_VIEW, NULL);
-    for (i = 0u; i < t->stops.count; ++i) {
+    for (i = pages ? 0u : t->stops.count; i < t->stops.count; ++i) {
         const LnvA11yStop_ s = *LNV_VEC_AT(&t->stops, LnvA11yStop_, i);
         if (s.number != number) continue;
         if (s.place != 0u && !lnv_semantic_id_is_null(s.holder)) at_page_(t, &s, &info);
@@ -775,6 +781,9 @@ void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number)
     }
     t->heard = at_heard_(t);
 }
+
+void lnv_a11y_on_(LnvA11yTree_ *t, uint32_t number) { at_on_(t, number, false); }
+void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number) { at_on_(t, number, true); }
 
 /* One way of a scroll view: where it is, in percent of the way, and where a page further is. */
 static bool at_further_(float percent, float view, int by, float *out)

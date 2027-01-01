@@ -71,11 +71,11 @@ typedef uint32_t LnvMediaControlCmd;
 
 typedef uint32_t LnvMediaControlReason;
 #define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
-#define LNV_MEDIA_REASON_INTERRUPTION 1u /* incoming call, Android audio focus loss */
-#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* Android ACTION_AUDIO_BECOMING_NOISY */
+#define LNV_MEDIA_REASON_INTERRUPTION 1u /* not used by any system since 2026-12-31: LNV_EVENT_AUDIO_INTERRUPTION */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* the same: LNV_EVENT_AUDIO_ROUTE_CHANGED */
 
 typedef uint32_t LnvMediaControlsFlags;
-#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* Android: auto request focus on PLAYING, emit PAUSE on loss */
+#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* without effect since 2026-12-31 (section 3, Android) */
 
 typedef struct LnvMediaControlsDesc {
     uint32_t size;                /* = sizeof(LnvMediaControlsDesc) */
@@ -163,7 +163,7 @@ LNV_INLINE LnvMediaControlEventData lnv_media_control_event_data_default(void)
   - 同一 `platform` 仅允许同时存在一个活跃 `LnvMediaControls`，创建第二个返回 `LNV_ERR_BUSY`（勘误：2026-12-22，Claude，PR #398）。
   - Linux 上 `create` **绝不阻塞 owner 线程**（勘误：2026-12-22，Claude，PR #398）：无总线地址或已知连接失败时返回 `LNV_ERR_UNSUPPORTED`；仍在连接时返回 `LNV_OK`，此后若连接或 `RequestName` 失败，后续 `set_*` 返回 `LNV_ERR_IO` 并只写一次日志。
 - `lnv_media_controls_destroy(LnvMediaControls *mc)`（接受 `NULL`；**同时丢弃平台事件队列中属于该 `mc` 的未派发 `LNV_EVENT_MEDIA_CONTROL` 事件**，与 `lnv_platform_tray_destroy` 一致）。
-- `lnv_media_controls_set_state(LnvMediaControls *mc, LnvMediaPlaybackState state, LnvMediaControlCaps caps)`（开启 `LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS` 时，Android 切到 `PLAYING` 自动申请音频焦点）。
+- `lnv_media_controls_set_state(LnvMediaControls *mc, LnvMediaPlaybackState state, LnvMediaControlCaps caps)`。
 - `lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc, bool shuffle, LnvMediaRepeatMode repeat)`（同步 SMTC / MPRIS `Shuffle` 与 `LoopStatus` / `MPRemoteCommandCenter` / `MediaSession`）。
 - `lnv_media_controls_set_metadata(LnvMediaControls *mc, const LnvMediaMetadata *meta)`
 - `lnv_media_controls_set_timeline(LnvMediaControls *mc, const LnvMediaTimeline *timeline)`（`sampled_mono_ns` 取自 **`lnv_time_now_ns()`**；内部限频 ≤ 1 Hz，状态变更/倍速变化或偏差 > 250 ms 时立即提交）。
@@ -178,7 +178,7 @@ LNV_INLINE LnvMediaControlEventData lnv_media_control_event_data_default(void)
 | **macOS** | `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`（`media_controls_apple.m`，和 iOS 同一份） | 信息中心属于整个进程，所以每个进程只有一个 `LnvMediaControls`，第二个返回 `LNV_ERR_BUSY`；必须在主线程创建，否则 `LNV_ERR_WRONG_THREAD`；`window` 可以是 NULL。按钮按能力位加、去；应用不说新位置时，位置由系统按速率自己走；`STOPPED` 清空；销毁时去掉全部按钮。支持 shuffle/repeat。只有用到的程序才链接 MediaPlayer。 |
 | **iOS** | 同 macOS；`enable_bg_audio` 而应用没有用 `lnv_platform_set_audio_session` 选过类别时，设成 `PLAYBACK` | **打断和拔耳机不走这里**（2026-12-30 修订）：它们和有没有媒体控件无关，走 `LNV_EVENT_AUDIO_INTERRUPTION`、`LNV_EVENT_AUDIO_ROUTE_CHANGED`（RFC-0025 §8.5.2），声音引擎自己先处理好；同一件事不发两次，所以 iOS 不发 `REASON_INTERRUPTION`、`REASON_OUTPUT_LOST`。锁屏上能看见的条件是系统定的：类别是 `PLAYBACK`、真的放过声音、至少有一个按钮；锁屏以后还要接着放，应用的 `Info.plist` 须声明 `UIBackgroundModes = audio`。 |
 | **Linux（MPRIS2）** | `org.mpris.MediaPlayer2` / `org.mpris.MediaPlayer2.Player`（含 `Shuffle`、`LoopStatus`，运行时 `dlopen("libdbus-1.so.3")`） | **平台内部约定（共用异步 D-Bus 线程，落实 `09-gaps`“D-Bus 改异步”）**：MPRIS、系统偏好与 portal **共用同一条内部异步 D-Bus 工作线程与连接**，禁止各功能另开线程与连接；绝不在 owner/渲染线程发起同步 D-Bus 阻塞调用；总线或库缺失返回 `LNV_ERR_UNSUPPORTED`；`dbus_connection_set_exit_on_disconnect(..., FALSE)` 且**绝不调用 `dbus_shutdown()`**；入站方法深拷贝后投递至平台事件队列并 `lnv_platform_wake`；封面临时文件放 `0700` 目录并在更新/销毁时立即清理。 |
-| **Android** | `MediaSession` + 可选 `LnvMediaPlaybackService`（`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`）+ 通知样式 + 音频焦点 / `ACTION_AUDIO_BECOMING_NOISY` | AAR 附带可选 `LnvMediaPlaybackService`（仅应用声明启用时合并进清单，`OQ-3`）；开启 `AUTO_AUDIO_FOCUS` 后 `PLAYING` 自动申请焦点，短暂失焦派发 `PAUSE`（`REASON_INTERRUPTION`, `can_resume = true`），永久失焦派发 `PAUSE`（`REASON_INTERRUPTION`, `can_resume = false`），耳机拔出派发 `PAUSE`（`REASON_OUTPUT_LOST`）；封面缩至 ≤ 512 px 防 `TransactionTooLargeException`。 |
+| **Android** | `MediaSession` + `MediaStyle` 通知 + 可选的前台服务 `LnvMediaPlaybackService`（类型 `mediaPlayback`） | **焦点和拔耳机不走这里**（2026-12-31 修订，和 iOS 一样）：声音引擎自己请求焦点、自己停和接着放，应用听的是 `LNV_EVENT_AUDIO_INTERRUPTION`、`LNV_EVENT_AUDIO_ROUTE_CHANGED`（RFC-0025 §8.5.2）；没有媒体控件的程序也一样，`AUTO_AUDIO_FOCUS` 不再有作用。服务的类随 AAR 走，但清单里没有：要在后台接着放的应用自己在清单里声明它和 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK` 两个权限，再设 `enable_bg_audio`；没有声明就只有普通通知，日志里说一句。`PLAYING` 时服务在前台，暂停 10 分钟后放开；系统不许启动服务时（在后台开始放）退回普通通知。媒体通知不受 `POST_NOTIFICATIONS` 限制，没有给也能放。封面缩到 ≤ 512 px 防 `TransactionTooLargeException`。每个进程一个，第二个返回 `LNV_ERR_BUSY`。 |
 
 ---
 

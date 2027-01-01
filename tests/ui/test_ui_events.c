@@ -1444,6 +1444,54 @@ static void test_hover_pressed_chains_and_detach(void)
 
 /* ==== 7. Event Queue Total String Bytes & Critical Queue Bounds (RFC-0011 §14) =============== */
 
+/* KI-2293: what the system tells and no control has a use for does not make the interface draw. A display that slows down when nothing moves
+ * says so, and the frame made it fast again. */
+static void test_not_for_the_interface(void)
+{
+    static const LnvEventType others[] = {LNV_EVENT_DISPLAYS_CHANGED, LNV_EVENT_CLIPBOARD_CHANGED, LNV_EVENT_FILE_DIALOG, LNV_EVENT_MEDIA_CONTROL,
+                                          LNV_EVENT_HOTKEY, LNV_EVENT_AUDIO_ROUTE_CHANGED, LNV_EVENT_GPU_DEVICE_RESTORED};
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUiFrameInfo fi;
+    LnvUi *ui = NULL;
+    LnvEvent ev;
+    size_t i;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    memset(&fi, 0, sizeof(fi));
+    fi.size = (uint32_t)sizeof(fi);
+    fi.width = fi.height = 100.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = LNV_NS_PER_MS;
+    for (i = 0u; i < 3u; ++i) {
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+    }
+    LNV_REQUIRE(!lnv_ui_needs_frame(ui, NULL));
+    for (i = 0u; i < LNV_ARRAY_COUNT(others); ++i) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = others[i];
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        if (lnv_ui_needs_frame(ui, NULL)) lnv_test_failf(__FILE__, __LINE__, "event 0x%x makes the interface draw", (unsigned)others[i]);
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+    }
+    for (i = 0u; i < 2u; ++i) {                            /* and what is for it does; "Copy" in the menu of the application is */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = i == 0u ? LNV_EVENT_POINTER_MOVE : LNV_EVENT_APP_MENU_ACTIVATED;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+        LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+    }
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 static void test_queue_string_and_critical_limits(void)
 {
     LnvContext *ctx = NULL;
@@ -2399,6 +2447,318 @@ static void mobile_check_told_(LnvUi *ui, LnvNode node, bool area, const MobileI
     }
 }
 
+/* ---- What the keyboard writes about a text that is gone (RFC-0025 §5.2, KI-2296) ---- */
+
+typedef struct OldText_ {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvUiHostServices hs;
+    MobileImeHostSpy_ spy;
+    LnvNode node, other;
+    bool area, secret;
+    int64_t ms;
+    const char *when;                                             /* a handler of the application: at this text it sets the other */
+    const char *then;
+} OldText_;
+
+static void old_set_(OldText_ *o, const char *text)
+{
+    LNV_CHECK_OK(o->area ? lnv_text_area_set_text(o->ui, o->node, text, strlen(text)) : lnv_node_set_string(o->ui, o->node, LNV_PROP_TEXT, text));
+}
+
+static void old_select_(OldText_ *o, uint32_t from, uint32_t to)
+{
+    LnvTextRange range;
+    range.start_byte = from;
+    range.end_byte = to;
+    LNV_CHECK_OK(o->area ? lnv_text_area_set_selection(o->ui, o->node, range) : lnv_text_field_set_selection(o->ui, o->node, range));
+}
+
+static void old_changed_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    OldText_ *o = (OldText_ *)user;
+    LnvValue v;
+    LNV_UNUSED(ev);
+    if (o->when != NULL && lnv_node_get(ui, o->node, LNV_PROP_TEXT, &v) == LNV_OK && strcmp(v.u.str.ptr, o->when) == 0) {
+        o->when = NULL;
+        old_set_(o, o->then);
+    }
+}
+
+static bool old_open_(OldText_ *o, uint32_t kind, const char *text)
+{
+    LnvUiDesc ud = lnv_ui_desc_default();
+    memset(o, 0, sizeof(*o));
+    o->area = kind == 2u;
+    o->secret = kind == 1u;
+    o->hs.size = (uint32_t)sizeof(o->hs);
+    o->hs.user = &o->spy;
+    o->hs.set_text_input = mobile_ime_spy_legacy_;
+    o->hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &o->hs;
+    if (lnv_context_create(NULL, &o->ctx) != LNV_OK || lnv_ui_create(o->ctx, &ud, &o->ui) != LNV_OK) return false;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(o->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(o->ui, o->area ? LNV_WIDGET_TEXT_AREA : LNV_WIDGET_TEXT_FIELD, &o->node));
+    if (o->secret) LNV_CHECK_OK(lnv_node_set_bool(o->ui, o->node, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_append(o->ui, lnv_ui_root(o->ui), o->node));
+    LNV_CHECK_OK(lnv_node_create(o->ui, LNV_WIDGET_TEXT_FIELD, &o->other));
+    LNV_CHECK_OK(lnv_node_append(o->ui, lnv_ui_root(o->ui), o->other));
+    LNV_CHECK_OK(lnv_node_on(o->ui, o->node, LNV_UI_EVENT_CHANGE, 0u, old_changed_, o, NULL));
+    old_set_(o, text);
+    o->ms = 10;
+    step_frame(o->ui, 400.0f, 300.0f, o->ms * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(o->ui, o->node, LNV_FOCUS_PROGRAM));
+    old_select_(o, UINT32_MAX, UINT32_MAX);
+    return true;
+}
+
+static void old_close_(OldText_ *o)
+{
+    lnv_ui_destroy(o->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(o->ctx), 0u);
+    lnv_context_destroy(o->ctx);
+}
+
+/* The keyboard has the text of `revision`: there the units from `from` to `to` become `text`; then the caret is at `caret`, and what is from
+ * `comp` to there is composed. */
+static void old_write_(OldText_ *o, uint64_t revision, uint32_t from, uint32_t to, const char *text, uint32_t caret, int32_t comp)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.u.text_replace.revision = revision;
+    ev.u.text_replace.replace_start = from;
+    ev.u.text_replace.replace_end = to;
+    ev.u.text_replace.selection_start = ev.u.text_replace.selection_end = caret;
+    ev.u.text_replace.composing_start = comp;
+    ev.u.text_replace.composing_end = comp >= 0 ? (int32_t)caret : -1;
+    ev.u.text_replace.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(o->ui, &ev));
+    step_frame(o->ui, 400.0f, 300.0f, ++o->ms * LNV_NS_PER_MS);
+}
+
+static void old_press_(OldText_ *o, LnvKey key)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = key;
+    LNV_CHECK_OK(lnv_ui_push_event(o->ui, &ev));
+    step_frame(o->ui, 400.0f, 300.0f, ++o->ms * LNV_NS_PER_MS);
+}
+
+static void old_window_(OldText_ *o, bool has)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = has ? LNV_EVENT_WINDOW_FOCUS_GAINED : LNV_EVENT_WINDOW_FOCUS_LOST;
+    LNV_CHECK_OK(lnv_ui_push_event(o->ui, &ev));
+    step_frame(o->ui, 400.0f, 300.0f, ++o->ms * LNV_NS_PER_MS);
+}
+
+static void old_has_(OldText_ *o, const char *want, int line)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(o->ui, o->node, LNV_PROP_TEXT, &v));
+    if (strcmp(v.u.str.ptr, want) != 0) lnv_test_failf(__FILE__, line, "\"%s\", not \"%s\"", v.u.str.ptr, want);
+}
+
+/* The control has `want`, with the caret at `caret`; the keyboard has been told of it; `comp`: from there to the caret it goes on composing. */
+static void old_expect_(OldText_ *o, const char *want, uint32_t caret, int32_t comp, int line)
+{
+    const LnvTextInputConfig *c = &o->spy.last_mirror_cfg;
+    LnvTextRange sel = {0u, 0u};
+    LnvValue v;
+    char told[64];
+    size_t i, n = 0u;
+    uint32_t told_caret = 0u;
+    int32_t told_comp = -1;
+    LNV_CHECK_OK(lnv_node_get(o->ui, o->node, LNV_PROP_TEXT, &v));
+    LNV_CHECK_OK(o->area ? lnv_text_area_get_selection(o->ui, o->node, &sel) : lnv_text_field_get_selection(o->ui, o->node, &sel));
+    if (strcmp(v.u.str.ptr, want) != 0 || sel.start_byte != caret || sel.end_byte != caret) {
+        lnv_test_failf(__FILE__, line, "\"%s\" %u..%u, not \"%s\" %u", v.u.str.ptr, (unsigned)sel.start_byte, (unsigned)sel.end_byte, want,
+                       (unsigned)caret);
+    }
+    for (i = 0u; want[i] != '\0' && n + 1u < sizeof(told); ++i) {   /* what it is to the keyboard: a password is a star for a character */
+        const bool begins = ((uint8_t)want[i] & 0xC0u) != 0x80u;
+        if (i == (size_t)caret) told_caret = (uint32_t)n;
+        if (comp >= 0 && i == (size_t)comp) told_comp = (int32_t)n;
+        if (!o->secret) told[n++] = want[i];
+        else if (begins) told[n++] = '*';
+    }
+    told[n] = '\0';
+    if (i == (size_t)caret) told_caret = (uint32_t)n;
+    if (strcmp(o->spy.last_mirror, told) != 0 || c->selection_start != told_caret || c->selection_end != told_caret ||
+        c->composing_start != told_comp || c->composing_end != (told_comp >= 0 ? (int32_t)told_caret : -1)) {
+        lnv_test_failf(__FILE__, line, "the keyboard has \"%s\" %u..%u composing %d..%d", o->spy.last_mirror, (unsigned)c->selection_start,
+                       (unsigned)c->selection_end, (int)c->composing_start, (int)c->composing_end);
+    }
+}
+#define OLD_EXPECT(o, want, caret, comp) old_expect_((o), (want), (caret), (comp), __LINE__)
+
+/* The application has set another text, as a chat does after sending. Letters that were typed before the keyboard has heard of that are for
+ * the new text: they come where the caret is. */
+static void test_mobile_text_typed_after_another_one(void)
+{
+    static OldText_ o;
+    uint32_t kind, before;
+    uint64_t rev, empty;
+    for (kind = 0u; kind < 3u; ++kind) {                          /* a field, a password, an area */
+        /* Three letters after the text was cleared: about the old one, about the empty one, about what was told last. */
+        if (!old_open_(&o, kind, "hello")) return;
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "");
+        empty = o.spy.last_mirror_cfg.revision;
+        old_write_(&o, rev, 5u, 5u, "a", 6u, -1);
+        OLD_EXPECT(&o, "a", 1u, -1);
+        old_write_(&o, rev, 6u, 6u, "b", 7u, -1);
+        OLD_EXPECT(&o, "ab", 2u, -1);
+        old_write_(&o, empty, 0u, 0u, "c", 1u, -1);
+        OLD_EXPECT(&o, "abc", 3u, -1);
+        before = o.spy.mirror_calls;
+        old_write_(&o, o.spy.last_mirror_cfg.revision, 3u, 3u, "d", 4u, -1);
+        LNV_CHECK_EQ_U64(o.spy.mirror_calls, before);
+        old_write_(&o, rev, 7u, 7u, "z", 8u, -1);                 /* it cannot be that late any more */
+        old_has_(&o, "abcd", __LINE__);
+        old_set_(&o, "abcd");
+        old_select_(&o, 4u, 4u);
+        OLD_EXPECT(&o, "abcd", 4u, -1);
+
+        /* What takes something away is about the old text, and all that comes after it, too. The next text counts again. */
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "");
+        empty = o.spy.last_mirror_cfg.revision;
+        before = o.spy.mirror_calls;
+        old_write_(&o, rev, 3u, 4u, "", 3u, -1);
+        old_write_(&o, rev, 3u, 3u, "x", 4u, -1);
+        old_write_(&o, rev, 0u, 0u, "", 0u, -1);
+        LNV_CHECK_EQ_U64(o.spy.mirror_calls, before);
+        OLD_EXPECT(&o, "", 0u, -1);
+        old_write_(&o, empty, 0u, 0u, "", 0u, -1);
+        OLD_EXPECT(&o, "", 0u, -1);
+        old_write_(&o, o.spy.last_mirror_cfg.revision, 0u, 0u, "y", 1u, -1);
+        old_set_(&o, "y");
+        old_select_(&o, 1u, 1u);
+        OLD_EXPECT(&o, "y", 1u, -1);
+
+        /* A new text, and the caret in it. What is selected goes. */
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "one  \xE4\xBA\x8C");
+        old_select_(&o, 4u, 4u);
+        old_write_(&o, rev, 1u, 1u, "\xC3\xA9", o.secret ? 2u : 3u, -1);
+        OLD_EXPECT(&o, "one \xC3\xA9 \xE4\xBA\x8C", 6u, -1);
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "one two");
+        old_select_(&o, 0u, 3u);
+        old_write_(&o, rev, 0u, 0u, "1", 1u, -1);
+        OLD_EXPECT(&o, "1 two", 1u, -1);
+
+        /* What is composed goes on from the caret, and what it becomes takes its place. */
+        old_set_(&o, "hel");
+        old_select_(&o, 3u, 3u);
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "()");
+        old_select_(&o, 1u, 1u);
+        old_write_(&o, rev, 3u, 3u, "n", 4u, 0);                  /* the keyboard composes the word that was there as well */
+        OLD_EXPECT(&o, "(n)", 2u, 1);
+        old_write_(&o, rev, 4u, 4u, "i", 5u, 3);
+        OLD_EXPECT(&o, "(ni)", 3u, 1);
+        old_write_(&o, rev, 3u, 5u, "\xE4\xBD\xA0", o.secret ? 4u : 6u, -1);
+        OLD_EXPECT(&o, "(\xE4\xBD\xA0)", 4u, -1);
+        old_write_(&o, rev, 0u, 3u, "H", 1u, -1);                 /* and a correction of the old word is none of these */
+        OLD_EXPECT(&o, "(\xE4\xBD\xA0)", 4u, -1);
+        old_write_(&o, rev, 3u, 3u, "x", 4u, -1);
+        OLD_EXPECT(&o, "(\xE4\xBD\xA0)", 4u, -1);
+
+        /* The application clears it again. */
+        old_set_(&o, "hello");
+        old_select_(&o, 5u, 5u);
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "");
+        old_write_(&o, rev, 5u, 5u, "a", 6u, -1);
+        old_set_(&o, "");
+        old_write_(&o, rev, 6u, 6u, "b", 7u, -1);
+        OLD_EXPECT(&o, "b", 1u, -1);
+        old_write_(&o, rev, 5u, 7u, "AB", 7u, -1);                /* the a is gone */
+        OLD_EXPECT(&o, "b", 1u, -1);
+
+        /* A handler clears it: a letter that means something. */
+        old_set_(&o, "hello");
+        old_select_(&o, 5u, 5u);
+        rev = o.spy.last_mirror_cfg.revision;
+        o.when = "hello!";
+        o.then = "";
+        old_write_(&o, rev, 5u, 5u, "!", 6u, -1);
+        OLD_EXPECT(&o, "", 0u, -1);
+        o.when = "b";
+        o.then = "[]";
+        old_write_(&o, rev, 6u, 6u, "b", 7u, -1);
+        old_select_(&o, 1u, 1u);
+        old_write_(&o, rev, 7u, 7u, "c", 8u, -1);
+        OLD_EXPECT(&o, "[c]", 2u, -1);
+
+        /* The same text, only the caret is somewhere else: a letter from before that has no place, as ever. */
+        rev = o.spy.last_mirror_cfg.revision;
+        old_select_(&o, 0u, 0u);
+        before = o.spy.mirror_calls;
+        old_write_(&o, rev, 2u, 2u, "x", 3u, -1);
+        LNV_CHECK_EQ_U64(o.spy.mirror_calls, before);
+        OLD_EXPECT(&o, "[c]", 0u, -1);
+
+        /* No room: what has not come cannot be edited either. */
+        rev = o.spy.last_mirror_cfg.revision;
+        LNV_CHECK_OK(lnv_node_set_int(o.ui, o.node, LNV_PROP_MAX_LENGTH, 4));
+        old_set_(&o, "123");
+        old_select_(&o, 3u, 3u);
+        old_write_(&o, rev, 0u, 0u, "45", 2u, 0);
+        OLD_EXPECT(&o, "1234", 4u, -1);
+
+        old_set_(&o, "12");                                       /* now there is room, but nobody knows what is where */
+        old_select_(&o, 2u, 2u);
+        old_write_(&o, rev, 2u, 2u, "7", 3u, -1);
+        OLD_EXPECT(&o, "12", 2u, -1);
+        old_write_(&o, rev, 0u, 2u, "6", 1u, -1);
+        OLD_EXPECT(&o, "12", 2u, -1);
+
+        /* It is the user who has taken it away, with a key. */
+        rev = o.spy.last_mirror_cfg.revision;
+        old_press_(&o, LNV_KEY_BACKSPACE);
+        old_write_(&o, rev, 2u, 2u, "3", 3u, -1);
+        OLD_EXPECT(&o, "13", 2u, -1);
+
+        /* A password counts in another way: nothing from before fits. */
+        if (!o.area) {
+            rev = o.spy.last_mirror_cfg.revision;
+            old_set_(&o, "");
+            LNV_CHECK_OK(lnv_node_set_bool(o.ui, o.node, LNV_PROP_PASSWORD, !o.secret));
+            LNV_CHECK_OK(lnv_node_set_bool(o.ui, o.node, LNV_PROP_PASSWORD, o.secret));
+            old_write_(&o, rev, 2u, 2u, "x", 3u, -1);
+            OLD_EXPECT(&o, "", 0u, -1);
+        }
+
+        /* The window was away, and the keyboard with it. */
+        old_set_(&o, "-");
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "");
+        old_window_(&o, false);
+        old_window_(&o, true);
+        LNV_CHECK(o.spy.last_mirror_cfg.revision > rev + 1u);
+        old_write_(&o, rev, 0u, 0u, "x", 1u, -1);
+        OLD_EXPECT(&o, "", 0u, -1);
+
+        /* Another time that it has the focus is another keyboard. */
+        rev = o.spy.last_mirror_cfg.revision;
+        old_set_(&o, "");
+        old_set_(&o, "-");
+        old_set_(&o, "");
+        LNV_CHECK_OK(lnv_node_focus(o.ui, o.other, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_focus(o.ui, o.node, LNV_FOCUS_PROGRAM));
+        old_write_(&o, rev, 0u, 0u, "x", 1u, -1);
+        OLD_EXPECT(&o, "", 0u, -1);
+        old_close_(&o);
+    }
+}
+
 /* KI-2258: whatever way the application writes into the control that has the focus, the keyboard hears of it. Otherwise it goes on with
  * the text from before, and the places of its next edits are places in that one. */
 static void test_mobile_text_from_the_application(void)
@@ -2726,7 +3086,7 @@ static void test_mobile_letter_as_the_part_moves(void)
         LNV_CHECK(mobile_long_says_(&m, at, "xyz", DOC + 3u));
         mobile_long_close_(&m);
 
-        /* And so it is when the application has changed the text since. */
+        /* When the application has changed the text since, it has no places in it any more: letters go where the caret is (KI-2296). */
         LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, AT));
         old = *cfg;
         at = old.mirror_len - 100u;
@@ -2735,9 +3095,12 @@ static void test_mobile_letter_as_the_part_moves(void)
         LNV_CHECK(cfg->revision != old.revision);
         LNV_CHECK_OK(m.area ? lnv_text_area_set_text(m.ui, m.n, "short", 5u) : lnv_node_set_string(m.ui, m.n, LNV_PROP_TEXT, "short"));
         LNV_CHECK_OK(m.area ? lnv_text_area_set_selection(m.ui, m.n, end) : lnv_text_field_set_selection(m.ui, m.n, end));
-        mobile_keyboard_writes_(m.ui, old.revision, 0u, 0u, "wrong", -1, m.t);
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "er", -1, m.t);
         mobile_long_step_(&m);
-        LNV_CHECK(mobile_long_says_(&m, 0u, "short", 5u));
+        LNV_CHECK(mobile_long_says_(&m, 0u, "shorter", 7u));
+        mobile_keyboard_writes_(m.ui, old.revision, 0u, 2u, "wrong", -1, m.t);
+        mobile_long_step_(&m);
+        LNV_CHECK(mobile_long_says_(&m, 0u, "shorter", 7u));
         mobile_long_close_(&m);
     }
 }
@@ -4398,6 +4761,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.commands_shortcuts_queue_overflow_and_zero_alloc", test_commands_shortcuts_queue_overflow_and_zero_alloc},
     {"ui.events.hover_pressed_chains_and_detach", test_hover_pressed_chains_and_detach},
     {"ui.events.queue_string_and_critical_limits", test_queue_string_and_critical_limits},
+    {"ui.events.not_for_the_interface", test_not_for_the_interface},
     {"ui.events.find_command_scopes_and_disabled", test_find_command_scopes_and_disabled},
     {"ui.events.nested_dispatch_stops_on_destroyed_node", test_nested_dispatch_stops_on_destroyed_node},
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
@@ -4406,6 +4770,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.mobile_replace_inside_a_letter", test_mobile_replace_inside_a_letter},
     {"ui.events.mobile_keyboard_kind", test_mobile_keyboard_kind},
     {"ui.events.mobile_text_from_the_application", test_mobile_text_from_the_application},
+    {"ui.events.mobile_text_typed_after_another_one", test_mobile_text_typed_after_another_one},
     {"ui.events.mobile_part_of_a_long_text", test_mobile_part_of_a_long_text},
     {"ui.events.mobile_letter_as_the_part_moves", test_mobile_letter_as_the_part_moves},
     {"ui.events.mobile_more_than_a_part_at_once", test_mobile_more_than_a_part_at_once},

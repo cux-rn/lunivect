@@ -99,15 +99,22 @@ typedef struct LnvMobileDrag_ {
     float finger_x, finger_y;          /* where it began */
     float want_x, want_y;              /* where the middle of the caret is to be */
     float char_w, line_h;              /* how far an arrow has gone lately */
+    float char_w_was, line_h_was;      /* and before the last one, which may have come to an end */
     float line_y;                      /* the middle of the line the finger is on */
-    LnvRect caret;                     /* before the arrows */
+    LnvRect caret;                     /* before the arrows; and the length and the place in the text */
+    uint32_t len, at;
     uint64_t revision;
     int64_t asked_ns, not_before_ns;
     int32_t way_x, way_y;              /* of the arrows: -1, 0, 1 */
     uint32_t many;
     int32_t shut_x, shut_y;            /* there is nothing more this way until the finger has turned back */
-    float shut_at_x, shut_at_y;
+    int32_t edge_x, edge_y;            /* the caret stands at the edge of the field, and the text goes by under it */
+    /* How far out the finger has been since the arrows went that way. The caret could not follow it, so on its way back it does not wait
+     * for the finger to come by again: it goes with it from where it stands. */
+    int32_t out_way_x, out_way_y;
+    float out_x, out_y, out_x_line;    /* out_x_line: how high the finger was at out_x */
     bool between;                      /* the finger is inside a character: no arrow to the side until it moves */
+    float between_x;
 } LnvMobileDrag_;
 void lnv_mobile_drag_begin_(LnvMobileDrag_ *d, const LnvMobileText_ *t, bool lines, float x, float y);
 void lnv_mobile_drag_move_(LnvMobileDrag_ *d, float x, float y);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Every pass covers its whole region with one triangle strip and reads one or two pooled textures.
-// Textures are larger than the region they hold, so sampling is limited to that region here and
+// Textures are larger than the region they hold, or hold several, so sampling is limited to that region here and
 // everything outside it reads as transparent (a "decal" border). The texels there must be finite, since
 // bilinear samples at the edge read them with weight 0: passes into float targets clear them.
 
@@ -15,6 +15,10 @@ cbuffer FilterParams : register(b0)
     float4 f_lim1;
     float4 f_p[11];
 };
+
+// Regions of other passes may lie beside this one in tex0 and tex1: the corners of the regions, in uv (xy of tex0, zw of tex1). Every
+// uv below is relative to them.
+#define f_at f_p[6]
 
 Texture2D tex0 : register(t0);
 Texture2D tex1 : register(t1);
@@ -40,7 +44,7 @@ float4 sample0(float2 uv)
 {
     float2 texel = f_lim0.zw;
     float2 cov = saturate(uv / texel + 0.5) * saturate((f_lim0.xy - uv) / texel + 0.5);
-    return tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+    return tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5) + f_at.xy, 0.0) * (cov.x * cov.y);
 }
 
 // Like sample0, but repeats border texels on sides flagged in clamp_lr_tb = (left, right, top, bottom) (KI-304).
@@ -50,7 +54,7 @@ float4 sample0_clamp(float2 uv, float4 clamp_lr_tb)
     float2 lo = saturate(uv / texel + 0.5);
     float2 hi = saturate((f_lim0.xy - uv) / texel + 0.5);
     float2 cov = lerp(lo, float2(1.0, 1.0), clamp_lr_tb.xz) * lerp(hi, float2(1.0, 1.0), clamp_lr_tb.yw);
-    float4 c = tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+    float4 c = tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5) + f_at.xy, 0.0) * (cov.x * cov.y);
     // What an ordinary target rounds to nothing is no edge in a wide one either: the far end of a blur, for one.
     if (f_size.w > 0.5) c.a = round(c.a * 255.0) / 255.0;
     return c;
@@ -60,7 +64,7 @@ float4 sample1(float2 uv)
 {
     float2 texel = f_lim1.zw;
     float2 cov = saturate(uv / texel + 0.5) * saturate((f_lim1.xy - uv) / texel + 0.5);
-    return tex1.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim1.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+    return tex1.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim1.xy - texel * 0.5) + f_at.zw, 0.0) * (cov.x * cov.y);
 }
 
 // px is the centre of a pixel. Interpolation is a little off on some GPUs, and with bilinear weights of 8 bits
@@ -425,5 +429,5 @@ float4 ps_filter_tile(FilterVSOut i) : SV_Target0
     if (f_p[1].x > 2.5) t = frac(t);                                 // repeat
     else if (f_p[1].x > 1.5) t = 1.0 - abs(1.0 - 2.0 * frac(t * 0.5)); // mirror
     uv = clamp(lo + t * size, lo + f_p[1].yz, f_p[0].zw - f_p[1].yz);
-    return tex0.SampleLevel(smp_linear, uv, 0.0);
+    return tex0.SampleLevel(smp_linear, uv + f_at.xy, 0.0);
 }

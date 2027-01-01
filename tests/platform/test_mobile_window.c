@@ -649,6 +649,86 @@ static void test_plan(void)
     LNV_CHECK(!lnv_mobile_plan_(&l, t + 710 * ms, t + 810 * ms).run);
 }
 
+static uint32_t mw_count(Mw *m, LnvEventType type)
+{
+    LnvEvent ev;
+    uint32_t n = 0u;
+    while (lnv_platform_poll_event(m->p, &ev)) n += ev.type == type ? 1u : 0u;
+    return n;
+}
+
+/* The speed of the display was 60 for the application, whatever it was (KI-2275). */
+static void test_refresh(void)
+{
+    static const float none[5] = {0.0f, -1.0f, 5000.0f, NAN, INFINITY};
+    Mw m;
+    LnvMobilePace_ pace;
+    uint32_t i;
+    LNV_REQUIRE(mw_open(&m));
+    memset(&pace, 0, sizeof(pace));
+    lnv_mobile_attach_(m.p, &m.s, m.w, 1);
+    (void)mw_count(&m, 0u);
+    lnv_mobile_refresh_(m.p, &pace, 60.0f, 2);
+    LNV_CHECK_NEAR(pace.now_hz, 60.0, 0.0);
+    LNV_CHECK_EQ_U64(mw_count(&m, LNV_EVENT_DISPLAYS_CHANGED), 0u);    /* nobody has asked yet */
+    lnv_mobile_refresh_(m.p, &pace, 120.0f, 3);
+    LNV_CHECK_NEAR(pace.now_hz, 120.0, 0.0);
+    LNV_CHECK_EQ_U64(mw_count(&m, LNV_EVENT_DISPLAYS_CHANGED), 1u);
+    lnv_mobile_refresh_(m.p, &pace, 120.001f, 4);                      /* the period in nanoseconds is not exact */
+    for (i = 0u; i < 5u; ++i) lnv_mobile_refresh_(m.p, &pace, none[i], 5);
+    LNV_CHECK_EQ_U64(mw_count(&m, LNV_EVENT_DISPLAYS_CHANGED), 0u);
+    LNV_CHECK_NEAR(pace.now_hz, 120.0, 0.01);
+    lnv_mobile_refresh_(m.p, &pace, 90.0f, 6);
+    LNV_CHECK_EQ_U64(mw_count(&m, LNV_EVENT_DISPLAYS_CHANGED), 1u);
+    mw_close(&m);
+}
+
+static void test_pace(void)
+{
+    const int64_t ms = LNV_NS_PER_MS;
+    LnvMobilePace_ pace;
+    int64_t t = 1000 * ms, look = 0;
+    uint32_t i;
+    memset(&pace, 0, sizeof(pace));
+    pace.now_hz = 60.0f;
+    pace.best_hz = 120.0f;
+    /* The caret blinks twice in a second: the display stays as slow as it likes. */
+    for (i = 0u; i < 6u; ++i, t += 500 * ms) {
+        LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t));
+        LNV_CHECK(!lnv_mobile_pace_rest_(&pace, t, &look));
+        LNV_CHECK(look == INT64_MAX);
+    }
+    /* Something moves: asked for once, with the second frame. */
+    LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t));
+    LNV_CHECK(lnv_mobile_pace_frame_(&pace, 0.0f, t += 16 * ms));
+    LNV_CHECK_NEAR(pace.asked_hz, 120.0, 0.0);
+    for (i = 0u; i < 50u; ++i) LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t += 8 * ms));
+    /* It has ended, and begins again half a second later: nothing is said. */
+    LNV_CHECK(!lnv_mobile_pace_rest_(&pace, t + 5 * ms, &look));
+    LNV_CHECK(look == t + LNV_MOBILE_PACE_REST_NS_);
+    LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t += 500 * ms));
+    LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t += 8 * ms));
+    /* Then for good: given back once. */
+    LNV_CHECK(!lnv_mobile_pace_rest_(&pace, look - 1, &look));
+    LNV_CHECK(look == t + LNV_MOBILE_PACE_REST_NS_);
+    LNV_CHECK(lnv_mobile_pace_rest_(&pace, look, &look));
+    LNV_CHECK_NEAR(pace.asked_hz, 0.0, 0.0);
+    LNV_CHECK(look == INT64_MAX);
+    LNV_CHECK(!lnv_mobile_pace_rest_(&pace, t + 60 * LNV_NS_PER_SEC, &look));
+    /* The application wants 30: the display shows each frame four times, or goes that slow. */
+    t += 60 * LNV_NS_PER_SEC;
+    LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 30.0f, t));
+    LNV_CHECK(lnv_mobile_pace_frame_(&pace, 30.0f, t += 33 * ms));
+    LNV_CHECK_NEAR(pace.asked_hz, 30.0, 0.01);
+    LNV_CHECK(lnv_mobile_pace_frame_(&pace, 0.0f, t += 33 * ms));      /* the limit is taken away */
+    LNV_CHECK_NEAR(pace.asked_hz, 120.0, 0.0);
+    /* What the display can do is not known: the system is left alone. */
+    memset(&pace, 0, sizeof(pace));
+    LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t));
+    LNV_CHECK(!lnv_mobile_pace_frame_(&pace, 0.0f, t + 8 * ms));
+    LNV_CHECK(!lnv_mobile_pace_rest_(&pace, t + 10 * LNV_NS_PER_SEC, &look));
+}
+
 LNV_TEST_SUITE(mobile_window) = {
     { "mobile.surface_and_size", test_surface_and_size },
     { "mobile.focus_and_background", test_focus_and_background },
@@ -661,5 +741,7 @@ LNV_TEST_SUITE(mobile_window) = {
     { "mobile.moves", test_moves },
     { "mobile.can_open", test_can_open },
     { "mobile.plan", test_plan },
+    { "mobile.refresh", test_refresh },
+    { "mobile.pace", test_pace },
 };
 LNV_TEST_SUITE_COUNT(mobile_window);

@@ -33,7 +33,7 @@ set(LNV_PLATFORM_SOURCES
 if(WIN32)
     list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c win32_formats.c win32_ole.c clipboard_win32.c clipboard_offer_win32.c drop_in_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
 elseif(ANDROID)
-    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c collate_android.c fs_watch_stub.c)
+    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c collate_android.c fs_watch_stub.c window_color_android.c)
 elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
     list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c backend_ios.m ios_keyboard.m ios_pointer.m ios_system.m ios_clipboard.m ios_files.m ios_audio.m clip_types_apple.m media_controls_apple.m window_color_apple.m)
 elseif(APPLE)
@@ -46,6 +46,10 @@ endif()
 # SDL3 backend wherever third_party/ builds SDL (desktop platforms, LNV_PLATFORM_SDL3).
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)
+    # Without SDL's fast loops for every pair of pixel formats, its run-length encoding, YUV and software renderer: 380 KB in every
+    # program that opens a window. Only the pictures of icons and cursors go through SDL, and the plain loop that stays gives the same pixels
+    # (deps.sdl3 looks at them).
+    target_compile_definitions(SDL3-static PRIVATE SDL_LEAN_AND_MEAN)
     if(WIN32)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c hotkeys_win32.c window_material_win32.c window_color_win32.c)
     elseif(APPLE)
@@ -56,6 +60,9 @@ if(TARGET SDL3::SDL3-static)
 endif()
 # Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).
 list(APPEND LNV_PLATFORM_SOURCES backend_android.c)
+if(ANDROID)
+    list(APPEND LNV_PLATFORM_SOURCES android_system.c android_files.c media_controls_android.c)
+endif()
 list(TRANSFORM LNV_PLATFORM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_PLATFORM_SOURCES ${LNV_PLATFORM_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

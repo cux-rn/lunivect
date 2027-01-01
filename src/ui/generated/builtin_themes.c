@@ -69,13 +69,13 @@ static inline LnvFilterOp lnv_mflt_matrix_(LnvFilterColorMatrix m) {
     LnvFilterOp r = {}; r.kind = LNV_FILTER_COLOR_MATRIX; r.u.matrix = m; return r;
 }
 static inline LnvFilterOp lnv_mflt_outline_(float o, float i, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
-    LnvFilterOp r = {}; r.kind = LNV_FILTER_OUTLINE; r.u.outline = { o, i, { cr, cg, cb, ca }, 0u }; return r;
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_OUTLINE; r.u.outline = { o, i, { cr, cg, cb, ca }, 0u, lnv_filter_outline_code }; return r;
 }
 static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint32_t fl) {
     LnvFilterOp r = {}; r.kind = LNV_FILTER_NOISE; r.u.noise = { a, s, seed, fl }; return r;
 }
 static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
-    LnvFilterOp r = {}; r.kind = LNV_FILTER_BLOOM; r.u.bloom = { ra, in, th, kn, { cr, cg, cb, ca }, 0u }; return r;
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_BLOOM; r.u.bloom = { ra, in, th, kn, { cr, cg, cb, ca }, 0u, lnv_filter_bloom_code }; return r;
 }
 #define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
 #define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
@@ -138,10 +138,10 @@ static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn
     { (k_), 0u, { .shadow = { { (x_), (y_) }, (s_), (sp_), { (r_), (g_), (b_), (a_) }, (in_), 0u } } }
 #define LNV_FLT_MATRIX_(...) { LNV_FILTER_COLOR_MATRIX, 0u, { .matrix = { { __VA_ARGS__ } } } }
 #define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) \
-    { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u } } }
+    { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u, lnv_filter_outline_code } } }
 #define LNV_FLT_NOISE_(a_, s_, seed_, f_) { LNV_FILTER_NOISE, 0u, { .noise = { (a_), (s_), (seed_), (f_) } } }
 #define LNV_FLT_BLOOM_(ra_, in_, th_, kn_, r_, g_, b_, a_) \
-    { LNV_FILTER_BLOOM, 0u, { .bloom = { (ra_), (in_), (th_), (kn_), { (r_), (g_), (b_), (a_) }, 0u } } }
+    { LNV_FILTER_BLOOM, 0u, { .bloom = { (ra_), (in_), (th_), (kn_), { (r_), (g_), (b_), (a_) }, 0u, lnv_filter_bloom_code } } }
 #endif
 #endif /* LNV_META_VAL_HELPERS_DEFINED */
 

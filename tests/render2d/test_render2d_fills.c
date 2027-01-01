@@ -661,6 +661,7 @@ static void run_fill_many(LnvGpuBackend backend)
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
         for (i = 0; i < 100; i += sf_failure_step(backend, 9)) {
             LnvResult r;
+            bool whole;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
             LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
@@ -668,11 +669,12 @@ static void run_fill_many(LnvGpuBackend backend)
             lnv_tracking_allocator_fail_after(&f.tracker, i);
             r = sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m);
             lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            whole = sf_whole(&f, r);
             if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d %s", i, (int)r, lnv_context_last_error(f.ctx));
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m));
             sf_read(&f);
             sf_expect_same(&f, want, "after allocation");
-            if (r == LNV_OK) break;
+            if (whole) break;
         }
         LNV_CHECK(i > 3 && i < 100);
         LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
@@ -712,6 +714,7 @@ static void run_fill_upload_kept(LnvGpuBackend backend)
     if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
         for (i = 0; i < 40; ++i) {
             LnvResult r;
+            bool whole;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
             LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
@@ -726,6 +729,7 @@ static void run_fill_upload_kept(LnvGpuBackend backend)
             lnv_tracking_allocator_fail_after(&f.tracker, i);
             r = sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_kept, &k);
             lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            whole = sf_whole(&f, r);
             LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
             failed += r != LNV_OK;
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_kept, &k));
@@ -733,7 +737,7 @@ static void run_fill_upload_kept(LnvGpuBackend backend)
             if (sf_at(&f, 20, 20)[0] != 200u || sf_at(&f, 60, 20)[1] != 200u) {
                 lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d and %d instead of 200", i, sf_at(&f, 20, 20)[0], sf_at(&f, 60, 20)[1]);
             }
-            if (r == LNV_OK) break;
+            if (whole) break;
         }
         LNV_CHECK(failed > 0 && i < 40);
         sf_destroy(&f);

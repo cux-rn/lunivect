@@ -284,6 +284,7 @@ typedef struct Gles3SavedGlState_ {
     LnvGLint st_b_func, st_b_ref, st_b_rmask, st_b_fail, st_b_dpfail, st_b_dppass, st_b_wmask;
     LnvGLboolean fb_srgb;
     LnvGLboolean cube_seamless;
+    LnvGLboolean dither;
     bool has_clip_control;
     LnvGLint clip_origin;
     LnvGLint clip_depth_mode;
@@ -580,6 +581,13 @@ static uint32_t gles3_clamp_msaa_(uint32_t s)
     return 1u;
 }
 
+/* A window can be in Display P3, and there can be the half floats that everything is drawn in before (RFC-0055 section 10). */
+static bool gles3_has_p3_(const Gles3Device_ *d)
+{
+    return !d->is_embedded && d->plat_ctx != NULL && d->plat_ctx->has_p3_swapchain &&
+           (d->probe.has_color_buffer_float || d->probe.has_color_buffer_half_float);
+}
+
 static void gles3_fill_caps_(Gles3Device_ *d)
 {
     const LnvGlProbe_ *pr = &d->probe;
@@ -605,7 +613,7 @@ static void gles3_fill_caps_(Gles3Device_ *d)
     c->max_anisotropy = pr->max_anisotropy;
     c->present_modes = (1u << LNV_GPU_PRESENT_FIFO);
     c->timestamp_queries = false;
-    c->present_wait = false;
+    c->present_wait = d->plat_ctx != NULL && d->plat_ctx->has_display_times;
 
     /* ADR-0020 §5: strictly honest feature bits (compute, storage, indirect are 0 in 1.0 GLES3). */
     c->features = LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET;
@@ -614,6 +622,7 @@ static void gles3_fill_caps_(Gles3Device_ *d)
     if (pr->has_base_vertex) c->features |= LNV_GPU_FEATURE_DRAW_BASE_VERTEX;
     if (pr->has_independent_blend) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
     if (pr->has_anisotropy) c->features |= LNV_GPU_FEATURE_ANISOTROPY;
+    if (gles3_has_p3_(d)) c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
     if (pr->timestamp_bits != 0u && !d->is_embedded) c->features |= LNV_GPU_FEAT_FRAME_TIMING;   /* the host has frames of its own */
     /* TEXTURE_CUBE_ARRAY stays 0 in 1.0 GLES3 (ADR-0020 §5: GLSL ES 300 / 330 skips TextureCubeArray). */
 
@@ -720,7 +729,7 @@ static void gles3_sc_bind_buffer_(Gles3Device_ *d, LnvGLenum target, LnvGLuint i
 static bool gles3_is_lost_(const Gles3Device_ *d)
 {
     if (d == NULL || d->is_lost) return true;
-    if (d->owner_dev != NULL && d->owner_dev->lost && !d->in_restore) return true;
+    if (d->owner_dev != NULL && lnv_gpu_lost_(d->owner_dev) && !d->in_restore) return true;
     return false;
 }
 
@@ -801,6 +810,7 @@ static bool gles3_embed_enter_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool is_e
     if (d->assume_dirty || d->active_saved_state != NULL) {
         if (is_execute) {
             if (!d->probe.is_es) d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+            d->gl.Disable(LNV_GL_DITHER);
             if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
                 d->gl.ClipControl(LNV_GL_LOWER_LEFT, LNV_GL_ZERO_TO_ONE);
             }
@@ -903,6 +913,8 @@ static bool gles3_embed_enter_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool is_e
             s->cube_seamless = d->gl.IsEnabled(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
             d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
         }
+        s->dither = d->gl.IsEnabled(LNV_GL_DITHER);
+        d->gl.Disable(LNV_GL_DITHER);
         if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
             s->has_clip_control = true;
             d->gl.GetIntegerv(LNV_GL_CLIP_ORIGIN, &s->clip_origin);
@@ -1030,6 +1042,7 @@ static void gles3_embed_leave_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool owns
                                     (LnvGLenum)s->st_b_dppass);
             d->gl.StencilMaskSeparate(LNV_GL_BACK, (LnvGLuint)s->st_b_wmask);
 
+            if (s->dither) d->gl.Enable(LNV_GL_DITHER);
             if (!d->probe.is_es) {
                 if (s->fb_srgb) d->gl.Enable(LNV_GL_FRAMEBUFFER_SRGB);
                 else d->gl.Disable(LNV_GL_FRAMEBUFFER_SRGB);
@@ -3649,13 +3662,51 @@ static LnvResult gles3_swapchain_resize_(void *self, LnvGpuNative native, uint32
     return r;
 }
 
+static uint32_t gles3_surface_color_spaces_(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+    LNV_UNUSED(swapchain);
+    return surface->kind == LNV_NATIVE_SURFACE_ANDROID && gles3_has_p3_((const Gles3Device_ *)self) ? srgb | (1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3) : srgb;
+}
+
+static LnvResult gles3_swapchain_set_color_space_(void *self, LnvGpuNative native, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                  LnvGpuFormat *out_format)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    const bool p3 = color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3;
+    LnvResult r;
+    if (color_space > LNV_GPU_COLOR_SPACE_DISPLAY_P3 || (p3 && !gles3_has_p3_(d))) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "GLES3: the window does not have color space %u", (unsigned)color_space);
+    }
+    if (format == LNV_GPU_FORMAT_UNDEFINED) format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    if (format != LNV_GPU_FORMAT_RGBA8_UNORM && format != LNV_GPU_FORMAT_RGBA8_UNORM_SRGB) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "GLES3: a window cannot have format %u", (unsigned)format);
+    }
+    r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    if (p3 || format != sc->format || d->plat_ctx->swapchain_set_p3 != NULL) {
+        if (d->plat_ctx->swapchain_set_p3 == NULL) return LNV_ERR_UNSUPPORTED;
+        r = d->plat_ctx->swapchain_set_p3(d->plat_ctx, d->ctx, sc->plat_sc, p3, format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB);
+        gles3_sc_invalidate_all_(d);
+        if (r != LNV_OK) return r;
+    }
+    if (format != sc->format) gles3_sc_destroy_backing_(d, sc);
+    sc->has_backing_content = false;
+    sc->drew_direct_this_frame = false;
+    sc->format = sc->back_tex.desc.format = format;
+    *out_format = format;
+    return LNV_OK;
+}
+
 static LnvResult gles3_swapchain_acquire_(void *self, LnvGpuNative native, LnvGpuNative *out_texture,
                                           uint32_t *out_width, uint32_t *out_height)
 {
+    Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
-    (void)self;
     if (sc == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (sc->width == 0u || sc->height == 0u) return LNV_ERR_BUSY;
+    if (d->plat_ctx != NULL && d->plat_ctx->swapchain_wait != NULL) (void)d->plat_ctx->swapchain_wait(d->plat_ctx, sc->plat_sc, LNV_NS_PER_SEC);
     *out_texture = (LnvGpuNative)(uintptr_t)&sc->back_tex;
     *out_width = sc->width;
     *out_height = sc->height;
@@ -4055,6 +4106,8 @@ static LnvResult gles3_init_context_(Gles3Device_ *d)
     if (!d->probe.is_es) {
         d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
     }
+    /* On by default in OpenGL, and Adreno does it in 8 bit sRGB targets: a pixel would depend on its place in the texture. */
+    d->gl.Disable(LNV_GL_DITHER);
     /* ADR-0020 §4.3 / §5: actually configure [0, 1] clip depth whenever DEPTH_CLIP_ZERO_TO_ONE is advertised. */
     if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
         d->gl.ClipControl(LNV_GL_LOWER_LEFT, LNV_GL_ZERO_TO_ONE);
@@ -4123,6 +4176,30 @@ static void gles3_destroy_(void *self)
     lnv_free(alloc, d, sizeof(*d), LNV_ALIGNOF(Gles3Device_));
 }
 
+static LnvResult gles3_swapchain_wait_(void *self, LnvGpuNative native, int64_t timeout_ns)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    if (sc == NULL || d->plat_ctx == NULL || d->plat_ctx->swapchain_wait == NULL) return LNV_OK;
+    return d->plat_ctx->swapchain_wait(d->plat_ctx, sc->plat_sc, timeout_ns);
+}
+
+static LnvResult gles3_swapchain_set_present_feedback_(void *self, LnvGpuNative native, bool enabled, uint64_t present_count)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    if (sc == NULL || d->plat_ctx == NULL || d->plat_ctx->swapchain_set_present_feedback == NULL) return LNV_ERR_UNSUPPORTED;
+    return d->plat_ctx->swapchain_set_present_feedback(d->plat_ctx, sc->plat_sc, enabled, present_count);
+}
+
+static uint32_t gles3_swapchain_poll_present_feedback_(void *self, LnvGpuNative native, LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    if (sc == NULL || d->plat_ctx == NULL || d->plat_ctx->swapchain_poll_present_feedback == NULL) return 0u;
+    return d->plat_ctx->swapchain_poll_present_feedback(d->plat_ctx, sc->plat_sc, out, capacity);
+}
+
 static const LnvGpuBackendInterface g_gles3_iface = {
     (uint32_t)sizeof(LnvGpuBackendInterface),
     LNV_GPU_BACKEND_GLES3,
@@ -4154,7 +4231,7 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     gles3_swapchain_present_,
     gles3_device_release_,
     gles3_device_recreate_,
-    NULL,                         /* swapchain_wait */
+    gles3_swapchain_wait_,
     gles3_timing_create_,
     gles3_timing_destroy_,
     gles3_timing_begin_frame_,
@@ -4162,8 +4239,11 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     gles3_timing_read_,
     gles3_format_features_,
     NULL, NULL,                   /* compute: intentionally unsupported in 1.0 GLES3 */
-    NULL, NULL,                   /* swapchain present feedback: unsupported in v1 */
-    NULL, NULL                    /* color spaces: an EGL surface is sRGB here */
+    gles3_swapchain_set_present_feedback_,
+    gles3_swapchain_poll_present_feedback_,
+    gles3_surface_color_spaces_,
+    gles3_swapchain_set_color_space_,
+    NULL, NULL, NULL,   /* pipeline cache */
 };
 
 LnvResult lnv_gpu_gles3_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

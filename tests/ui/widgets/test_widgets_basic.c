@@ -885,6 +885,53 @@ static void test_enum_property_ordinals_match_c_constants(void)
     lnv_context_destroy(ctx);
 }
 
+/* The macro, the function of the same name and the functions of the groups do the same (KI-2276). */
+static void test_groups_of_widgets(void)
+{
+    static const struct {
+        uint32_t group;
+        LnvResult (*of_its_own)(LnvUi *);
+        const char *first, *last;
+    } groups[4] = {{LNV_WIDGETS_LAYOUT, lnv_ui_register_layout_widgets, "Row", "ScrollView"},
+                   {LNV_WIDGETS_BASIC, lnv_ui_register_basic_widgets, "Panel", "TextField"},
+                   {LNV_WIDGETS_EXTENDED, lnv_ui_register_extended_widgets, "SplitView", "VideoView"}, /* not ListView: ComboBox brings it into the last group */
+                   {LNV_WIDGETS_PRO, lnv_ui_register_pro_widgets, "TextArea", "MenuBar"}};
+    LnvResult (*const pointer)(LnvUi *, uint32_t) = lnv_ui_register_builtin_widgets; /* no "(" after it: the function */
+    uint32_t way, i, k, evaluated = 0u;
+    for (way = 0u; way < 5u; ++way) {
+        for (i = 0u; i < 4u; ++i) {
+            const LnvContextDesc cd = lnv_context_desc_default();
+            const uint32_t group = groups[i].group;
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvWidgetClassId id = 0u;
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, 0u));
+            LNV_CHECK_EQ_INT(lnv_ui_register_builtin_widgets(ui, group | 0x10u), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK_EQ_INT((lnv_ui_register_builtin_widgets)(ui, group | 0x80000000u), LNV_ERR_INVALID_ARGUMENT);
+            for (k = 0u; k < 4u; ++k) LNV_CHECK_EQ_INT(lnv_ui_find_widget(ui, groups[k].first, &id), LNV_ERR_NOT_FOUND); /* nothing was registered */
+            for (k = 0u; k < 2u; ++k) { /* the second time everything is there already */
+                switch (way) {
+                case 0u: LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, group)); break;
+                case 1u: LNV_CHECK_OK((lnv_ui_register_builtin_widgets)(ui, group)); break;
+                case 2u: LNV_CHECK_OK(pointer(ui, group)); break;
+                case 3u: LNV_CHECK_OK(groups[i].of_its_own(ui)); break;
+                default: LNV_CHECK_OK(lnv_ui_register_builtin_widgets((++evaluated, ui), group)); break; /* its arguments once each */
+                }
+            }
+            for (k = 0u; k < 4u; ++k) {
+                const LnvResult want = k == i ? LNV_OK : LNV_ERR_NOT_FOUND;
+                LNV_CHECK_EQ_INT(lnv_ui_find_widget(ui, groups[k].first, &id), want);
+                LNV_CHECK_EQ_INT(lnv_ui_find_widget(ui, groups[k].last, &id), want);
+            }
+            lnv_ui_destroy(ui);
+            lnv_context_destroy(ctx);
+        }
+    }
+    LNV_CHECK_EQ_U64(evaluated, 8u);
+}
+
 LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.panel_window_icon_and_semantics", test_panel_window_icon_and_semantics},
     {"ui.widgets.basic.text_wrap_max_lines_engine_and_zero_alloc", test_text_wrap_max_lines_engine_and_zero_alloc},
@@ -895,5 +942,6 @@ LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.headless_text_field_hit_test_extreme_x_no_ub", test_headless_text_field_hit_test_extreme_x_no_ub},
     {"ui.widgets.basic.headless_text_area_hit_test_extreme_x_no_ub", test_headless_text_area_hit_test_extreme_x_no_ub},
     {"ui.widgets.basic.enum_property_ordinals_match_c_constants", test_enum_property_ordinals_match_c_constants},
+    {"ui.widgets.basic.groups_of_widgets", test_groups_of_widgets},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_basic);

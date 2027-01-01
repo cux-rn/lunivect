@@ -70,6 +70,8 @@ void dt_frames_lag(DtFrames *f, int64_t taken_ns);
 float dt_frames_per_second(const DtFrames *f);
 /* As fast as the display can, within 3 %. */
 bool dt_frames_full_speed(const DtFrames *f);
+/* The same for a display that runs at `hz` although it can do more: a system may give no more than that. */
+bool dt_frames_at(const DtFrames *f, float hz);
 
 /* ==== Fingers ================================================================================= */
 

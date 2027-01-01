@@ -225,14 +225,16 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
     LnvGpuFormat view_format;      /* plane 0: R8_UNORM / R16_UNORM; plane 1: RG8_UNORM / RG16_UNORM */
     uint32_t     plane_index;      /* 0 (Y) or 1 (UV) */
     const char  *debug_name;       /* optional, copied */
+    uint32_t     crop_x, crop_y;   /* 2026-12-31: the part that is a picture, in pixels of plane 0 (even numbers) */
+    uint32_t     width, height;    /* its size; 0 = the whole buffer */
 } LnvGpuVulkanAhbPlaneImport;
 
 /**
  * Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan
  * LnvGpuDevice via VK_ANDROID_external_memory_android_hardware_buffer (ADR-0008).
  * Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks
- * external AHB NV12/P010 planar support (LnvGpuCaps::external_texture_nv12 == false), or when the
- * buffer uses an opaque vendor-private format (caller falls back to CPU upload).
+ * support for AHardwareBuffer (LnvGpuCaps::external_texture_nv12 == false), or when it cannot read the
+ * format of the buffer (caller falls back to CPU upload).
  *
  * @thread owner-thread
  * @ownership Retains `ahardware_buffer` until GPU retirement after lnv_gpu_texture_destroy.
@@ -245,6 +247,7 @@ LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
                                                           LnvGpuTexture *out_texture);
 ```
 
+- **厂商自己的格式（2026-12-31 补，`KI-2172`）**：真机上的解码器给的几乎都是它（`VK_FORMAT_UNDEFINED` 加 `externalFormat`），原来写的“返回 `LNV_ERR_UNSUPPORTED`”等于在高通手机上没有零拷贝。改成由后端用 `VkSamplerYcbcrConversion`（`RGB_IDENTITY`，不换算）读，在下一次提交的开头把那个平面画进一张普通纹理：多一次显卡里的拷贝，不经过 CPU。只取缓冲的一部分时也走这条路。缓冲在用到这张纹理的帧完成以前不能被写，所以 `AImage` 要留到那时才还。
 - 按 `ADR-0008` OQ-2，本 RFC **不**在 `gpu_vulkan.h` 新增 Win32 外部内存导入接口（留 `TD-022`）；非 Android 平台编译时该函数存在并固定返回 `LNV_ERR_UNSUPPORTED`，不引入 `<android/hardware_buffer.h>`。
 
 #### 2.5 `include/lunivect/render2d.h` 增补（内置 YUV→RGB 绘制原语，见 OQ-4）
