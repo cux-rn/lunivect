@@ -227,8 +227,9 @@ typedef struct LnvDropEventArgs {
     const char *const *files;              /* "text/uri-list": the local files in it, absolute UTF-8 paths */
     uint32_t file_count;
     uint32_t skipped;                      /* entries that are not local files, or whose name is not valid Unicode. If
-                                            * that is not 0 and the source is to keep its originals, call
-                                            * lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL). */
+                                            * that is not 0, a move is answered as a copy, so that the source keeps its
+                                            * originals. Whoever has all it needs says so with
+                                            * lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_MOVE, NULL). */
     bool external;                         /* untrusted: comes from another program */
     const LnvDragItems *items;             /* never NULL, as in onDragOver */
     const char *local_type;
@@ -240,7 +241,8 @@ typedef struct LnvDropEventArgs {
  * onDragOver: take the drop with `action` (one of `allowed`) and ask for `type` (NULL = as proposed), or refuse it with
  * LNV_DRAG_ACTION_NONE. After a refusal the parents are asked, unless the handler also sets `handled`. Without a call
  * the proposed action and type are accepted. The answer holds until the next onDragOver.
- * onDrop: LNV_DRAG_ACTION_NONE says that nothing was taken after all; the source then keeps the original. A control
+ * onDrop: LNV_DRAG_ACTION_NONE says that nothing was taken after all; the source then keeps the original. Without a call
+ * the answer is the action of the event, except for a move of files of which some were skipped (LnvDropEventArgs). A control
  * without a handler of onDrop never takes anything. `type` has to be NULL, the content is there already.
  * @thread owner-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (an action or type that is not on offer), LNV_ERR_PRECONDITION (outside of

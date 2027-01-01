@@ -677,6 +677,10 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     d->asking = 2u;
     d->may = ask.allowed;
     d->answer = ask.action;
+    /* The source would delete all of its originals. Only the target can know that it needs none of what has not arrived, and says MOVE then. */
+    if (a.skipped != 0u && ask.action == LNV_DRAG_ACTION_MOVE) {
+        d->answer = ((uint32_t)ask.allowed & (uint32_t)LNV_DRAG_ACTION_COPY) != 0u ? LNV_DRAG_ACTION_COPY : LNV_DRAG_ACTION_NONE;
+    }
     d->head.unheard = 0u;
     handlers = lnv_uiev_count_handlers_(ui, ask.node, LNV_UI_EVENT_DROP);
     handled = lnv_uiev_dispatch_internal_(ui, ask.node, LNV_UI_EVENT_DROP, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
