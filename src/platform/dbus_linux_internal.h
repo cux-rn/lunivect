@@ -40,6 +40,8 @@
 #define LNV_DBUS_NAME_FLAG_DO_NOT_QUEUE_      0x4u
 #define LNV_DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER_ 1u
 #define LNV_DBUS_TIMEOUT_MS_          2000
+#define LNV_DBUS_HANDSHAKE_TIMEOUT_MS_ 5000
+#define LNV_DBUS_MAX_TASKS_           256u
 
 typedef struct LnvDBusConnection_ LnvDBusConnection_;
 typedef struct LnvDBusMessage_ LnvDBusMessage_;
@@ -78,7 +80,10 @@ typedef struct LnvDBusApi_ {
     void (*error_init)(LnvDBusError_ *err);
     void (*error_free)(LnvDBusError_ *err);
     int (*error_is_set)(const LnvDBusError_ *err);
-    LnvDBusConnection_ *(*bus_get_private)(int type, LnvDBusError_ *err);
+    LnvDBusConnection_ *(*conn_open_private)(const char *address, LnvDBusError_ *err);
+    int (*conn_get_is_authenticated)(LnvDBusConnection_ *conn);
+    int (*conn_get_is_connected)(LnvDBusConnection_ *conn);
+    int (*bus_set_unique_name)(LnvDBusConnection_ *conn, const char *unique_name);
     void (*conn_set_exit_on_disconnect)(LnvDBusConnection_ *conn, uint32_t exit_on_disconnect);
     void (*conn_close)(LnvDBusConnection_ *conn);
     void (*conn_unref)(LnvDBusConnection_ *conn);

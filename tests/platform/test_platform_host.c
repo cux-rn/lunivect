@@ -7154,6 +7154,11 @@ static void test_host_b4_platform_fixes(void)
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
 #  include "dbus_linux_internal.h"
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <sys/socket.h>
+#  include <sys/stat.h>
+#  include <sys/un.h>
 #  include <unistd.h>
 typedef struct FakePortalCase_ {
     int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang, 4=sleep */
@@ -7619,6 +7624,428 @@ static void test_host_linux_dbus_disconnect_and_name(void)
 
     lnv_platform_destroy(f.p);
     lnv_context_destroy(f.ctx);
+}
+
+typedef struct DBusMockSrv_ {
+    int listen_fd;
+    int mode; /* 0 = accept & silent, 1 = SASL ok then stall on Hello, 2 = full SASL + Hello reply */
+    LnvAtomicU32 stop;
+    LnvAtomicU32 accepted;
+    LnvAtomicU32 saw_begin;
+    LnvAtomicU32 replied_hello;
+} DBusMockSrv_;
+
+static void dbus_mock_write_all_(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t n = write(fd, p + off, len - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+}
+
+static bool dbus_mock_read_line_(int fd, DBusMockSrv_ *s, char *out, size_t cap)
+{
+    size_t len = 0u;
+    while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        struct pollfd pfd;
+        char ch = 0;
+        ssize_t n;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1u, 20) <= 0) continue;
+        n = read(fd, &ch, 1u);
+        if (n <= 0) return false;
+        if (ch == '\0' && len == 0u) continue; /* skip D-Bus credentials leading NUL byte */
+        if (ch == '\n') {
+            if (len > 0u && out[len - 1u] == '\r') len--;
+            out[len] = '\0';
+            return true;
+        }
+        if (len + 1u < cap) out[len++] = ch;
+    }
+    return false;
+}
+
+static bool dbus_mock_read_exact_(int fd, DBusMockSrv_ *s, uint8_t *out, size_t want)
+{
+    size_t got = 0u;
+    while (got < want && lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        struct pollfd pfd;
+        ssize_t n;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1u, 20) <= 0) continue;
+        n = read(fd, out + got, want - got);
+        if (n <= 0) return false;
+        got += (size_t)n;
+    }
+    return got == want;
+}
+
+static void dbus_mock_srv_fn_(void *arg)
+{
+    DBusMockSrv_ *s = (DBusMockSrv_ *)arg;
+    int cfd = -1;
+    while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        struct pollfd pfd;
+        pfd.fd = s->listen_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1u, 20) > 0 && (pfd.revents & POLLIN) != 0) {
+            cfd = accept(s->listen_fd, NULL, NULL);
+            if (cfd >= 0) {
+                lnv_atomic_store_u32(&s->accepted, 1u, LNV_ORDER_RELEASE);
+                break;
+            }
+        }
+    }
+    if (cfd < 0) return;
+
+    if (s->mode == 0) {
+        /* Accept-and-hang: never read or write until test stops us. */
+        while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        close(cfd);
+        return;
+    }
+
+    /* Mode 1 & Mode 2: complete SASL handshake. */
+    for (;;) {
+        char line[256];
+        if (!dbus_mock_read_line_(cfd, s, line, sizeof(line))) {
+            close(cfd);
+            return;
+        }
+        if (strncmp(line, "AUTH", 4u) == 0) {
+            static const char ok[] = "OK 0123456789abcdef0123456789abcdef\r\n";
+            dbus_mock_write_all_(cfd, ok, sizeof(ok) - 1u);
+        } else if (strncmp(line, "NEGOTIATE_UNIX_FD", 17u) == 0) {
+            static const char agree[] = "AGREE_UNIX_FD\r\n";
+            dbus_mock_write_all_(cfd, agree, sizeof(agree) - 1u);
+        } else if (strncmp(line, "BEGIN", 5u) == 0) {
+            lnv_atomic_store_u32(&s->saw_begin, 1u, LNV_ORDER_RELEASE);
+            break;
+        }
+    }
+
+    if (s->mode == 1) {
+        /* Stall right after SASL BEGIN (never answer org.freedesktop.DBus.Hello). */
+        while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        close(cfd);
+        return;
+    }
+
+    /* Mode 2: read incoming Hello header, send valid D-Bus v1 METHOD_RETURN ":1.42". */
+    {
+        uint8_t hdr[16];
+        if (dbus_mock_read_exact_(cfd, s, hdr, sizeof(hdr))) {
+            uint32_t body_len = 0u, req_serial = 1u, flen = 0u, pad_flen;
+            size_t skip;
+            uint8_t reply[42];
+            memcpy(&body_len, hdr + 4, 4u);
+            memcpy(&req_serial, hdr + 8, 4u);
+            memcpy(&flen, hdr + 12, 4u);
+            pad_flen = (flen + 7u) & ~7u;
+            skip = (size_t)pad_flen + (size_t)body_len;
+            while (skip > 0u) {
+                uint8_t drain[256];
+                size_t chunk = skip < sizeof(drain) ? skip : sizeof(drain);
+                if (!dbus_mock_read_exact_(cfd, s, drain, chunk)) break;
+                skip -= chunk;
+            }
+            memset(reply, 0, sizeof(reply));
+            reply[0] = (uint8_t)'l';
+            reply[1] = 2u; /* METHOD_RETURN */
+            reply[2] = 1u; /* NO_REPLY_EXPECTED */
+            reply[3] = 1u; /* protocol v1 */
+            {
+                uint32_t bl = 10u, ser = 1u, alen = 15u, slen = 5u;
+                memcpy(reply + 4, &bl, 4u);
+                memcpy(reply + 8, &ser, 4u);
+                memcpy(reply + 12, &alen, 4u);
+                reply[16] = 5u; reply[17] = 1u; reply[18] = (uint8_t)'u'; reply[19] = 0u;
+                memcpy(reply + 20, &req_serial, 4u);
+                reply[24] = 8u; reply[25] = 1u; reply[26] = (uint8_t)'g'; reply[27] = 0u;
+                reply[28] = 1u; reply[29] = (uint8_t)'s'; reply[30] = 0u;
+                reply[31] = 0u; /* pad header to 32 bytes */
+                memcpy(reply + 32, &slen, 4u);
+                memcpy(reply + 36, ":1.42", 6u);
+            }
+            dbus_mock_write_all_(cfd, reply, sizeof(reply));
+            lnv_atomic_store_u32(&s->replied_hello, 1u, LNV_ORDER_RELEASE);
+        }
+    }
+    while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+    close(cfd);
+}
+
+typedef struct DBusCapCtx_ {
+    LnvAtomicU32 *ran;
+    LnvAtomicU32 *freed;
+} DBusCapCtx_;
+
+static void dbus_cap_life_fn_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    DBusCapCtx_ *c = (DBusCapCtx_ *)ctx;
+    LNV_UNUSED(bus);
+    if (c != NULL && c->ran != NULL) (void)lnv_atomic_fetch_add_u32(c->ran, 1u, LNV_ORDER_RELAXED);
+}
+
+static void dbus_cap_snap_fn_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    DBusCapCtx_ *c = (DBusCapCtx_ *)ctx;
+    LNV_UNUSED(bus);
+    if (c != NULL && c->ran != NULL) (void)lnv_atomic_fetch_add_u32(c->ran, 1u, LNV_ORDER_RELAXED);
+}
+
+static void dbus_cap_other_fn_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    LNV_UNUSED(bus);
+    LNV_UNUSED(ctx);
+}
+
+static void dbus_cap_free_fn_(const LnvAllocator *a, void *ctx)
+{
+    DBusCapCtx_ *c = (DBusCapCtx_ *)ctx;
+    if (c != NULL) {
+        if (c->freed != NULL) (void)lnv_atomic_fetch_add_u32(c->freed, 1u, LNV_ORDER_RELAXED);
+        lnv_free(a, c, sizeof(*c), LNV_ALIGNOF(DBusCapCtx_));
+    }
+}
+
+static void dbus_cap_warn_sink_(void *user, const LnvLogRecord *rec)
+{
+    LnvAtomicU32 *warns = (LnvAtomicU32 *)user;
+    if (rec != NULL && rec->level == LNV_LOG_WARN && rec->message != NULL &&
+        strstr(rec->message, "pending task queue") != NULL) {
+        (void)lnv_atomic_fetch_add_u32(warns, 1u, LNV_ORDER_RELAXED);
+    }
+}
+
+static int dbus_mock_make_listener_(const char *sock_path)
+{
+    struct sockaddr_un addr;
+    int fd;
+    size_t plen = strlen(sock_path);
+    if (plen >= sizeof(addr.sun_path)) return -1;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, sock_path, plen + 1u);
+    (void)unlink(sock_path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 4) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void test_host_linux_dbus_handshake_and_queue_cap(void)
+{
+    /* A. Task queue cap (256): oldest same-fn evicted, different lifecycle fn preserved,
+     *    unrelated fn rejected with LNV_ERR_BUSY when full, single warning emitted. */
+    {
+        LnvTrackingAllocator tr;
+        LnvAllocStats ast;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvLogSink sink = lnv_log_sink_init();
+        LnvContext *ctx = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatform *p = NULL;
+        LnvDBusApi_ api;
+        DiscFakeConn_ dc;
+        LnvLinuxDBus_ *bus;
+        LnvAtomicU32 warns, life_freed, snap_freed, other_freed;
+        uint32_t i;
+
+        lnv_tracking_allocator_init(&tr, NULL);
+        lnv_atomic_store_u32(&warns, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&life_freed, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&snap_freed, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&other_freed, 0u, LNV_ORDER_RELAXED);
+        sink.write = dbus_cap_warn_sink_;
+        sink.user = &warns;
+        sink.min_level = LNV_LOG_WARN;
+        cd.allocator = &tr.iface;
+        cd.log = &sink;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        memset(&api, 0, sizeof(api));
+        api.conn_read_write = disc_rw_;
+        api.conn_pop_message = disc_pop_;
+        api.conn_get_unix_fd = disc_get_fd_;
+        memset(&dc, 0, sizeof(dc));
+        dc.fake_fd = -1;
+        bus = lnv_linux_dbus_create_fake_for_test_(p, &api, (LnvDBusConnection_ *)&dc, 200, false);
+        LNV_REQUIRE(bus != NULL);
+
+        /* Enqueue 1 lifecycle task + 255 snapshot tasks (= 256 cap). */
+        {
+            DBusCapCtx_ *lc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*lc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(lc != NULL);
+            lc->ran = NULL; lc->freed = &life_freed;
+            LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_life_fn_, dbus_cap_free_fn_, lc));
+        }
+        for (i = 0u; i < 255u; ++i) {
+            DBusCapCtx_ *sc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*sc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(sc != NULL);
+            sc->ran = NULL; sc->freed = &snap_freed;
+            LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_snap_fn_, dbus_cap_free_fn_, sc));
+        }
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&warns, LNV_ORDER_RELAXED), 0u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&snap_freed, LNV_ORDER_RELAXED), 0u);
+
+        /* 44 more snapshot tasks evict oldest snapshot tasks, preserve lifecycle task, warn ONCE. */
+        for (i = 0u; i < 44u; ++i) {
+            DBusCapCtx_ *sc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*sc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(sc != NULL);
+            sc->ran = NULL; sc->freed = &snap_freed;
+            LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_snap_fn_, dbus_cap_free_fn_, sc));
+        }
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&life_freed, LNV_ORDER_RELAXED), 0u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&snap_freed, LNV_ORDER_RELAXED), 44u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&warns, LNV_ORDER_RELAXED), 1u);
+
+        /* Unrelated task kind when full -> rejected with LNV_ERR_BUSY, freed immediately, still 1 warning. */
+        {
+            DBusCapCtx_ *oc = (DBusCapCtx_ *)lnv_alloc(p->allocator, sizeof(*oc), LNV_ALIGNOF(DBusCapCtx_));
+            LNV_REQUIRE(oc != NULL);
+            oc->ran = NULL; oc->freed = &other_freed;
+            LNV_CHECK_EQ_INT(lnv_linux_dbus_post_task_(bus, dbus_cap_other_fn_, dbus_cap_free_fn_, oc), LNV_ERR_BUSY);
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&other_freed, LNV_ORDER_RELAXED), 1u);
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&warns, LNV_ORDER_RELAXED), 1u);
+        }
+
+        lnv_linux_dbus_destroy_(p, bus);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&life_freed, LNV_ORDER_RELAXED), 1u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&snap_freed, LNV_ORDER_RELAXED), 299u);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &ast);
+        LNV_CHECK_EQ_U64(ast.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+
+    /* B. Real private Unix socket + libdbus: silent accept, half-handshake stall, and full Hello. */
+    {
+        static uint32_t seq = 0u;
+        const char *old_bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+        const char *old_xdg = getenv("XDG_RUNTIME_DIR");
+        char *saved_bus = old_bus != NULL ? strdup(old_bus) : NULL;
+        char *saved_xdg = old_xdg != NULL ? strdup(old_xdg) : NULL;
+        char dir[128], sock[160], addr[200];
+        int mode;
+
+        snprintf(dir, sizeof(dir), "/tmp/lnv-dbus-ki1109-%d-%u", (int)getpid(), ++seq);
+        (void)mkdir(dir, 0700);
+        snprintf(sock, sizeof(sock), "%s/bus", dir);
+        snprintf(addr, sizeof(addr), "unix:path=%s", sock);
+
+        for (mode = 0; mode <= 2; ++mode) {
+            HostFx f;
+            DBusMockSrv_ srv;
+            LnvThread *sth = NULL;
+            LnvLinuxDBus_ *bus;
+            int64_t t0, elapsed_ms;
+            int tries;
+
+            memset(&srv, 0, sizeof(srv));
+            srv.mode = mode;
+            srv.listen_fd = dbus_mock_make_listener_(sock);
+            LNV_REQUIRE(srv.listen_fd >= 0);
+            LNV_REQUIRE(hfx_init(&f, false));
+            LNV_REQUIRE(lnv_thread_create(NULL, dbus_mock_srv_fn_, &srv, "dbus-mock", &sth) == LNV_OK);
+
+            if (mode == 1) {
+                /* Exercise libdbus-compatible XDG_RUNTIME_DIR/bus fallback when DBUS_SESSION_BUS_ADDRESS is unset. */
+                unsetenv("DBUS_SESSION_BUS_ADDRESS");
+                setenv("XDG_RUNTIME_DIR", dir, 1);
+            } else {
+                setenv("DBUS_SESSION_BUS_ADDRESS", addr, 1);
+            }
+
+            bus = lnv_linux_dbus_create_(f.p, 0u);
+            if (bus == NULL) {
+                /* libdbus-1.so.3 unavailable in minimal container: skip real-socket check cleanly. */
+                lnv_atomic_store_u32(&srv.stop, 1u, LNV_ORDER_RELEASE);
+                lnv_thread_join(sth);
+                close(srv.listen_fd);
+                (void)unlink(sock);
+                lnv_platform_destroy(f.p);
+                lnv_context_destroy(f.ctx);
+                break;
+            }
+
+            for (tries = 0; tries < 100 && lnv_atomic_load_u32(&srv.accepted, LNV_ORDER_ACQUIRE) == 0u; ++tries) {
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&srv.accepted, LNV_ORDER_ACQUIRE), 1u);
+
+            if (mode == 0) {
+                /* Silent accept: worker must stay in CONNECTING (non-blocking) and destroy in < 500 ms. */
+                lnv_sleep_ns(30 * LNV_NS_PER_MS);
+                LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_CONNECTING_);
+            } else if (mode == 1) {
+                /* Half-handshake: SASL completes (saw BEGIN), then Hello stalls; destroy in < 500 ms. */
+                for (tries = 0; tries < 100 && lnv_atomic_load_u32(&srv.saw_begin, LNV_ORDER_ACQUIRE) == 0u; ++tries) {
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&srv.saw_begin, LNV_ORDER_ACQUIRE), 1u);
+                lnv_sleep_ns(20 * LNV_NS_PER_MS);
+                LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_CONNECTING_);
+            } else {
+                /* Normal bus: SASL + Hello succeeds -> READY, queued task executes! */
+                LnvAtomicU32 ran, freed;
+                DBusCapCtx_ *tc;
+                lnv_atomic_store_u32(&ran, 0u, LNV_ORDER_RELAXED);
+                lnv_atomic_store_u32(&freed, 0u, LNV_ORDER_RELAXED);
+                for (tries = 0; tries < 200 && lnv_linux_dbus_state_(bus) != LNV_DBUS_STATE_READY_; ++tries) {
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&srv.replied_hello, LNV_ORDER_ACQUIRE), 1u);
+                LNV_CHECK_EQ_INT((int)lnv_linux_dbus_state_(bus), (int)LNV_DBUS_STATE_READY_);
+                tc = (DBusCapCtx_ *)lnv_alloc(f.p->allocator, sizeof(*tc), LNV_ALIGNOF(DBusCapCtx_));
+                LNV_REQUIRE(tc != NULL);
+                tc->ran = &ran; tc->freed = &freed;
+                LNV_CHECK_OK(lnv_linux_dbus_post_task_(bus, dbus_cap_life_fn_, dbus_cap_free_fn_, tc));
+                for (tries = 0; tries < 100 && lnv_atomic_load_u32(&ran, LNV_ORDER_ACQUIRE) == 0u; ++tries) {
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&ran, LNV_ORDER_ACQUIRE), 1u);
+                LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&freed, LNV_ORDER_ACQUIRE), 1u);
+            }
+
+            t0 = lnv_time_now_ns();
+            lnv_linux_dbus_destroy_(f.p, bus);
+            elapsed_ms = (lnv_time_now_ns() - t0) / LNV_NS_PER_MS;
+            LNV_CHECK(elapsed_ms < 500);
+
+            lnv_atomic_store_u32(&srv.stop, 1u, LNV_ORDER_RELEASE);
+            lnv_thread_join(sth);
+            close(srv.listen_fd);
+            (void)unlink(sock);
+            lnv_platform_destroy(f.p);
+            lnv_context_destroy(f.ctx);
+        }
+
+        (void)rmdir(dir);
+        if (saved_bus != NULL) { setenv("DBUS_SESSION_BUS_ADDRESS", saved_bus, 1); free(saved_bus); }
+        else unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        if (saved_xdg != NULL) { setenv("XDG_RUNTIME_DIR", saved_xdg, 1); free(saved_xdg); }
+        else unsetenv("XDG_RUNTIME_DIR");
+    }
 }
 #endif
 
@@ -9088,6 +9515,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
     {"platform.host.linux_dbus_flood_during_a_call", test_host_linux_dbus_flood_during_a_call},
+    {"platform.host.linux_dbus_handshake_and_queue_cap", test_host_linux_dbus_handshake_and_queue_cap},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);
