@@ -919,6 +919,8 @@ LnvResult lnv_cocoa_app_menu_set_(LnvPlatform *p, void *state, const LnvAppMenuM
 LnvResult lnv_cocoa_app_menu_set_item_state_(void *state, uint32_t item_id, bool enabled, bool checked);
 bool lnv_cocoa_app_menu_filter_sdl_event_(void *state, const void *sdl_event);
 void lnv_cocoa_app_menu_end_pump_(void *state);
+/* What SDL has queued so far goes into our queue, without asking the system for more (src/platform/backend_sdl3.c). */
+void lnv_sdl_catch_up_(LnvPlatform *p);
 /* The hand that is open, or the closed one (src/platform/cursor_cocoa.m); NULL: there is none. */
 struct SDL_Cursor *lnv_cocoa_hand_cursor_(bool closed);
 #  endif

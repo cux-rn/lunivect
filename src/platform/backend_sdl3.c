@@ -873,6 +873,14 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     }
 }
 
+#if defined(__APPLE__)
+void lnv_sdl_catch_up_(LnvPlatform *p)
+{
+    SDL_Event e;
+    while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) lnv_sdl_translate_(p, &e);
+}
+#endif
+
 /*
  * Live resize. In a modal loop (Windows: dragging a window border) SDL keeps sending
  * SDL_EVENT_WINDOW_EXPOSED with data1 = 1 from the main thread (SDL_OnWindowLiveResizeUpdate),

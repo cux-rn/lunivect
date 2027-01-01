@@ -590,7 +590,8 @@ static void pull_draw(Pull *u)
 static void pull_live(void *user, LnvPlatform *p, uint32_t window)
 {
     Pull *u = (Pull *)user;
-    (void)p;
+    LnvEvent e;
+    while (lnv_platform_poll_event(p, &e)) {}              /* the new size is among these */
     if (window == lnv_platform_window_id(u->w)) pull_draw(u);
 }
 
@@ -738,11 +739,17 @@ static LnvPlatformWindow *fx_quiet(CocoaFx *f, LnvPlatformWindowFlags flags, Lnv
     return w;
 }
 
+/* NSApp.active says yes as soon as a window of ours has the keyboard, also such a one. This is the program that the menu bar belongs to. */
+static bool fx_in_front(void)
+{
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+}
+
 static void fx_who(const CocoaFx *f, Other *o, NSWindow *ns, const char *when)
 {
     const char *c;
     other_hear(o);
-    printf("  %s: active %d, key %d, style 0x%lx, in front %s, gained %u, lost %u, pressed %u, keys %u, the other one: ", when, NSApp.active, ns.keyWindow,
+    printf("  %s: active %d, key %d, can be %d, style 0x%lx, in front %s, gained %u, lost %u, pressed %u, keys %u, the other one: ", when, NSApp.active, ns.keyWindow, ns.canBecomeKeyWindow,
            (unsigned long)ns.styleMask, NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String, f->gained, f->lost, f->pressed, f->keys);
     for (c = o->said; *c != '\0'; ++c) (void)putchar(*c == '\n' ? '|' : *c);
     (void)putchar('\n');
@@ -770,12 +777,13 @@ static void test_cocoa_no_activate(void)
     }
     LNV_REQUIRE(other_start(&o, k_other));
     LNV_CHECK(fx_wait_other(&f, &o, "ready") && fx_wait_other(&f, &o, "has the keyboard"));
-    LNV_CHECK(!NSApp.active);
+    LNV_CHECK(!fx_in_front());
     for (i = 0u; i < LNV_ARRAY_COUNT(k_flags); ++i) {
         const int failed = lnv_test_current_failed();
         NSWindow *ns;
         LnvPlatformWindow *w = fx_quiet(&f, k_flags[i], NULL, &ns);
         int32_t width = 0, height = 0;
+        int wait;
         double x, y;
         LNV_REQUIRE(w != NULL);
         x = NSMidX(ns.frame);
@@ -792,7 +800,7 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_show(w));
         fx_run(&f, 200);
         LNV_CHECK(ns.visible && fx_top_at(x, y) == ns.windowNumber);
-        LNV_CHECK(!NSApp.active && !ns.keyWindow);
+        LNV_CHECK(!fx_in_front() && !ns.keyWindow);
 
         /* The mouse: moves and clicks arrive, the first one as well. */
         mac_mouse(kCGEventMouseMoved, x - 20, y);
@@ -806,7 +814,7 @@ static void test_cocoa_no_activate(void)
         fx_click(&f, x, y);
         fx_click(&f, x + 10, y);
         LNV_CHECK_EQ_U64(f.pressed, 2u);
-        LNV_CHECK(!NSApp.active && !ns.keyWindow && f.gained == 0u);
+        LNV_CHECK(!fx_in_front() && !ns.keyWindow && f.gained == 0u);
         mac_key(0);
         LNV_CHECK(fx_wait_other(&f, &o, "key a"));
         LNV_CHECK(f.keys == 0u && !other_said(&o, "has lost it"));
@@ -816,7 +824,7 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, (LnvRect){10.0f, 10.0f, 1.0f, 16.0f}));
         fx_run(&f, 200);
         fx_who(&f, &o, ns, "raised");
-        LNV_CHECK(ns.keyWindow && !NSApp.active && f.gained == 1u);
+        LNV_CHECK(ns.keyWindow && !fx_in_front() && f.gained == 1u);
         fx_forget(&f, &o);
         mac_key(11);
         fx_run(&f, 300);
@@ -834,9 +842,10 @@ static void test_cocoa_no_activate(void)
         fx_who(&f, &o, ns, "clicked again");
         mac_key(8);
         LNV_CHECK(fx_wait_other(&f, &o, "key c"));
-        LNV_CHECK(f.pressed == 1u && f.keys == 0u && !ns.keyWindow && !NSApp.active);
+        LNV_CHECK(f.pressed == 1u && f.keys == 0u && !ns.keyWindow && !fx_in_front());
+        LNV_CHECK(!other_said(&o, "has lost it"));
 
-        /* SDL writes the style anew with all of these. */
+        /* SDL writes the style anew with all of these. Full screen is a space of its own, and there the program is in front. */
         LNV_CHECK_OK(lnv_platform_window_set_size(w, 320, 220));
         LNV_CHECK_OK(lnv_platform_window_hide(w));
         fx_run(&f, 100);
@@ -846,21 +855,21 @@ static void test_cocoa_no_activate(void)
         fx_run(&f, 1500);
         fx_who(&f, &o, ns, "full screen");
         LNV_CHECK(NSEqualSizes(ns.frame.size, ns.screen.frame.size));
-        LNV_CHECK(!NSApp.active && !ns.keyWindow);
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, false));
-        fx_run(&f, 1500);
+        for (wait = 0; wait < 50 && ns.contentView.bounds.size.width != 320.0; ++wait) fx_run(&f, 100);
+        fx_run(&f, 500);
+        fx_who(&f, &o, ns, "and back");
         LNV_CHECK(ns.contentView.bounds.size.width == 320.0 && ns.contentView.bounds.size.height == 220.0);
         LNV_CHECK((ns.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0u);
         LNV_CHECK(((ns.styleMask & NSWindowStyleMaskTitled) != 0u) == (i == 1u));
-        LNV_CHECK(!NSApp.active && !ns.keyWindow);
         if (i == 1u) {
             [ns performClose:nil];
             fx_run(&f, 100);
             LNV_CHECK_EQ_U64(f.closes, 1u);
         }
         lnv_platform_window_destroy(w);
-        fx_run(&f, 100);
-        LNV_CHECK(!other_said(&o, "has lost it"));
+        fx_click(&f, 660, 420);                            /* the other program is in front again */
+        LNV_CHECK(!fx_in_front());
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", (int)i);
     }
 
@@ -901,7 +910,7 @@ static void test_cocoa_no_activate(void)
 static void test_cocoa_no_activate_over(void)
 {
     static Other o;
-    static const char *const k_other[] = {"keys", "full", NULL};
+    static const char *const k_other[] = {"keys", "full", NULL}, *const k_plain[] = {"keys", "plain", NULL};
     CocoaFx f;
     NSWindow *ns;
     LnvPlatformWindow *w;
@@ -926,10 +935,12 @@ static void test_cocoa_no_activate_over(void)
         fx_click(&f, 350, 420);
         mac_key(0);
         LNV_CHECK(fx_wait_other(&f, &o, "key a"));
-        LNV_CHECK(f.pressed == 1u && !NSApp.active && !ns.keyWindow);
+        LNV_CHECK(f.pressed == 1u && !fx_in_front() && !ns.keyWindow);
     }
     fx_end_other(&f, &o);
     fx_run(&f, 1000);
+    LNV_REQUIRE(other_start(&o, k_plain));
+    LNV_CHECK(fx_wait_other(&f, &o, "has the keyboard"));
 
     second = mac_screen_add(900u, 600u, true);
     fx_run(&f, 1500);
@@ -945,10 +956,12 @@ static void test_cocoa_no_activate_over(void)
         LNV_CHECK(pw == (int32_t)(300.0 * s.backingScaleFactor) && ph == (int32_t)(200.0 * s.backingScaleFactor));
         f.pressed = 0u;
         fx_click(&f, NSMidX(ns.frame), NSMidY(ns.frame));
-        LNV_CHECK(f.pressed == 1u && !NSApp.active && !ns.keyWindow);
+        fx_who(&f, &o, ns, "on the second screen");
+        LNV_CHECK(f.pressed == 1u && !fx_in_front() && !ns.keyWindow);
     } else {
         printf("  not tested: there is no second screen here\n");
     }
+    fx_end_other(&f, &o);
     lnv_platform_window_destroy(w);
     [second release];
     fx_run(&f, 500);

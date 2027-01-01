@@ -172,6 +172,11 @@ bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on)
 @end
 
 @implementation LnvCocoaPanel_
+- (void)dealloc
+{
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [super dealloc];
+}
 - (BOOL)canBecomeKeyWindow
 {
     return wanted;
@@ -180,10 +185,11 @@ bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on)
 {
     return NO;
 }
-- (void)resignKeyWindow
+/* The next click does not bring it back. Not in -resignKeyWindow: when the keyboard goes to another program AppKit only says so. */
+- (void)keyLost:(NSNotification *)n
 {
-    wanted = NO;                       /* the next click does not bring it back */
-    [super resignKeyWindow];
+    (void)n;
+    wanted = NO;
 }
 /* SDL writes the whole of both of these when the frame changes and around full screen. */
 - (void)setStyleMask:(NSWindowStyleMask)mask
@@ -280,6 +286,7 @@ void *lnv_cocoa_panel_create_(const char *title, int32_t width, int32_t height, 
             [w release];
             return NULL;
         }
+        [NSNotificationCenter.defaultCenter addObserver:w selector:@selector(keyLost:) name:NSWindowDidResignKeyNotification object:w];
         w.releasedWhenClosed = NO;
         w.hidesOnDeactivate = NO;
         w.colorSpace = NSColorSpace.sRGBColorSpace;

@@ -19,7 +19,7 @@
 
 #include "../platform/mac_screen.h"
 
-enum { MM_KEY_S = 1, MM_KEY_X = 7, MM_KEY_K = 40 };        /* of the American keyboard */
+enum { MM_KEY_S = 1, MM_KEY_X = 7, MM_KEY_K = 40, MM_KEY_COMMAND = 55 };        /* of the American keyboard */
 
 /* Two windows, each with a MenuBar and a text field. The commands belong to the first. */
 typedef struct MmFx {
@@ -206,15 +206,21 @@ static void mm_choose(NSMenuItem *i)
     if (i != nil) [i.menu performActionForItemAtIndex:[i.menu indexOfItem:i]];
 }
 
+static void mm_post(CGKeyCode key, bool down, CGEventFlags flags)
+{
+    CGEventRef e = CGEventCreateKeyboardEvent(NULL, key, down);
+    CGEventSetFlags(e, flags);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+}
+
+/* SDL only knows of a Command key that goes down and up itself. */
 static void mm_press(CGKeyCode key, CGEventFlags flags)
 {
-    int i;
-    for (i = 0; i < 2; ++i) {
-        CGEventRef e = CGEventCreateKeyboardEvent(NULL, key, i == 0);
-        CGEventSetFlags(e, flags);
-        CGEventPost(kCGHIDEventTap, e);
-        CFRelease(e);
-    }
+    if (flags != 0u) mm_post(MM_KEY_COMMAND, true, flags);
+    mm_post(key, true, flags);
+    mm_post(key, false, flags);
+    if (flags != 0u) mm_post(MM_KEY_COMMAND, false, 0u);
 }
 
 static void mm_titles(NSMenu *menu, char *out, size_t cap)
@@ -258,6 +264,8 @@ static void test_menu_macos_system(void)
     LNV_CHECK([NSApp windowsMenu] != nil && [NSApp windowsMenu] == mm_at(@"Window").submenu);
     LNV_CHECK(strstr(titles, "paper one") != NULL && strstr(titles, "paper two") != NULL);
     LNV_CHECK([NSApp helpMenu] != nil && [NSApp helpMenu] == mm_at(@"Help").submenu);
+    mm_titles([NSApp mainMenu].itemArray.firstObject.submenu, titles, sizeof(titles));
+    printf("  application menu: %s; services %p, in the menu %p\n", titles, (const void *)[NSApp servicesMenu], (const void *)mm_at(@"Services").submenu);
     LNV_CHECK([NSApp servicesMenu] != nil && mm_at(@"Services").submenu == [NSApp servicesMenu]);
 
     /* In the other window there are no such commands. */

@@ -228,6 +228,7 @@ static void lnv_cocoa_flush_pending_(LnvCocoaAppMenu_ *st)
     if (cur != nil && [cur type] == NSEventTypeKeyDown && shortcutKey_ != LNV_KEY_UNKNOWN) {
         lnv_cocoa_register_dedup_(st, shortcutKey_, shortcutMods_, [cur isARepeat] ? true : false);
     }
+    lnv_sdl_catch_up_(p);              /* the keys before this one are in the queue of SDL, and come first (KI-333) */
 
     if (role_ == LNV_APP_MENU_ROLE_QUIT && itemId_ == 0u) {
         st->suppressQuitCount++;

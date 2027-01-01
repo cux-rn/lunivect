@@ -575,6 +575,7 @@ static void test_cocoa_drag_out(void)
 
         /* So does the user. */
         dfx_forget(&f);
+        f.drag.offer = &o;
         o = goods_offer(&g, &f, text, 3u, false);
         f.want_drag = true;
         f.path.esc = true;
