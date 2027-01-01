@@ -69,6 +69,16 @@ LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt,
     return lnv_context_fail(ctx, result, "%s", msg);
 }
 
+bool lnv_gpu_lost_(const LnvGpuDevice *dev)
+{
+    return lnv_atomic_load_u32(&dev->lost, LNV_ORDER_ACQUIRE) != 0u;
+}
+
+void lnv_gpu_set_lost_(LnvGpuDevice *dev, bool lost)
+{
+    lnv_atomic_store_u32(&dev->lost, lost ? 1u : 0u, LNV_ORDER_RELEASE);
+}
+
 void lnv_gpu_backend_begin_(const LnvGpuDevice *dev)
 {
     lnv_context_clear_error(dev->ctx);

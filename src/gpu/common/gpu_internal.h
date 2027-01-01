@@ -279,8 +279,9 @@ struct LnvGpuDevice {
 };
 
 /* ---- Shared helpers (device.c) ----------------------------------------------------------------- */
-LNV_INLINE bool lnv_gpu_lost_(const LnvGpuDevice *dev) { return lnv_atomic_load_u32(&dev->lost, LNV_ORDER_ACQUIRE) != 0u; }
-LNV_INLINE void lnv_gpu_set_lost_(LnvGpuDevice *dev, bool lost) { lnv_atomic_store_u32(&dev->lost, lost ? 1u : 0u, LNV_ORDER_RELEASE); }
+/* LnvGpuDevice::lost. */
+bool lnv_gpu_lost_(const LnvGpuDevice *dev);
+void lnv_gpu_set_lost_(LnvGpuDevice *dev, bool lost);
 LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_gpu_failv_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);
 /* Call right before a backend function that can fail: clears the error slot so a message the
