@@ -7,3 +7,4 @@ if ($files | Where-Object { -not (Test-Path $_) }) {
     throw "The debug layers of Direct3D were not installed: the task is $((Get-ScheduledTask lnv-layers).State)"
 }
 "the debug layers are there"
+& "$PSScriptRoot/clear-desktop.ps1"     # again: Windows had some minutes to open something

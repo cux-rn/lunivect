@@ -21,7 +21,7 @@ ALLOWED = [
     r"mem(?:cpy|move|set|cmp|chr)", r"str(?:len|chr|cmp|ncmp|str)", r"v?sn?printf(?:_s)?",
     r"(?:sin|cos|tan|acos|asin|atan|atan2|sqrt|fabs|floor|ceil|fmod|hypot|pow|fmin|fmax)f?", r"_f?dclass|_f?dtest|_hypotf?",
     # Of compilers: checks of the stack, of numbers and of memory.
-    r"__stdio_common_vsn?w?printf\w*", r"__local_stdio_printf_options", r"_fltused", r"__chkstk\w*|__report_rangecheckfailure|\?_OptionsStorage@\S*", r"__security_\w+", r"__GSHandler\w*", r"_RTC_\w+",
+    r"__stdio_common_vsn?w?printf\w*", r"__local_stdio_printf_options", r"_fltused", r"__chkstk\w*|__report_rangecheckfailure|\?_OptionsStorage@\S*", r"__security_\w+", r"__GSHandler\w*", r"_{1,2}RTC_\w+",
     r"__stack_chk_\w+", r"_?_?(?:asan|ubsan|tsan|sanitizer|sancov|gcov|llvm)\w*|__(?:start|stop)_\w+", r"__\w+_chk", r"_GLOBAL_OFFSET_TABLE_", r"__xmm@\w+", r"__real@\w+",
     r"_tls_get_addr|__tls_get_addr", r"__sincosf?(?:_stret)?|sincosf?", r"bzero|__bzero|bcmp|memset_pattern\d+", r"dyld_stub_binder", r"_{0,2}(?:vsnprintf|snprintf)\w*",
     r"__ImageBase|__CxxFrameHandler\d*|__C_specific_handler|_guard_\w+|__isa_available",

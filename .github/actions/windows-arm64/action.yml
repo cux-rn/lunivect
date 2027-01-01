@@ -34,31 +34,8 @@ runs:
         if (-not (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue | Where-Object ValueCount)) {
           "LNV_TEST_VK_OPTIONAL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         }
-    # The machine has just been set up: Windows asks about privacy on the whole screen, in front of every window of a test.
     - shell: pwsh
-      run: |
-        Add-Type @'
-        using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
-        public static class Desk {
-          delegate bool Each(IntPtr w, IntPtr l);
-          [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
-          [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
-          [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr w, int how);
-          [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
-          public static List<string> Clear() {
-            var gone = new List<string>();
-            EnumWindows((w, l) => {
-              var name = new StringBuilder(200);
-              GetClassName(w, name, 200);
-              string c = name.ToString();
-              if (IsWindowVisible(w) && (c == "Shell_OOBEProxy" || c == "ConsoleWindowClass" || c == "#32770")) { ShowWindow(w, 0); gone.Add(c); }
-              return true;
-            }, IntPtr.Zero);
-            return gone;
-          }
-        }
-        '@
-        "hidden: $([Desk]::Clear() -join ', ')"
+      run: '& "$env:GITHUB_ACTION_PATH/clear-desktop.ps1"'
     # The debug layers of Direct3D, which the tests listen to. They take four minutes, so they are installed while the compiler works;
     # the step that runs tests waits for them (wait-for-layers.ps1). A task of the system does it: a process that this step starts never ends.
     - if: inputs.graphics == 'yes'

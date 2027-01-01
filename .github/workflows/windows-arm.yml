@@ -78,6 +78,8 @@ jobs:
             targets+=("${words[0]}")
           done
           cmake --build --preset "$LNV_PRESET" --target "${targets[@]}" -- -k 0
+      - name: The desktop, with nothing in front
+        run: ./.github/actions/windows-arm64/clear-desktop.ps1
       - name: Wait for the debug layers
         if: contains(inputs.some, 'd3d') || contains(inputs.some, 'golden') || contains(inputs.some, 'render') || contains(inputs.some, 'gpu')
         run: ./.github/actions/windows-arm64/wait-for-layers.ps1
@@ -179,6 +181,12 @@ jobs:
             without+="|$vulkan"
           fi
           ctest --preset ${{ matrix.preset }} --output-on-failure -E "$without"
+      # Install, find_package with the static and the shared library, the package, a widget from the package, and pkg-config.
+      - name: The SDK package
+        if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
+        run: |
+          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the pictures
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
