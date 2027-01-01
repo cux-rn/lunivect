@@ -162,8 +162,9 @@ LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
 分成两步是因为资源管理器在松手之前就来要文件列表：鼠标每次进入一个文件夹窗口要 1～4 次，松开后再要 5～7 次，都在我们的界面线程上（实测，§16.2）。在 `provide` 里解压，鼠标只要经过资源管理器，界面就卡住，而用户可能根本没想放在那里。`make_files` 的规则：
 
 - **拖动**：松开、目标最后答的效果不是“无”、并且有人要过文件列表时，在告诉系统“放下”之前调用。松开后才第一次来要的，在 `provide` 之后、交出去之前调用。经过、按 Esc、松开在不收的地方，都不调用。
-- **剪贴板**：粘贴文件时，在 `provide` 之后、交出去之前。系统不能事后来要的地方（现在的 macOS、X11、Wayland），复制时就调用。
+- **剪贴板**：粘贴文件时，在 `provide` 之后、交出去之前。系统不能事后来要的地方（X11、Wayland 现在如此），复制时就调用。macOS 也是复制时调用：它马上就要知道文件在哪里（§16.2 第 6 条）。
 - **界面内的投放**：目标收下的是文件时，在 `onDrop` 之前。
+- **macOS 上拖动**（2027-01-01）：松开在本程序的窗口以外时就调用，不管有没有人收，因为系统不告诉来源对方最后答了什么。文件还不存在时访达不收（§16.2 第 6 条），所以从拖动开始到调用之前，平台在那些位置放空文件；调用 `make_files` 之前先删掉，没有放下也删掉；只删自己放下的那一个（认设备号和文件号，不只看路径），而且还是空的。那个位置本来就有东西时不放，也不碰它。文件所在的文件夹要已经存在。程序在拖动中崩溃时会留下空文件。
 - 最多一次，和 `provide` 一样不能改界面、剪贴板和拖动。失败就当没有放下：来源不删原件，`onDragFinish` 的 `result` 是原因；界面内的目标照 `provide` 失败处理。
 - 没有要过文件就不调用，例如只取了文字。
 
@@ -304,7 +305,7 @@ typedef struct LnvDragFinishEventArgs {
 - 自己的窗口要“移动”，而系统不知道可以移动时，答复系统的是它允许的动作里的一个（通常是“复制”）：OLE 把不允许的动作当成“不收”。真正做了什么由窗口告诉来源，不看系统的结果。光标不能出现复制的加号：`GiveFeedback` 这时自己设普通箭头，返回 `S_OK`。
 - 列表、表格、树、标签页自己开始的拖动不离开窗口（`STAY_INSIDE`），所以没有开关。要让行能拖出去，在列表的 `onDragPrepare` 里自己调用 `lnv_ui_start_drag`，标志写在那里，和别的控件一样。
 - 直接用 `lnv_platform_start_drag` 的不变：`allowed_actions` 是什么，系统听到的就是什么。
-- 苹果系统本来就分程序内外（`draggingSession:sourceOperationMaskForDraggingContext:` 的 `context`）。以后 X11、Wayland、macOS 照同样的规矩：给系统的是去掉 `MOVE` 的那一份，自己的窗口靠 `session`。
+- 苹果系统本来就分程序内外（`draggingSession:sourceOperationMaskForDraggingContext:` 的 `context`）。macOS 已经这样做（2027-01-01），以后 X11、Wayland 照同样的规矩：给系统的是去掉 `MOVE` 的那一份，自己的窗口靠 `session`。
 
 **松开之后、结束之前**（2026-12-25 补）：
 
@@ -584,7 +585,7 @@ static void on_queue_drop(LnvUi *ui, LnvUiEvent *e, void *user)
 - **数据在拖动中变化**：插入、删除、移动时，区间和插入位置跟着调整，用的是选择集现有的那段代码。`RESET` 后用键找不回来的，取消拖动。
 - **放回原处**（移动后顺序不变）不发 `onDrop`。
 - **树**：拖一个节点就是拖整棵子树，所以同时选中的下级不重复列出。不能放进自己或自己的下级，不用应用检查。放在展开的节点下边缘是“成为第一个孩子”；放在一组最后一行的下边缘时，鼠标越靠左，层级越高。
-- **标签**：`TabView` 在自己的标签栏里换位置，拖动的标签跟着鼠标，别的标签让开。拖到另一组、拖出去成为窗口是 `DockSpace` 的事（`T5-UI-07`），它用本文的机制：`local_type` 加 `outside`。
+- **标签**：`TabView` 在自己的标签栏里换位置，拖动的标签跟着鼠标，别的标签让开。拖到另一组、拖出去成为窗口是 `DockSpace` 的事（`T5-UI-07`）：行为照本文，让位用同一份代码，但不带上整个拖放引擎（`RFC-0023` §2.7，2027-01-01）。
 - 网格里“之间”按阅读顺序算，插入线是竖的。
 
 2026-12-25 补（实现第 3 个 PR 时定的）：
@@ -757,7 +758,7 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | | 需要什么 | 说明 |
 |---|---|---|
 | Windows | OLE 单线程套间，鼠标键按着 | [触摸和笔不能从自己的处理函数里启动](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop)，要等系统合成的鼠标消息；第一版触摸和笔留在窗口内 |
-| macOS | 按下时的 `NSEvent` | 现有代码已经保存（`drag_out_cocoa.m:698`）。拖了一段之后再用它启动，没有核实 |
+| macOS | 按下时的 `NSEvent` | 拖了 20 步、按下已经过了 1.2 秒再启动也可以（实测，§16.2 第 6 条） |
 | X11 | 指针捕获 | 现有代码；先放开 SDL 的捕获再抢，没有核实 |
 | Wayland | [按下时的序号，并且按键还按着](https://wayland.app/protocols/wayland#wl_data_device:request:start_drag) | 现有代码已经跟踪真实的按下序号 |
 
@@ -773,12 +774,14 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 
 只靠定时器就有约 60 帧，回调让它跟得上更高的刷新率。别的线程发来的消息也照常分发。只有用了 `offer` 或 `session` 的拖动才这样做，旧程序的行为不变。
 
+**macOS 上拖动期间继续画**（2027-01-01）。系统的调用 1～3 ms 就返回，但随后第一次取事件会一直占到松开。做法：有 `offer` 或 `session` 的拖动，`lnv_platform_start_drag` 自己取事件等到结束，期间一个每 8 ms 一次的定时器（加在 `NSRunLoopCommonModes` 里，占着的时候也走）经过同一个入口出帧。没有这两样的旧拖动和以前一样马上返回。程序自己取消时，往自己的事件队列放一个 Esc：系统先让图像飞回去，约 0.6 秒后才说结束，所以窗口要关时先隐藏。检查过按键之后、系统开始之前松开的（例如 `provide` 列文件名用了半秒）也不会卡住：松开的事件还在队列里，约 0.2 秒后结束，当作在那里松了手。
+
 ### 6.3 各平台怎么接收
 
 | | 做法 | 来源不可信时要防的 |
 |---|---|---|
 | Windows | 自己的 `IDropTarget`，关掉 SDL 的（`SDL_SetEventEnabled(SDL_EVENT_DROP_FILE / DROP_TEXT, false)`）。COM 的写法沿用 `drag_out_win32.c` | `CF_HDROP` 的偏移和结尾、`HTML Format` 的偏移、`HGLOBAL` 的实际大小、非法 UTF-16 |
-| macOS | 给窗口的内容视图接上 `NSDraggingDestination`。SDL 的窗口类已经实现了一份，覆盖它的办法（运行时子类，或在内容视图上登记）没有核实 | 类型数量和长度、URL 指向的位置 |
+| macOS | 在内容视图上盖一个点不到的子视图（`hitTest:` 返回空）并登记类型，系统就问它，不再问 SDL 的窗口（`drop_in_cocoa.m`）。类是运行时造的：写在源文件里的 Objective-C 类会进每一个程序 | 类型数量和长度、URL 指向的位置 |
 | X11 | 用现有的事件钩子先于 SDL 处理 `Xdnd*` 消息。和对外拖放共用 INCR 与超时代码 | 窗口随时消失、类型列表过长、`XdndTypeList` 不是 `ATOM`、伪造的 `ClientMessage`、INCR 声称的大小 |
 | Wayland | 复用 `drag_out_wayland.c` 自己的 `wl_data_device`（平时在默认队列，悬停期间切到平台线程的悬停队列，确保先于 SDL 分派并在 `drop` 回调内当场发 `receive`） | 对端不关管道、类型过多、来源中途取消、放下后再来消息；SDL 那一份 `wl_data_device` 也会答复或销毁自己的 `offer` |
 | 宿主后端 | 宿主直接调用 `lnv_ui_drop_input`（§6.5） | 宿主负责，上限照样检查 |
@@ -793,7 +796,7 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 
 合成器定的是“移动”、应用放下时却答了“复制”，我们销毁 `offer` 而不调 `finish`：来源会当作取消，什么都不删。放下的位置用松手前最后一次移动的位置，哪怕那次移动和 `drop` 是一起读到的。别的程序拖文字过来时按住 Shift 还不会变成“移动”（KI-2405）。
 
-别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
+别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 也是，那里没有告诉来源“不要删”的办法。文字、图片没有这个问题：答复来源之前内容已经在手里。
 
 具体的答法（2026-12-26 补）：应用对文件答“移动”时，平台给来源的数据对象写 `Performed DropEffect` = 无、`Logical Performed DropEffect` = 移动，`Drop` 返回的效果是“复制”。来源只在两处都是“移动”时才删（§3.3），所以无论它看哪一处都不会删。
 
@@ -986,7 +989,7 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 | | 按需生成 | 退出后还在吗 | 不卡界面地读 |
 |---|---|---|---|
 | Windows | `SetClipboardData(格式, NULL)`，收到 `WM_RENDERFORMAT` 时生成。现有的纯消息窗口就能收到（实测） | 在。销毁窗口时系统发 `WM_RENDERALLFORMATS`，那时全部生成（实测可行）；我们在 `lnv_platform_destroy` 里主动做 | 工作线程打开剪贴板读。对方生成得慢时最多等 30 秒，然后得到 `ERROR_TIMEOUT`（实测 30.0 秒） |
-| macOS | `NSPasteboardItemDataProvider`，SDL 已经在用（`SDL_cocoaclipboard.m:31–264`） | 主动写入全部内容后在。苹果只说[经 `terminate:` 退出时可能会来要](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/pasteboard:providedatafortype:)，所以不依赖它 | `NSPasteboard` 能不能在别的线程读，没有核实；不能就仍在主线程读，仅此平台会等 |
+| macOS | `NSPasteboardItemDataProvider`（`offer_cocoa.m`）。对方来要时在我们的主线程生成，我们忙多久它等多久（忙 1 秒，它等了 963 ms） | 主动把每种类型读一遍，内容就留下了（实测，`flush` 和 `lnv_platform_destroy` 都这样做）。苹果只说[经 `terminate:` 退出时可能会来要](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/pasteboard:providedatafortype:)，所以不依赖它 | 不能在别的线程读（§16.2 第 6 条），所以 `read_async` 在下一次取事件时在主线程读，仅此平台会等 |
 | X11 | 协议本来如此 | 要有剪贴板管理器接手（[`SAVE_TARGETS`](https://www.freedesktop.org/specifications/clipboard-manager-spec/)）；SDL 没有做，自己做 | 自己收，INCR，5 秒没有进展才放弃 |
 | Wayland | 协议本来如此 | 协议没有办法；有的桌面自带管理器会提前读走 | 自己的 `wl_data_offer`，非阻塞管道 |
 | Android | 没有：Android 后端还没有剪贴板（`T7-AND-01`），返回 `LNV_ERR_UNSUPPORTED`。有了之后立即生成 | 在 | 同步读，系统服务很快 |
@@ -999,7 +1002,7 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 
 **2026-12-26 补（第 1 个 PR） / 2027-01-01 补（第 6、7 个 PR，X11 & Wayland）**：
 
-- **macOS 现在仍是立即生成**，走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 macOS 没有要做的事。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。**Wayland 已在第 7 个 PR 中按上表实现**：不再经过 SDL3，除对外拖出（`wl_data_source` 及其写任务留在私有队列和后台线程）外，全部代理与剪贴板/拖入均在平台线程的默认队列上随 SDL 事件循环分派（`set_selection` 往返用平台线程单独队列、拖入悬停用平台线程悬停队列，空闲时不多线程不多醒）；自有 `wl_data_source`/`wl_data_offer` 支持按需生成、真实输入序号与焦点校验（无焦点或被合成器拒绝返回 `LNV_ERR_PRECONDITION`，无 seat/ddm 返回 `LNV_ERR_UNSUPPORTED`）、非阻塞写（放大管道缓冲、防 `SIGPIPE`）与非阻塞读（5 秒空闲 / 30 秒总超时 / 64 MiB 上限 / 1 字节滴水防护）、`flush` 返回 `LNV_ERR_UNSUPPORTED`，以及入站拖放（悬停队列先于 SDL 发出 `receive`、放下后按合成器最终 `dnd_action` 给 `proposed`、外部文件禁 `MOVE`、零协议错误；用过剪贴板但未装处理器时由同一套代码发旧 `LNV_EVENT_DROP_*`，从未用过剪贴板时仍全交 SDL）。上表其余一行（macOS）是第 8 个 PR 的目标。
+- **macOS 从 2027-01-01 起按需生成**；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 macOS 没有要做的事。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。**Wayland 已在第 7 个 PR 中按上表实现**：不再经过 SDL3，除对外拖出（`wl_data_source` 及其写任务留在私有队列和后台线程）外，全部代理与剪贴板/拖入均在平台线程的默认队列上随 SDL 事件循环分派（`set_selection` 往返用平台线程单独队列、拖入悬停用平台线程悬停队列，空闲时不多线程不多醒）；自有 `wl_data_source`/`wl_data_offer` 支持按需生成、真实输入序号与焦点校验（无焦点或被合成器拒绝返回 `LNV_ERR_PRECONDITION`，无 seat/ddm 返回 `LNV_ERR_UNSUPPORTED`）、非阻塞写（放大管道缓冲、防 `SIGPIPE`）与非阻塞读（5 秒空闲 / 30 秒总超时 / 64 MiB 上限 / 1 字节滴水防护）、`flush` 返回 `LNV_ERR_UNSUPPORTED`，以及入站拖放（悬停队列先于 SDL 发出 `receive`、放下后按合成器最终 `dnd_action` 给 `proposed`、外部文件禁 `MOVE`、零协议错误；用过剪贴板但未装处理器时由同一套代码发旧 `LNV_EVENT_DROP_*`，从未用过剪贴板时仍全交 SDL）。上表其余一行（macOS）是第 8 个 PR 的目标。
 - **Windows 上等着打开剪贴板时要继续回答别的程序**。占着剪贴板的程序可能正在等我们生成内容：只睡眠的话两边互相等，实测 1.5 秒打不开；等的时候放行别的线程发来的消息，156 ms 就好了。
 - **读的线程要有自己的窗口。** `OpenClipboard(NULL)` 时，两个都不带窗口的程序不会互相挡住，后来的会把剪贴板抢走，前一个读到一半就失败（实测）。
 - **读的线程不用平台的任何东西**，销毁平台时也不等它：对方不回答时它要卡 30 秒。
@@ -1026,6 +1029,13 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 - **写 `text/uri-list`** 时另外保留原样的一份，本程序和认得这个名字的程序读它；列表里有不是本地文件的项，就只有这一份。
 - **`CF_HDROP` 里的 `\\主机\共享` 收下**，因为它是用户在资源管理器里自己选的；列表里带主机名的地址不收（§10）。`\\?`、`\\.` 开头的不收：那是设备路径，后面写 `/` 也一样。`\\主机\pipe`、`\\主机\mailslot`、`\\主机\IPC$` 和 `\\;` 开头的也不收：那是别的程序在听，不是文件。文件名里不能有的字符（包括盘符以外的 `:`，它指向文件的附加流）不收，列表里的也一样。
 - 拖入时文件以 `CF_HDROP` 为准，没有才读列表。
+
+**2027-01-01 补**，macOS 照表实现，剪贴板、拖出、拖入共用 `pasteboard_cocoa.m`：
+
+- **文件每个是一项**，只写本地文件；列表里有别的地址时不写 `public.file-url`，只有原样的列表。读的时候访达给的是文件编号（`file:///.file/id=…`），换成路径。
+- **写 `text/html`** 时前面加 `<meta charset='utf-8'>`：不加的话别的程序（包括系统自己的文字类）当成 Latin-1，中文变乱码。Chrome 也这样做。读的时候去掉同样的一段，所以自己写的读回来逐字节相同。
+- **几种文字并成一个 `text/plain`**，由系统换算编码。
+- 拖出的每样东西另带一个记号类型 `org.lunivect.drag`，我们的窗口登记它：系统不拿只有应用自己起名的类型来问窗口。
 
 ### 7.4 文字控件
 
@@ -1144,7 +1154,7 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 | 收到的内容 | 平台 | `LnvDropFn`、`LnvClipboardReadFn` 返回时 |
 | 系统的外壳对象（COM、AppKit、`wl_data_source`） | 系统 | 随系统；只持有带锁的载荷指针，载荷先走则回答失败（`RFC-0026` §4.2 的协议不变） |
 
-- **全部回调都在平台线程**，也就是界面线程。Wayland 的写管道工作线程不直接调用 `provide`：平台线程先生成好，再交给它写。macOS 会不会在别的线程来要内容，没有核实；会的话同步转回主线程。
+- **全部回调都在平台线程**，也就是界面线程。Wayland 的写管道工作线程不直接调用 `provide`：平台线程先生成好，再交给它写。macOS 在主线程来要内容；只有本程序自己在别的线程读自己的剪贴板时会在那个线程上来要，这时同步转回主线程。
 - **`provide` 期间界面只读**：改节点、属性、剪贴板、拖动都返回 `LNV_ERR_PRECONDITION`。别的程序来粘贴时，`provide` 在取事件时运行，那时界面不在做事，平台也不知道有哪些界面，所以只有剪贴板、拖动、取事件和销毁平台被拒绝（§7.1）；`provide` 也不该去改界面。
 - **`onDragOver`、`onDrop` 里可以改界面**，和别的事件一样，也可以销毁来源或目标。
 - Windows 的 `DoDragDrop` 占住线程期间，事件从它的回调里进来，不在 `lnv_ui_update` 里面（§6.2 第 2 步）。期间再调用 `lnv_platform_start_drag` 返回 `LNV_ERR_BUSY`（现有行为）。
@@ -1184,12 +1194,12 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 | 拒绝，光标如实显示 | 有 | 有 | 有 | 有 | — |
 | 拖到别的程序，内容按需生成 | 有 | 有 | 有 | 有 | — |
 | 收大内容不卡界面 | 没有（同步） | 没有（同步） | 有 | 有 | — |
-| 知道对方是否自己搬走了 | 有 | ? | 没有 | 没有 | — |
-| 拖动期间界面照常画 | ?（§6.2） | 有 ? | 有 | 有 | 有 |
+| 知道对方是否自己搬走了 | 有 | 没有 | 没有 | 没有 | — |
+| 拖动期间界面照常画 | ?（§6.2） | 有 | 有 | 有 | 有 |
 | 用触摸拖出窗口 | 第一版没有 | — | ? | ? | — |
 | 延迟的剪贴板 | 有 | 有 | 有 | 有 | 立即生成 |
 | 退出后内容还在 | 有 | 有 | 有剪贴板管理器时 | 没有 | 有 |
-| 不卡界面地读剪贴板 | 有 | ? | 有 | 有 | 有 |
+| 不卡界面地读剪贴板 | 有 | 没有 | 有 | 有 | 有 |
 
 XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有核实。
 
@@ -1295,6 +1305,17 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 
 运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧三次命中测试（边缘滚动一次，更新之前和布局之后各找一次目标），同一帧里移动几次都一样；不分配内存（会话、参数和预览行在开始时分配好）。
 
+**第 8 个 PR（macOS）的实测**（2027-01-01，和 `8796659c2` 比，arm64、AppleClang Release，`macos.yml -f sizes=8796659c2`，运行 `53121602023`；数的是各节的字节，不是文件大小，文件按 16 KB 一页增长）。透明窗口和材质（`T6-FX-09`）也在里面：
+
+| | 预算 | 实测 |
+|---|---|---|
+| 没有用到的程序（`hello-quad`、`hello-ui`） | 0.5 KB | **少 3681 字节**。新增约 6 KB：剪贴板和别的程序交换文件、HTML（普通的 `set_data`、`get_data` 也用）、透明和材质、拖动来源的类，各约 2 KB；同时拖出改成只有调用 `lnv_platform_start_drag` 的程序才链接（和 Windows 一样），省下的更多 |
+| 原来就拖出文件的程序（`drag-out-demo`） | — | 多 15352 字节：`offer`、`session`、`make_files`、拖动期间出帧 |
+| 原来只接收文件、用 `LnvApp` 的程序（`player-demo`） | — | 多 32616 字节：拖出的全部代码第一次进来，加上接收 |
+| 接收本身（`drop_in_cocoa.m`） | 5 KB | 约 5.4 KB |
+
+第一次量时没有用到的程序多 9944 字节，上面的拖出改法和“不把 Windows 的格式转换放进 Mac 的程序”是为此做的。
+
 ## 13. 与 Qt 对照
 
 | Qt 6 | 有 | 没有或不同，为什么 |
@@ -1376,4 +1397,14 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 3. **Windows，已测**：把文件移动到资源管理器，同一个盘和不同的盘都是效果 0、`Performed DropEffect` 2、`Logical Performed DropEffect` 2，原文件已经不在；§3.3 的判断对。
 4. **Windows**：Win+V 的历史记录会不会在复制后马上读取全部格式。
 5. **X11、Wayland**（GNOME、KDE）：和文件管理器互拖；拖了一段之后再交给系统；慢的来源。
-6. **macOS**：用较早的按下事件启动拖动；覆盖 SDL 的 `NSDraggingDestination`；`NSPasteboardItemDataProvider` 在哪个线程上被调用；在别的线程读 `NSPasteboard`。
+6. **macOS，已测**（2027-01-01，GitHub 的 macOS 26.7.3 虚拟机；`tests/platform/macos_facts.m`，鼠标事件是真的，由程序发出）：
+   - **较早的按下事件可以用**：拖了 20 步、按下已经过了 1226 ms 再调用 `beginDraggingSessionWithItems:event:source:`，照样开始。调用 1～3 ms 就返回，随后第一次取事件会占到拖动结束；加在 `NSRunLoopCommonModes` 里的定时器照走。
+   - **盖过 SDL 的办法**：在内容视图上加一个 `hitTest:` 返回空的子视图并登记类型，系统问它，不问窗口。全部回调在主线程。
+   - **登记什么才会被问**：登记 `public.data` 就会被问到图片、文件、文字等一切系统认识的类型。只有 MIME 名的类型（系统给它 `dyn.…` 的名字）不会被问，除非登记了同一个名字，所以我们拖出的东西另带 `org.lunivect.drag`。
+   - **`NSPasteboardItemDataProvider`**：别的程序来要时在我们的主线程被调用，要等我们取事件。同一个程序在别的线程读自己的内容时，在那个线程被调用，系统还打印警告。
+   - **在别的线程读 `NSPasteboard`**：不做。读得到，但苹果的工程师对开发者说过它不能在主线程以外用，里面的类型缓存被两个线程同时改会写坏内存（<https://mjtsai.com/blog/2026/08/03/nspasteboard-crashes-when-handling-file-promises/>，同样的崩溃：<https://bugs.webkit.org/show_bug.cgi?id=232670>）。
+   - **松开的先后**：来源在 `draggingSession:movedToPoint:` 里最先知道，比对方早约 10 ms；在那里停 0.5 秒，对方就晚 0.5 秒拿到。`make_files` 在这里调用。
+   - **文件的地址**：拖动一离开窗口系统就来要，只要一次。那时文件不在，地址等于没给：访达不收，别的程序收下了也读不到。松开后重新设一次地址，普通程序能读到，访达仍然不收。先放一个空文件，松开时再写内容，两者都对，访达拷到桌面的是最后的内容。剪贴板上是复制之后马上来要，也只要一次。
+   - **别的程序写了剪贴板，系统不通知**：要等我们读 `changeCount`，AppKit 才发现并当场调用 `pasteboardFinishedWithDataProvider:`。所以占着剪贴板时，取事件时最多每秒读一次。
+   - **程序自己取消**：往自己的队列放一个 Esc 的按键事件就行，约 0.6 秒后结束；放一个松开的鼠标事件没有用。
+   - **没有测**：真的 Mac，和浏览器、邮件、Office 互拖。普通用户的 Mac 上，程序自己读剪贴板时系统可能会问用户（这台机器上设的是一律允许）。

@@ -2701,7 +2701,7 @@ LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipbo
             return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
                                       platform->be->name);
         }
-#if defined(_WIN32)
+#if defined(LNV_CLIP_HAS_CONV_)
         platform->clip_conv = lnv_clip_conv_();
 #endif
         return platform->be->clipboard_set_data(platform, merged, merged_count);

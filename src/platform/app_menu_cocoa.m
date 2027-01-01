@@ -54,7 +54,7 @@ typedef struct LnvCocoaAppMenu_ LnvCocoaAppMenu_;
 
 typedef struct LnvCocoaMenuBuild_ {
     NSMenu *mainMenu;
-    NSMenu *servicesMenu;
+    NSMenuItem *servicesItem;
     NSMenu *windowsMenu;
     NSMenu *helpMenu;
     NSMutableArray *allMenus;
@@ -65,6 +65,7 @@ struct LnvCocoaAppMenu_ {
     LnvPlatform *platform;
     bool alive;
     NSMenu *defaultMenu;
+    NSMenuItem *defaultServices;    /* in defaultMenu, or nil */
     LnvCocoaMenuDelegate *delegate;
     LnvCocoaMenuBuild_ *current;
     LnvCocoaMenuBuild_ *pending;
@@ -136,22 +137,42 @@ static void lnv_cocoa_build_free_(LnvCocoaAppMenu_ *st, LnvCocoaMenuBuild_ *b)
         [b->mainMenu release];
         b->mainMenu = nil;
     }
-    b->servicesMenu = nil;
+    b->servicesItem = nil;
     b->windowsMenu = nil;
     b->helpMenu = nil;
     lnv_free(st->platform->allocator, b, sizeof(LnvCocoaMenuBuild_), LNV_ALIGNOF(LnvCocoaMenuBuild_));
 }
 
-static void lnv_cocoa_apply_system_menus_(LnvCocoaMenuBuild_ *b)
+static NSMenuItem *lnv_cocoa_item_with_(NSMenu *menu)
+{
+    NSMenu *up = [menu supermenu];
+    const NSInteger at = up != nil ? [up indexOfItemWithSubmenu:menu] : -1;
+    return at >= 0 ? [up itemAtIndex:at] : nil;
+}
+
+/* The menu that the system fills with the services. macOS 26 stays with the first one that it was ever given: that one moves to `item`.
+ * Older versions take the one that is there. */
+static void lnv_cocoa_show_services_(NSMenuItem *item)
+{
+    NSMenu *now;
+    [NSApp setServicesMenu:[item submenu]];
+    now = [NSApp servicesMenu];
+    if (item == nil || now == nil || now == [item submenu]) return;
+    [now retain];
+    [lnv_cocoa_item_with_(now) setSubmenu:nil];
+    [item setSubmenu:now];
+    [now release];
+}
+
+static void lnv_cocoa_apply_system_menus_(const LnvCocoaAppMenu_ *st, LnvCocoaMenuBuild_ *b)
 {
     if (NSApp == nil) return;
+    lnv_cocoa_show_services_(b != NULL ? b->servicesItem : st->defaultServices);
     if (b == NULL) {
-        [NSApp setServicesMenu:nil];
         [NSApp setWindowsMenu:nil];
         [NSApp setHelpMenu:nil];
         return;
     }
-    [NSApp setServicesMenu:b->servicesMenu];
     [NSApp setWindowsMenu:b->windowsMenu];
     [NSApp setHelpMenu:b->helpMenu];
 }
@@ -161,9 +182,9 @@ static void lnv_cocoa_install_build_(LnvCocoaAppMenu_ *st, LnvCocoaMenuBuild_ *b
     if (NSApp == nil) return;
     if (b != NULL && b->mainMenu != nil) {
         [NSApp setMainMenu:b->mainMenu];
-        lnv_cocoa_apply_system_menus_(b);
+        lnv_cocoa_apply_system_menus_(st, b);
     } else {
-        lnv_cocoa_apply_system_menus_(NULL);
+        lnv_cocoa_apply_system_menus_(st, NULL);
         [NSApp setMainMenu:st->defaultMenu];
     }
 }
@@ -228,6 +249,7 @@ static void lnv_cocoa_flush_pending_(LnvCocoaAppMenu_ *st)
     if (cur != nil && [cur type] == NSEventTypeKeyDown && shortcutKey_ != LNV_KEY_UNKNOWN) {
         lnv_cocoa_register_dedup_(st, shortcutKey_, shortcutMods_, [cur isARepeat] ? true : false);
     }
+    lnv_sdl_catch_up_(p);              /* the keys before this one are in the queue of SDL, and come first (KI-333) */
 
     if (role_ == LNV_APP_MENU_ROLE_QUIT && itemId_ == 0u) {
         st->suppressQuitCount++;
@@ -391,8 +413,10 @@ static bool lnv_cocoa_populate_menu_(LnvCocoaAppMenu_ *st,
                     [item release];
                     return false;
                 }
-                [sub setAutoenablesItems:NO];
-                [sub setDelegate:st->delegate];
+                if (node->role != LNV_APP_MENU_ROLE_SERVICES) {      /* AppKit fills that one, and wants to be its delegate */
+                    [sub setAutoenablesItems:NO];
+                    [sub setDelegate:st->delegate];
+                }
                 [build->allMenus addObject:sub];
                 if (node->child_count > 0u) {
                     if (!lnv_cocoa_populate_menu_(st, build, sub, mirror,
@@ -403,7 +427,7 @@ static bool lnv_cocoa_populate_menu_(LnvCocoaAppMenu_ *st,
                     }
                 }
                 if (node->role == LNV_APP_MENU_ROLE_SERVICES) {
-                    build->servicesMenu = sub;
+                    build->servicesItem = item;
                 } else if (node->role == LNV_APP_MENU_ROLE_WINDOW_MENU) {
                     build->windowsMenu = sub;
                 } else if (node->role == LNV_APP_MENU_ROLE_HELP_MENU) {
@@ -536,7 +560,7 @@ static LnvCocoaMenuBuild_ *lnv_cocoa_build_tree_(LnvCocoaAppMenu_ *st,
             }
         }
         if (top->role == LNV_APP_MENU_ROLE_SERVICES) {
-            build->servicesMenu = sub;
+            build->servicesItem = topItem;
         } else if (top->role == LNV_APP_MENU_ROLE_WINDOW_MENU) {
             build->windowsMenu = sub;
         } else if (top->role == LNV_APP_MENU_ROLE_HELP_MENU) {
@@ -565,6 +589,7 @@ void *lnv_cocoa_app_menu_init_(LnvPlatform *p)
     if (NSApp != nil) {
         NSMenu *def = [NSApp mainMenu];
         if (def != nil) st->defaultMenu = [def retain];
+        st->defaultServices = lnv_cocoa_item_with_([NSApp servicesMenu]);
     }
     st->delegate = [[LnvCocoaMenuDelegate alloc] init];
     if (st->delegate != nil) {
@@ -601,7 +626,7 @@ void lnv_cocoa_app_menu_destroy_(LnvPlatform *p, void *state)
         }
     }
     if (NSApp != nil) {
-        lnv_cocoa_apply_system_menus_(NULL);
+        lnv_cocoa_apply_system_menus_(st, NULL);
         [NSApp setMainMenu:st->defaultMenu];
     }
     lnv_cocoa_build_free_(st, st->pending);

@@ -222,6 +222,8 @@ typedef struct LnvUiDrag_ {
     LnvStrBuf buf;
 } LnvUiDrag_;
 
+/* Drag and drop has been turned on; else ui->drag is at most the head of a drag of a DockSpace (ui_tab_drag.c). */
+static inline bool lnv_uidrag_is_on_(const LnvUi *ui) { return ui->drag != NULL && (const void *)ui->drag->guide != (const void *)ui->drag; }
 static inline LnvUiDrag_ *lnv_uidrag_get_(const LnvUi *ui) { return (LnvUiDrag_ *)ui->drag; }
 
 /* Nothing of `ui` runs, so that another UI can do something to it. */

@@ -1572,7 +1572,11 @@ static void test_window_background(void)
     LNV_CHECK_OK(lnv_platform_set_resize_ahead(f.p, false));
     w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_HIDDEN);
     LNV_REQUIRE(w != NULL);
+#  if defined(__APPLE__)
+    LNV_CHECK_OK(lnv_platform_window_set_background(w, teal));            /* what is seen of it: conformance.platform.cocoa.ground */
+#  else
     LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, teal), LNV_ERR_UNSUPPORTED);   /* KI-301 */
+#  endif
     lnv_platform_window_destroy(w);
 #endif
     LNV_CHECK_EQ_INT(lnv_platform_window_set_background(NULL, teal), LNV_ERR_INVALID_ARGUMENT);
@@ -1951,7 +1955,7 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
      * single-axis unlimited; KI-180). [400..500] x [300..360] forces non-overlapping intervals
      * across 1.0x <-> 1.5x (600 > 500 and 500 < 600) to verify transition ordering. */
     {
-        SDL_Window *psdl = (SDL_Window *)lnv_sdl_window_handle_for_test_(parent);
+        SDL_Window *psdl = (SDL_Window *)lnv_sdl_window_handle_(parent);
         int gw = 0, gh = 0;
         SDL_Event se;
         LnvEvent ev;
@@ -2294,7 +2298,7 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
     /* Destroy parent BEFORE child to prove child detachment & clean subsequent destruction. */
     lnv_platform_window_destroy(parent);
     if (child != NULL) {
-        SDL_Window *csdl = (SDL_Window *)lnv_sdl_window_handle_for_test_(child);
+        SDL_Window *csdl = (SDL_Window *)lnv_sdl_window_handle_(child);
         LNV_CHECK(!child->native_lost);
         LNV_CHECK(csdl != NULL && SDL_GetWindowParent(csdl) == NULL);
         LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(child, true), LNV_ERR_PRECONDITION);
@@ -2326,7 +2330,7 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
             lnv_sdl_set_detach_fail_for_test_(f.p, 0u);
 
             LNV_CHECK(c2->native_lost);
-            LNV_CHECK(lnv_sdl_window_handle_for_test_(c2) == NULL);
+            LNV_CHECK(lnv_sdl_window_handle_(c2) == NULL);
             LNV_CHECK_EQ_INT(lnv_platform_window_set_title(c2, "lost-child"), LNV_ERR_IO);
             LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(c2, 100, 80), LNV_ERR_IO);
             LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(c2, NULL), LNV_ERR_IO);
@@ -2401,12 +2405,12 @@ static void test_deep_parent_chain_detach_failure(void)
     for (i = 1u; i < LNV_DEEP_CHAIN_LEN; ++i) {
         LNV_CHECK(chain_a[i]->native_lost);
         LNV_CHECK(chain_a[i]->parent == NULL);
-        LNV_CHECK(lnv_sdl_window_handle_for_test_(chain_a[i]) == NULL);
+        LNV_CHECK(lnv_sdl_window_handle_(chain_a[i]) == NULL);
     }
     for (i = 0u; i < LNV_DEEP_CHAIN_LEN; ++i) {
         LNV_CHECK(chain_b[i]->native_lost);
         LNV_CHECK(chain_b[i]->parent == NULL);
-        LNV_CHECK(lnv_sdl_window_handle_for_test_(chain_b[i]) == NULL);
+        LNV_CHECK(lnv_sdl_window_handle_(chain_b[i]) == NULL);
     }
 
     /* Pending event for invalidated deep descendant must not be delivered. */
@@ -2445,8 +2449,8 @@ static void test_cross_window_ime_sdl3(void)
     LNV_REQUIRE(wa != NULL && wb != NULL);
     id_a = lnv_platform_window_id(wa);
     id_b = lnv_platform_window_id(wb);
-    sa = (SDL_Window *)lnv_sdl_window_handle_for_test_(wa);
-    sb = (SDL_Window *)lnv_sdl_window_handle_for_test_(wb);
+    sa = (SDL_Window *)lnv_sdl_window_handle_(wa);
+    sb = (SDL_Window *)lnv_sdl_window_handle_(wb);
     LNV_REQUIRE(sa != NULL && sb != NULL);
     sid_a = SDL_GetWindowID(sa);
     sid_b = SDL_GetWindowID(sb);
@@ -4770,7 +4774,7 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     LNV_REQUIRE(xstate != NULL);
     lnv_x11_drag_set_no_grab_for_test_(xstate, false);
 
-    sdl_win = (SDL_Window *)lnv_sdl_window_handle_for_test_(src);
+    sdl_win = (SDL_Window *)lnv_sdl_window_handle_(src);
     LNV_REQUIRE(sdl_win != NULL);
     src_xid = (unsigned long)SDL_GetNumberProperty(SDL_GetWindowProperties(sdl_win),
                                                     SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
@@ -5828,6 +5832,14 @@ static void test_overlay_window_sdl3(void)
             lnv_platform_window_destroy(fg_win);
         }
     }
+#elif defined(__APPLE__)
+    /* What it looks like is in test_window_cocoa.m. */
+    LNV_CHECK(cx.window_transparent && cx.window_click_through && cx.window_opacity);
+    LNV_CHECK_EQ_U64(cx.window_materials, 0xEu);
+    LNV_CHECK(cx.window_no_activate);
+    wd.flags = LNV_PLATFORM_WINDOW_NO_ACTIVATE | LNV_PLATFORM_WINDOW_HIDDEN;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+    lnv_platform_window_destroy(w);
 #else
     LNV_CHECK(!cx.window_transparent);
     LNV_CHECK(!cx.window_click_through);

@@ -644,6 +644,42 @@ static void mtl_off_thread_fn_(void *user)
     }
 }
 
+/* Whether the system mixes what is drawn with what lies under the layer. What it looks like: tests/conformance/platform/test_window_cocoa.m. */
+static void test_metal_transparent(void)
+{
+    RenderFx f;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK((caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u);
+    @autoreleasepool {
+        int before, alpha;
+        for (before = 0; before < 2; ++before) {
+            for (alpha = 0; alpha < 2; ++alpha) {
+                CAMetalLayer *layer = [[CAMetalLayer alloc] init];
+                LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+                LnvGpuSwapchain *sc = NULL;
+                LNV_REQUIRE(layer != nil);
+                layer.opaque = before != 0;
+                sd.surface.kind = MTL_TEST_SURFACE;
+                sd.surface.window = layer;                 /* not looked at: there is a layer */
+                sd.surface.layer = layer;
+                sd.width = sd.height = 64u;
+                sd.alpha_mode = alpha != 0 ? LNV_GPU_ALPHA_PREMULTIPLIED : LNV_GPU_ALPHA_OPAQUE;
+                LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+                LNV_CHECK(layer.opaque == (alpha == 0));
+                LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 80u, 80u));
+                mtl_draw_present_frame(f.dev, sc, 0.5f, 0.5f, 0.5f);
+                LNV_CHECK(layer.opaque == (alpha == 0));
+                lnv_gpu_swapchain_destroy(sc);
+                LNV_CHECK(layer.opaque == (before != 0));
+                LNV_TEST_RELEASE(layer);
+            }
+        }
+    }
+    render_fx_destroy(&f, __LINE__);
+}
+
 static void test_metal_swapchain_off_main_thread(void)
 {
     @autoreleasepool {
@@ -1311,6 +1347,7 @@ static void test_metal_embed_restore(void)
 LNV_TEST_SUITE(gpu_metal) = {
     {"gpu.metal.swapchain", test_metal_swapchain},
     {"gpu.metal.color_space", test_metal_color_space},
+    {"gpu.metal.transparent", test_metal_transparent},
     {"gpu.metal.swapchain_off_main_thread", test_metal_swapchain_off_main_thread},
     {"gpu.metal.native_access", test_metal_native_access},
     {"gpu.metal.embed", test_metal_embed},

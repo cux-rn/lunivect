@@ -7,7 +7,7 @@
  * one MIME -> UTI mapping (`typeWithTag:tagClass:UTTagClassMIMEType conformingToType:nil`,
  * matching SDL's `UTTypeCreatePreferredIdentifierForTag(..., NULL)` so custom dynamic UTIs match
  * across processes and SDL applications). When native pasteboard lookup finds no match, the
- * caller falls back to SDL3 (preserving Finder file-URL -> `text/uri-list` synthesis).
+ * caller falls back to SDL3. Reading, and how HTML and files are written: pasteboard_cocoa.m.
  */
 #include "platform_internal.h"
 
@@ -21,6 +21,8 @@
 #import <Foundation/Foundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include "pasteboard_cocoa.h"
+
 #include <string.h>
 
 LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count)
@@ -31,6 +33,8 @@ LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
         NSPasteboardItem *newItem;
         bool has_plain_no_charset = false;
         bool has_plain_utf8 = false;
+        NSArray<NSURL *> *files = nil;
+        NSMutableArray<NSPasteboardItem *> *all;
         uint32_t i;
 
         if (pasteboard == nil) {
@@ -65,9 +69,8 @@ LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
                                           "lnv_platform_clipboard_set_data: failed to map MIME '%s' to UTI",
                                           canon);
             }
-            nsData = (items[i].size > 0u)
-                         ? [NSData dataWithBytes:items[i].data length:(NSUInteger)items[i].size]
-                         : [NSData data];
+            nsData = lnv_cocoa_board_out_(uti, items[i].data, items[i].size);
+            if (strcmp(canon, "text/uri-list") == 0) files = lnv_cocoa_board_files_(p, p->clip_conv, items[i].data, items[i].size);
             if (nsData == nil) {
                 [newItem release];
                 return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY,
@@ -91,8 +94,14 @@ LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
             }
         }
 
+        all = [NSMutableArray arrayWithObject:newItem];
+        for (NSURL *url in files) {                        /* each file is an item of its own; the first one has the rest too */
+            NSPasteboardItem *item = url == [files objectAtIndex:0u] ? newItem : [[[NSPasteboardItem alloc] init] autorelease];
+            (void)[item setString:url.absoluteString forType:NSPasteboardTypeFileURL];
+            if (item != newItem) [all addObject:item];
+        }
         [pasteboard clearContents];
-        if (![pasteboard writeObjects:@[newItem]]) {
+        if (![pasteboard writeObjects:all]) {
             result = lnv_platform_fail_(p, LNV_ERR_IO,
                                         "lnv_platform_clipboard_set_data: NSPasteboard writeObjects: failed");
         }
@@ -101,90 +110,32 @@ LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
     return result;
 }
 
-static LnvResult lnv_cocoa_clip_copy_nsdata_(LnvPlatform *p, NSData *nsData, uint8_t **out_data, size_t *out_size)
-{
-    size_t len = (size_t)[nsData length];
-    uint8_t *buf;
-    if (len > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
-        return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED,
-                                  "lnv_platform_clipboard_get_data: payload (%zu bytes) exceeds %u byte limit",
-                                  len, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
-    }
-    if (len == 0u) {
-        *out_data = NULL;
-        *out_size = 0u;
-        return LNV_OK;
-    }
-    buf = (uint8_t *)lnv_platform_clip_alloc_(p, len, 1u);
-    if (buf == NULL) {
-        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_clipboard_get_data: out of memory");
-    }
-    [nsData getBytes:buf length:(NSUInteger)len];
-    *out_data = buf;
-    *out_size = len;
-    return LNV_OK;
-}
-
 LnvResult lnv_cocoa_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size,
                                         bool *out_found)
 {
-    LnvResult result = LNV_ERR_NOT_FOUND;
+    LnvResult r = LNV_ERR_NOT_FOUND;
     *out_found = false;
     *out_data = NULL;
     *out_size = 0u;
     @autoreleasepool {
         char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
         NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-        if (pasteboard == nil || !lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
-            return LNV_ERR_NOT_FOUND;
+        NSData *data = nil;
+        if (pasteboard == nil || !lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) return LNV_ERR_NOT_FOUND;
+        r = lnv_cocoa_board_read_(pasteboard, canon, &data);
+        *out_found = r != LNV_ERR_NOT_FOUND;
+        if (r == LNV_ERR_LIMIT_EXCEEDED) {
+            return lnv_platform_fail_(p, r, "lnv_platform_clipboard_get_data: there are more than %u bytes", (unsigned)LNV_CLIPBOARD_MAX_BYTES);
         }
-        if (lnv_platform_mime_is_plain_utf8_(canon)) {
-            /* Use stringForType:NSPasteboardTypeString so AppKit handles UTF-16/UTF-8 conversion. */
-            NSString *str = [pasteboard stringForType:NSPasteboardTypeString];
-            if (str != nil) {
-                NSData *utf8Data = [str dataUsingEncoding:NSUTF8StringEncoding];
-                *out_found = true;
-                if (utf8Data == nil) {
-                    return lnv_platform_fail_(p, LNV_ERR_IO,
-                                              "lnv_platform_clipboard_get_data: UTF-8 encoding failed");
-                }
-                return lnv_cocoa_clip_copy_nsdata_(p, utf8Data, out_data, out_size);
-            }
-            /* Fallback: check raw item data for empty/plain-text pasteboard entries. */
-            {
-                NSString *plainUti = lnv_cocoa_clip_uti_for_mime_("text/plain", true);
-                NSArray<NSPasteboardItem *> *pbItems = [pasteboard pasteboardItems];
-                for (NSPasteboardItem *item in pbItems) {
-                    NSData *raw = [item dataForType:NSPasteboardTypeString];
-                    if (raw == nil && plainUti != nil) raw = [item dataForType:plainUti];
-                    if (raw != nil) {
-                        *out_found = true;
-                        return lnv_cocoa_clip_copy_nsdata_(p, raw, out_data, out_size);
-                    }
-                }
-            }
-            return LNV_ERR_NOT_FOUND;
-        }
-
-        {
-            NSString *uti = lnv_cocoa_clip_uti_for_mime_(canon, false);
-            NSArray<NSPasteboardItem *> *pbItems;
-            if (uti == nil) return LNV_ERR_NOT_FOUND;
-            pbItems = [pasteboard pasteboardItems];
-            for (NSPasteboardItem *item in pbItems) {
-                NSData *itemData = [item dataForType:uti];
-                if (itemData == nil) {
-                    NSString *avail = [item availableTypeFromArray:@[uti]];
-                    if (avail != nil) itemData = [item dataForType:avail];
-                }
-                if (itemData != nil) {
-                    *out_found = true;
-                    return lnv_cocoa_clip_copy_nsdata_(p, itemData, out_data, out_size);
-                }
-            }
+        if (r == LNV_OK && data.length > 0u) {
+            uint8_t *buf = (uint8_t *)lnv_platform_clip_alloc_(p, (size_t)data.length, 1u);
+            if (buf == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_clipboard_get_data: out of memory");
+            [data getBytes:buf length:data.length];
+            *out_data = buf;
+            *out_size = (size_t)data.length;
         }
     }
-    return result;
+    return r;
 }
 
 bool lnv_cocoa_clipboard_has_format_(LnvPlatform *p, const char *mime_type)
@@ -207,6 +158,7 @@ bool lnv_cocoa_clipboard_has_format_(LnvPlatform *p, const char *mime_type)
             }
             return found;
         }
+        if (strcmp(canon, "text/uri-list") == 0 && [pasteboard availableTypeFromArray:@[NSPasteboardTypeFileURL]] != nil) return true;
         {
             NSString *uti = lnv_cocoa_clip_uti_for_mime_(canon, false);
             NSArray<NSPasteboardItem *> *pbItems;

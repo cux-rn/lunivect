@@ -62,6 +62,11 @@ typedef struct LnvClipConv_ {
 } LnvClipConv_;
 const LnvClipConv_ *lnv_clip_conv_(void);
 
+/* Where files are written in another way than as a list of URLs. */
+#if defined(_WIN32) || (defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3))
+#  define LNV_CLIP_HAS_CONV_ 1
+#endif
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_CLIP_FORMATS_H */

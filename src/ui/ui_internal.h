@@ -847,6 +847,7 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     LnvNode rows_of;                                     /* a built-in list whose rows are dragged; id 0: none */
     uint32_t lift_row;                                   /* the one that `rows_of`, a TabView, shows where it is dragged, or
                                                           * LNV_LIST_NO_INDEX */
+    struct LnvUiGuide_ *guide;                           /* a drag of ui_tab_drag.c, which `hooks` belong to meanwhile, or NULL */
 } LnvUiDragHead_;
 
 /* What the rest of the UI asks of ui_motion.c. LnvUi has it only after lnv_ui_enable_motion: a program that never
@@ -1041,6 +1042,7 @@ typedef struct LnvUiViewport_ {
     bool has_effective_pos;
     float last_pos_x;           /* RFC-0026 virtual desktop X (reported solely by LnvApp) */
     float last_pos_y;           /* RFC-0026 virtual desktop Y (reported solely by LnvApp) */
+    float units;                /* of the desktop in a DIP; 0: nobody knows, or the window is not to be seen */
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -1204,6 +1206,10 @@ struct LnvUi {
     bool main_ime_active;
     bool main_ime_wanted;
     bool main_window_focused;
+    LnvVec2 main_pos;            /* as LnvUiViewport_.last_pos_x and so on */
+    float main_units;
+    /* The user closes another window. DockSpace sets this with its first panel, so that a program without one is linked without it. */
+    void (*close_window)(LnvUi *ui, LnvViewportId viewport);
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
     LnvRect ime_caret_told;      /* the last one that a window was told */
@@ -1591,6 +1597,11 @@ LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
 LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
+/* `child` goes from its parent to another one that is attached as well, as the last child there. No callback runs, nothing fails, and
+ * whoever has the focus or the pointer in it keeps it: for a control that shows the same content in another window of its own. The
+ * caller has asked lnv_uitree_may_rehang_ before (`secondary`: the parent is, or will be, in a window other than the main one). */
+void lnv_uitree_rehang_(LnvUi *ui, LnvNode child, LnvNode parent);
+LnvResult lnv_uitree_may_rehang_(const LnvUi *ui, LnvNode child, LnvNode parent, bool secondary);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
 
 /* Secondary viewports (RFC-0023 §2.7.1; internal creation/destruction paired with DockSpace/tests) */
@@ -1617,9 +1628,11 @@ bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node);     /* that it draws itself, for a screen reader (RFC-0059) */
 bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);     /* a dialog or a menu, or its class could say that it is one */
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
+/* There are some that lnv_ui_update has not looked at yet. */
+bool lnv_ui_has_events_for_app_(const LnvUi *ui);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
@@ -2162,6 +2175,11 @@ LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
 void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
+/* Runs the choices of the native menu that wait in the event queue, but not Copy, Paste and the like: of a window whose queue does not
+ * move on, because it is hidden or minimized or there is no graphics device. */
+LNV_EXTERN_C_BEGIN
+void lnv_ui_run_choices_for_app_(LnvUi *ui);
+LNV_EXTERN_C_END
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
@@ -2198,6 +2216,8 @@ void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
 bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
 LNV_EXTERN_C_BEGIN
 uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
+/* The nodes from `focus` to the root that have commands of their own, as one number: where it is the same, all commands and keys are. */
+uint64_t lnv_ui_command_place_(const LnvUi *ui, LnvNode focus);
 uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
                                              LnvCommand *out_command);
 LNV_EXTERN_C_END
@@ -2404,7 +2424,6 @@ bool lnv_wpg_active_editor_for_test_(const LnvUi *ui, LnvNode pg, uint32_t *out_
 LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
 uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock);
 int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock);
-void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
 
 /* Drawn rect and opacity of a live child under ui_motion.c; returns arranged bounds and 1.0 when motion is off (RFC-0047). */
 LNV_INLINE LnvRect lnv_uimotion_drawn_rect_(const LnvUi *ui, const LnvUiNode_ *n, float *out_opacity)

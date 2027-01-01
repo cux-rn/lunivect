@@ -517,7 +517,7 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_drop_accept");
     if (r != LNV_OK) return r;
-    d = lnv_uidrag_get_(ui);
+    d = lnv_uidrag_is_on_(ui) ? lnv_uidrag_get_(ui) : NULL;
     if (d == NULL || d->asking == 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_drop_accept: only in a handler of onDragOver or onDrop");
     }

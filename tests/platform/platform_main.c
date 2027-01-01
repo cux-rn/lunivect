@@ -35,6 +35,11 @@ LNV_DECLARE_SUITE(x11_activation)
 LNV_DECLARE_SUITE(wayland_transfer)
 #  endif
 #endif
+#if defined(LNV_TEST_PLATFORM_COCOA)
+LNV_DECLARE_SUITE(window_cocoa)
+LNV_DECLARE_SUITE(drag_cocoa)
+LNV_DECLARE_SUITE(open_cocoa)
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_host),
@@ -65,6 +70,11 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(x11_activation),
     LNV_SUITE_REF(wayland_transfer),
 #  endif
+#endif
+#if defined(LNV_TEST_PLATFORM_COCOA)
+    LNV_SUITE_REF(window_cocoa),
+    LNV_SUITE_REF(drag_cocoa),
+    LNV_SUITE_REF(open_cocoa),
 #endif
 };
 

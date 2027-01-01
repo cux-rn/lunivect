@@ -43,7 +43,7 @@ bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y, float units);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
@@ -69,9 +69,17 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
+/* Where the platform can do what a UI wants of a drag that leaves a window (RFC-0040 §6.2). */
 #if defined(_WIN32)
+#  define LNV_APP_DRAGS_OUT_ 1
+#  define lnv_app_covered_ lnv_win32_window_covered_
+#elif defined(__APPLE__) && TARGET_OS_OSX
+#  define LNV_APP_DRAGS_OUT_ 1
+#  define lnv_app_covered_ lnv_platform_window_covered_
+#endif
+#if defined(LNV_APP_DRAGS_OUT_)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
-bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
+bool lnv_app_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 #endif
 LNV_EXTERN_C_END
 
@@ -1271,6 +1279,25 @@ static bool lnv_app_window_desktop_origin_(const LnvPlatformWindow *pw, float *o
     return true;
 }
 
+/* Tells the UI that draws in `w` where that is. Without global window positions (Wayland, host) it goes by where the window was asked for. */
+static void lnv_app_tell_place_(LnvApp *app, const LnvWindow *w)
+{
+    const LnvWindow *owner = w->is_floating_aux ? w->owner_window : w;
+    LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+    float x = 0.0f, y = 0.0f, units = 1.0f;
+    int32_t dw = 0, dh = 0;
+    if (owner == NULL || owner->dead || owner->ui == NULL || w->pw == NULL || lnv_platform_caps_ex(app->platform, &caps_ex) != LNV_OK ||
+        !caps_ex.window_position) {
+        return;
+    }
+    lnv_platform_window_size(w->pw, &dw, &dh);
+#if !defined(__APPLE__)
+    units = lnv_platform_window_content_scale(w->pw);
+#endif
+    if (w->minimized || dw <= 0 || dh <= 0 || !lnv_app_window_desktop_origin_(w->pw, &x, &y)) units = 0.0f;
+    lnv_ui_viewport_set_position_(owner->ui, w->is_floating_aux ? w->viewport_id : LNV_VIEWPORT_MAIN, x, y, units);
+}
+
 static LnvResult lnv_app_host_create_floating_window_(void *user, const char *title_utf8, LnvRect placement_hint,
                                                       LnvViewportId viewport, uint64_t *out_host_win_id)
 {
@@ -2099,21 +2126,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             break;
         case LNV_EVENT_WINDOW_MOVED:
             if (w->cap_mode != LNV_FRAME_RATE_CAP_NONE) lnv_app_refresh_window_cap_(app, w);
-            if (!w->minimized && w->is_floating_aux && w->owner_window != NULL &&
-                !w->owner_window->dead && w->owner_window->ui != NULL && w->pw != NULL) {
-                int32_t mdw = 0, mdh = 0;
-                lnv_platform_window_size(w->pw, &mdw, &mdh);
-                if (mdw > 0 && mdh > 0) {
-                    LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
-                    if (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position) {
-                        float ox = 0.0f, oy = 0.0f;
-                        if (lnv_app_window_desktop_origin_(w->pw, &ox, &oy)) {
-                            lnv_ui_viewport_set_position_(w->owner_window->ui, w->viewport_id, ox, oy);
-                        }
-                    }
-                    /* Without global window positioning (Wayland / host), keep the last placement hint. */
-                }
-            }
+            lnv_app_tell_place_(app, w);
             break;
         case LNV_EVENT_WINDOW_EXPOSED:
         case LNV_EVENT_WINDOW_RESIZED:
@@ -2504,8 +2517,6 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     if (owner == NULL || owner->dead || owner->ui == NULL) return;
 
     {
-        LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
-        bool can_pos = (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position);
         for (aux = app->windows; aux != NULL; aux = aux->next) {
             int32_t apw = 0, aph = 0, adw = 0, adh = 0;
             float ascale;
@@ -2522,15 +2533,11 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
             vm.height = adh > 0 ? (float)adh : 0.0f;
             vm.content_scale = ascale;
             (void)lnv_ui_set_viewport_metrics(owner->ui, aux->viewport_id, &vm);
-            if (can_pos && !aux->minimized && adw > 0 && adh > 0) {
-                float ox = 0.0f, oy = 0.0f;
-                if (lnv_app_window_desktop_origin_(aux->pw, &ox, &oy)) {
-                    lnv_ui_viewport_set_position_(owner->ui, aux->viewport_id, ox, oy);
-                }
-            }
+            lnv_app_tell_place_(app, aux);
         }
     }
 
+    lnv_app_tell_place_(app, owner);
     lnv_platform_window_pixel_size(owner->pw, &pw, &ph);
     scale = lnv_platform_window_content_scale(owner->pw);
     if (scale <= 0.0f) scale = 1.0f;
@@ -3008,6 +3015,8 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
     const LnvWindow *w;
     int64_t timeout = -1;
     int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, now_ns);
+    const int64_t menu_dl = lnv_app_menu_bridge_deadline_(app);
+    if (menu_dl < ui_dl) ui_dl = menu_dl;
     if (app->timer_fn != NULL && app->timer_next_ns < ui_dl) ui_dl = app->timer_next_ns;
     if (ui_dl < INT64_MAX) {
         timeout = ui_dl - now_ns;
@@ -3206,7 +3215,12 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             }
         }
     }
-    lnv_app_menu_bridge_flush_(app);   /* not earlier: a choice in the queue is for the menu it was made in */
+    app->depth--;
+    lnv_app_reap_(app);
+    /* Not earlier: a choice in the queue is for the menu it was made in, and the commands of a window that has just been destroyed are
+     * no choice any more. */
+    app->depth++;
+    lnv_app_menu_bridge_flush_(app);
     app->depth--;
     lnv_app_reap_(app);
     return app->fatal;
@@ -4286,8 +4300,8 @@ void lnv_app_drop_for_test_(LnvApp *app, const LnvDropInput *in, LnvDropReply *o
     lnv_app_on_drop_(app, in, out);
 }
 
-#if defined(_WIN32)
-/* ---- Drags that leave a window (RFC-0040 §6.2). So far the platform can only do on Windows what a UI wants of it. */
+#if defined(LNV_APP_DRAGS_OUT_)
+/* ---- Drags that leave a window (RFC-0040 §6.2). */
 
 static LnvWindow *lnv_app_drag_window_(LnvWindow *owner, LnvViewportId viewport)
 {
@@ -4303,7 +4317,7 @@ static void lnv_app_drag_prepare_(void *user, LnvViewportId viewport)
 static bool lnv_app_drag_covered_(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours)
 {
     const LnvWindow *w = lnv_app_drag_window_((LnvWindow *)user, viewport);
-    return w != NULL && lnv_win32_window_covered_(w->pw, at, out_ours);
+    return w != NULL && lnv_app_covered_(w->pw, at, out_ours);
 }
 
 static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed, void *session,
@@ -4389,13 +4403,13 @@ static LnvResult lnv_app_drag_enable_(LnvApp *app, LnvWindow *w)
     LnvResult r;
     LNV_UNUSED(app);
     host.user = w;
-#if defined(_WIN32)
+#if defined(LNV_APP_DRAGS_OUT_)
     host.prepare = lnv_app_drag_prepare_;
     host.start = lnv_app_drag_start_;
     host.cancel = lnv_app_drag_cancel_;
 #endif
     r = lnv_ui_enable_drag_drop(w->ui, host.start != NULL ? &host : NULL);
-#if defined(_WIN32)
+#if defined(LNV_APP_DRAGS_OUT_)
     if (r == LNV_OK) lnv_uidrag_set_covered_for_app_(w->ui, lnv_app_drag_covered_);
 #endif
     return r;
@@ -4419,7 +4433,7 @@ LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags)
         memset(drag, 0, sizeof(*drag));
         drag->enable = lnv_app_drag_enable_;
         drag->finished = lnv_app_drag_finished_;
-#if defined(_WIN32)
+#if defined(LNV_APP_DRAGS_OUT_)
         drag->cancel = lnv_app_drag_cancel_;
         drag->draw_image = lnv_app_drag_image_draw_;
         drag->tidy_image = lnv_app_drag_image_tidy_;
@@ -4502,6 +4516,10 @@ LnvWindow *lnv_app_window_main_internal_(LnvWindow *w)
 {
     LnvWindow *m = w->is_floating_aux ? w->owner_window : w;
     return (w->dead || m == NULL || m->dead) ? NULL : m;
+}
+bool lnv_app_window_updates_internal_(const LnvApp *app, const LnvWindow *w)
+{
+    return !app->lost && app->fatal == LNV_OK && lnv_app_ui_owner_has_drawable_(app, w);
 }
 uint32_t *lnv_app_window_menu_bar_seq_internal_(LnvWindow *w) { return &w->menu_bar_seq; }
 uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app) { return app->focused_window_id; }

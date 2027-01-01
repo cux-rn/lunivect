@@ -15,6 +15,11 @@
 #  define HOW "先打开读屏：设置 → 辅助功能 → 旁白。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。"
 #endif
 
+/* Of a Mac. */
+#define HOW_COMPUTER "先打开旁白：按 ⌘F5，或者到系统设置 → 辅助功能 → 旁白。⌃⌥ 加左右方向键是上一个、下一个，⌃⌥ 加空格是按；进列表和滑杆是 ⌃⌥⇧ 加向下的方向键，然后用方向键，出来是 ⌃⌥⇧ 加向上。"
+
+#define THEN "打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。"
+
 static const struct {
     const char *path, *what;
 } k_task[DT_VOICE_COUNT] = {
@@ -31,11 +36,11 @@ void dt_voice_tell(DtPages *p)
     uint32_t i;
     v->told_on = v->listens != NULL && v->listens();
     dt_pages_say(p, "hear.on", v->listens == NULL ? "这里不知道读屏开没开。" : v->told_on ? "读屏开着，可以做了。" : "读屏还没有打开，先打开再做。");
-    dt_pages_say(p, "hear.how", HOW "打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。");
+    dt_pages_say(p, "hear.how", p->computer ? HOW_COMPUTER THEN : HOW THEN);
     dt_pages_say(p, "hear.off", v->listens != NULL && !v->told_on ? "1" : "");
     for (i = 0u; i < DT_VOICE_COUNT; ++i) {
         char text[160];
-        (void)snprintf(text, sizeof(text), "%u. %s%s", i + 1u, k_task[i].what, v->done[i] ? "：做到了" : "");
+        (void)snprintf(text, sizeof(text), "%u. %s%s", i + 1u, p->computer && i == DT_VOICE_SONG ? "在“歌单”里走到“第 30 首”，选中它" : k_task[i].what, v->done[i] ? "：做到了" : "");
         dt_pages_say(p, k_task[i].path, text);
     }
 }
@@ -166,7 +171,8 @@ LnvResult dt_voice_create(DtPages *p)
     if (r == LNV_OK) r = lnv_node_set_float(ui, column, LNV_PROP_GAP, 14.0f);
     if (r == LNV_OK) r = lnv_node_append(ui, v->dialog, column);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT, &text);
-    if (r == LNV_OK) r = lnv_node_set_string(ui, text, LNV_PROP_TEXT, "现在只应该念得到这里面的东西。按“好”，或者两根手指画一个 Z，回到刚才的按钮。");
+    if (r == LNV_OK) r = lnv_node_set_string(ui, text, LNV_PROP_TEXT, p->computer ? "现在只应该念得到这里面的东西。按“好”，或者按 Esc，回到刚才的按钮。"
+                                                                              : "现在只应该念得到这里面的东西。按“好”，或者两根手指画一个 Z，回到刚才的按钮。");
     if (r == LNV_OK) r = lnv_node_set_enum(ui, text, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD);
     if (r == LNV_OK) r = lnv_node_append(ui, column, text);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_BUTTON, &button);

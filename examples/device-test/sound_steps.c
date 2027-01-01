@@ -40,6 +40,10 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
     memset(&s, 0, sizeof(s));
     s.wait_ms = 800u;
     if (step >= 1u && step <= 15u && d->music == NULL) return s;          /* no sound here: only the film */
+    if (step >= 2u && step <= 14u && p->computer) {                       /* nobody calls a computer, and it has no lock screen with buttons */
+        s.wait_ms = 1u;
+        return s;
+    }
     switch (step) {
     case 0u:
         expect(dt_sound_nameless(p), "没有名字的播放控制也建得出来");       /* and the program goes on */
@@ -51,8 +55,8 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
     case 1u:
         if (!dt_step_wait(&s, at_ms(p) > 500 && shown(p, true), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(at_ms(p) > 500, "音乐在放");
-        expect(shown(p, true), "锁屏上有它的名字，在走");
-        expect(dt_device_sound(DT_CALL_BEGINS) == LNV_OK, "来电话");
+        expect(shown(p, true), p->computer ? "系统知道在放什么，在走" : "锁屏上有它的名字，在走");
+        if (!p->computer) expect(dt_device_sound(DT_CALL_BEGINS) == LNV_OK, "来电话");
         break;
     case 2u:
         if (!dt_step_wait(&s, d->stopped && shown(p, false), waited_ms, DT_STEP_PATIENCE_MS)) break;
@@ -128,7 +132,7 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         break;
     case 15u:
         if (!dt_step_wait(&s, shown(p, true), waited_ms, DT_STEP_PATIENCE_MS)) break;
-        expect(shown(p, true), "打完又放");
+        expect(shown(p, true), p->computer ? "还在放" : "打完又放");
         dt_sound_music(p);
         break;
     case 16u:
@@ -165,10 +169,10 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         break;
     case 21u:                                                  /* and with music into the background */
         dt_sound_film(p);
-        if (d->music != NULL) dt_sound_music(p);
+        if (d->music != NULL && !p->computer) dt_sound_music(p);
         break;
     default:
-        expect(!d->film_on && (d->music == NULL || d->music_on), "短片停，音乐放");
+        expect(!d->film_on && (d->music == NULL || d->music_on != p->computer), p->computer ? "短片停" : "短片停，音乐放");
         s.done = true;
         break;
     }

@@ -270,6 +270,80 @@ static void test_macos(void)
     hx_close(&f);
     LNV_CHECK(mac_press(LNV_MACOS_HOTKEYS_SIGNATURE_, 2u) == eventNotHandledErr);   /* the handler is gone, too */
 }
+
+static void mac_type(CGKeyCode key)
+{
+    int i;
+    for (i = 0; i < 2; ++i) {
+        CGEventRef e = CGEventCreateKeyboardEvent(NULL, key, i == 0);
+        CGEventSetFlags(e, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+        lnv_sleep_ns(20 * LNV_NS_PER_MS);
+    }
+}
+
+/* `id` or NULL for what was there before. Nothing of this program gets a key, just as if the user did it in another one. */
+static bool mac_layout(Hx *f, CFStringRef id, TISInputSourceRef *was)
+{
+    const void *key = kTISPropertyInputSourceID, *value = id;
+    const CFDictionaryRef filter = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    const CFArrayRef list = TISCreateInputSourceList(filter, true);
+    TISInputSourceRef source = list != NULL && CFArrayGetCount(list) > 0 ? (TISInputSourceRef)(uintptr_t)CFArrayGetValueAtIndex(list, 0) : NULL;
+    OSStatus status = paramErr;
+    if (*was == NULL) *was = TISCopyCurrentKeyboardInputSource();
+    if (source != NULL) {
+        (void)TISEnableInputSource(source);
+        status = TISSelectInputSource(source);
+    }
+    if (list != NULL) CFRelease(list);
+    CFRelease(filter);
+    while (wait_hotkey(f, 500) != 0u) {}
+    if (status != noErr) printf("  the system does not take the layout (%ld)\n", (long)status);
+    return status == noErr;
+}
+
+/* The layout changes, and no window of ours gets a key (KI-2127): the hotkeys are where the characters are now. */
+static void test_macos_layout(void)
+{
+    LnvHotkey list[4];
+    TISInputSourceRef was = NULL;
+    Hx f;
+    if (!allowed() || !hx_open(&f)) return;
+    list[0] = hk(1u, 'q', CA | LNV_MOD_SHIFT, "q");
+    list[1] = hk(2u, 'a', CA | LNV_MOD_SHIFT, "a");
+    list[2] = hk(3u, '1', CA | LNV_MOD_SHIFT, "1");
+    list[3] = hk(4u, 0xF9u, CA | LNV_MOD_SHIFT, "u-grave");            /* on no American key */
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 4u));
+    LNV_CHECK_EQ_INT(state_of(&f, 4u), LNV_ERR_UNSUPPORTED);
+    mac_type(kVK_ANSI_Q);
+    LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 1u);
+    mac_type(kVK_ANSI_A);
+    LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 2u);
+    if (mac_layout(&f, CFSTR("com.apple.keylayout.French"), &was)) {
+        mac_type(kVK_ANSI_Q);
+        LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 2u);
+        mac_type(kVK_ANSI_A);
+        LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 1u);
+        mac_type(kVK_ANSI_1);                              /* types & without Shift */
+        LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 3u);
+        LNV_CHECK_EQ_INT(state_of(&f, 4u), LNV_OK);
+        mac_type(kVK_ANSI_Quote);
+        LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 4u);
+    }
+    if (mac_layout(&f, CFSTR("com.apple.keylayout.Russian"), &was)) {     /* there are no Latin letters: as on an American keyboard */
+        mac_type(kVK_ANSI_Q);
+        LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 1u);
+        mac_type(kVK_ANSI_1);
+        LNV_CHECK_EQ_U64(wait_hotkey(&f, 2000), 3u);
+        LNV_CHECK_EQ_INT(state_of(&f, 4u), LNV_ERR_UNSUPPORTED);
+    }
+    if (was != NULL) {
+        (void)TISSelectInputSource(was);
+        CFRelease(was);
+    }
+    hx_close(&f);
+}
 #endif
 
 /* ==== X11 ====================================================================================== */
@@ -1212,6 +1286,7 @@ LNV_TEST_SUITE(platform_hotkeys_sdl3) = {
     {"conformance.platform.hotkeys_win32", test_win32},
 #elif defined(LNV_PLATFORM_MACOS)
     {"conformance.platform.hotkeys_macos", test_macos},
+    {"conformance.platform.hotkeys_macos_layout", test_macos_layout},
 #elif defined(LNV_PLATFORM_LINUX) && !defined(__ANDROID__)
     {"conformance.platform.x11_hook", test_x11_hook},
     {"conformance.platform.hotkeys_x11_press", test_x11_press},

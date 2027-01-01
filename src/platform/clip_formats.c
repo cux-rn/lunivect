@@ -480,7 +480,11 @@ LnvResult lnv_clip_bmp_inspect_(const uint8_t *bmp, size_t size, uint32_t *out_h
 
 const LnvClipConv_ *lnv_clip_conv_(void)
 {
+#if defined(_WIN32)
     static const LnvClipConv_ conv = { lnv_clip_html_decode_,  lnv_clip_html_encode_,        lnv_clip_files_decode_,
                                        lnv_clip_files_encode_, lnv_transfer_decode_uri_list_, lnv_transfer_encode_uri_list_ };
+#else   /* the others are for the formats of Windows */
+    static const LnvClipConv_ conv = { NULL, NULL, NULL, NULL, lnv_transfer_decode_uri_list_, lnv_transfer_encode_uri_list_ };
+#endif
     return &conv;
 }

@@ -72,7 +72,7 @@ static LnvPlatformWindow *lnv_wli_find_window_by_surface_(LnvPlatform *p, struct
         SDL_Window *sw;
         struct wl_surface *ws;
         if (w->deferred_destroy || w->native_lost) continue;
-        sw = (SDL_Window *)lnv_sdl_window_handle_for_test_(w);
+        sw = (SDL_Window *)lnv_sdl_window_handle_(w);
         if (sw == NULL) continue;
         ws = (struct wl_surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(sw),
                                                          SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);

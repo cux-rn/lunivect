@@ -80,7 +80,7 @@ static void lnv_x11_send_startup_remove_(const LnvX11CApi_ *api, void *dpy, LnvX
 
 LnvResult lnv_x11_window_raise_(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token)
 {
-    SDL_Window *sdlWin = (w != NULL) ? (SDL_Window *)lnv_sdl_window_handle_for_test_(w) : NULL;
+    SDL_Window *sdlWin = (w != NULL) ? (SDL_Window *)lnv_sdl_window_handle_(w) : NULL;
     if (sdlWin == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_raise: dead window");
     }

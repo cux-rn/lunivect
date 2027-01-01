@@ -46,6 +46,12 @@ bool dt_report_asked(const char *dir);
 void dt_report_line(DtReport *r, const char *format, ...) LNV_PRINTF_FORMAT(2, 3);
 void dt_report_mark(DtReport *r, DtMark mark);
 
+/* The report goes to other people. From now on every line has "***" in the place of this word: the name of the user, of their computer. Copied;
+ * nothing after the eighth. NULL or "": nothing happens. */
+void dt_report_hide(const char *name);
+/* What dt_report_line does to each line: those words, and every path in which a name can be, with all that is behind it. It gets no longer. */
+void dt_report_clean(char *text);
+
 /* Of `text`, all that has been written so far: how many runs, and whether the last one broke off. */
 void dt_report_scan(const char *text, size_t len, uint32_t *out_runs, bool *out_broke_off);
 

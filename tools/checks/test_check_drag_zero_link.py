@@ -13,6 +13,7 @@ MSVC_COLOR = " 0001:00007000       lnv_wclr_set_host_         0000000140008000 f
 MSVC_FONT = " 0001:00008000       lnv_wfont_draw_row_        0000000140009000 f   lunivect_ui:widget_font_picker.c.obj\n"
 MSVC_AREA = " 0001:00009000       lnv_uiarea_place_          000000014000a000 f   lunivect_ui:widget_scroll_area.c.obj\n"
 MSVC_ZOOM = " 0001:0000b000       lnv_uizoom_step_           000000014000c000 f   lunivect_ui:widget_zoom_area.c.obj\n"
+MSVC_DOCK = " 0001:0000c000       lnv_wds_settle_            000000014000d000 f   lunivect_ui:widget_dock_space.c.obj\n"
 MSVC_ASK = " 0001:0000a000       lnv_uicus_scale_           000000014000b000 f   lunivect_ui:ui_custom.c.obj\n"
 MSVC_DRAG = " 0001:00005000       lnv_uidrag_step_           0000000140006000 f   lunivect_ui:ui_drag.c.obj\n"
 GNU_GONE = (
@@ -45,14 +46,22 @@ class TestCheckDragZeroLink(unittest.TestCase):
             self.assertEqual(len(guard.check(text, False)), 1)
             self.assertEqual(guard.check(text, True), [f"no name of {what} is in the map of a program that uses it"
                                                        for what in guard.PARTS if what != "drag and drop"])
-        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA + MSVC_ZOOM + MSVC_ASK, True), [])
+        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA + MSVC_ZOOM + MSVC_DOCK + MSVC_ASK,
+                                     True), [])
         self.assertEqual(guard.check(MSVC + MSVC_ZOOM, False),
                          ["content that can be zoomed is linked into a program that does not use it: lnv_uizoom_step_"])
+
+    def test_docking(self):
+        for name in ("lnv_wds_settle_", "lnv_wdd_begin_", "lnv_uiguide_begin_", "lnv_dock_space_add_panel"):
+            self.assertEqual(guard.check(MSVC + MSVC_DOCK.replace("lnv_wds_settle_", name), False),
+                             [f"panels that dock is linked into a program that does not use it: {name}"])
+        for name in ("lnv_dock_measure_", "lnv_dock_arrange_"):      # the Dock that only lays out
+            self.assertEqual(guard.check(MSVC + MSVC_DOCK.replace("lnv_wds_settle_", name), False), [], name)
 
     def test_each_part_by_itself(self):
         self.assertEqual(guard.check(MSVC + MSVC_DATE, False),
                          ["choosing dates is linked into a program that does not use it: lnv_platform_date_style"])
-        self.assertEqual(guard.check(MSVC + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA + MSVC_ZOOM + MSVC_ASK, True),
+        self.assertEqual(guard.check(MSVC + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA + MSVC_ZOOM + MSVC_DOCK + MSVC_ASK, True),
                          ["no name of drag and drop is in the map of a program that uses it"])
         for name in ("lnv_date_time_format", "lnv_uidate_copy_", "lnv_wcal_measure_", "lnv_wdtp_key_", "lnv_calendar_set_date"):
             self.assertEqual(len(guard.check(MSVC + MSVC_DATE.replace("lnv_platform_date_style", name), False)), 1, name)

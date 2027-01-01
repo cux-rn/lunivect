@@ -35,6 +35,7 @@ typedef struct LnvDragPayload_ {
     struct LnvClipOffer_ *offer;       /* clipboard_offer.h; NULL: everything is in the fields above */
     void (*end_offer)(LnvPlatform *p, struct LnvClipOffer_ *o);   /* so that only programs with offers contain what is behind it */
     void *session;
+    const struct LnvCocoaDragNew_ *cocoa_new;   /* macOS: what only a drag with an offer or a session needs (offer_cocoa.h); else NULL */
 } LnvDragPayload_;
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
@@ -410,6 +411,7 @@ struct LnvPlatform {
     /* RFC-0040 §7: set by the functions that need them, so that programs without them do not contain what is behind them. */
     LnvClipOffer_ *clip_offer;         /* Windows: on the clipboard, and can still be asked for */
     void (*clip_offer_last)(LnvPlatform *p);  /* makes what has not been made and lets go of it: the platform ends */
+    void (*clip_offer_look)(LnvPlatform *p);  /* macOS: whether it still lies there; NULL: nothing does */
     LnvClipReads_ *clip_reads;
     void (*clip_reads_pump)(LnvPlatform *p);
     void (*clip_reads_end)(LnvPlatform *p);
@@ -537,6 +539,8 @@ void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);   /* wi
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 /* The drag `end->drag_id` is over: queues the event and lets go of the content. */
 void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end);
+/* macOS: whether the source has to delete the original. `io` has what the system says; `action` becomes one that the source has allowed. */
+void lnv_platform_drag_settle_(const LnvDragPayload_ *pl, LnvDragOutEventData *io);
 /* The same where "moved" always means that the source deletes the original. */
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
@@ -717,7 +721,8 @@ bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);   /* never AUTO */
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);   /* LnvPlatformBackendIface::frame_drawn, where there is one */
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
-bool lnv_platform_in_drag_(const LnvPlatform *p);       /* Windows runs DoDragDrop, and waits for everything that we do in there */
+bool lnv_platform_in_drag_(const LnvPlatform *p);       /* lnv_platform_start_drag waits for the end, and the system for everything that we do in there */
+bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);   /* macOS: see lnv_win32_window_covered_ */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -925,8 +930,12 @@ void lnv_cocoa_drag_destroy_(LnvPlatform *p, void *state);
 void lnv_cocoa_drag_pump_(LnvPlatform *p, void *state);
 LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                 LnvDragPayload_ *payload, bool *out_is_sync);
+/* Not in the table of the backend: only programs that drag something out contain it (backend_sdl3.c). */
+LnvResult lnv_sdl_cocoa_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id, LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_cocoa_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+/* Like lnv_win32_window_covered_ (src/platform/pasteboard_cocoa.m). */
+bool lnv_cocoa_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 /* Native Cocoa global NSMenu bar (src/platform/app_menu_cocoa.m; RFC-0026 §7). */
 void *lnv_cocoa_app_menu_init_(LnvPlatform *p);
 void lnv_cocoa_app_menu_destroy_(LnvPlatform *p, void *state);
@@ -934,6 +943,8 @@ LnvResult lnv_cocoa_app_menu_set_(LnvPlatform *p, void *state, const LnvAppMenuM
 LnvResult lnv_cocoa_app_menu_set_item_state_(void *state, uint32_t item_id, bool enabled, bool checked);
 bool lnv_cocoa_app_menu_filter_sdl_event_(void *state, const void *sdl_event);
 void lnv_cocoa_app_menu_end_pump_(void *state);
+/* What SDL has queued so far goes into our queue, without asking the system for more (src/platform/backend_sdl3.c). */
+void lnv_sdl_catch_up_(LnvPlatform *p);
 /* The hand that is open, or the closed one (src/platform/cursor_cocoa.m); NULL: there is none. */
 struct SDL_Cursor *lnv_cocoa_hand_cursor_(bool closed);
 #  endif
@@ -974,7 +985,7 @@ LnvResult lnv_x11_window_raise_(LnvPlatform *p, LnvPlatformWindow *w, const char
 void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);
 /* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */
 void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
-void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
+void *lnv_sdl_window_handle_(const LnvPlatformWindow *w);
 void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
 void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active);
 void *lnv_sdl_dialog_make_req_for_test_(LnvPlatform *p, uint64_t request_id);

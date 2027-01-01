@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_drag_internal.h"
+#include "ui_tab_drag.h"
 #include "lunivect/ui_pro.h"
 #include "../core/transfer_internal.h"
 
@@ -434,14 +435,6 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
 
 /* ==== The pointer and the keys =============================================================== */
 
-static void lnv_uidrag_hover_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev)
-{
-    LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-    if (!lnv_ui_viewport_exists_(ui, viewport)) return;
-    lnv_uiev_pointer_at_(ui, viewport, &ev->u.pointer);
-    lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
-}
-
 /* The drag that this UI has started comes over it. One of the system may be there: that leaves first, and then a handler
  * may have ended the one that comes: false. */
 static bool lnv_uidrag_come_in_(LnvUi *ui, LnvUiDrag_ *d)
@@ -515,7 +508,7 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
         if (ev->type == LNV_EVENT_POINTER_MOVE || dead_other) return true;
         d->dead = false;
         if (ev->type == LNV_EVENT_POINTER_DOWN) return false; /* the same */
-        if (ev->type == LNV_EVENT_POINTER_UP) lnv_uidrag_hover_(ui, viewport, ev);
+        if (ev->type == LNV_EVENT_POINTER_UP) lnv_uiguide_hover_(ui, viewport, ev);
         return true;
     }
     if (d->own == NULL || !d->head.has_pointer) return false;
@@ -544,7 +537,7 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
                 lnv_uidrag_let_go_(ui, d);
             }
         }
-        if (ev->type == LNV_EVENT_POINTER_UP) lnv_uidrag_hover_(ui, viewport, ev);
+        if (ev->type == LNV_EVENT_POINTER_UP) lnv_uiguide_hover_(ui, viewport, ev);
         return true;
     }
 
@@ -832,7 +825,7 @@ LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_enable_drag_drop");
     if (r != LNV_OK) return r;
-    if (ui->drag != NULL) return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_enable_drag_drop: it is on already");
+    if (lnv_uidrag_is_on_(ui)) return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_enable_drag_drop: it is on already");
     if (host != NULL && (host->size < sizeof(LnvUiDragHost) || host->start == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_enable_drag_drop: the host has no `start`");
     }
@@ -857,6 +850,7 @@ LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host)
         lnv_free(ui->alloc, d, sizeof(*d), LNV_ALIGNOF(LnvUiDrag_));
         return lnv_ui_fail_(ui, r, "lnv_ui_enable_drag_drop: out of memory");
     }
+    if (ui->drag != NULL) ui->drag->hooks->destroy(ui); /* a panel of a DockSpace that is dragged right now stays where it is */
     ui->drag = &d->head;
     return LNV_OK;
 }
@@ -893,7 +887,7 @@ static LnvResult lnv_uidrag_can_start_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode s
     if (lnv_ui_get_node_(ui, source) == NULL || lnv_ui_node_in_teardown_(ui, source) || (desc->preview.id != 0u && lnv_ui_get_node_(ui, desc->preview) == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_STALE_HANDLE, "%s: the source or the preview does not exist", fn);
     }
-    if (d->own != NULL) return lnv_ui_fail_(ui, LNV_ERR_BUSY, "%s: another drag is running", fn);
+    if (d->own != NULL || d->head.guide != NULL) return lnv_ui_fail_(ui, LNV_ERR_BUSY, "%s: another drag is running", fn);
     if (d->closing) return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: the UI is being destroyed", fn);
     *out = d->preparing != NULL && d->preparing->pressed ? d->preparing : lnv_uidrag_pressed_(ui, source);
     if (*out == NULL) return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: no pointer is down", fn);
@@ -919,7 +913,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         (desc->file_count > 0u && desc->files == NULL) || isinf(desc->hotspot.x) || isinf(desc->hotspot.y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: invalid descriptor", fn);
     }
-    d = lnv_uidrag_get_(ui);
+    d = lnv_uidrag_is_on_(ui) ? lnv_uidrag_get_(ui) : NULL;
     if (d == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: call lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop first", fn);
     }
@@ -998,36 +992,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     d->head.source_opacity = lnv_w_theme_float_(ui, n, "drag.sourceOpacity", 0.5f);
     if (p->items.count == 0u && !by_text) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DRAGGED, true);
 
-    /* The controls let go of the pointer. */
-    lnv_uiev_clear_pointer_(ui, tr);
-    {
-        LnvEvent ev;
-        LnvDragEventArgs da;
-        LnvNode none = { 0u };
-        memset(&ev, 0, sizeof(ev));
-        ev.type = LNV_EVENT_POINTER_CANCEL;
-        ev.timestamp_ns = lnv_uidrag_now_(ui);
-        ev.u.pointer.pointer_type = was.pointer_type;
-        ev.u.pointer.pointer_id = was.pointer_id;
-        ev.u.pointer.x = was.last_pos.x;
-        ev.u.pointer.y = was.last_pos.y;
-        ev.u.pointer.mods = was.mods;
-        da.start = was.down_pos;
-        da.current = was.last_pos;
-        da.delta = lnv_vec2(da.current.x - da.start.x, da.current.y - da.start.y);
-        da.pointer_type = was.pointer_type;
-        da.pointer_id = was.pointer_id;
-        lnv_uiev_update_hover_(ui, none, ev.timestamp_ns, was.last_pos, &ev);
-        ui->pointer_inside = false;
-        if (lnv_ui_get_node_(ui, was.capture_node) != NULL && was.touch.mode == LNV_UITOUCH_TOLD_) {
-            (void)lnv_uiev_dispatch_internal_(ui, was.capture_node, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
-                                              ev.timestamp_ns, true, was.last_pos, &ev, NULL);
-        }
-        if (was.dragging && lnv_ui_get_node_(ui, was.capture_node) != NULL) {
-            (void)lnv_uiev_dispatch_internal_(ui, was.capture_node, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE,
-                                              ev.timestamp_ns, true, was.last_pos, &ev, &da);
-        }
-    }
+    lnv_uiguide_take_pointer_(ui, tr);
     return LNV_OK;
 }
 
@@ -1050,7 +1015,7 @@ LnvResult lnv_ui_cancel_drag(LnvUi *ui)
     if (r != LNV_OK) return r;
     r = lnv_ui_begin_call_(ui);
     if (r != LNV_OK) return r;
-    if (ui->drag != NULL) {
+    if (lnv_uidrag_is_on_(ui)) {
         LnvUiDrag_ *d = lnv_uidrag_get_(ui);
         if (d->own == NULL || d->own->dropped == LNV_DRAG_ACTION_NONE) lnv_uidrag_cancel_(ui, d, true);
     }
@@ -1066,7 +1031,7 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
     LNV_VERIFY_ARG(ui != NULL && end != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_drag_out_finished");
     if (r != LNV_OK) return r;
-    d = lnv_uidrag_get_(ui);
+    d = lnv_uidrag_is_on_(ui) ? lnv_uidrag_get_(ui) : NULL;
     if (d == NULL || d->own == NULL || d->stage != LNV_UIDRAG_OUTSIDE_ || d->own->out_id != end->drag_id) return LNV_ERR_NOT_FOUND;
     serial = d->serial;
     lnv_uidrag_take_in_(ui, NULL); /* the source is told which rows to delete */
@@ -1236,7 +1201,7 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
     LNV_VERIFY_ARG(ui != NULL && in != NULL && out != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_drop_input");
     if (r != LNV_OK) return r;
-    d = lnv_uidrag_get_(ui);
+    d = lnv_uidrag_is_on_(ui) ? lnv_uidrag_get_(ui) : NULL;
     if (d == NULL || ui->in_update || ui->callback_depth > 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, d == NULL ? "lnv_ui_drop_input: drag and drop is not on"
                                                                 : "lnv_ui_drop_input: called inside an update or a handler");

@@ -69,17 +69,6 @@ static bool film_start(Film *f, NSURL *url, bool ten)
     return true;
 }
 
-/* The two go into the file by turns, so neither has to wait for the other for long. */
-static bool film_ready(const Film *f, AVAssetWriterInput *input)
-{
-    const int64_t from = lnv_time_now_ns();
-    while (!input.readyForMoreMediaData) {
-        if (f->writer.status != AVAssetWriterStatusWriting || lnv_time_now_ns() - from > FILM_PATIENCE_NS) return false;
-        [NSThread sleepForTimeInterval:0.001];
-    }
-    return true;
-}
-
 static bool film_picture(const Film *f, uint32_t at)
 {
     const uint32_t size = 72u, y0 = (FILM_H - size) / 2u;
@@ -137,8 +126,6 @@ static bool film_end(Film *f, bool ok)
 {
     if (ok) {
         dispatch_semaphore_t over = dispatch_semaphore_create(0);
-        [f->video markAsFinished];
-        [f->audio markAsFinished];
         [f->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(over); }];
         dispatch_semaphore_wait(over, DISPATCH_TIME_FOREVER);
         dispatch_release(over);
@@ -159,18 +146,44 @@ static bool film_end(Film *f, bool ok)
     return ok;
 }
 
+/* Each of the two goes in whenever the writer wants more of it, and says at once when it has no more. In turns, one of them at a time, the
+ * writer on a Mac waits for ever: it wants many more pictures before it takes the next sound. */
+static bool film_fill(const Film *f, uint32_t *pictures, uint32_t *sounds)
+{
+    int64_t since = lnv_time_now_ns();
+    while (*pictures < FILM_FRAMES || *sounds < FILM_FRAMES) {
+        bool some = false;
+        if (f->writer.status != AVAssetWriterStatusWriting) return false;
+        @autoreleasepool {
+            if (*pictures < FILM_FRAMES && f->video.readyForMoreMediaData) {
+                if (!film_picture(f, *pictures)) return false;
+                if (++*pictures == FILM_FRAMES) [f->video markAsFinished];
+                some = true;
+            }
+            if (*sounds < FILM_FRAMES && f->audio.readyForMoreMediaData) {
+                if (!film_sound(f, *sounds)) return false;
+                if (++*sounds == FILM_FRAMES) [f->audio markAsFinished];
+                some = true;
+            }
+        }
+        if (some) {
+            since = lnv_time_now_ns();
+        } else {
+            if (lnv_time_now_ns() - since > FILM_PATIENCE_NS) return false;
+            [NSThread sleepForTimeInterval:0.001];
+        }
+    }
+    return true;
+}
+
 static bool film_make(NSURL *url, bool ten)
 {
     Film f;
     bool ok;
-    uint32_t i;
+    uint32_t pictures = 0u, sounds = 0u;
     memset(&f, 0, sizeof(f));
-    ok = film_start(&f, url, ten);
-    for (i = 0u; i < FILM_FRAMES && ok; ++i) {
-        @autoreleasepool {
-            ok = film_ready(&f, f.video) && film_picture(&f, i) && film_ready(&f, f.audio) && film_sound(&f, i);
-        }
-    }
+    ok = film_start(&f, url, ten) && film_fill(&f, &pictures, &sounds);
+    if (!ok) fprintf(stderr, "[film] %s: %u pictures and %u pieces of sound of %u have gone in\n", ten ? "10 bits" : "8 bits", pictures, sounds, FILM_FRAMES);
     return film_end(&f, ok);
 }
 
@@ -207,6 +220,16 @@ static bool hdr_start(Film *f, NSURL *url)
     return true;
 }
 
+static bool film_ready(const Film *f, AVAssetWriterInput *input)
+{
+    const int64_t from = lnv_time_now_ns();
+    while (!input.readyForMoreMediaData) {
+        if (f->writer.status != AVAssetWriterStatusWriting || lnv_time_now_ns() - from > FILM_PATIENCE_NS) return false;
+        [NSThread sleepForTimeInterval:0.001];
+    }
+    return true;
+}
+
 static bool hdr_picture(const Film *f, uint32_t at)
 {
     CVPixelBufferRef px = NULL;
@@ -239,6 +262,7 @@ LnvResult dt_device_film_hdr(const char *path)
                 ok = film_ready(&f, f.video) && hdr_picture(&f, i);
             }
         }
+        if (ok) [f.video markAsFinished];
         return film_end(&f, ok) ? LNV_OK : LNV_ERR_UNSUPPORTED;
     }
 }

@@ -692,6 +692,18 @@ void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command)
     if (lnv_ui_command_is_enabled(ui, command)) (void)lnv_ui_command_execute(ui, command);
 }
 
+void lnv_ui_run_choices_for_app_(LnvUi *ui)
+{
+    size_t i;
+    for (i = 0u; i < ui->ev_queue.count; ++i) {   /* a command may add events: the queue is looked at again each time */
+        LnvUiQueuedEvent_ *qe = LNV_VEC_AT(&ui->ev_queue, LnvUiQueuedEvent_, i);
+        const LnvCommand command = qe->menu_command;
+        if (command.id == 0u || lnv_wmb_edit_role_key_(qe->ev.u.app_menu.role) != LNV_KEY_UNKNOWN) continue;
+        qe->menu_command.id = 0u;
+        if (lnv_ui_command_is_enabled(ui, command)) (void)lnv_ui_command_execute(ui, command);
+    }
+}
+
 static LnvResult lnv_wmb_build_drop_(LnvUi *ui, LnvUiMenuBarState_ *st, int32_t top, LnvNode *out_menu)
 {
     uint32_t count = 0u, commands = 0u, i, last;
