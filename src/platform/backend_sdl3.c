@@ -1946,6 +1946,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
                                       "lnv_platform_window_create: X11 window did not obtain a 32-bit ARGB visual");
         }
         if (want_no_activate) lnv_x11_window_set_no_activate_hints_(w);
+        if (desc->background.a != 0u) (void)lnv_x11_window_set_background_(p, w, desc->background);
 #endif
     }
 #endif
@@ -3087,6 +3088,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_click_through = lnv_x11_has_shape_ext_();
         out->window_opacity = cm;
         out->window_no_activate = true;
+        out->window_background = true;
         out->window_materials = 0u; /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
     } else if (!is_headless && is_wayland) {
         const void *wds = lnv_sdl_const_(p)->drag_state;
@@ -3179,6 +3181,14 @@ static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow
     }
     if (sw->ground.nswindow == NULL) lnv_cocoa_layer_ground_(w->surface.layer, color);
     return LNV_OK;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (lnv_x11c_is_x11_driver_()) {
+        return lnv_x11_window_set_background_(p, w, color);
+    }
+    LNV_UNUSED(w);
+    LNV_UNUSED(color);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_background: unsupported on this Linux video driver");
 #else
     LNV_UNUSED(w);
     LNV_UNUSED(color);

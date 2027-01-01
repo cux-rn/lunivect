@@ -76,6 +76,19 @@ LnvResult lnv_mobile_save_(const LnvMobileSave_ *steps, void *user);
 /* Is white better to read on this than black? */
 bool lnv_mobile_dark_(LnvColor8 color);
 
+/* Android JNI bridge for LnvPlatformWindow background (KI-301, RFC-0003 Rev 2).
+ * Mirrors GetStaticMethodID + CallStaticVoidMethod on LnvSystem.background(Activity, int, boolean)
+ * so desktop tests can exercise it through a fake JNI table without a device. */
+typedef struct LnvMobileBgJni_ {
+    void *env;
+    void *system_class;
+    void *activity;
+    void *(*get_static_method)(void *env, void *cls, const char *name, const char *sig);
+    void (*call_static_void_i_b)(void *env, void *cls, void *mid, void *activity, int32_t argb, bool dark);
+    bool (*threw)(void *env);
+} LnvMobileBgJni_;
+LnvResult lnv_mobile_android_set_bg_(LnvPlatform *p, const LnvMobileBgJni_ *jni, LnvColor8 color);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_MOBILE_SYSTEM_H */

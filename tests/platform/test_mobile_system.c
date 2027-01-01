@@ -7,6 +7,8 @@
 #include "mobile_system.h"
 
 #include <math.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 static uint32_t events_of(LnvPlatform *p, LnvEventType type)
@@ -433,6 +435,179 @@ static void test_save(void)
     }
 }
 
+/* Fake JNI harness for Android LnvSystem.background(Activity, int, boolean) (KI-301). */
+typedef struct FakeAndroidBgJni_ {
+    int dummy_cls;
+    int dummy_act;
+    int dummy_mid;
+    bool has_system;
+    bool has_method;
+    bool throw_exc;
+    uint32_t calls;
+    void *last_act;
+    int32_t last_argb;
+    bool last_dark;
+    char last_name[32];
+    char last_sig[64];
+} FakeAndroidBgJni_;
+
+static void *fake_and_get_mid_(void *env, void *cls, const char *name, const char *sig)
+{
+    FakeAndroidBgJni_ *f = (FakeAndroidBgJni_ *)env;
+    if (cls != &f->dummy_cls) return NULL;
+    (void)snprintf(f->last_name, sizeof(f->last_name), "%s", name);
+    (void)snprintf(f->last_sig, sizeof(f->last_sig), "%s", sig);
+    return f->has_method ? &f->dummy_mid : NULL;
+}
+
+static void fake_and_call_bg_(void *env, void *cls, void *mid, void *activity, int32_t argb, bool dark)
+{
+    FakeAndroidBgJni_ *f = (FakeAndroidBgJni_ *)env;
+    if (cls != &f->dummy_cls || mid != &f->dummy_mid) return;
+    f->calls++;
+    f->last_act = activity;
+    f->last_argb = argb;
+    f->last_dark = dark;
+}
+
+static bool fake_and_threw_(void *env)
+{
+    FakeAndroidBgJni_ *f = (FakeAndroidBgJni_ *)env;
+    bool t = f->throw_exc;
+    f->throw_exc = false;
+    return t;
+}
+
+static FakeAndroidBgJni_ *g_fake_and_bg_;
+
+static void fake_and_caps_ex_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    LNV_UNUSED(p);
+    out->window_background = g_fake_and_bg_ != NULL && g_fake_and_bg_->has_system;
+}
+
+static LnvResult fake_and_set_bg_(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
+{
+    LnvMobileBgJni_ jni;
+    LNV_UNUSED(w);
+    memset(&jni, 0, sizeof(jni));
+    if (g_fake_and_bg_ != NULL && g_fake_and_bg_->has_system) {
+        jni.env = g_fake_and_bg_;
+        jni.system_class = &g_fake_and_bg_->dummy_cls;
+        jni.activity = &g_fake_and_bg_->dummy_act;
+        jni.get_static_method = fake_and_get_mid_;
+        jni.call_static_void_i_b = fake_and_call_bg_;
+        jni.threw = fake_and_threw_;
+    }
+    return lnv_mobile_android_set_bg_(p, &jni, color);
+}
+
+static LnvResult fake_and_win_create_(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
+{
+    if (desc->background.a != 0u && g_fake_and_bg_ != NULL && g_fake_and_bg_->has_system) {
+        (void)fake_and_set_bg_(p, w, desc->background);
+    }
+    return LNV_OK;
+}
+
+static void fake_and_win_destroy_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+}
+
+static void test_android_window_background(void)
+{
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformCapsEx cx;
+    const LnvPlatformBackendIface *plain;
+    LnvPlatformBackendIface be;
+    FakeAndroidBgJni_ jni;
+
+    memset(&jni, 0, sizeof(jni));
+    jni.has_system = true;
+    jni.has_method = true;
+    g_fake_and_bg_ = &jni;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    plain = p->be;
+    be = *plain;
+    be.caps_ex = fake_and_caps_ex_;
+    be.window_create = fake_and_win_create_;
+    be.window_destroy = fake_and_win_destroy_;
+    be.window_set_background = fake_and_set_bg_;
+    p->be = &be;
+
+    /* 1. Capability reflects LnvSystem presence. */
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.window_background);
+
+    /* 2. Descriptor background applies on create (dark red -> opaque ARGB + dark=true). */
+    wd = lnv_platform_window_desc_default();
+    wd.background = lnv_color8(200u, 30u, 40u, 255u);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK_EQ_U64(jni.calls, 1u);
+    LNV_CHECK(jni.last_act == &jni.dummy_act);
+    LNV_CHECK_EQ_U64((uint32_t)jni.last_argb, 0xFFC81E28u);
+    LNV_CHECK(jni.last_dark);
+    LNV_CHECK(strcmp(jni.last_name, "background") == 0);
+    LNV_CHECK(strcmp(jni.last_sig, "(Landroid/app/Activity;IZ)V") == 0);
+
+    /* 3. Non-zero alpha is treated as opaque; light background sets dark=false. */
+    LNV_CHECK_OK(lnv_platform_window_set_background(w, lnv_color8(246u, 247u, 249u, 128u)));
+    LNV_CHECK_EQ_U64(jni.calls, 2u);
+    LNV_CHECK_EQ_U64((uint32_t)jni.last_argb, 0xFFF6F7F9u);
+    LNV_CHECK(!jni.last_dark);
+
+    /* 4. a == 0 removes colour -> resets to opaque black (0xFF000000, dark=true), ignoring RGB. */
+    LNV_CHECK_OK(lnv_platform_window_set_background(w, lnv_color8(200u, 200u, 200u, 0u)));
+    LNV_CHECK_EQ_U64(jni.calls, 3u);
+    LNV_CHECK_EQ_U64((uint32_t)jni.last_argb, 0xFF000000u);
+    LNV_CHECK(jni.last_dark);
+
+    /* 5. Java exception maps to LNV_ERR_IO. */
+    jni.throw_exc = true;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, lnv_color8(10u, 20u, 30u, 255u)), LNV_ERR_IO);
+
+    /* 6. Missing method or missing LnvSystem class maps to LNV_ERR_UNSUPPORTED. */
+    jni.has_method = false;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, lnv_color8(10u, 20u, 30u, 255u)), LNV_ERR_UNSUPPORTED);
+    jni.has_method = true;
+    jni.has_system = false;
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.window_background);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, lnv_color8(10u, 20u, 30u, 255u)), LNV_ERR_UNSUPPORTED);
+    lnv_platform_window_destroy(w);
+
+    /* 7. Default (a == 0) and legacy short descriptors do not invoke LnvSystem.background on create. */
+    jni.has_system = true;
+    jni.calls = 0u;
+    wd = lnv_platform_window_desc_default();
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK_EQ_U64(jni.calls, 0u);
+    lnv_platform_window_destroy(w);
+
+    wd.background = lnv_color8(200u, 30u, 40u, 255u);
+    wd.size = (uint32_t)offsetof(LnvPlatformWindowDesc, background);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK_EQ_U64(jni.calls, 0u);
+    lnv_platform_window_destroy(w);
+
+    p->be = plain;
+    g_fake_and_bg_ = NULL;
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(mobile_system) = {
     {"mobile.settings", test_settings},
     {"mobile.settings_memory", test_settings_memory},
@@ -446,5 +621,6 @@ LNV_TEST_SUITE(mobile_system) = {
     {"mobile.addresses", test_addresses},
     {"mobile.audio", test_audio},
     {"mobile.save", test_save},
+    {"mobile.android_window_background", test_android_window_background},
 };
 LNV_TEST_SUITE_COUNT(mobile_system);
