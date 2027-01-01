@@ -436,6 +436,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Text
 
+- Runs of a text that differ only in colour or in their decoration are shaped as one: Arabic letters stay joined, and ligatures and kerning stay as they are, where the colour changes within a word, on every system. A glyph of several characters has the colour of the first (KI-072).
 - `lnv_font_family_list_create`: the font families of a collection and of the system, with a name to store and one to show in a language, without loading the fonts; `lnv_font_face_is_symbol` (RFC-0041) (#495).
 - `LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS`: the fonts of the system that a collection has loaded are freed with it. Without it they stay in memory as long as the engine (KI-2113) (#495).
 

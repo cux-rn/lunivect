@@ -349,7 +349,8 @@ typedef uint32_t LnvTextDecorationStyle;
 typedef struct LnvTextStyle {
     LnvFontQuery font;
     float size;                      /* font size in DIP, > 0 */
-    LnvColor8 color;                 /* carried to the glyph runs; layout does not use it */
+    LnvColor8 color;                 /* carried to the glyph runs; layout does not use it: runs that differ only in colour or in
+                                      * their decoration are shaped as one. A glyph of several characters has the colour of the first */
     const char *lang;                /* BCP-47 ("zh-Hans", "ja", "ar"); NULL = engine default; copied */
     const LnvFontFeature *features;  /* copied */
     uint32_t feature_count;
