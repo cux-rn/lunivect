@@ -8,6 +8,7 @@
  * docs/rfc/0040 section 16.2 and docs/rfc/0030 section 8.
  */
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <mach/mach_time.h>
