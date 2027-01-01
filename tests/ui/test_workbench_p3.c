@@ -1324,7 +1324,7 @@ static void test_rv429_overflow_custom_and_placement(void)
     LnvRect tbb, ovb, mb;
     LnvSemanticInfo si;
     LnvNode menu = {0u}, beta_mi = {0u}, ch;
-    bool found_custom = false, found_cmd_text = false;
+    bool found_custom = false, found_cmd_text = false, found_amp = false;
 
     memset(&cnt, 0, sizeof(cnt));
     LNV_REQUIRE(rv_env_init_(&e));
@@ -1334,7 +1334,7 @@ static void test_rv429_overflow_custom_and_placement(void)
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c1));
     cd.name = "ov.b"; cd.label = "&Beta Action"; cd.icon_name = "search";
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
-    cd.name = "ov.c"; cd.label = "Gamma"; cd.icon_name = "save";
+    cd.name = "ov.c"; cd.label = "&Gamma R&&D"; cd.icon_name = "save";
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c3));
 
     LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col));
@@ -1375,6 +1375,9 @@ static void test_rv429_overflow_custom_and_placement(void)
         if (ch.id == custom.id) found_custom = true;
         if (cn != NULL && cn->widget_id == LNV_WIDGET_MENU_ITEM) {
             LnvValue tv;
+            LnvSemantics ms;
+            LNV_CHECK_OK(lnv_ui_semantics(e.ui, ch, &ms));
+            if (ms.name != NULL && strcmp(ms.name, "Gamma R&D") == 0) found_amp = true;
             if (lnv_node_get(e.ui, ch, LNV_PROP_TEXT, &tv) == LNV_OK &&
                 tv.type == LNV_VALUE_STRING && tv.u.str.ptr != NULL &&
                 strcmp(tv.u.str.ptr, "Beta Action") == 0) {
@@ -1386,6 +1389,7 @@ static void test_rv429_overflow_custom_and_placement(void)
     }
     LNV_CHECK(found_custom);
     LNV_CHECK(found_cmd_text);
+    LNV_CHECK(found_amp);
     if (beta_mi.id != 0u) {
         LNV_CHECK_OK(lnv_ui_semantic_action(e.ui, beta_mi, LNV_SEM_ACTION_CLICK, NULL));
         rv_pump_(&e, 72.0f, 300.0f, 16000000LL);
@@ -4217,6 +4221,325 @@ static void test_hc_hover_text_contrast(void)
     wb3_env_destroy_(&e);
 }
 
+/* KI-355: ToolBar, StatusBar, and CommandPalette resolve command scope through pre-popup focus (including nested popups). */
+static void test_ki355_popup_command_scope(void)
+{
+    Wb3Env_ e;
+    LnvNode col = {0u}, tb = {0u}, sb = {0u}, ed_scope = {0u}, ed_tf = {0u}, other_tf = {0u};
+    LnvNode pal = {0u}, ctx_menu = {0u}, ctx_mi = {0u};
+    LnvCommand c_ed = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi;
+    LnvStatusSectionDesc sbs;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvSemanticId tids[4], sids[4];
+    LnvSemanticInfo ti, si;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &ed_scope) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &ed_tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &other_tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_MENU, &ctx_menu) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_MENU_ITEM, &ctx_mi) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, ctx_mi, LNV_PROP_TEXT, "CtxItem"));
+    LNV_CHECK_OK(lnv_node_append(e.ui, ctx_menu, ctx_mi));
+
+    LNV_CHECK_OK(lnv_node_append(e.ui, ed_scope, ed_tf));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, ed_scope));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, other_tf));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, sb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "ed.format";
+    cd.label = "Format";
+    cd.scope = ed_scope;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_ed));
+
+    memset(&tbi, 0, sizeof(tbi));
+    tbi.kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi.command_name = "ed.format";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, &tbi, 1u));
+
+    memset(&sbs, 0, sizeof(sbs));
+    sbs.section_id = "fmt";
+    sbs.kind = LNV_STATUS_SECTION_COMMAND;
+    sbs.command_name = "ed.format";
+    sbs.visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, &sbs, 1u));
+
+    fi.width = 640.0f; fi.height = 400.0f; fi.content_scale = 1.0f;
+    fi.time_ns = ts;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* Focus inside editor scope -> both ToolBar and StatusBar commands enabled. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, ed_tf, LNV_FOCUS_PROGRAM));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_REQUIRE(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(tb), tids, 4u) == 1u);
+    LNV_REQUIRE(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(sb), sids, 4u) == 1u);
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    /* 1. Open CommandPalette (Popup 1): focus is inside palette, yet ToolBar & StatusBar stay enabled. */
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, NULL));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK(lnv_ui_focused(e.ui).id != ed_tf.id);
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    /* 2. Nested popup (Popup 2 over Popup 1): walk outward through both popups -> still enabled. */
+    LNV_CHECK_OK(lnv_menu_open_context(e.ui, ctx_menu, pal, lnv_vec2(100.0f, 100.0f)));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, ctx_mi.id);
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    lnv_menu_close(e.ui, ctx_menu);
+    lnv_command_palette_close(e.ui, pal);
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* 3. Open context menu from ed_tf, then open CommandPalette from inside context menu:
+       CommandPalette itself must see ed.format! */
+    LNV_CHECK_OK(lnv_menu_open_context(e.ui, ctx_menu, ed_tf, lnv_vec2(40.0f, 40.0f)));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, ctx_mi.id);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "Format"));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    {
+        LnvSemanticId pal_kids[8];
+        uint32_t pk = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(pal), pal_kids, 8u);
+        LNV_CHECK(pk >= 2u); /* search input + Format command row */
+    }
+    lnv_command_palette_close(e.ui, pal);
+    lnv_menu_close(e.ui, ctx_menu);
+
+    /* 4. Focus outside editor scope -> disabled, and opening CommandPalette keeps them disabled. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, other_tf, LNV_FOCUS_PROGRAM));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, NULL));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) != 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) != 0u);
+
+    lnv_command_palette_close(e.ui, pal);
+    lnv_node_destroy(e.ui, ctx_menu);
+    lnv_node_destroy(e.ui, pal);
+    wb3_env_destroy_(&e);
+}
+
+typedef struct Ki352RecreateCtx_ {
+    LnvUi *ui;
+    LnvNode scope;
+    LnvCommand recreated;
+    bool fired;
+} Ki352RecreateCtx_;
+
+static void ki352_on_destroy_recreate_(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user)
+{
+    Ki352RecreateCtx_ *c = (Ki352RecreateCtx_ *)user;
+    LNV_UNUSED(cmd);
+    if ((changed & LNV_COMMAND_CHANGE_DESTROYED) != 0u && !c->fired) {
+        LnvCommandDesc cd = lnv_command_desc_default();
+        c->fired = true;
+        cd.name = "dup.cmd";
+        cd.label = "Recreated";
+        cd.scope = c->scope;
+        cd.execute = wb3_exec_;
+        LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c->recreated));
+    }
+}
+
+/* KI-352: command-name hash index (lazy 0-alloc when unused, scope shadowing, churn, 4000-cmd O(1) lookup). */
+static void test_ki352_command_name_hash_index(void)
+{
+    Wb3Env_ e;
+    LnvNode col = {0u}, tb = {0u}, sb = {0u}, outer = {0u}, inner = {0u}, tf1 = {0u}, tf2 = {0u};
+    LnvNode dead_node = {0u};
+    LnvCommand c_glob = {0u}, c_outer = {0u}, c_inner = {0u}, c_first = {0u}, found = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi[30];
+    LnvStatusSectionDesc sbs[10];
+    char names[30][32];
+    char sb_ids[10][16];
+    char buf[32];
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvCommandListenerId lid = 0u;
+    Ki352RecreateCtx_ rctx;
+    uint32_t i;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+    uint64_t t0, t1;
+    double ms_per_switch;
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &inner) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &tf1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &tf2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &dead_node) == LNV_OK);
+    lnv_node_destroy(e.ui, dead_node);
+
+    LNV_CHECK_OK(lnv_node_append(e.ui, inner, tf1));
+    LNV_CHECK_OK(lnv_node_append(e.ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, outer));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tf2));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, sb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+
+    /* 0 commands registered: hash index stays NULL (0 extra heap memory), stale scope still returns STALE_HANDLE. */
+    LNV_CHECK(e.ui->cmd_name_buckets == NULL && e.ui->cmd_name_bucket_cap == 0u && e.ui->cmd_live_count == 0u);
+    LNV_CHECK_EQ_INT(lnv_ui_find_command(e.ui, "dup.cmd", dead_node, &found), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_ui_find_command(e.ui, "dup.cmd", tf1, &found), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(!lnv_uiev_find_any_command_(e.ui, "dup.cmd", &found));
+
+    /* Of two with one name the first is found, also when the table has grown by then (below). */
+    {
+        LnvCommand c2 = {0u};
+        cd = lnv_command_desc_default();
+        cd.name = "two.cmd"; cd.label = "First"; cd.execute = wb3_exec_; cd.scope = inner;
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_first));
+        cd.label = "Second"; cd.scope = outer;
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
+        LNV_CHECK(lnv_uiev_find_any_command_(e.ui, "two.cmd", &found) && found.id == c_first.id);
+    }
+
+    /* Register 4000 commands + 3 shadowed "dup.cmd" commands across global / outer / inner. */
+    for (i = 0u; i < 4000u; ++i) {
+        LnvCommand c = {0u};
+        cd = lnv_command_desc_default();
+        (void)snprintf(buf, sizeof(buf), "idx.cmd.%04u", (unsigned)i);
+        cd.name = buf;
+        cd.label = buf;
+        cd.execute = wb3_exec_;
+        LNV_REQUIRE(lnv_ui_command_create(e.ui, &cd, &c) == LNV_OK);
+        if ((i & (i - 1u)) == 0u) {
+            LNV_CHECK(lnv_uiev_find_any_command_(e.ui, "two.cmd", &found) && found.id == c_first.id);
+        }
+    }
+    LNV_CHECK(lnv_uiev_find_any_command_(e.ui, "two.cmd", &found) && found.id == c_first.id);
+    cd = lnv_command_desc_default();
+    cd.name = "dup.cmd"; cd.label = "Global"; cd.execute = wb3_exec_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_glob));
+    cd.label = "Outer"; cd.scope = outer;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_outer));
+    cd.label = "Inner"; cd.scope = inner;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_inner));
+    /* Duplicate in same scope rejected. */
+    LNV_CHECK_EQ_INT(lnv_ui_command_create(e.ui, &cd, &found), LNV_ERR_ALREADY_EXISTS);
+
+    /* Nearest scope resolution across 3 scopes. */
+    LNV_CHECK_OK(lnv_ui_find_command(e.ui, "dup.cmd", tf1, &found));
+    LNV_CHECK_EQ_U64(found.id, c_inner.id);
+    LNV_CHECK_OK(lnv_ui_find_command(e.ui, "dup.cmd", outer, &found));
+    LNV_CHECK_EQ_U64(found.id, c_outer.id);
+    LNV_CHECK_OK(lnv_ui_find_command(e.ui, "dup.cmd", tf2, &found));
+    LNV_CHECK_EQ_U64(found.id, c_glob.id);
+
+    /* Destroy + re-create same (name, scope) inside DESTROYED listener must keep index consistent. */
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.ui = e.ui;
+    rctx.scope = inner;
+    LNV_CHECK_OK(lnv_ui_command_add_listener(e.ui, ki352_on_destroy_recreate_, &rctx, &lid));
+    lnv_ui_command_destroy(e.ui, c_inner);
+    lnv_ui_command_remove_listener(e.ui, lid);
+    LNV_CHECK(rctx.fired && rctx.recreated.id != 0u);
+    LNV_CHECK_OK(lnv_ui_find_command(e.ui, "dup.cmd", tf1, &found));
+    LNV_CHECK_EQ_U64(found.id, rctx.recreated.id);
+    lnv_ui_command_destroy(e.ui, rctx.recreated);
+    LNV_CHECK_OK(lnv_ui_find_command(e.ui, "dup.cmd", tf1, &found));
+    LNV_CHECK_EQ_U64(found.id, c_outer.id);
+
+    /* Keymap override notification for a single command name still notifies listeners. */
+    {
+        LnvKeyChord ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.first.key = (LnvKey)'k';
+        ch.first.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_keymap_set_user(e.ui, "dup.cmd", &ch, 1u));
+    }
+
+    /* Wire 30 ToolBar buttons + 10 StatusBar command sections, then time 10 focus switches. */
+    memset(tbi, 0, sizeof(tbi));
+    for (i = 0u; i < 30u; ++i) {
+        (void)snprintf(names[i], sizeof(names[i]), "idx.cmd.%04u", (unsigned)(3970u + i));
+        tbi[i].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tbi[i].command_name = names[i];
+    }
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, tbi, 30u));
+    memset(sbs, 0, sizeof(sbs));
+    for (i = 0u; i < 10u; ++i) {
+        (void)snprintf(sb_ids[i], sizeof(sb_ids[i]), "s%u", (unsigned)i);
+        sbs[i].section_id = sb_ids[i];
+        sbs[i].kind = LNV_STATUS_SECTION_COMMAND;
+        sbs[i].command_name = names[i];
+        sbs[i].visible = true;
+    }
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, sbs, 10u));
+
+    fi.width = 1280.0f; fi.height = 400.0f; fi.content_scale = 1.0f;
+    fi.time_ns = ts;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    t0 = lnv_time_now_ns();
+    for (i = 0u; i < 10u; ++i) {
+        LnvNode target = (i % 2u == 0u) ? tf1 : tf2;
+        LNV_CHECK_OK(lnv_node_focus(e.ui, target, LNV_FOCUS_PROGRAM));
+        fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(e.ui));
+    }
+    t1 = lnv_time_now_ns();
+    ms_per_switch = (double)(t1 - t0) / 10.0 / 1e6;
+    printf("    [ki352] 4000 cmds, 30 TB + 10 SB focus switch: %.3f ms/switch\n", ms_per_switch);
+    LNV_CHECK(ms_per_switch < 5.0);
+
+    wb3_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -4260,5 +4583,7 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.new_items_keep_a_custom_node", test_new_items_keep_a_custom_node},
     {"ui.workbench.rv429c_missed_mutations", test_rv429c_missed_mutations},
     {"ui.workbench.hc_hover_text_contrast", test_hc_hover_text_contrast},
+    {"ui.workbench.ki355_popup_command_scope", test_ki355_popup_command_scope},
+    {"ui.workbench.ki352_command_name_hash_index", test_ki352_command_name_hash_index},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

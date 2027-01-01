@@ -118,6 +118,14 @@ LNV_API void lnv_menu_model_destroy(LnvMenuModel *model);
 /**
  * Bind or clear (`model == NULL`) the declarative menu model rendered by `menu_bar`.
  * Destroying `model` automatically unbinds `menu_bar`.
+ *
+ * Standard edit roles (`LNV_APP_MENU_ROLE_UNDO`, `REDO`, `CUT`, `COPY`, `PASTE`, `SELECT_ALL`)
+ * deliver their corresponding primary-shortcut key directly to the previously focused text control
+ * (or custom widget with an `event` callback) bypassing ancestor `LNV_HANDLER_PREVIEW` key filters,
+ * so the command does not execute a second time. Applications that want to restrict paste or other
+ * edit operations should guard the control or command rather than relying solely on a preview key
+ * handler. On macOS native menus, the same direct delivery applies whenever the role's command is
+ * registered.
  * @thread owner-thread
  * @ownership Borrows `ui` and `model`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (layout/draw),

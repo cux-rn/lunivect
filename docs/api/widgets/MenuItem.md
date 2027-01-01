@@ -10,7 +10,7 @@ Interactive menu entry supporting icon, command sync, shortcut text, checkable t
 
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
-| `text` | `LNV_PROP_TEXT` | `String` | `""` | bindable | Display label; falls back to bound command label when empty. |
+| `text` | `LNV_PROP_TEXT` | `String` | `""` | bindable | Display label; falls back to bound command label when empty. `&` marks the letter that picks the item while the menu is open; write `&&` for an ordinary `&`, as in the name of a file. |
 | `iconName` | `LNV_PROP_ICON_NAME` | `String` | `""` | bindable | Optional leading icon glyph name. |
 | `command` | `LNV_PROP_COMMAND` | `CommandRef` | `null` | bindable | Bound LnvCommand syncing enabled state, fallback label, and shortcut text automatically (no need to also set `shortcutText`). |
 | `shortcutText` | `LNV_PROP_SHORTCUT_TEXT` | `String` | `""` | bindable | Manual shortcut hint text displayed when no command is bound. |

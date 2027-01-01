@@ -815,20 +815,25 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         float used_ext = total_nat * scale;
         float free_ext = fmaxf(0.0f, vp_ext - used_ext);
         float start_off = 0.0f;
+        bool rtl_horiz = (!vert && is_rtl);
         if (align == 1u) start_off = free_ext * 0.5f;
         else if (align == 2u) start_off = free_ext;
-        pos = origin + start_off - st->bar_scroll;
+        pos = rtl_horiz ? (origin + vp_ext - start_off + st->bar_scroll) : (origin + start_off - st->bar_scroll);
 
         for (i = 0u; i < cnt; ++i) {
-            uint32_t vis = (!vert && is_rtl) ? (cnt - 1u - i) : i;
-            uint32_t draw_idx = lnv_w_tab_view_visual_to_page_(ui, n, vis);
+            uint32_t draw_idx = lnv_w_tab_view_visual_to_page_(ui, n, i);
             LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, draw_idx);
             float ext = (align == 3u && cnt > 0u && total_nat <= vp_ext) ? (vp_ext / (float)cnt) : (sl->natural_extent * scale);
             if (overflow == 1u && ext < LNV_WTAB_MIN_SHRINK_W && !vert) ext = LNV_WTAB_MIN_SHRINK_W;
             if (vert) {
                 sl->rect = lnv_rect(st->bar_rect.x, pos, st->bar_rect.w, ext);
+                pos += ext;
+            } else if (rtl_horiz) {
+                sl->rect = lnv_rect(pos - ext, st->bar_rect.y, ext, st->bar_rect.h);
+                pos -= ext;
             } else {
                 sl->rect = lnv_rect(pos, st->bar_rect.y, ext, st->bar_rect.h);
+                pos += ext;
             }
             if (sl->closable) {
                 float cx = is_rtl ? (sl->rect.x + 6.0f) : (sl->rect.x + sl->rect.w - LNV_WTAB_CLOSE_SZ - 6.0f);
@@ -845,7 +850,6 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             } else {
                 sl->icon_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
             }
-            pos += ext;
         }
     }
 
@@ -1103,12 +1107,13 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         const LnvPointerEventData *pe = &event->input->u.pointer;
         LnvVec2 pt = event->position;
         if (pe->button == LNV_BUTTON_LEFT && st->has_arrows) {
+            float dir = (!st->vertical_bar && n->layout_cache.direction == 2u) ? -1.0f : 1.0f;
             if (lnv_wtab_pt_in_(pt, st->arrow_prev_rect)) {
-                (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll - LNV_WTAB_ARROW_STEP);
+                (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll - dir * LNV_WTAB_ARROW_STEP);
                 return true;
             }
             if (lnv_wtab_pt_in_(pt, st->arrow_next_rect)) {
-                (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + LNV_WTAB_ARROW_STEP);
+                (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + dir * LNV_WTAB_ARROW_STEP);
                 return true;
             }
         }
@@ -1174,6 +1179,7 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (st->bar_content_extent > st->bar_viewport_extent) {
                 LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(st->bar_viewport_extent,
                                                                              st->bar_viewport_extent));
+                if (!st->vertical_bar && n->layout_cache.direction == 2u) wheel.x = -wheel.x;
                 return lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (fabsf(wheel.x) > fabsf(wheel.y) ? wheel.x : wheel.y));
             }
         }
@@ -1584,9 +1590,7 @@ static float lnv_wtab_target_scroll_for_row_(const LnvUi *ui, const LnvUiNode_ *
         if (other_pinned == pinned ? i < row : other_pinned) from += other->natural_extent; /* that one is ahead */
         ch = cn->next_sibling;
     }
-    if (!st->vertical_bar && n->layout_cache.direction == 2u) {
-        from = st->bar_content_extent - from - slot->natural_extent;
-    }
+    /* `bar_scroll` measures distance from visual tab 0 (left edge in LTR, right edge in RTL, KI-317). */
     to = fminf(from, fmaxf(st->bar_scroll, from + slot->natural_extent - st->bar_viewport_extent));
     return fmaxf(0.0f, fminf(to, st->bar_content_extent - st->bar_viewport_extent));
 }
@@ -1684,6 +1688,7 @@ static void lnv_wtab_drag_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     if (!st->has_arrows) return;
     io_range->back[axis] = st->bar_scroll;
     io_range->forward[axis] = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent - st->bar_scroll);
+    io_range->from_right = (!st->vertical_bar && n->layout_cache.direction == 2u);
     io_range->no_bounce = true;
 }
 

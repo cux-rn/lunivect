@@ -12,7 +12,7 @@
 
 /* ==== Fixture ================================================================================= */
 
-enum { UA_NOTHING, UA_DESTROY, UA_DESTROY_NODE, UA_ANIMATE, UA_PLAY };
+enum { UA_NOTHING, UA_DESTROY, UA_DESTROY_NODE, UA_ANIMATE, UA_PLAY, UA_SEEK_RO, UA_FINISH_RO, UA_CANCEL_RO, UA_FINISH_CANCEL_RO };
 enum { UA_IN_CHANGED, UA_IN_COMPLETE, UA_IN_CANCEL, UA_IN_MEASURE };
 
 typedef struct AnimUi {
@@ -29,6 +29,8 @@ typedef struct AnimUi {
     int told_lists;     /* of the shadows or the filters */
     /* what a callback does, once, and which one */
     int act, act_in, act_after;
+    int64_t seek_ns;
+    int act_on_complete;
     LnvAnim victim;
 } AnimUi;
 
@@ -44,6 +46,13 @@ static void uat_act(AnimUi *f, int in)
     case UA_DESTROY: lnv_anim_destroy(f->driver, f->victim); break;
     case UA_DESTROY_NODE: lnv_node_destroy(f->ui, f->node); break;
     case UA_PLAY: LNV_CHECK_OK(lnv_anim_play(f->driver, f->victim)); break;
+    case UA_SEEK_RO: LNV_CHECK_OK(lnv_anim_seek(f->driver, f->victim, f->seek_ns)); break;
+    case UA_FINISH_RO: LNV_CHECK_OK(lnv_anim_finish(f->driver, f->victim)); break;
+    case UA_CANCEL_RO: LNV_CHECK_OK(lnv_anim_cancel(f->driver, f->victim)); break;
+    case UA_FINISH_CANCEL_RO:
+        LNV_CHECK_OK(lnv_anim_finish(f->driver, f->victim));
+        LNV_CHECK_OK(lnv_anim_cancel(f->driver, f->victim));
+        break;
     case UA_ANIMATE:
         d = lnv_anim_desc_default();
         d.from = lnv_anim_value_f32(0.25f);
@@ -137,6 +146,10 @@ static void uat_on_complete(const LnvAnimCallbackInfo *info, void *user)
     AnimUi *f = (AnimUi *)user;
     LNV_UNUSED(info);
     f->completed++;
+    if (f->act_on_complete == UA_PLAY) {
+        f->act_on_complete = UA_NOTHING;
+        LNV_CHECK_OK(lnv_anim_play(f->driver, f->victim));
+    }
     uat_act(f, UA_IN_COMPLETE);
 }
 
@@ -1609,6 +1622,183 @@ static void test_fill_forwards_replace_and_transitions(void)
     }
 }
 
+/* KI-2066: seek, finish, and cancel during layout/draw must defer UI property/slot mutations and
+ * property_changed to the next update (lnv_uianim_run_late_) while still firing user callbacks synchronously. */
+static void test_seek_finish_cancel_while_read_only(void)
+{
+    /* 1. seek while read-only (paused animation so next step's clock alone would not re-emit). */
+    {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        int told;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        LNV_CHECK_OK(lnv_anim_pause(f.driver, h));
+        UAT_ANIM(&f, 0.5f, 1);
+
+        told = f.told;
+        f.victim = h;
+        f.seek_ns = 80 * LNV_NS_PER_MS;
+        f.act = UA_SEEK_RO;
+        f.act_in = UA_IN_MEASURE;
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_auto()));
+        uat_step(&f, 0);
+        LNV_CHECK_EQ_INT(f.act, UA_NOTHING);
+        UAT_ANIM(&f, 0.5f, 2); /* unchanged during layout */
+        LNV_CHECK_EQ_INT(f.told, told);
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+
+        uat_step(&f, 0);
+        UAT_ANIM(&f, 0.32f, 3);
+        LNV_CHECK_EQ_INT(f.told, told + 1);
+        uat_close(&f);
+    }
+
+    /* 2. finish while read-only: FILL_NONE, FILL_FORWARDS + AUTO_DESTROY, and finish-then-cancel. */
+    {
+        int mode;
+        for (mode = 0; mode < 4; ++mode) {
+            AnimUi f;
+            LnvAnimDesc d;
+            LnvAnim h = {0u};
+            int told;
+            LNV_REQUIRE(uat_open(&f));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+            uat_step(&f, 16);
+            d = uat_desc(&f);
+            if (mode == 1) {
+                d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+                d.flags |= LNV_ANIM_AUTO_DESTROY;
+            } else if (mode == 2) {
+                d.fill_mode = LNV_ANIM_FILL_BOTH;
+                d.delay_ns = 100 * LNV_NS_PER_MS;
+                d.flags |= LNV_ANIM_AUTO_DESTROY;
+            } else if (mode == 3) {
+                d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+            }
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            uat_step(&f, 0);
+            uat_step(&f, mode == 2 ? 150 : 50);
+            UAT_ANIM(&f, 0.5f, 10 + mode);
+
+            told = f.told;
+            f.victim = h;
+            f.act = (mode == 3) ? UA_FINISH_CANCEL_RO : UA_FINISH_RO;
+            f.act_in = UA_IN_MEASURE;
+            if (mode == 2) {
+                /* on_complete restarts the AUTO_DESTROY animation via lnv_anim_play. */
+                f.act_on_complete = UA_PLAY;
+            }
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_auto()));
+            uat_step(&f, 0);
+            LNV_CHECK_EQ_INT(f.act, UA_NOTHING);
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            if (mode == 3) LNV_CHECK_EQ_INT(f.cancelled, 1);
+            UAT_ANIM(&f, 0.5f, 20 + mode); /* unchanged during layout */
+            LNV_CHECK_EQ_INT(f.told, told);
+            LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+            if (mode == 1) LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_INVALID);
+
+            uat_step(&f, 10);
+            if (mode == 0 || mode == 3) {
+                UAT_BASE(&f, 30 + mode);
+                LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+                LNV_CHECK_EQ_INT(f.told, told + 1);
+            } else if (mode == 1) {
+                UAT_ANIM(&f, 0.2f, 31);
+                LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+                LNV_CHECK_EQ_INT(f.told, told + 1);
+            } else {
+                UAT_ANIM(&f, 0.8f, 32); /* restarted BACKWARDS animation during delay */
+                LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+                LNV_CHECK_EQ_INT(f.told, told + 1);
+                LNV_CHECK_OK(lnv_anim_cancel(f.driver, h));
+            }
+            uat_close(&f);
+        }
+    }
+
+    /* 3. cancel while read-only: running + AUTO_DESTROY, holding FILL_FORWARDS, and destroy UI before next update. */
+    {
+        int mode;
+        for (mode = 0; mode < 3; ++mode) {
+            AnimUi f;
+            LnvAnimDesc d;
+            LnvAnim h = {0u};
+            int told;
+            LNV_REQUIRE(uat_open(&f));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+            uat_step(&f, 16);
+            d = uat_desc(&f);
+            if (mode == 0 || mode == 2) d.flags |= LNV_ANIM_AUTO_DESTROY;
+            if (mode == 1) d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            uat_step(&f, 0);
+            uat_step(&f, mode == 1 ? 100 : 50);
+            UAT_ANIM(&f, mode == 1 ? 0.2f : 0.5f, 40 + mode);
+
+            told = f.told;
+            f.victim = h;
+            f.act = UA_CANCEL_RO;
+            f.act_in = UA_IN_MEASURE;
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_auto()));
+            uat_step(&f, 0);
+            LNV_CHECK_EQ_INT(f.act, UA_NOTHING);
+            LNV_CHECK_EQ_INT(f.cancelled, 1);
+            UAT_ANIM(&f, mode == 1 ? 0.2f : 0.5f, 50 + mode); /* unchanged during layout */
+            LNV_CHECK_EQ_INT(f.told, told);
+            LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+
+            if (mode != 2) {
+                uat_step(&f, 0);
+                UAT_BASE(&f, 60 + mode);
+                LNV_CHECK_EQ_INT(f.told, told + 1);
+                LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+            }
+            uat_close(&f);
+        }
+    }
+
+    /* 4. Synchronous cancel after read-only finish (draw phase) must supersede pending HOLD. */
+    {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        int told;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        UAT_ANIM(&f, 0.5f, 70);
+
+        told = f.told;
+        f.ui->in_draw = true;
+        LNV_CHECK_OK(lnv_anim_finish(f.driver, h));
+        f.ui->in_draw = false;
+        LNV_CHECK_EQ_INT(f.completed, 1);
+        UAT_ANIM(&f, 0.5f, 71);
+        LNV_CHECK_EQ_INT(f.told, told);
+
+        /* Cancel synchronously before the next update; next update must NOT resurrect the pending HOLD. */
+        LNV_CHECK_OK(lnv_anim_cancel(f.driver, h));
+        LNV_CHECK_EQ_INT(f.cancelled, 1);
+        UAT_BASE(&f, 72);
+        uat_step(&f, 0);
+        UAT_BASE(&f, 73);
+        uat_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.destroy", test_destroy},
     {"ui.anim.destroy_other_values", test_destroy_other_values},
@@ -1636,5 +1826,6 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.events_of_values_in_between", test_events_of_values_in_between},
     {"ui.anim.recycled_callback_reentry_no_leak", test_recycled_callback_reentry_no_leak},
     {"ui.anim.fill_forwards_replace_and_transitions", test_fill_forwards_replace_and_transitions},
+    {"ui.anim.seek_finish_cancel_while_read_only", test_seek_finish_cancel_while_read_only},
 };
 LNV_TEST_SUITE_COUNT(ui_anim);

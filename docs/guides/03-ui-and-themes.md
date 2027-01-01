@@ -151,7 +151,7 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 ## 3.3 命令、快捷键与弹出层
 
 - 通过 `lnv_ui_command_create` 注册命名命令与快捷键，通过 `lnv_ui_find_command(ui, "window.close", scope, &cmd)` 按作用域链查找（`Lunivect::App` 自动注册 `window.minimize` / `window.maximize` / `window.close`）；
-- `Menu`、`Dialog`、`Tooltip` 均走统一的弹出层系统，自动从锚点（无锚点时从根节点）继承主题、字体与 RTL 方向。
+- `Menu`、`Dialog`、`Tooltip` 均走统一的弹出层系统，自动从锚点（无锚点时从根节点）继承主题、字体与 RTL 方向；`LNV_POPUP_BELOW` 与 `LNV_POPUP_ABOVE` 统一对齐锚点的起始边（LTR 对齐左边，RTL 对齐右边）。
 
 ## 3.4 大列表虚拟化（`ListView`）
 
@@ -911,6 +911,7 @@ static void spin(LnvUi *ui, LnvNode icon) /* 转一圈半：rotate 是数，不�
   - `lnv_tool_bar_item_desc_default()`（`LnvToolBarItemDesc`）
   - `lnv_status_section_desc_default()`（`LnvStatusSectionDesc`——特别注意：`visible` 默认为 `true`，如果直接清零忘了设 `visible = true`，整段状态栏分区会看不见）
 - **`onTabCloseRequested` 和 `onPanelClose` 是一回事**：`TabView` 的 `onTabCloseRequested`（`LNV_UI_EVENT_TAB_CLOSE_REQUESTED`）与 `DockSpace` 的 `onPanelClose`（`LNV_UI_EVENT_PANEL_CLOSE`）语义完全相同——两者都在用户点击关闭钮、中键或按关闭快捷键时发出请求，**控件不会自动删掉页或面板**，由应用在回调里确认未保存内容后再决定是否销毁页或调用 `lnv_dock_space_remove_panel`。因已有代码在使用，两个事件名都保留。
+- **菜单助记键与内置翻译文案**：`Menu` 与 `MenuBar` 均支持标题中用 `&` 标出的助记键（唯一匹配直接触发，重复匹配在候选间循环；无助记键的项按首字母导航），下划线仅在由键盘打开菜单时绘制。要显示 `&` 本身就写 `&&`；后面是空格的 `&` 不用改，`Save & Exit` 照原样显示。**文件名、歌名这类不是自己写的文字放进 `MenuItem` 之前，把每个 `&` 换成 `&&`**，否则 `R&D` 会显示成 `RD`。`ToolBar` 与 `CommandPalette` 的提示文本已纳入内置表（`LNV_UI_STR_TOOLBAR_MORE`、`LNV_UI_STR_PALETTE_PROMPT`、`LNV_UI_STR_PALETTE_EMPTY`、`LNV_UI_STR_PALETTE_COUNT`、`LNV_UI_STR_PALETTE_SEARCH`），可通过 `lnv_ui_set_string_overrides` 覆写。
 
 ```c
 #include "lunivect/ui_pro.h"

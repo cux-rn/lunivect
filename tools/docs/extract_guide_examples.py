@@ -118,9 +118,16 @@ static void my_host_request_frame(void *user)
 """
 
 
+# Its code is pieces of whole programs: examples/android-app, which the Android build compiles; tools/android/test_package_aar.py
+# compares the two.
+WHOLE_PROGRAMS = ("10-android-app.md",)
+
+
 def extract_guide_snippets(guides_dir):
     snippets = []
     for p in sorted(guides_dir.glob("*.md")):
+        if p.name in WHOLE_PROGRAMS:
+            continue
         text = p.read_text(encoding="utf-8")
         for idx, m in enumerate(FENCE_C_RE.finditer(text)):
             raw = textwrap.dedent(m.group(1)).rstrip()

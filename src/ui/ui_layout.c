@@ -26,6 +26,9 @@ typedef struct LnvUiScrollViewState_ {
                                   * inside the border, as they belong into the padding */
     bool bars[2];                /* x, y */
     bool overlay;
+    LnvVec2 pending_scroll;      /* unclamped target from lnv_scroll_view_scroll_to while layout is pending (KI-322) */
+    bool has_pending_scroll;
+    bool pending_animate;
 } LnvUiScrollViewState_;
 
 #define LNV_UI_LAY_MEASURED_    0x01u
@@ -1806,7 +1809,10 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     }
     sv->insets = ins;
     sv->viewport_size = lnv_vec2(r.w, r.h);
-    if (cn == NULL) return;
+    if (cn == NULL) {
+        sv->has_pending_scroll = false;
+        return;
+    }
     avail = lnv_vec2(fmaxf(0.0f, r.w - ins.left - ins.right), fmaxf(0.0f, r.h - ins.top - ins.bottom));
     if (space > 0.0f && ((sv->bars[1] && sx == 0u) || (sv->bars[0] && sy == 0u))) {
         LnvConstraints cc; /* what cannot scroll has to fit beside the bar */
@@ -1826,6 +1832,27 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     off.x = lnv_lay_clamp_(off.x, 0.0f, max_x);
     off.y = lnv_lay_clamp_(off.y, 0.0f, max_y);
     over = lnv_uiscroll_over_(ui, n->self_handle);
+    if (sv->has_pending_scroll) {
+        bool user_moving = lnv_uiscroll_left_(ui, n->self_handle, 0) != 0.0 ||
+                           lnv_uiscroll_left_(ui, n->self_handle, 1) != 0.0 ||
+                           lnv_uiscroll_glides_(ui, n->self_handle) || over.x != 0.0f || over.y != 0.0f;
+        LnvVec2 goal = lnv_vec2(lnv_lay_clamp_(sv->pending_scroll.x, 0.0f, max_x),
+                                lnv_lay_clamp_(sv->pending_scroll.y, 0.0f, max_y));
+        bool want_anim = sv->pending_animate;
+        sv->has_pending_scroll = false;
+        if (!user_moving) {
+            if (want_anim && lnv_uiscroll_to_(ui, n->self_handle, lnv_vec2(goal.x - off.x, goal.y - off.y), false)) {
+                /* smooth motion starts from current `off` toward `goal` */
+            } else {
+                off = goal;
+                if (lnv_uiscroll_write_(ui, n->self_handle, off)) {
+                    n = lnv_ui_get_node_(ui, self->node);
+                    sv = lnv_scroll_state_(ui, n);
+                    if (sv == NULL) return;
+                }
+            }
+        }
+    }
     sv->laid = lnv_vec2(off.x + over.x, off.y + over.y);
 
     lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x + ins.left - off.x - over.x, r.y + ins.top - off.y - over.y,
@@ -1900,8 +1927,11 @@ static void lnv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollR
 
 static LnvResult lnv_scroll_place_(LnvUi *ui, LnvNode scroll_view, LnvVec2 from, LnvVec2 to)
 {
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, scroll_view);
+    LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, n);
     LnvValue v;
     LnvResult r;
+    if (sv != NULL) sv->has_pending_scroll = false;
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_POINT;
     v.u.vec2 = to;
@@ -1922,8 +1952,10 @@ static LnvResult lnv_scroll_place_(LnvUi *ui, LnvNode scroll_view, LnvVec2 from,
 static void lnv_scroll_by_(LnvUi *ui, LnvNode scroll_view, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, scroll_view);
+    LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, n);
     LnvVec2 max, from, to;
     if (n == NULL) return;
+    if (sv != NULL) sv->has_pending_scroll = false;
     max = lnv_scroll_max_(ui, n);
     from = lnv_scroll_get_offset_(ui, n);
     to.x = lnv_lay_clamp_(lnv_lay_clamp_(from.x, 0.0f, max.x) + (float)delta[0], 0.0f, max.x);
@@ -2037,9 +2069,17 @@ static const LnvUiCallbacksShort_ lnv_cb_absolute_ = {(uint32_t)sizeof(LnvUiCall
 static const LnvUiCallbacksShort_ lnv_cb_dock_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
                                                   NULL, NULL, lnv_dock_measure_, lnv_dock_arrange_,
                                                   NULL, NULL, NULL, NULL, NULL};
+static void lnv_scroll_on_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop == LNV_PROP_SCROLL_OFFSET && self->ui->scroll_write_depth == 0u) {
+        LnvUiScrollViewState_ *sv = lnv_scroll_state_(self->ui, lnv_ui_get_node_(self->ui, self->node));
+        if (sv != NULL) sv->has_pending_scroll = false;
+    }
+}
+
 static const LnvUiCallbacksSem_ lnv_cb_scroll_ = {(uint32_t)sizeof(LnvUiCallbacksSem_),
                                                     NULL, NULL, lnv_scroll_measure_, lnv_scroll_arrange_,
-                                                    NULL, NULL, NULL, NULL, NULL,
+                                                    NULL, NULL, NULL, lnv_scroll_on_prop_changed_, NULL,
                                                     NULL, lnv_scroll_semantic_info_, lnv_scroll_semantic_action_,
                                                     NULL, NULL};
 
@@ -2477,9 +2517,10 @@ void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect 
 LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offset, bool animate)
 {
     LnvUiNode_ *n;
-    const LnvUiScrollViewState_ *sv;
+    LnvUiScrollViewState_ *sv;
     LnvVec2 clamped, from;
     LnvResult r;
+    bool content_pending;
 
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_scroll_view_scroll_to");
@@ -2494,6 +2535,29 @@ LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offs
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_view_scroll_to: node is not a ScrollView");
     }
 
+    content_pending = !n->layout.has_arranged ||
+                      (n->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SUBTREE_STYLE)) != 0u;
+    if (content_pending) {
+        bool would_clamp = !n->layout.has_arranged;
+        if (!would_clamp && (sv->viewport_size.x > 0.0f || sv->viewport_size.y > 0.0f)) {
+            float max_x = fmaxf(0.0f, sv->content_size.x - sv->viewport_size.x);
+            float max_y = fmaxf(0.0f, sv->content_size.y - sv->viewport_size.y);
+            would_clamp = (offset.x > max_x || offset.y > max_y);
+        } else if (!would_clamp) {
+            would_clamp = true;
+        }
+        if (would_clamp) {
+            /* Content is waiting for layout and old bounds would clip target: clamp after layout (KI-322). */
+            sv->pending_scroll = lnv_vec2(fmaxf(0.0f, offset.x), fmaxf(0.0f, offset.y));
+            sv->has_pending_scroll = true;
+            sv->pending_animate = animate;
+            lnv_uiscroll_stop_(ui, scroll_view);
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE);
+            return LNV_OK;
+        }
+    }
+
+    sv->has_pending_scroll = false;
     if (sv->viewport_size.x > 0.0f || sv->viewport_size.y > 0.0f) {
         float max_x = fmaxf(0.0f, sv->content_size.x - sv->viewport_size.x);
         float max_y = fmaxf(0.0f, sv->content_size.y - sv->viewport_size.y);
@@ -2602,13 +2666,62 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 tb.x -= by.x;
                 tb.y -= by.y;
             } else {
-                /* A row of a list that is beyond its edge: the page does not go after what is not seen there either. */
                 const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, anc->class_slot);
-                if (cls != NULL && cls->hooks != NULL && cls->hooks->scroll_range != NULL) {
+                const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
+                if (hooks != NULL && hooks->scroll_range != NULL) {
                     const LnvRect awb = lnv_uilay_compute_window_bounds_(ui, anc);
-                    const float x0 = fmaxf(tb.x, awb.x), y0 = fmaxf(tb.y, awb.y);
-                    const float x1 = fminf(tb.x + tb.w, awb.x + awb.w), y1 = fminf(tb.y + tb.h, awb.y + awb.h);
-                    tb = x1 > x0 && y1 > y0 ? lnv_rect(x0, y0, x1 - x0, y1 - y0) : awb;
+                    if (hooks->clips_children && hooks->scroll_by != NULL) {
+                        /* Scroll any scrollable container (ListView/TreeView/TableView/PropertyGrid/Menu) to nearest (KI-341). */
+                        LnvRect vp, ca;
+                        LnvUiScrollRange_ range;
+                        LnvThickness ins = lnv_uiscroll_insets_(ui, anc);
+                        double dx_phys, dx, dy;
+                        if (hooks->child_area != NULL && hooks->child_area(ui, anc, &ca)) {
+                            vp = lnv_rect(awb.x + ca.x, awb.y + ca.y, ca.w, ca.h);
+                        } else {
+                            LnvThickness inset;
+                            lnv_lay_node_insets_(ui, anc, &inset);
+                            vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
+                                          fmaxf(0.0f, awb.w - (inset.left + inset.right)),
+                                          fmaxf(0.0f, awb.h - (inset.top + inset.bottom)));
+                            if (hooks->scroll_bars != NULL) {
+                                LnvUiScrollBars_ sb;
+                                memset(&sb, 0, sizeof(sb));
+                                hooks->scroll_bars(ui, anc, &sb);
+                                if (!sb.overlay) {
+                                    if (sb.shown[1] && ins.right <= 0.0f) vp.w = fmaxf(0.0f, vp.w - LNV_W_SCROLLBAR_THICKNESS);
+                                    if (sb.shown[0] && ins.bottom <= 0.0f) vp.h = fmaxf(0.0f, vp.h - LNV_W_SCROLLBAR_THICKNESS);
+                                }
+                            }
+                        }
+                        vp = lnv_uiscroll_inside_(vp, ins);
+                        memset(&range, 0, sizeof(range));
+                        hooks->scroll_range(ui, anc, &range);
+                        dx_phys = lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
+                        dx = range.from_right ? -dx_phys : dx_phys;
+                        if (dx < -range.back[0]) dx = -range.back[0];
+                        if (dx > range.forward[0]) dx = range.forward[0];
+                        dy = lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
+                        if (dy < -range.back[1]) dy = -range.back[1];
+                        if (dy > range.forward[1]) dy = range.forward[1];
+                        if (dx != 0.0 || dy != 0.0) {
+                            if (!(animate && lnv_uiscroll_to_(ui, anc_h, lnv_vec2((float)dx, (float)dy), false))) {
+                                double delta[2];
+                                delta[0] = dx;
+                                delta[1] = dy;
+                                hooks->scroll_by(ui, anc_h, delta);
+                            }
+                            tb.x += range.from_right ? (float)dx : -(float)dx;
+                            tb.y -= (float)dy;
+                        } else {
+                            lnv_uiscroll_stop_(ui, anc_h);
+                        }
+                    }
+                    {
+                        const float x0 = fmaxf(tb.x, awb.x), y0 = fmaxf(tb.y, awb.y);
+                        const float x1 = fminf(tb.x + tb.w, awb.x + awb.w), y1 = fminf(tb.y + tb.h, awb.y + awb.h);
+                        tb = x1 > x0 && y1 > y0 ? lnv_rect(x0, y0, x1 - x0, y1 - y0) : awb;
+                    }
                 }
             }
         }

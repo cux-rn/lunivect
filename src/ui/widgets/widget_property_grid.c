@@ -1281,6 +1281,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         LnvRect in = lnv_uiscroll_inside_(bounds, ins); /* not behind what floats over the rows */
         if (ins.bottom <= 0.0f) in.h = fmaxf(0.0f, bounds.h - ins.top);
         else in.h = fmaxf(0.0f, list_h - ins.top - ins.bottom);
+        if (st->bar) in.w = fmaxf(0.0f, in.w - LNV_W_SCROLLBAR_THICKNESS); /* leave room for right scrollbar (KI-343) */
         lnv_wpg_measure_hover_tip_(self->ui, n, st, hover_tip_text, in.w);
         tw = fminf(fmaxf(24.0f, in.w - 12.0f), ceilf(st->tip_tc.measured_w) + 14.0f);
         th = fminf(fmaxf(22.0f, in.h - 4.0f), fmaxf(22.0f, ceilf(st->tip_tc.measured_h) + 8.0f));
@@ -1296,9 +1297,12 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         tip_s.align = LNV_STROKE_INSIDE;
         lnv_canvas_stroke_rounded_rect(canvas, lnv_rect(tx, ty, tw, th), lnv_corner_radii(4.0f), &tip_s,
                                        &p_border_strong);
-        lnv_w_text_cache_draw_(self->ui, canvas, &st->tip_tc,
-                               lnv_vec2(tx + 7.0f, ty + fmaxf(0.0f, (th - st->tip_tc.measured_h) * 0.5f)),
-                               lnv_rect(tx + 4.0f, ty, fmaxf(0.0f, tw - 8.0f), th), true, text_c);
+        {
+            float text_off_y = fmaxf(0.0f, (th - st->tip_tc.measured_h) * 0.5f);
+            lnv_w_text_cache_draw_in_(
+                self->ui, canvas, &st->tip_tc,
+                lnv_rect(tx + 7.0f, ty + text_off_y, fmaxf(0.0f, tw - 14.0f), fmaxf(0.0f, th - text_off_y)), text_c);
+        }
     }
 
     memset(&outer_s, 0, sizeof(outer_s));
@@ -1414,7 +1418,8 @@ bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row
     (void)lnv_w_text_cache_measure_(ui, n, &st->rows[st->hovered_row].name_tc, &tp);
     if (out_name_truncated != NULL) *out_name_truncated = st->rows[st->hovered_row].name_tc.truncated;
     if (st->rows[st->hovered_row].name_tc.truncated) {
-        lnv_wpg_measure_hover_tip_(ui, n, st, label, rows.w + st->bar_space);
+        lnv_wpg_measure_hover_tip_(ui, n, st, label,
+                                   fmaxf(0.0f, rows.w + st->bar_space - (st->bar ? LNV_W_SCROLLBAR_THICKNESS : 0.0f)));
         if (out_tip_truncated != NULL) *out_tip_truncated = st->tip_tc.truncated;
         if (out_tip_lines != NULL && st->tip_tc.layout != NULL) {
             LnvTextMetrics tm;

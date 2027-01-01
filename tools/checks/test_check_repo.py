@@ -418,6 +418,16 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/guides/own_filter.md:1: unknown API identifier 'lnv_not_there'")
         (self.t.root / "docs/guides/own_filter.md").unlink()
 
+        # So are the Java classes that a manifest names, and the library of GameActivity.
+        self.t.write("docs/guides/android.md", "`org.lunivect.platform.LnvThing`, `lnv_agdk`\n")
+        self.assertFlags("docs/guides/android.md:1: unknown API identifier 'LnvThing'")
+        self.t.write("src/platform/android/java/org/lunivect/platform/LnvThing.java", "/* LnvOther */\npublic final class LnvThing {}\n")
+        self.t.write("third_party/CMakeLists.txt", "add_library(lnv_agdk STATIC a.c)\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("docs/guides/android.md", "`LnvOther`\n")
+        self.assertFlags("docs/guides/android.md:1: unknown API identifier 'LnvOther'")
+        (self.t.root / "docs/guides/android.md").unlink()
+
         # So is the function that compiles .svg files, but not what its file only talks about.
         self.t.write("docs/guides/icons.md", "`lnv_add_svg(my-app)`\n")
         self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_add_svg'")

@@ -889,8 +889,8 @@ LNV_INLINE LnvBindingDesc lnv_binding_desc_default(void)
 /* ==== Popup / Overlay Types (RFC-0011 §10) =================================================== */
 
 typedef uint32_t LnvPopupPlacement;
-#define LNV_POPUP_BELOW 0u            /* begins at the leading edge of the anchor: from right to left at its right edge */
-#define LNV_POPUP_ABOVE 1u
+#define LNV_POPUP_BELOW 0u            /* below anchor, aligned to its leading edge (left in LTR, right in RTL) */
+#define LNV_POPUP_ABOVE 1u            /* above anchor, aligned to its leading edge (left in LTR, right in RTL) */
 #define LNV_POPUP_START 2u            /* left in LTR */
 #define LNV_POPUP_END 3u
 #define LNV_POPUP_CENTER 4u           /* centered in the viewport (dialogs) */
@@ -1681,6 +1681,8 @@ LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, 
 /**
  * Scroll `scroll_view` to `offset` (clamped to valid scroll bounds, RFC-0011 §5.3).
  * When `animate` is true (and reduced motion is off), smoothly animates `scrollOffset` on the UI clock.
+ * While the content has changed and is not laid out yet, the bounds are not known: then `scrollOffset` keeps its value
+ * until the next layout, which clamps `offset` to the new bounds and goes there. A scroll by the user before that wins.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Updates `scrollOffset` property or starts an animation owned by `ui`.
  * @thread owner-thread
@@ -2694,12 +2696,18 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_MOVE_DOWN     27u /* "Move down"  — one place towards the last row */
 #define LNV_UI_STR_EXPAND        28u /* "Expand" */
 #define LNV_UI_STR_COLLAPSE      29u /* "Collapse" */
+/* ToolBar & CommandPalette built-in strings (KI-353) */
+#define LNV_UI_STR_TOOLBAR_MORE   30u /* "More toolbar items"   — ToolBar overflow button accessible name */
+#define LNV_UI_STR_PALETTE_PROMPT 31u /* "Type a command..."    — CommandPalette search input placeholder */
+#define LNV_UI_STR_PALETTE_EMPTY  32u /* "No matching commands" — CommandPalette empty state text & live announcement */
+#define LNV_UI_STR_PALETTE_COUNT  33u /* "Results: {0}"         — CommandPalette live announcement of result count */
+#define LNV_UI_STR_PALETTE_SEARCH 34u /* "Searching..."         — CommandPalette async provider searching status */
 /* What something is, where the system does not say it itself (Android; RFC-0059 §5.3) */
-#define LNV_UI_STR_LINK          30u /* "Link" */
-#define LNV_UI_STR_TAB           31u /* "Tab"        — one of several pages; not the key */
+#define LNV_UI_STR_LINK          35u /* "Link" */
+#define LNV_UI_STR_TAB           36u /* "Tab"        — one of several pages; not the key */
 /* The rows of a TableView are in the order of this column */
-#define LNV_UI_STR_SORTED_UP     32u /* "Sorted ascending" */
-#define LNV_UI_STR_SORTED_DOWN   33u /* "Sorted descending" */
+#define LNV_UI_STR_SORTED_UP     37u /* "Sorted ascending" */
+#define LNV_UI_STR_SORTED_DOWN   38u /* "Sorted descending" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

@@ -157,7 +157,7 @@ dependencies {
 ```
 
 - `prefab true` 让 CMake 找得到 AAR 里的库。
-- `-DANDROID_STL=c++_static` 不能少：入口那一小块是 C++ 写的。
+- 入口那一小块是 C++ 写的，用 `c++_static`。Lunivect 1.0 不支持 `c++_shared`，换成它安装包还会大 0.4 MB。
 - 不要再加 `androidx.games:games-activity`：AAR 里已经有一份 `GameActivity`，两份会撞上。
 - `useLegacyPackaging = true` 是因为 Android Gradle Plugin 8.5.1 以前的版本不会把库按 16 KB 对齐放进安装包。用 8.5.1 或更新时删掉这一段。
 
@@ -224,7 +224,7 @@ target_link_options(hello PRIVATE
     "-Wl,-z,max-page-size=16384")
 ```
 
-`LINKER_LANGUAGE CXX` 和 `project` 里的 `CXX` 不能少，原因同上。
+`LINKER_LANGUAGE CXX` 和 `project` 里的 `CXX` 不能少，程序自己是 C 写的也一样。
 
 ## 10.3 程序
 
@@ -709,7 +709,14 @@ static bool on_event(void *user, LnvApp *app, const LnvEvent *event)
 
 ## 10.8 体积
 
-`hello` 的发布版 APK 是 **9.9 MB**，里面有两份库：`arm64-v8a` 给手机，`x86_64` 给模拟器。一份 `liblunivect.so` 在包里占 4.4 MB，装到手机上是 9.7 MB；你自己的代码和入口不到 0.1 MB，Java 和资源约 0.7 MB。
+`hello` 的发布版 APK：
+
+| | 大小 |
+|---|---:|
+| 只有 `arm64-v8a`（`abiFilters` 里删掉 `'x86_64'`） | **5.3 MB** |
+| 照上面写的，多一份给模拟器的 `x86_64` | 9.9 MB |
+
+5.3 MB 里 `liblunivect.so` 占 4.4 MB（装到手机上是 9.7 MB），你自己的代码和入口不到 0.1 MB，Java 和资源约 0.7 MB。
 
 AAR 里是整个 Lunivect，用不到的部分也在。上架用 App Bundle（10.9），商店只把一种处理器的那份发给手机。想更小，直接编源码（10.10）。
 
@@ -752,11 +759,12 @@ AAR 里是整个 Lunivect，用不到的部分也在。上架用 App Bundle（10
 
 | 看到的 | 原因 |
 |---|---|
-| CMake：`Could not find a package configuration file provided by "lunivect"` | `libs/lunivect.aar` 不在，或者 `build.gradle` 里没有 `prefab true` |
-| `User is using a static STL but library requires a shared STL`、`undefined symbol: operator new` | 没有写 `-DANDROID_STL=c++_static`，或者 CMake 里少了 `CXX` |
+| Gradle：`Failed to transform lunivect.aar` | `libs/lunivect.aar` 不在 |
+| CMake：`Could not find a package configuration file provided by "lunivect"` | `build.gradle` 里没有 `prefab true` |
+| Gradle：`Expected output file at … libhello.so for target hello but there was none` | CMake 的 `project` 里少了 `CXX` |
 | `Duplicate class com.google.androidgamesdk…` | 又加了 `androidx.games:games-activity`，删掉 |
 | 打开就退出，日志有 `You need to use a Theme.AppCompat theme` | 清单里的主题不对 |
-| 打开就退出，日志有 `Unable to find native library` | `android.app.lib_name` 和 CMake 里库的名字不一样 |
+| 打开就退出，日志有 `unable to find native library lib….so` | `android.app.lib_name` 和 CMake 里库的名字不一样 |
 | 打开就退出，日志有 `No implementation found for … initializeNativeCode` | CMake 里少了 `-Wl,-u,…` 那两行 |
 | 打开后马上回到桌面，日志里只有 `Lunivect` 的错误 | `lnv_android_main` 返回了：上面那一行就是原因。常见的是控件没有登记 |
 | 日志有 `the program has no class org.lunivect…` | 自己编源码时没有加 Java 类（10.10） |

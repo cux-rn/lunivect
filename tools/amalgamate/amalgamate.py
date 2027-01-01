@@ -573,7 +573,7 @@ def generate(profile, out_root, commit):
              f"third_party: {' '.join(sorted(dep_dirs)) or '(none)'}\n\n"
              "Building (C17 or C++17; no CMake needed):\n"
              "  - Compile lunivect.c. Put this directory on the include path.\n"
-             "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio).\n")
+             "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio); on Android liblog too.\n")
     if "gpu" in modules:
         notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c and\n"
                   "    backends/lunivect_gpu_dcomp_win32.cpp (C++17); link d3d11, dxgi, dxguid (dcomp.dll is loaded dynamically).\n"

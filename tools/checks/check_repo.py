@@ -568,6 +568,12 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     svg_cmake = root / "cmake" / "LunivectSvg.cmake"        # installed: its function is for applications, too
     if svg_cmake.is_file():
         idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", svg_cmake.read_text(encoding="utf-8", errors="replace"), re.M))
+    # An Android application names these in its manifest and its CMakeLists.txt.
+    for p in (root / "src" / "platform" / "android" / "java").rglob("*.java"):
+        idents.update(re.findall(r"^public (?:final )?class (Lnv\w+)", p.read_text(encoding="utf-8", errors="replace"), re.M))
+    third_party = root / "third_party" / "CMakeLists.txt"
+    if third_party.is_file():
+        idents.update(re.findall(r"^\s*add_library\((lnv_agdk)\b", third_party.read_text(encoding="utf-8", errors="replace"), re.M))
     return idents
 
 

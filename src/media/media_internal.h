@@ -225,7 +225,6 @@ typedef struct LnvMediaReader_ {
     /* For lnv_mp4_stream_read_: where the types of the `trak` boxes of an MP4 file are, and those of the `edts` boxes in
      * them (0: none), and the length in `mvhd`. */
     uint32_t            mp4_trak_count;
-    bool                mp4_fragmented;   /* its other parts refer to all the tracks: leave them */
     int64_t             mp4_trak_at[LNV_MEDIA_MAX_TRACKS];
     int64_t             mp4_edts_at[LNV_MEDIA_MAX_TRACKS];
     int64_t             mp4_length_at;    /* 0: leave it as it is */

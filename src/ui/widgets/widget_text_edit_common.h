@@ -87,6 +87,7 @@ bool lnv_te_is_context_menu_key_(LnvKey key, LnvKeyMods mods);
 
 bool lnv_te_reserve_buf_(const LnvAllocator *alloc, char **buf, size_t *cap, size_t need);
 size_t lnv_te_clamp_utf8_boundary_(const char *s, size_t len, size_t off);
+size_t lnv_te_clamp_grapheme_boundary_(const char *s, size_t len, size_t off);
 uint32_t lnv_te_count_cps_(const char *s, size_t len);
 
 /* Sanitize arbitrary bytes to valid UTF-8 (invalid sequences -> U+FFFD), optionally stripping

@@ -2830,6 +2830,181 @@ static void test_media_video_win_mf_edit_lists(void)
     free(data);
 }
 
+/* KI-378: fragmented MP4 (`moov` contains `mvex`) with two video tracks must hide the other tracks
+ * from Windows MF so track 0 never plays track 1's pictures; if MF cannot open fragments after hiding
+ * the other track it must return LNV_ERR_UNSUPPORTED rather than playing the wrong track. */
+static void test_media_video_win_mf_mvex_two_tracks(void)
+{
+    static const EditCase_ cases[2] = {{0u, 0u, 0u}, {0u, 0u, 0u}};
+    static const uint32_t ids[2][2] = {{1u, 2u}, {2u, 1u}};
+    wchar_t tmp_dir[MAX_PATH];
+    wchar_t wpath[MAX_PATH];
+    LnvContext *ctx = NULL;
+    EditFile_ f, other;
+    uint8_t *data = (uint8_t *)malloc(1u << 20), *data2 = (uint8_t *)malloc(1u << 20);
+    FILE *fp;
+    uint32_t v, k, n;
+
+    LNV_REQUIRE(data != NULL && data2 != NULL);
+    LNV_REQUIRE(GetTempPathW(MAX_PATH, tmp_dir) > 0u);
+    swprintf(wpath, MAX_PATH, L"%slnv_mvex_h264_%lu.mp4", tmp_dir, (unsigned long)GetCurrentProcessId());
+    LNV_REQUIRE(synth_win_h264_mp4_(wpath));
+    memset(&f, 0, sizeof(f));
+    fp = _wfopen(wpath, L"rb");
+    LNV_REQUIRE(fp != NULL);
+    f.size = fread(data, 1u, 1u << 20, fp);
+    (void)fclose(fp);
+    (void)DeleteFileW(wpath);
+    f.data = data;
+    f.pictures = 30u;
+    f.step_ms = 1000.0 / 30.0;
+    {
+        size_t ctts = ed_table_(data, f.size, "ctts");
+        size_t mdhd = ed_find_(data, ed_find_(data, 0u, f.size, "moov") + 8u, f.size, "trak");
+        mdhd = ed_find_(data, mdhd + 8u, f.size, "mdia");
+        mdhd = ed_find_(data, mdhd + 8u, f.size, "mdhd");
+        LNV_REQUIRE(ctts != 0u && mdhd != 0u);
+        f.first_ms = (double)ed_rd32_(data + ctts + 20u) * 1000.0 / (double)ed_rd32_(data + mdhd + 20u);
+    }
+
+    LNV_REQUIRE(synth_win_h264_mp4_from_(wpath, 2u, 64u));
+    other = f;
+    fp = _wfopen(wpath, L"rb");
+    LNV_REQUIRE(fp != NULL);
+    other.size = fread(data2, 1u, 1u << 20, fp);
+    (void)fclose(fp);
+    (void)DeleteFileW(wpath);
+    other.data = data2;
+    other.number0 = 2u;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (v = 0u; v < 4u; ++v) {
+        const EditFile_ *ef[2];
+        uint8_t *d[2], *both, *with_mvex;
+        size_t sz[2] = {0u, 0u}, total = 0u, moov;
+        LnvMediaSource *src = NULL;
+        const int failed = lnv_test_current_failed();
+        const uint32_t id0 = ids[v >> 1u][0], id1 = ids[v >> 1u][1];
+
+        ef[0] = (v & 1u) != 0u ? &other : &f;
+        ef[1] = (v & 1u) != 0u ? &f : &other;
+        for (k = 0u; k < 2u; ++k) {
+            d[k] = ed_make_(ef[k], &cases[k], &sz[k]);
+            LNV_REQUIRE(d[k] != NULL);
+        }
+        both = ed_merge_(d[0], sz[0], id0, d[1], sz[1], id1, &total);
+        LNV_REQUIRE(both != NULL);
+
+        /* Append an `mvex` box containing `trex` entries for both tracks inside `moov`. */
+        with_mvex = (uint8_t *)malloc(total + 72u);
+        LNV_REQUIRE(with_mvex != NULL);
+        memcpy(with_mvex, both, total);
+        moov = ed_find_(with_mvex, 0u, total, "moov");
+        LNV_REQUIRE(moov != 0u && moov + ed_rd32_(with_mvex + moov) == total);
+        {
+            uint8_t *p = with_mvex + total;
+            memset(p, 0, 72u);
+            ed_be32_(p, 72u); memcpy(p + 4u, "mvex", 4u);
+            ed_be32_(p + 8u, 32u); memcpy(p + 12u, "trex", 4u);
+            ed_be32_(p + 20u, id0); ed_be32_(p + 24u, 1u);
+            ed_be32_(p + 40u, 32u); memcpy(p + 44u, "trex", 4u);
+            ed_be32_(p + 52u, id1); ed_be32_(p + 56u, 1u);
+            ed_be32_(with_mvex + moov, ed_rd32_(with_mvex + moov) + 72u);
+        }
+        total += 72u;
+
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, with_mvex, total, NULL, &src) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_video_track_count(src) == 2u);
+        for (k = 0u; k < 2u; ++k) {
+            LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+            LnvMediaVideoDecoder *dec = NULL;
+            LnvResult cr;
+            desc.prefer_hardware = false;
+            desc.track_index = k;
+            cr = lnv_media_video_decoder_create(src, &desc, &dec);
+            LNV_CHECK_EQ_INT(cr, LNV_OK);
+            if (cr == LNV_OK) {
+                for (n = 0u; n < 4u; ++n) {
+                    ed_check_next_(dec, ef[k], n, ef[k]->first_ms + (double)n * ef[k]->step_ms, 0.0, 1e9);
+                }
+                LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, (int64_t)((ef[k]->first_ms + 20.0 * ef[k]->step_ms) * 1e6),
+                                                          LNV_MEDIA_SEEK_EXACT, NULL));
+                ed_check_next_(dec, ef[k], 20u, ef[k]->first_ms + 20.0 * ef[k]->step_ms, 0.0, 1e9);
+                lnv_media_video_decoder_destroy(dec);
+            }
+        }
+
+        /* Also test a real `moof`+`mdat` fragment carrying `traf` boxes for BOTH track IDs after `moov`:
+         * hiding the unwanted track must still decode the requested track or fail with LNV_ERR_UNSUPPORTED,
+         * never decode the wrong track. */
+        if (v < 2u) {
+            const size_t stco0 = ed_table_(d[0], sz[0], "stco"), stsz0 = ed_table_(d[0], sz[0], "stsz");
+            const size_t stco1 = ed_table_(d[1], sz[1], "stco"), stsz1 = ed_table_(d[1], sz[1], "stsz");
+            const uint32_t off0 = ed_rd32_(d[0] + stco0 + 16u), len0 = ed_rd32_(d[0] + stsz0 + 20u);
+            const uint32_t off1 = ed_rd32_(d[1] + stco1 + 16u), len1 = ed_rd32_(d[1] + stsz1 + 20u);
+            const size_t moof_sz = 152u;
+            const size_t frag_total = total + moof_sz + 8u + (size_t)len0 + (size_t)len1;
+            uint8_t *frag = (uint8_t *)malloc(frag_total);
+            LnvMediaSource *fsrc = NULL;
+            LNV_REQUIRE(frag != NULL && (size_t)off0 + len0 <= sz[0] && (size_t)off1 + len1 <= sz[1]);
+            memcpy(frag, with_mvex, total);
+            {
+                uint8_t *p = frag + total;
+                memset(p, 0, moof_sz + 8u);
+                ed_be32_(p, (uint32_t)moof_sz); memcpy(p + 4u, "moof", 4u);
+                ed_be32_(p + 8u, 16u); memcpy(p + 12u, "mfhd", 4u); ed_be32_(p + 20u, 1u);
+                /* traf 0 (track id0) */
+                ed_be32_(p + 24u, 64u); memcpy(p + 28u, "traf", 4u);
+                ed_be32_(p + 32u, 24u); memcpy(p + 36u, "tfhd", 4u);
+                ed_be32_(p + 40u, 0x00020020u); ed_be32_(p + 44u, id0); ed_be32_(p + 48u, 0x02000000u);
+                ed_be32_(p + 56u, 32u); memcpy(p + 60u, "trun", 4u);
+                ed_be32_(p + 64u, 0x00000301u); ed_be32_(p + 68u, 1u); ed_be32_(p + 72u, (uint32_t)(moof_sz + 8u));
+                ed_be32_(p + 76u, 3000u); ed_be32_(p + 80u, len0);
+                /* traf 1 (track id1) */
+                ed_be32_(p + 88u, 64u); memcpy(p + 92u, "traf", 4u);
+                ed_be32_(p + 96u, 24u); memcpy(p + 100u, "tfhd", 4u);
+                ed_be32_(p + 104u, 0x00020020u); ed_be32_(p + 108u, id1); ed_be32_(p + 112u, 0x02000000u);
+                ed_be32_(p + 120u, 32u); memcpy(p + 124u, "trun", 4u);
+                ed_be32_(p + 128u, 0x00000301u); ed_be32_(p + 132u, 1u); ed_be32_(p + 136u, (uint32_t)(moof_sz + 8u + len0));
+                ed_be32_(p + 140u, 3000u); ed_be32_(p + 144u, len1);
+                /* mdat */
+                ed_be32_(p + moof_sz, (uint32_t)(8u + len0 + len1)); memcpy(p + moof_sz + 4u, "mdat", 4u);
+                memcpy(p + moof_sz + 8u, d[0] + off0, len0);
+                memcpy(p + moof_sz + 8u + len0, d[1] + off1, len1);
+            }
+            LNV_REQUIRE(lnv_media_source_open_memory(ctx, frag, frag_total, NULL, &fsrc) == LNV_OK);
+            for (k = 0u; k < 2u; ++k) {
+                LnvMediaVideoDecoderDesc desc = lnv_media_video_decoder_desc_default();
+                LnvMediaVideoDecoder *dec = NULL;
+                LnvResult cr;
+                desc.prefer_hardware = false;
+                desc.track_index = k;
+                cr = lnv_media_video_decoder_create(fsrc, &desc, &dec);
+                printf("  mvex+moof file %u track %u -> r=%d\n", v, k, (int)cr);
+                if (cr == LNV_OK) {
+                    for (n = 0u; n < 4u; ++n) {
+                        ed_check_next_(dec, ef[k], n, ef[k]->first_ms + (double)n * ef[k]->step_ms, 0.0, 1e9);
+                    }
+                    lnv_media_video_decoder_destroy(dec);
+                } else {
+                    LNV_CHECK_EQ_INT(cr, LNV_ERR_UNSUPPORTED);
+                }
+            }
+            lnv_media_source_destroy(fsrc);
+            free(frag);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in mvex file %u\n", v);
+        lnv_media_source_destroy(src);
+        free(with_mvex);
+        free(both);
+        free(d[0]);
+        free(d[1]);
+    }
+    lnv_context_destroy(ctx);
+    free(data2);
+    free(data);
+}
+
 typedef struct StressWorker_ {
     LnvMediaVideoDecoder *dec;
     LnvMutex              mtx;
@@ -3992,6 +4167,7 @@ LNV_TEST_SUITE(media_video) = {
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
     {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
     {"media.video.win_mf_edit_lists", test_media_video_win_mf_edit_lists},
+    {"media.video.win_mf_mvex_two_tracks", test_media_video_win_mf_mvex_two_tracks},
     {"media.video.win_mf_oversized_container_dims", test_media_video_win_mf_oversized_container_dims},
 #endif
 #if defined(__APPLE__)

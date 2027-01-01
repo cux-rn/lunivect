@@ -112,6 +112,9 @@ static void test_names(void)
     }
     /* Not everything behind the name is read, and there may be no NUL. */
     LNV_CHECK(mm_is(lnv_mime_from_name(lnv_str_make("a.jpgx", 5u)), "image/jpeg") && lnv_mime_from_name(lnv_str_make(NULL, 0u)) == NULL);
+    /* KI-2104: trailing NUL byte inside the extension must not match zero-padded table entries. */
+    LNV_CHECK(lnv_mime_from_name(lnv_str_make("a.7z\0", 5u)) == NULL);
+    LNV_CHECK(lnv_mime_from_name(lnv_str_make("a.png\0", 6u)) == NULL);
 #if defined(_WIN32)
     LNV_CHECK(mm_is(lnv_mime_from_name(LNV_STR("C:\\a.png\\b.MP3")), "audio/mpeg") && lnv_mime_from_name(LNV_STR("a.txt:b.png")) == NULL);
 #else
@@ -305,6 +308,16 @@ static void test_nearly(void)
     MM_DATA("a.wav", "\xFF\xFB\x90\1", NULL);
     MM_DATA("a.mp4", "\0\0\0\x08wide", NULL);
     MM_DATA("a.mov", "\0\0\0\x08wid", NULL);
+    /* KI-2104: plain text or impossible QuickTime atom sizes must not sniff as video/quicktime. */
+    MM_DATA("a.mov", "The free world", "text/plain");
+    MM_DATA("a.mov", "1234skipping", "text/plain");
+    MM_DATA("a.mov", "1234wide text", "text/plain");
+    MM_DATA("a.mov", "1234moov text", "text/plain");
+    MM_DATA("a.mov", "1234mdat text", "text/plain");
+    MM_DATA("a.mov", "\0\0\0\x05" "free", NULL);
+    MM_DATA("a.mov", "\0\0\0\x10wide", NULL);
+    MM_DATA("a.mov", "\0\0\0\0mdat", "video/quicktime");
+    MM_DATA("a.mov", "\0\0\0\1mdat\0\0\0\0\0\0\x10\0", "video/quicktime");
     MM_DATA(NULL, "\xD0\xCF\x11\xE0\xA1\xB1\x1A", NULL);
 }
 

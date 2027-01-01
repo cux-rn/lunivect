@@ -34,13 +34,37 @@ static size_t lnv_uipop_find_idx_(const LnvUi *ui, LnvNode content)
     return SIZE_MAX;
 }
 
+/* True if following anchor -> enclosing popup root reaches `popup_root` or enters a cycle (KI-2144). */
+static bool lnv_uipop_anchor_has_cycle_(const LnvUi *ui, LnvNode popup_root, LnvNode anchor)
+{
+    size_t hops = 0u;
+    LnvNode cur = anchor;
+    while (cur.id != 0u && hops <= ui->popups.count) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        uint32_t depth = 0u;
+        while (n != NULL && depth++ <= LNV_UI_MAX_DEPTH + 1u) {
+            if (n->self_handle.id == popup_root.id) return true;
+            if (n->parent.id == 0u) break;
+            n = lnv_ui_get_node_(ui, n->parent);
+        }
+        if (n == NULL || (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) == 0u) return false;
+        {
+            size_t pidx = lnv_uipop_find_idx_(ui, n->self_handle);
+            if (pidx == SIZE_MAX) return false;
+            cur = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, pidx)->anchor;
+            hops++;
+        }
+    }
+    return cur.id != 0u;
+}
+
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root)
 {
     size_t idx = lnv_uipop_find_idx_(ui, popup_root);
     if (idx != SIZE_MAX) {
         LnvNode anchor = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->anchor;
         if (anchor.id != 0u && lnv_ui_get_node_(ui, anchor) != NULL &&
-            !lnv_uiev_is_ancestor_ext_(ui, popup_root, anchor)) {
+            !lnv_uipop_anchor_has_cycle_(ui, popup_root, anchor)) {
             return anchor;
         }
         anchor = lnv_ui_viewport_root_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->viewport);
@@ -194,11 +218,9 @@ void lnv_uipop_layout_all_(LnvUi *ui)
 
         switch (pl) {
         case LNV_POPUP_BELOW:
-            x = anchor_r.x + pe->offset.x;
+            /* Align to anchor's leading edge (left in LTR, right in RTL; KI-374). */
+            x = is_rtl ? anchor_r.x + anchor_r.w - pw - pe->offset.x : anchor_r.x + pe->offset.x;
             y = anchor_r.y + anchor_r.h + pe->offset.y;
-            /* From right to left it begins at the right edge (KI-2110). The offset of a MenuBar's dropdown is already the
-             * leading edge of its button, measured from the left. */
-            if (is_rtl) x = ip_n->widget_id == LNV_WIDGET_MENU_BAR ? x - pw : anchor_r.x + anchor_r.w - pw - pe->offset.x;
             /* Flip to ABOVE if overflowing bottom and ABOVE has more room (RFC-0011 §10). */
             if (y + ph > max_y && (anchor_r.y - min_y) - pe->offset.y >= ph) {
                 y = anchor_r.y - ph - pe->offset.y;
@@ -599,6 +621,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     pe.offset = desc->offset;
     pe.flags = desc->flags;
     pe.prev_focus = ui->focused_node;
+    pe.outer_focus = lnv_uipop_outer_focus_(ui, ui->focused_node);
     pe.open_pointer_pos = has_point ? point : ui->last_pointer_pos;
     pe.has_open_pointer_pos = has_point ? true : ui->has_last_pointer_pos;
     pe.center_in_viewport = center_in_viewport;
@@ -676,4 +699,49 @@ bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport)
         }
     }
     return false;
+}
+
+static bool lnv_uipop_node_in_open_popup_(const LnvUi *ui, LnvNode node, size_t *out_idx)
+{
+    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
+    uint32_t depth = 0u;
+    if (out_idx != NULL) *out_idx = SIZE_MAX;
+    while (cur != NULL && cur->parent.id != 0u && depth++ <= LNV_UI_MAX_DEPTH + 1u) {
+        cur = lnv_ui_get_node_(ui, cur->parent);
+    }
+    if (cur == NULL || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) == 0u) return false;
+    {
+        size_t idx = lnv_uipop_find_idx_(ui, cur->self_handle);
+        if (idx == SIZE_MAX) return false;
+        if (out_idx != NULL) *out_idx = idx;
+        return true;
+    }
+}
+
+LnvNode lnv_uipop_outer_focus_(const LnvUi *ui, LnvNode focus)
+{
+    LnvNode cur = focus;
+    LnvNode fallback;
+    uint32_t hop = 0u;
+    fallback.id = 0u;
+    if (ui == NULL || ui->popups.count == 0u) return cur;
+    while (cur.id != 0u && hop++ < 64u) {
+        size_t idx = SIZE_MAX;
+        const LnvUiPopupEntry_ *pe;
+        if (lnv_ui_get_node_(ui, cur) == NULL) break;
+        if (!lnv_uipop_node_in_open_popup_(ui, cur, &idx)) return cur;
+        pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx);
+        if (fallback.id == 0u && pe->outer_focus.id != 0u) fallback = pe->outer_focus;
+        if (pe->prev_focus.id == cur.id) break;
+        cur = pe->prev_focus;
+    }
+    if (fallback.id != 0u && lnv_ui_get_node_(ui, fallback) != NULL &&
+        !lnv_uipop_node_in_open_popup_(ui, fallback, NULL)) {
+        return fallback;
+    }
+    {
+        LnvNode z;
+        z.id = 0u;
+        return z;
+    }
 }

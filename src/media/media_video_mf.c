@@ -1384,8 +1384,8 @@ static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, 
     IMFAttributes_Release(attrs);
     if (FAILED(hr)) return hr;
 
-    /* The byte stream shows only the track that has been asked for: the order of the streams is not that of the file. */
-    if (dec->source->reader.mp4_fragmented && dec->track_index > 0u) return MF_E_INVALIDSTREAMNUMBER;
+    /* The byte stream shows only the track that has been asked for (including when `mvex` is present, KI-378):
+     * the order of the streams is not that of the file. */
     im->stream_idx = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
     (void)IMFSourceReader_SetStreamSelection(im->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     hr = IMFSourceReader_SetStreamSelection(im->reader, im->stream_idx, TRUE);

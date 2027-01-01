@@ -1057,7 +1057,8 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
     cls.uses_builtin_strs = cls.uses_builtin_strs || cls.uses_date_style || cls.id == LNV_WIDGET_TEXT_FIELD ||
                             cls.id == LNV_WIDGET_TEXT_AREA || cls.id == LNV_WIDGET_COMBO_BOX ||
                             cls.id == LNV_WIDGET_TOAST || cls.id == LNV_WIDGET_SPIN_BOX ||
-                            cls.id == LNV_WIDGET_COLOR_PICKER;
+                            cls.id == LNV_WIDGET_COLOR_PICKER || cls.id == LNV_WIDGET_TOOL_BAR ||
+                            cls.id == LNV_WIDGET_COMMAND_PALETTE;
     return lnv_uireg_add_class_(ui, meta, (const LnvWidgetCallbacks *)callbacks, &cls, &mark, NULL);
 }
 

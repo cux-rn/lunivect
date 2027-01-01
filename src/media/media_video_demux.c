@@ -1357,9 +1357,7 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                 int64_t mpay = 0, mnext = 0;
                 box_count++;
                 if (!mp4_read_box_hdr_(&src->reader, mpos, next, &mfcc, &mpay, &mnext)) break;
-                if (mfcc == MP4_FCC('m','v','e','x')) {
-                    src->reader.mp4_fragmented = true;
-                } else if (mfcc == MP4_FCC('t','r','a','k')) {
+                if (mfcc == MP4_FCC('t','r','a','k')) {
                     if (total_tracks >= LNV_MEDIA_MAX_TRACKS) {
                         /* RFC-0019 §3.1: record first 64 tracks, silently ignore extras, flag tracks_truncated. */
                         src->tracks_truncated = true;

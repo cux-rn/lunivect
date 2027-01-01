@@ -48,6 +48,9 @@ else()
     find_package(Threads REQUIRED)
     target_link_libraries(lnv_amal PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})   # _GNU_SOURCE: in the generated files
 endif()
+if(ANDROID)
+    target_link_libraries(lnv_amal PUBLIC log)          # what the default sink writes (KI-2297)
+endif()
 if(LNV_GPU_VULKAN)
     # Vulkan: the bundled volk and VMA glue, built from the amalgamation's third_party/.
     add_library(lnv_amal_vulkan_glue STATIC ${_amal_glue})

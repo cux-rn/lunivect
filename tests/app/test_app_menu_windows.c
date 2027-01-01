@@ -48,6 +48,7 @@ typedef struct AmwFx_ {
     LnvLogSink sink;
     LnvMenuModel *m;
     uint32_t missing_bar_warnings;
+    uint32_t error_logs;
     uint32_t close_requests;
     uint32_t events;
     LnvWindow *w1, *w2;
@@ -138,6 +139,7 @@ static const AmwItem_ *amw_item_(const char *label)
 static void amw_log_(void *user, const LnvLogRecord *rec)
 {
     AmwFx_ *f = (AmwFx_ *)user;
+    if (rec->level >= LNV_LOG_ERROR) f->error_logs++;
     if (rec->message != NULL && strstr(rec->message, "no MenuBar") != NULL) f->missing_bar_warnings++;
 }
 
@@ -1427,6 +1429,161 @@ static void test_amw_native_internal_listener_quota(void)
     amw_fini_(&f);
 }
 
+static bool amw_has_label_(const char *label)
+{
+    uint32_t i;
+    for (i = 0u; i < g_amw_menu.count; ++i) {
+        if (strcmp(g_amw_menu.items[i].label, label) == 0) return true;
+    }
+    return false;
+}
+
+static void amw_hidden_window_(AmwFx_ *f)
+{
+    LnvNode col;
+    f->w1 = amw_window_(f, "w1", LNV_PLATFORM_WINDOW_HIDDEN, &f->bar1);
+    f->u1 = lnv_window_ui(f->w1);
+    f->id1 = lnv_window_id(f->w1);
+    col = lnv_node_parent(f->u1, f->bar1);
+    f->tf = amw_add_(f->u1, col, LNV_WIDGET_TEXT_FIELD);
+    amw_focus_window_(f, f->id1);
+}
+
+/* KI-375 #3a: native activation carrying a stale menu_epoch must be ignored. */
+static void test_amw_ki375_stale_epoch_ignored(void)
+{
+    AmwFx_ f;
+    AmwRuns_ save;
+    LnvCommand c_save = {0u};
+    LnvNode none = {0u};
+    LnvMenuModelItem items[2], top;
+    AmwItem_ snap;
+    uint64_t old_epoch;
+    LnvEvent ev;
+
+    memset(&save, 0, sizeof(save));
+    if (!amw_init_(&f, true)) return;
+    amw_hidden_window_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    (void)c_save;
+    items[0] = amw_cmd_("file.save", 0u, NULL);
+    top = amw_sub_("&File", items, 1u);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 2);
+
+    snap = *amw_item_("Save");
+    LNV_REQUIRE(snap.id != 0u);
+    old_epoch = g_amw_menu.epoch;
+
+    /* Mutate model (add a second item) so menu_epoch advances while Save keeps the same item_id. */
+    items[1] = amw_cmd_("file.other", 0u, NULL);
+    top = amw_sub_("&File", items, 2u);
+    LNV_CHECK_OK(lnv_menu_model_set_items(f.m, &top, 1u));
+    amw_poll_(&f, 2);
+    LNV_REQUIRE(g_amw_menu.epoch != old_epoch);
+    LNV_REQUIRE(amw_item_("Save")->id == snap.id);
+
+    /* Activation with stale old_epoch must NOT execute (both through platform queue and directly into bridge). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.u.app_menu.menu_epoch = old_epoch;
+    ev.u.app_menu.item_id = snap.id;
+    ev.u.app_menu.role = snap.role;
+    ev.u.app_menu.target_window_id = f.id1;
+    LNV_CHECK_OK(lnv_platform_push_event(f.plat, &ev));
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(save.n, 0u);
+    LNV_CHECK(!lnv_app_menu_bridge_on_activated_(f.app, &ev));
+    LNV_CHECK_EQ_U64(save.n, 0u);
+
+    /* Activation with current epoch executes once. */
+    ev.u.app_menu.menu_epoch = g_amw_menu.epoch;
+    LNV_CHECK_OK(lnv_platform_push_event(f.plat, &ev));
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(save.n, 1u);
+    amw_fini_(&f);
+}
+
+/* KI-375 #3b: native menu activation of a disabled command must not execute or call execute() with error. */
+static void test_amw_ki375_native_disabled_not_executed(void)
+{
+    AmwFx_ f;
+    AmwRuns_ save;
+    LnvCommand c_save = {0u};
+    LnvNode none = {0u};
+    LnvMenuModelItem item, top;
+    AmwItem_ snap;
+
+    memset(&save, 0, sizeof(save));
+    if (!amw_init_(&f, true)) return;
+    amw_hidden_window_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    item = amw_cmd_("file.save", 0u, NULL);
+    top = amw_sub_("&File", &item, 1u);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 2);
+
+    snap = *amw_item_("Save");
+    LNV_REQUIRE(snap.id != 0u);
+    /* Disable the command right before activation arrives (before the platform mirror reflects it). */
+    lnv_ui_command_set_enabled(f.u1, c_save, false);
+
+    f.error_logs = 0u;
+    lnv_context_clear_error(f.ctx);
+    amw_choose_(&f, &snap, f.id1);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(save.n, 0u);
+    LNV_CHECK_EQ_U64(f.error_logs, 0u);
+    LNV_CHECK(lnv_context_last_error(f.ctx)[0] == '\0');
+    amw_fini_(&f);
+}
+
+/* KI-375 #3c: destroying a MenuBar's own model after steady state falls back to the app menu model. */
+static void test_amw_ki375_own_model_destroy_falls_back_to_app_menu(void)
+{
+    AmwFx_ f;
+    LnvNode own;
+    LnvMenuModel *mine = NULL;
+    LnvMenuModelItem one = amw_sub_("Mine", NULL, 0u);
+
+    if (!amw_init_(&f, false)) return;
+    amw_model_(&f);
+    amw_hidden_window_(&f);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &one, 1u, &mine));
+    own = amw_add_(f.u1, lnv_node_parent(f.u1, f.bar1), LNV_WIDGET_MENU_BAR);
+    LNV_CHECK_OK(lnv_menu_bar_set_model(f.u1, own, mine));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    /* Settle bridge so its observed menu_bar_seq equals ui->menu_bar_seq BEFORE destroying `mine`. */
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 1u);
+
+    lnv_menu_model_destroy(mine);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(amw_tops_(f.u1, own), 2u);
+    amw_fini_(&f);
+}
+
+/* KI-375 #3d: LnvAppDesc::app_name is forwarded to the native macOS auto-generated application menu. */
+static void test_amw_ki375_native_menu_receives_app_name(void)
+{
+    AmwFx_ f;
+    LnvMenuModelItem item = amw_cmd_("file.save", 0u, NULL);
+    LnvMenuModelItem top = amw_sub_("&File", &item, 1u);
+
+    if (!amw_init_(&f, true)) return;
+    amw_hidden_window_(&f);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 2);
+
+    LNV_CHECK(amw_has_label_("MenuApp"));
+    LNV_CHECK(amw_has_label_("Hide MenuApp"));
+    LNV_CHECK(!amw_has_label_("App"));
+    amw_fini_(&f);
+}
+
 LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.late_bars", test_amw_late_bars},
     {"conformance.app.menu.own_model", test_amw_own_model},
@@ -1444,5 +1601,9 @@ LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.native_checked_revert", test_amw_native_checked_revert},
     {"conformance.app.menu.native_internal_listener_quota", test_amw_native_internal_listener_quota},
     {"conformance.app.menu.ki1284_shortcut_focus_and_keymap_refresh", test_amw_ki1284_shortcut_focus_and_keymap_refresh},
+    {"conformance.app.menu.ki375_stale_epoch_ignored", test_amw_ki375_stale_epoch_ignored},
+    {"conformance.app.menu.ki375_native_disabled_not_executed", test_amw_ki375_native_disabled_not_executed},
+    {"conformance.app.menu.ki375_own_model_destroy_falls_back_to_app_menu", test_amw_ki375_own_model_destroy_falls_back_to_app_menu},
+    {"conformance.app.menu.ki375_native_menu_receives_app_name", test_amw_ki375_native_menu_receives_app_name},
 };
 LNV_TEST_SUITE_COUNT(app_menu_windows);

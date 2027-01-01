@@ -111,9 +111,6 @@ typedef struct DrIoShim_ {
     int64_t          cur_pos; /* relative to base_offset */
     bool             prefix_only; /* stop where the kept start of an unseekable stream ends */
     bool             failed;  /* a read failed since this was last cleared */
-    const uint8_t   *head;    /* see drlibs_make_mp3_table_ */
-    size_t           head_bytes;
-    int64_t          head_pos;
 } DrIoShim_;
 
 static size_t dr_io_read_(void *pUserData, void *pBufferOut, size_t bytesToRead)
@@ -132,16 +129,6 @@ static size_t dr_io_read_(void *pUserData, void *pBufferOut, size_t bytesToRead)
         got += (size_t)n;
     }
     if (n < 0) io->failed = true;
-    if (got < bytesToRead && io->head != NULL) {
-        int64_t at = io->cur_pos + (int64_t)got - io->head_pos;
-        if (at >= 0 && at < (int64_t)io->head_bytes) {
-            size_t left = io->head_bytes - (size_t)at;
-            size_t take = bytesToRead - got < left ? bytesToRead - got : left;
-            io->failed = true;
-            memcpy((uint8_t *)pBufferOut + got, io->head + at, take);
-            got += take;
-        }
-    }
     io->cur_pos += (int64_t)got;
     return got;
 }
@@ -473,6 +460,8 @@ typedef struct DrLibsImpl_ {
     drmp3         mp3;
     drmp3_seek_point *mp3_points;    /* seek table, made by the first seek */
     size_t        mp3_points_bytes;
+    uint64_t      mp3_decoded_frames;
+    bool          has_mp3_decoded_frames;
     uint64_t      cur_frame;
     bool          lost;              /* a read or a jump has failed, and no jump has worked since */
     void         *scratch;
@@ -570,36 +559,117 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 
 #define DRLIBS_MAX_MP3_POINTS 16384u /* 4.5 hours with a point every second; 384 KiB */
 
-/* dr_mp3 aborts if it cannot read the first frame again while it makes the table: a stick pulled out or a cancelled
- * download at that moment. So the start of the stream is kept until the table is done. 1 = done, 0 = go on without
- * a table, -1 = the reader failed. */
-static int drlibs_calculate_mp3_points_(DrLibsImpl_ *imp, drmp3_uint32 *count, uint8_t *head)
+/* Goes over the next frame without decoding it, which is many times faster. With pcm == NULL dr_mp3 leaves the bits that
+ * the frame uses in the bit reservoir. Behind the joint of a spliced file it then counts frames that cannot be decoded,
+ * and that are left out when the file is played (KI-314). So the used bits are taken out here, as decoding does it. */
+static drmp3_uint32 drlibs_skip_mp3_frame_(drmp3 *mp3)
+{
+    drmp3dec *d = &mp3->decoder;
+    const drmp3_uint32 pcm = drmp3_decode_next_frame_ex(mp3, NULL, NULL, NULL);
+    if (pcm != 0u && DRMP3_HDR_GET_LAYER(d->header) == 1) {
+        const uint32_t parts = (DRMP3_HDR_TEST_MPEG1(d->header) ? 2u : 1u) * (DRMP3_HDR_IS_MONO(d->header) ? 1u : 2u);
+        const int bytes = d->scratch.bs.limit / 8;
+        int used = 0, kept = d->reserv, left;
+        uint32_t i;
+        for (i = 0u; i < parts; ++i) used += (int)d->scratch.gr_info[i].part_23_length;
+        left = bytes - (used + 7) / 8;
+        if (left < 0) left = 0;
+        if (left < kept) {
+            memmove(d->reserv_buf, d->reserv_buf + (kept - left), (size_t)left);
+            d->reserv = left;
+        }
+    }
+    return pcm;
+}
+
+/* The points where a jump can begin, and how much there is to play: what is decoded in one go from the start.
+ * Returns 1 = table built, 0 = go on without a table, -1 = the reader failed. */
+static int drlibs_calculate_mp3_points_(const LnvMediaAudioDecoder *dec, DrLibsImpl_ *imp, drmp3_uint32 *io_count)
 {
     DrIoShim_ *io = &imp->io;
-    float first[2]; /* one PCM frame, mono or stereo */
-    size_t got = 0u;
-    int made = 0;
+    drmp3 *mp3 = &imp->mp3;
+    drmp3__seeking_mp3_frame_info window[DRMP3_SEEK_LEADING_MP3_FRAMES + 1u];
+    uint32_t win_count = 0u;
+    uint32_t cap = *io_count;
+    uint32_t out_count = 0u;
+    uint64_t est = dec->source->track.total_frames;
+    uint64_t step, next_target;
+    drmp3_uint64 running_pcm = 0u;           /* dr_mp3 gets its address, and has a type of its own for 64 bits */
+    float running_frac = 0.0f;
+    uint64_t running_mp3 = 0u;
+    uint64_t playable;
 
+    if (cap == 0u) return 0;
     io->failed = false;
-    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE) return -1;
-    io->head_pos = io->cur_pos;
-    while (got < DRMP3_DATA_CHUNK_SIZE) {
-        size_t n = dr_io_read_(io, head + got, DRMP3_DATA_CHUNK_SIZE - got);
-        if (n == 0u) break;
-        got += n;
-    }
-    io->head_bytes = got;
-    if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE || io->failed) return -1;
+    if (!drmp3_seek_to_start_of_stream(mp3)) return -1;
 
-    /* Only a first frame that lies in `head` is safe. */
-    if (drmp3_read_pcm_frames_f32(&imp->mp3, 1u, first) == 1u && io->cur_pos <= io->head_pos + (int64_t)got) {
-        io->head = head;
-        /* It returns to the current frame when it is done, without a table. From frame 0 that costs nothing. */
-        if (drmp3_seek_to_pcm_frame(&imp->mp3, 0u) != DRMP3_TRUE) made = -1;
-        else if (drmp3_calculate_seek_points(&imp->mp3, count, imp->mp3_points) == DRMP3_TRUE) made = 1;
-        io->head = NULL;
+    if (est <= UINT64_MAX - mp3->delayInPCMFrames) est += mp3->delayInPCMFrames;
+    else est = UINT64_MAX;
+    step = est / ((uint64_t)cap + 1u);
+    if (step < 1152u) step = 1152u;
+    next_target = step;
+
+    for (;;) {
+        uint64_t byte_pos, frame_pcm, frame_mp3;
+        drmp3_uint32 pcm_in;
+        if (mp3->streamCursor < mp3->dataSize) break;
+        byte_pos = mp3->streamCursor - mp3->dataSize;
+        frame_pcm = running_pcm;
+        frame_mp3 = running_mp3;
+        pcm_in = drlibs_skip_mp3_frame_(mp3);
+        if (pcm_in == 0u) break;
+
+        if (win_count == (uint32_t)DRMP3_COUNTOF(window)) {
+            uint32_t k;
+            for (k = 0u; k + 1u < win_count; ++k) window[k] = window[k + 1u];
+            win_count--;
+        }
+        window[win_count].bytePos = byte_pos;
+        window[win_count].pcmFrameIndex = frame_pcm;
+        window[win_count].mp3FrameIndex = frame_mp3;
+        win_count++;
+
+        running_mp3 += 1u + (uint64_t)mp3->mp3FramesSkipped;
+        drmp3__accumulate_running_pcm_frame_count(mp3, pcm_in, &running_pcm, &running_frac);
+
+        while (out_count < cap && next_target < running_pcm) {
+            const drmp3__seeking_mp3_frame_info *first = &window[0];
+            const drmp3__seeking_mp3_frame_info *last = &window[win_count - 1u];
+            const uint64_t mp3_disc = last->mp3FrameIndex - first->mp3FrameIndex;
+            const uint64_t pcm_disc = next_target >= last->pcmFrameIndex ? next_target - last->pcmFrameIndex : 0u;
+            if (mp3_disc <= (uint64_t)UINT16_MAX && pcm_disc <= (uint64_t)UINT16_MAX) {
+                imp->mp3_points[out_count].seekPosInBytes = first->bytePos;
+                imp->mp3_points[out_count].pcmFrameIndex = next_target;
+                imp->mp3_points[out_count].mp3FramesToDiscard = (drmp3_uint16)mp3_disc;
+                imp->mp3_points[out_count].pcmFramesToDiscard = (drmp3_uint16)pcm_disc;
+                out_count++;
+            }
+            if (next_target > UINT64_MAX - step) break;
+            next_target += step;
+        }
     }
-    return io->failed ? -1 : made; /* after a failed read the table is wrong, though nobody says so */
+
+    if (io->failed) return -1;
+    if (!drmp3_seek_to_start_of_stream(mp3)) return -1;
+
+    playable = running_pcm;
+    if (mp3->totalPCMFrameCount != DRMP3_UINT64_MAX && mp3->totalPCMFrameCount > mp3->paddingInPCMFrames) {
+        uint64_t lim = mp3->totalPCMFrameCount - mp3->paddingInPCMFrames;
+        if (playable > lim) playable = lim;
+    }
+    playable = playable > mp3->delayInPCMFrames ? playable - mp3->delayInPCMFrames : 0u;
+    imp->mp3_decoded_frames = playable;
+    imp->has_mp3_decoded_frames = true;
+
+    if (out_count == 0u) {
+        imp->mp3_points[0].seekPosInBytes = mp3->streamStartOffset;
+        imp->mp3_points[0].pcmFrameIndex = 0u;
+        imp->mp3_points[0].mp3FramesToDiscard = 0u;
+        imp->mp3_points[0].pcmFramesToDiscard = 0u;
+        out_count = 1u;
+    }
+    *io_count = out_count;
+    return 1;
 }
 
 /* Without a table dr_mp3 decodes everything before the target. Making the table reads the whole file, so that is
@@ -609,24 +679,21 @@ static bool drlibs_make_mp3_table_(LnvMediaAudioDecoder *dec, DrLibsImpl_ *imp)
 {
     uint64_t seconds = dec->source->track.total_frames / (uint64_t)imp->mp3.sampleRate;
     drmp3_uint32 count = seconds < DRLIBS_MAX_MP3_POINTS ? (drmp3_uint32)seconds : DRLIBS_MAX_MP3_POINTS;
-    uint8_t *head;
     size_t bytes;
     int made = 0;
 
     if (count == 0u || lnv_mul_overflow_size((size_t)count, sizeof(drmp3_seek_point), &bytes)) return true;
-    head = (uint8_t *)lnv_alloc(dec->alloc, DRMP3_DATA_CHUNK_SIZE, 16u);
-    if (head == NULL) return true;
     imp->mp3_points = (drmp3_seek_point *)lnv_alloc(dec->alloc, bytes, LNV_ALIGNOF(drmp3_seek_point));
     if (imp->mp3_points != NULL) {
         imp->mp3_points_bytes = bytes;
-        made = drlibs_calculate_mp3_points_(imp, &count, head);
+        made = drlibs_calculate_mp3_points_(dec, imp, &count);
         if (made == 1 && drmp3_bind_seek_table(&imp->mp3, count, imp->mp3_points) != DRMP3_TRUE) made = 0;
         if (made != 1) {
             lnv_free(dec->alloc, imp->mp3_points, bytes, LNV_ALIGNOF(drmp3_seek_point));
             imp->mp3_points = NULL;
+            imp->mp3_points_bytes = 0u;
         }
     }
-    lnv_free(dec->alloc, head, DRMP3_DATA_CHUNK_SIZE, 16u);
     return made >= 0;
 }
 
@@ -652,8 +719,14 @@ static LnvResult drlibs_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
         }
         ok = ok && drflac_seek_to_pcm_frame(imp->flac, (drflac_uint64)clamped) == DRFLAC_TRUE;
     } else if (imp->codec == LNV_MEDIA_CODEC_MP3) {
-        ok = (clamped == 0u || imp->mp3_points != NULL || drlibs_make_mp3_table_(dec, imp))
-          && drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE;
+        if (clamped > 0u && imp->mp3_points == NULL && !drlibs_make_mp3_table_(dec, imp)) {
+            ok = false;
+        } else {
+            if (imp->has_mp3_decoded_frames && clamped > imp->mp3_decoded_frames) {
+                clamped = imp->mp3_decoded_frames;
+            }
+            ok = drmp3_seek_to_pcm_frame(&imp->mp3, (drmp3_uint64)clamped) == DRMP3_TRUE;
+        }
     }
 
     if (!ok) {
