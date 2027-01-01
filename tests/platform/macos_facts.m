@@ -4,12 +4,13 @@
  *
  * It opens windows, moves the mouse and clicks, so it is for a machine without a person:
  *     gh workflow run macos.yml --ref <branch> -f some="lnv_macos_facts all"
- * Groups: system capture material title focus drag board wait. Nothing in Lunivect depends on it; what it has answered is in
+ * Groups: system capture material title focus drag types board wait. Nothing in Lunivect depends on it; what it has answered is in
  * docs/rfc/0040 section 16.2 and docs/rfc/0030 section 8.
  */
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 #import <objc/message.h>
@@ -363,7 +364,7 @@ static void facts_title(void)
 static void say_drag(NSString *what, id<NSDraggingInfo> info)
 {
     NSPoint p = info.draggingLocation;
-    printf("  [%d %s] %s at %.0f %.0f, mask 0x%lx, main thread %d, mode %s, types %lu\n", getpid(), g_other == 0 ? "other" : "self",
+    printf("  [%.3f %s] %s at %.0f %.0f, mask 0x%lx, main thread %d, mode %s, types %lu\n", now_s(), g_other == 0 ? "other" : "self",
            what.UTF8String, p.x, p.y, (unsigned long)info.draggingSourceOperationMask, [NSThread isMainThread],
            [NSRunLoop currentRunLoop].currentMode.UTF8String, (unsigned long)info.draggingPasteboard.types.count);
     fflush(stdout);
@@ -404,6 +405,7 @@ static void say_drag(NSString *what, id<NSDraggingInfo> info)
 {
     NSPasteboard *pb = info.draggingPasteboard;
     say_drag(@"perform", info);
+    for (NSURL *u in [pb readObjectsForClasses:@[ NSURL.class ] options:nil]) printf("    a file: %s\n", u.path.UTF8String);
     printf("    read on the main thread: %s\n", [pb stringForType:@"org.lunivect.facts.two"].UTF8String);
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -772,6 +774,177 @@ static void facts_drag(void)
     [w release];
 }
 
+/* ==== types ==================================================================================== */
+
+@interface Asked : NSView {
+@public
+    const char *name;
+}
+@end
+@implementation Asked
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info
+{
+    printf("    asked: the one with %s (%s)\n", name, [[info.draggingPasteboard.types componentsJoinedByString:@" "] UTF8String]);
+    fflush(stdout);
+    return NSDragOperationCopy;
+}
+@end
+
+@interface Files : NSObject <NSPasteboardItemDataProvider> {
+@public
+    NSString *path;
+}
+@end
+@implementation Files
+- (void)pasteboard:(NSPasteboard *)pb item:(NSPasteboardItem *)item provideDataForType:(NSPasteboardType)type
+{
+    (void)pb;
+    printf("    [%.3f] asked for %s of %s, buttons %lu\n", now_s(), type.UTF8String, path.lastPathComponent.UTF8String, (unsigned long)NSEvent.pressedMouseButtons);
+    fflush(stdout);
+    (void)[item setString:[NSURL fileURLWithPath:path].absoluteString forType:type];
+}
+@end
+
+@interface Many : NSView <NSDraggingSource> {
+@public
+    NSArray<NSPasteboardItem *> *items;
+    bool started, ended;
+    int asked_up, moved_up;
+    double first_up;
+}
+@end
+@implementation Many
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouseDragged:(NSEvent *)e
+{
+    NSMutableArray *all = [NSMutableArray array];
+    if (started) return;
+    started = true;
+    for (NSPasteboardItem *item in items) {
+        NSDraggingItem *di = [[[NSDraggingItem alloc] initWithPasteboardWriter:item] autorelease];
+        [di setDraggingFrame:NSMakeRect(0, 0, 20, 20) contents:[[[NSImage alloc] initWithSize:NSMakeSize(20, 20)] autorelease]];
+        [all addObject:di];
+    }
+    (void)[self beginDraggingSessionWithItems:all event:e source:self];
+}
+- (void)up:(const char *)what
+{
+    if (NSEvent.pressedMouseButtons != 0u) return;
+    if (first_up == 0.0) {
+        first_up = now_s();
+        printf("    [%.3f] the source first hears of the release in %s\n", first_up, what);
+        fflush(stdout);
+    }
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession *)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c
+{
+    (void)s;
+    (void)c;
+    [self up:"sourceOperationMask"];
+    return NSDragOperationCopy | NSDragOperationMove;
+}
+- (void)draggingSession:(NSDraggingSession *)s movedToPoint:(NSPoint)p
+{
+    const NSInteger n = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0];
+    static NSInteger last = -1;
+    (void)s;
+    if (n != last) {
+        NSWindow *w = [NSApp windowWithWindowNumber:n];
+        printf("    at %.0f %.0f lies window %ld, %s\n", p.x, p.y, (long)n, w != nil ? "ours" : n == 0 ? "none" : "of another program");
+        last = n;
+    }
+    [self up:"movedToPoint"];
+}
+- (void)draggingSession:(NSDraggingSession *)s endedAtPoint:(NSPoint)p operation:(NSDragOperation)op
+{
+    const NSInteger n = [NSWindow windowNumberAtPoint:p belowWindowWithWindowNumber:0];
+    (void)s;
+    [self up:"endedAtPoint"];
+    printf("    [%.3f] ended at %.0f %.0f (the mouse is at %.0f %.0f), operation 0x%lx, window %ld there, %s\n", now_s(), p.x, p.y,
+           NSEvent.mouseLocation.x, NSEvent.mouseLocation.y, (unsigned long)op, (long)n, [NSApp windowWithWindowNumber:n] != nil ? "ours" : "not ours");
+    fflush(stdout);
+    ended = true;
+}
+@end
+
+static void many_try(const char *name, NSArray<NSPasteboardItem *> *items, double x1)
+{
+    NSWindow *w = plain(NSMakeRect(200, 300, 200, 200), NSColor.redColor, NSWindowStyleMaskBorderless);
+    Many *s = [[[Many alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
+    Path path = {300, 400, x1, 400};
+    pthread_t th;
+    int i;
+    printf(" - %s\n", name);
+    fflush(stdout);
+    s->items = items;
+    w.contentView = s;
+    [w orderFrontRegardless];
+    pump(0.2);
+    (void)pthread_create(&th, NULL, drive, &path);
+    for (i = 0; i < 300 && !s->ended; ++i) pump(0.01);
+    (void)pthread_join(th, NULL);
+    pump(0.3);
+    [w close];
+    [w release];
+}
+
+static NSPasteboardItem *item_of(NSString *type)
+{
+    NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+    printf("    setting %s: %d\n", type.UTF8String, [item setString:@"file:///tmp/a" forType:type]);
+    return item;
+}
+
+static NSPasteboardItem *file_of(NSString *path)
+{
+    NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+    Files *f = [[[Files alloc] init] autorelease];
+    f->path = [path retain];
+    (void)[item setDataProvider:f forTypes:@[ NSPasteboardTypeFileURL ]];
+    return item;
+}
+
+static void facts_types(void)
+{
+    static const char *const mimes[] = {"text/plain", "text/html", "text/uri-list", "image/png", "application/json", "application/x-lunivect-drag",
+                                        "application/vnd.example.card+json", "text/rtf"};
+    static const char *const names[] = {"public.data", "public.item", "public.content", "public.utf8-plain-text and nothing else"};
+    NSArray *utis = @[ @"public.url", @"public.file-url", @"public.html", @"public.utf8-plain-text", @"public.plain-text", @"public.utf16-plain-text",
+                       @"com.apple.webarchive", @"public.tiff", @"NSFilenamesPboardType", @"org.chromium.web-custom-data" ];
+    NSWindow *w[4];
+    NSString *dyn = @"";
+    size_t i;
+    printf("== types\n");
+    for (i = 0; i < sizeof(mimes) / sizeof(mimes[0]); ++i) {
+        UTType *t = [UTType typeWithTag:[NSString stringWithUTF8String:mimes[i]] tagClass:UTTagClassMIMEType conformingToType:nil];
+        printf("  %s -> %s -> %s, public.data %d\n", mimes[i], t.identifier.UTF8String, t.preferredMIMEType.UTF8String, [t conformsToType:UTTypeData]);
+        if (i == 6) dyn = t.identifier;
+    }
+    for (NSString *u in utis) {
+        UTType *t = [UTType typeWithIdentifier:u];
+        printf("  %s -> %s\n", u.UTF8String, t == nil ? "no such type" : t.preferredMIMEType != nil ? t.preferredMIMEType.UTF8String : "no MIME type");
+    }
+    for (i = 0; i < 4u; ++i) {
+        Asked *a = [[[Asked alloc] initWithFrame:NSMakeRect(0, 0, 90, 200)] autorelease];
+        a->name = names[i];
+        w[i] = plain(NSMakeRect(420 + 100.0 * (double)i, 300, 90, 200), NSColor.blueColor, NSWindowStyleMaskBorderless);
+        w[i].contentView = a;
+        [a registerForDraggedTypes:@[ i == 3u ? NSPasteboardTypeString : [NSString stringWithUTF8String:names[i]] ]];
+        [w[i] orderFrontRegardless];
+    }
+    many_try("a type that only has a MIME name", @[ item_of(dyn) ], 790);
+    many_try("a type that nobody has declared", @[ item_of(@"org.lunivect.facts") ], 790);
+    many_try("a picture", @[ item_of(@"public.png") ], 790);
+    many_try("a file", @[ item_of(@"public.file-url") ], 790);
+    many_try("text", @[ item_of(@"public.utf8-plain-text") ], 790);
+    for (i = 0; i < 4u; ++i) {
+        [w[i] close];
+        [w[i] release];
+    }
+    start_other();
+    many_try("two files that are only named when somebody asks, to another program", @[ file_of(@"/tmp/one.txt"), file_of(@"/tmp/two.txt") ], 800);
+}
+
 /* ==== board ==================================================================================== */
 
 static int run_read(const char *name, const char *type)
@@ -929,6 +1102,7 @@ int main(int argc, char **argv)
             if (all || strcmp(argv[i], "board") == 0) facts_board();
             if (all || strcmp(argv[i], "focus") == 0) facts_focus();
             if (all || strcmp(argv[i], "drag") == 0) facts_drag();
+            if (all || strcmp(argv[i], "types") == 0) facts_types();
             fflush(stdout);
         }
         if (g_other > 0) (void)kill(g_other, SIGKILL);

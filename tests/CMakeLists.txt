@@ -563,7 +563,8 @@ if(TARGET Lunivect::GPU)
         # What macOS does where the documentation says nothing. It moves the mouse: started by hand only (macos.yml, `some`).
         add_executable(lnv_macos_facts EXCLUDE_FROM_ALL platform/macos_facts.m)
         target_link_libraries(lnv_macos_facts PRIVATE
-            "-framework AppKit" "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework ApplicationServices")
+            "-framework AppKit" "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework ApplicationServices"
+            "-framework UniformTypeIdentifiers")
         if(TARGET SDL3::SDL3-static)
             target_compile_definitions(lnv_macos_facts PRIVATE LNV_FACTS_SDL3=1)
             target_link_libraries(lnv_macos_facts PRIVATE SDL3::SDL3-static)
