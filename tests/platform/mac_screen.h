@@ -63,6 +63,23 @@ static inline void mac_mouse(CGEventType type, double x, double y)
     CFRelease(e);
 }
 
+/* For a test that has failed: whose windows are at a place, from the front to the back. */
+static inline void mac_say_who(const char *what, double x, double y)
+{
+    CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    CFIndex i;
+    printf("  %s (%.0f %.0f):", what, x, y);
+    for (i = 0; all != NULL && i < CFArrayGetCount(all); ++i) {
+        NSDictionary *d = (NSDictionary *)CFArrayGetValueAtIndex(all, i);
+        CGRect r = CGRectZero;
+        if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)[d objectForKey:(NSString *)kCGWindowBounds], &r)) continue;
+        if (!CGRectContainsPoint(r, CGPointMake(x, mac_flip(y)))) continue;
+        printf(" %s/%d;", [[d objectForKey:(NSString *)kCGWindowOwnerName] UTF8String], [[d objectForKey:(NSString *)kCGWindowLayer] intValue]);
+    }
+    printf("\n");
+    if (all != NULL) CFRelease(all);
+}
+
 /* A drag. It runs on a thread of its own (mac_hand): while something is dragged, the main one belongs to the system. */
 typedef struct MacPath {
     double x0, y0, x1, y1;

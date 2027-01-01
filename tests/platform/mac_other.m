@@ -30,6 +30,7 @@ static void say(NSString *s)
 - (void)mouseDown:(NSEvent *)e
 {
     (void)e;
+    say(@"down");
     started = false;                   /* there can be movements left of the drag before */
 }
 - (void)mouseDragged:(NSEvent *)e

@@ -678,12 +678,12 @@ static void lnv_cocoa_drag_wait_(LnvPlatform *p, LnvCocoaDragState_ *st, LnvPlat
     lnv_platform_drag_end_(p, &end);
 }
 
-/* The drag is over, or has not begun. */
-static void lnv_cocoa_offered_end_(const LnvDragPayload_ *payload, LnvCocoaGiver_ *offered)
+/* The drag is over, or has not begun. In the first case the payload is gone, so this takes only the functions that were in it. */
+static void lnv_cocoa_offered_end_(const LnvCocoaDragNew_ *more, LnvCocoaGiver_ *offered)
 {
     if (offered == nil) return;
     offered->user = NULL;              /* the system can keep it until the next drag */
-    payload->cocoa_new->over();
+    more->over();
 }
 
 static bool lnv_cocoa_add_type_mapping_(NSMutableArray<NSPasteboardType> *types,
@@ -744,6 +744,7 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
         uint32_t fileCount = 0u;
         LnvCocoaGiver_ *provider = nil;
         LnvCocoaGiver_ *offered = nil;     /* lives as long as the pool */
+        const LnvCocoaDragNew_ *more = payload->cocoa_new;
         LnvCocoaDragSource_ *source = nil;
         NSImage *previewImg;
         CGFloat imgW = 1.0, imgH = 1.0, hx = 0.0, hy = 0.0;
@@ -859,7 +860,7 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
         }
 
         if ([dragItems count] == 0u) {
-            lnv_cocoa_offered_end_(payload, offered);
+            lnv_cocoa_offered_end_(more, offered);
             [provider release];
             lnv_drag_shell_unbind_(shell);
             lnv_drag_shell_release_(shell);
@@ -906,7 +907,7 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                   btnMask:btnMask];
         [provider release];
         if (source == nil) {
-            lnv_cocoa_offered_end_(payload, offered);
+            lnv_cocoa_offered_end_(more, offered);
             lnv_drag_shell_unbind_(shell);
             lnv_drag_shell_release_(shell);
             return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: out of memory");
@@ -935,7 +936,7 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                 lnv_platform_drag_emit_cancel_(p, src);
             }
         }
-        lnv_cocoa_offered_end_(payload, offered);
+        lnv_cocoa_offered_end_(more, offered);
     }
     return rc;
 }

@@ -32,7 +32,7 @@ def main(argv):
         print(__doc__)
         return 2
     folder = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
-    end = time.time() + (float(argv[2]) if len(argv) > 2 else 20)
+    end = time.time() + (float(argv[2]) if len(argv) > 2 else 60)
     while True:
         found = sorted(folder.glob(argv[1] + "*.ips"), key=lambda p: p.stat().st_mtime)
         if found:

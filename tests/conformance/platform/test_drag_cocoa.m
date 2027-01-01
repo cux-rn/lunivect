@@ -242,6 +242,11 @@ static void dfx_drag(DragFx *f, double x0, double y0, double x1, double y1)
         other_hear(&f->other);
     }
     LNV_CHECK(i < 300);
+    if (i == 300) {
+        mac_say_who("the drag has not ended; from", x0, y0);
+        mac_say_who("to", x1, y1);
+        printf("  the other one: %s\n", f->other.said);
+    }
     dfx_run(f, 200);
 }
 

@@ -122,6 +122,10 @@ static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
     (void)pthread_join(hand, NULL);
     f->frames = am_frames(f) - before;
     am_run(f, 900);
+    if (strstr(f->log, "finish") == NULL) {
+        mac_say_who("the drag has not ended; from", x0, y0);
+        mac_say_who("to", x1, y1);
+    }
 }
 
 /* SDL keeps the click for itself that brings a window to the front. */
