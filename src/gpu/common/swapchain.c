@@ -246,7 +246,7 @@ void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain)
      * swapchain destroy). Wait synchronously for prior frames and release immediately rather than
      * deferring across frames (KI-152). */
     wait_target = dev->in_frame ? dev->last_ended : lnv_gpu_retire_frame_(dev);
-    if (wait_target > dev->completed && !dev->lost) {
+    if (wait_target > dev->completed && !lnv_gpu_lost_(dev)) {
         (void)lnv_gpu_wait_frame_(dev, wait_target);
     }
     lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SWAPCHAIN, swapchain->native);
@@ -277,7 +277,7 @@ uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurfa
     const uint32_t known = srgb | (1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3) | (1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR);
     const LnvGpuSwapchain *sc;
     LnvGpuNative native = 0;
-    if (device == NULL || surface == NULL || device->be->surface_color_spaces == NULL || device->lost ||
+    if (device == NULL || surface == NULL || device->be->surface_color_spaces == NULL || lnv_gpu_lost_(device) ||
         lnv_context_check_thread(device->ctx) != LNV_OK || !lnv_native_surface_is_valid(surface)) {
         return srgb;
     }
@@ -309,7 +309,7 @@ LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFo
     if (r != LNV_OK) {
         LnvResult failed = lnv_gpu_backend_result_(dev, r, fn);
         /* The images may be gone although the format is as before: make them anew, or say that somebody has to. */
-        if (r != LNV_ERR_UNSUPPORTED && !dev->lost && swapchain->width != 0u &&
+        if (r != LNV_ERR_UNSUPPORTED && !lnv_gpu_lost_(dev) && swapchain->width != 0u &&
             dev->be->swapchain_resize(dev->be_self, swapchain->native, swapchain->width, swapchain->height) != LNV_OK) {
             swapchain->needs_resize = true;
         }
@@ -480,7 +480,7 @@ uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain,
     LnvGpuDevice *dev;
     if (swapchain == NULL || out == NULL || capacity == 0u || !swapchain->feedback_enabled) return 0u;
     dev = swapchain->device;
-    if (lnv_context_check_thread(dev->ctx) != LNV_OK || dev->lost) return 0u;
+    if (lnv_context_check_thread(dev->ctx) != LNV_OK || lnv_gpu_lost_(dev)) return 0u;
     if (!LNV_DESC_HAS(dev->be, LnvGpuBackendInterface, swapchain_poll_present_feedback) ||
         dev->be->swapchain_poll_present_feedback == NULL) {
         return 0u;

@@ -621,6 +621,12 @@ typedef struct LnvR2dSeen_ {
 } LnvR2dSeen_;
 #define LNV_R2D_SEEN_COUNT 32u
 
+typedef struct LnvR2dIdleTrack_ {
+    uint32_t idle_frames;
+    size_t frame_peak;
+    size_t idle_peak;
+} LnvR2dIdleTrack_;
+
 struct LnvRender2D {
     LnvGpuDevice *device;
     LnvContext *ctx;
@@ -741,6 +747,10 @@ struct LnvRender2D {
     void *glyph_cache;
 
     LnvRender2DStats last_stats;
+
+    /* KI-2233: per-GPU-frame low-usage tracking for shrinking oversized reusable CPU buffers. */
+    uint64_t reclaim_frame;
+    LnvR2dIdleTrack_ path_vert_idle, item_idle, arena_idle;
 };
 
 /* Pure-CPU path tessellation output (allocated in arena; testable & fuzzable without GPU). */
@@ -890,7 +900,8 @@ typedef enum LnvR2dShapeState_ {
     LNV_R2D_SHAPE_NEVER,       /* nor will be: it is too large, or there was no memory on the GPU */
     LNV_R2D_SHAPE_SPRITE,      /* pixels in the atlas */
     LNV_R2D_SHAPE_MESH,        /* triangles */
-    LNV_R2D_SHAPE_BUFFER       /* instances of a line (stroke.c) */
+    LNV_R2D_SHAPE_BUFFER,      /* instances of a line (stroke.c) */
+    LNV_R2D_SHAPE_FAILED       /* KI-2234: exceeded complexity limit; skip tessellation until content/transform changes */
 } LnvR2dShapeState_;
 
 typedef struct LnvR2dKeptShape_ {
@@ -969,6 +980,7 @@ void lnv_r2d_kept_mesh_(const LnvR2dKeep_ *k, LnvR2dTessMesh_ *out_mesh);   /* f
 void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint, bool triangles);
 /* Keeps the path if it came in an earlier frame. True: draw what is kept now, it has pixels. False: draw the mesh, kept or not. */
 bool lnv_r2d_keep_path_(LnvRender2D *r, LnvR2dKeep_ *k, const LnvPathData *path, const LnvR2dTessMesh_ *mesh);
+void lnv_r2d_keep_failed_(LnvRender2D *r, LnvR2dKeep_ *k);
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
@@ -1039,6 +1051,8 @@ typedef struct LnvR2dFlatPath_ {
 
 LnvResult lnv_r2d_path_flatten_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
                                 LnvR2dFlatPath_ *out);
+LnvResult lnv_r2d_path_flatten_simplified_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
+                                           LnvR2dFlatPath_ *out);
 
 /* Atlas & image lifecycle hooks called by render2d.c / canvas.c / glyph.c */
 LnvResult lnv_r2d_atlas_init_(LnvRender2D *r);

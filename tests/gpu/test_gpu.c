@@ -2574,6 +2574,7 @@ typedef struct RecoveryCapsReaderArgs_ {
     LnvAtomicU32 stop;
     uint64_t iterations;
     uint64_t failures;
+    bool lost_at_end;
 } RecoveryCapsReaderArgs_;
 
 static void recovery_caps_reader_worker_(void *arg)
@@ -2594,10 +2595,12 @@ static void recovery_caps_reader_worker_(void *arg)
             be != LNV_GPU_BACKEND_CUSTOM || (!caps_a && !caps_b) || (ff != ff_a && ff != ff_b)) {
             fails++;
         }
+        (void)lnv_gpu_device_is_lost(a->dev);                  /* any thread may ask: here the thread checker looks (KI-2402) */
         iters++;
         if ((iters & 15u) == 0u) lnv_thread_yield();
     }
     a->iterations = iters;
+    a->lost_at_end = lnv_gpu_device_is_lost(a->dev);
     a->failures = fails;
 }
 
@@ -2647,6 +2650,7 @@ static void test_rfc0022_caps_recovery_concurrent(void)
 
     LNV_CHECK(args.iterations >= 64u);
     LNV_CHECK_EQ_U64(args.failures, 0u);
+    LNV_CHECK(!args.lost_at_end);
     LNV_CHECK_EQ_U64(lnv_gpu_device_generation(dev), 32u);
     final_caps = lnv_gpu_caps_init();
     LNV_CHECK_OK(lnv_gpu_device_caps(dev, &final_caps));

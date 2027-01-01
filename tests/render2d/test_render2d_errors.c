@@ -4,6 +4,15 @@
  * SPDX-License-Identifier: MIT
  */
 #include "styles_fixture.h"
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+#  include "render2d_internal.h"
+#endif
+#if defined(LNV_HAS_TEXT)
+#  include "lunivect/text.h"
+#  include "lunivect/render2d_text.h"
+#  include "test_color_fonts.h"
+#  include "test_synth_font.h"
+#endif
 
 #include <float.h>
 
@@ -447,6 +456,35 @@ static void run_errors_log(LnvGpuBackend backend)
     e.which = 1;
     er_frame(&f, &e);
     LNV_CHECK_EQ_INT(log.errors, 4);           /* it is back after ten seconds */
+    /* KI-2232: after a canvas error, a non-canvas Render2D failure while the canvas is still open
+     * must update lnv_context_last_error instead of keeping the canvas's first error text. */
+    {
+        LnvRender2DTarget t;
+        LnvCanvas *c = NULL;
+        LnvRender2DImage img;
+        memset(&t, 0, sizeof(t));
+        t.size = (uint32_t)sizeof(t);
+        t.texture = f.rt;
+        t.load = LNV_GPU_LOAD_CLEAR;
+        t.clear_color = er_white;
+        t.content_scale = 1.0f;
+        memset(&img, 0, sizeof(img));
+        lnv_context_clear_error(f.ctx);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+        int before = log.errors;
+        (void)er_bad(c, 0);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_canvas_fill_rect") != NULL);
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, NULL, &img), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_render2d_image_create") != NULL);
+        /* A repeated failing call while the canvas is open still updates last_error even when deduped in log. */
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, NULL, &img), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_render2d_image_create") != NULL);
+        LNV_CHECK_EQ_INT(log.errors, before + 1);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    }
     sf_destroy(&f);
 }
 
@@ -553,7 +591,7 @@ static void er_draw_gradients(LnvCanvas *c, int which)
 }
 
 
-/* The colour of a gradient at t: premultiplied, over white. The edge of a filled path is half a pixel further out than its gradient. */
+/* The colour of a gradient at t: premultiplied, over white. */
 static void er_expect_gradient(const SfFx *f, int x, int y, LnvColor8 a, LnvColor8 b, double t, double limit, const char *what)
 {
     double aa = a.a / 255.0, ba = b.a / 255.0, alpha = aa + (ba - aa) * t;
@@ -663,7 +701,7 @@ static void run_errors_gradients(LnvGpuBackend backend)
                             t = fabs(t - 2.0 * floor(0.5 * t + 0.5));
                         }
                         t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
-                        er_expect_gradient(&f, x, y, k.stops[0].color, k.stops[1].color, t, k.shape == 1 ? 3.5 : 1.6, what);
+                        er_expect_gradient(&f, x, y, k.stops[0].color, k.stops[1].color, t, 1.6, what);
                     }
                 }
             }
@@ -681,7 +719,7 @@ static void run_errors_gradients(LnvGpuBackend backend)
         sf_read(&f);
         for (x = 3; x < 160; x += 11) {
             double t = ((x + 0.5) / 160.0 - 0.3) / 0.5;
-            er_expect_gradient(&f, x, 60, k.stops[0].color, k.stops[1].color, t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t, 3.5, "from 0.3 to 0.8");
+            er_expect_gradient(&f, x, 60, k.stops[0].color, k.stops[1].color, t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t, 1.6, "from 0.3 to 0.8");
         }
     }
     sf_destroy(&f);
@@ -890,6 +928,559 @@ static void run_errors_parts(LnvGpuBackend backend)
 static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
 #endif
 
+/* ---- KI-2242: primitives scaled near or to zero ------------------------------------------------ */
+
+typedef struct ErThinCase {
+    int kind;   /* 0=rect, 1=image_rgba, 2=image_a8, 3=rrect, 4=ellipse, 5=text */
+    LnvRect rect;
+    float radius;
+    LnvMat3 transform;
+    LnvRender2DImage img_rgba;
+    LnvRender2DImage img_a8;
+#if defined(LNV_HAS_TEXT)
+    LnvTextLayout *text;
+#endif
+} ErThinCase;
+
+static void er_draw_thin(LnvCanvas *c, void *user)
+{
+    const ErThinCase *k = (const ErThinCase *)user;
+    LnvPaint black = lnv_paint_solid(lnv_color8(0, 0, 0, 255));
+    LnvRect r = k->rect;
+    lnv_canvas_push_snapping(c, false);
+    lnv_canvas_push_transform(c, &k->transform);
+    if (k->kind == 0) {
+        lnv_canvas_fill_rect(c, r, &black);
+    } else if (k->kind == 1) {
+        lnv_canvas_draw_image(c, k->img_rgba, NULL, r, lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    } else if (k->kind == 2) {
+        lnv_canvas_draw_image(c, k->img_a8, NULL, r, lnv_color8(0, 0, 0, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    } else if (k->kind == 3) {
+        lnv_canvas_fill_rounded_rect(c, r, lnv_corner_radii(k->radius), &black);
+    } else if (k->kind == 4) {
+        lnv_canvas_fill_ellipse(c, r, &black);
+    }
+#if defined(LNV_HAS_TEXT)
+    else if (k->kind == 5 && k->text != NULL) {
+        lnv_canvas_draw_text_layout(c, k->text, lnv_vec2(r.x, r.y));
+    }
+#endif
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+static double er_total_ink(const SfFx *f, int *out_nz, int *out_darkest)
+{
+    double ink = 0.0;
+    int nz = 0, darkest = 255, x, y;
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            int v = (int)sf_at(f, x, y)[0];
+            if (v < darkest) darkest = v;
+            if (v < 255) {
+                ink += (255.0 - (double)v) / 255.0;
+                nz++;
+            }
+        }
+    }
+    if (out_nz != NULL) *out_nz = nz;
+    if (out_darkest != NULL) *out_darkest = darkest;
+    return ink;
+}
+
+static void run_errors_thin_scale(LnvGpuBackend backend)
+{
+    static const char *const k_names[6] = {"rect", "image_rgba", "image_a8", "rrect", "ellipse", "text"};
+    SfFx f;
+    ErThinCase tc;
+    LnvRender2DImageDesc id;
+    uint8_t rgba_px[16u * 16u * 4u];
+    uint8_t a8_px[16u * 16u];
+    LnvMat3 xf[3];
+    int kind, xi, x, y;
+#if defined(LNV_HAS_TEXT)
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_sz = 0u;
+#endif
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    memset(&tc, 0, sizeof(tc));
+    for (x = 0; x < 16 * 16; ++x) {
+        rgba_px[x * 4 + 0] = 0u;
+        rgba_px[x * 4 + 1] = 0u;
+        rgba_px[x * 4 + 2] = 0u;
+        rgba_px[x * 4 + 3] = 255u;
+        a8_px[x] = 255u;
+    }
+    memset(&id, 0, sizeof(id));
+    id.size = (uint32_t)sizeof(id);
+    id.width = 16u;
+    id.height = 16u;
+    id.format = LNV_RENDER2D_IMAGE_RGBA8;
+    id.pixels = rgba_px;
+    LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &tc.img_rgba) == LNV_OK);
+    id.format = LNV_RENDER2D_IMAGE_A8;
+    id.pixels = a8_px;
+    LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &tc.img_a8) == LNV_OK);
+
+#if defined(LNV_HAS_TEXT)
+    {
+        TcfCmapPair_ pair = {'A', 1u};
+        TcfBaseTables_ bt;
+        TcfTable_ tbls[10];
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+        LnvTextStyle st;
+        LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+        LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng) == LNV_OK);
+        /* Solid square glyph so sub-pixel bilinear sampling does not alias hollow letter interior. */
+        tcf_build_base("ThinFont", 2u, &pair, 1u, true, &bt);
+        memcpy(tbls[0].tag, "OS/2", 4u); tbls[0].data = bt.os2.data;  tbls[0].len = bt.os2.len;
+        memcpy(tbls[1].tag, "cmap", 4u); tbls[1].data = bt.cmap.data; tbls[1].len = bt.cmap.len;
+        memcpy(tbls[2].tag, "glyf", 4u); tbls[2].data = bt.glyf.data; tbls[2].len = bt.glyf.len;
+        memcpy(tbls[3].tag, "head", 4u); tbls[3].data = bt.head.data; tbls[3].len = bt.head.len;
+        memcpy(tbls[4].tag, "hhea", 4u); tbls[4].data = bt.hhea.data; tbls[4].len = bt.hhea.len;
+        memcpy(tbls[5].tag, "hmtx", 4u); tbls[5].data = bt.hmtx.data; tbls[5].len = bt.hmtx.len;
+        memcpy(tbls[6].tag, "loca", 4u); tbls[6].data = bt.loca.data; tbls[6].len = bt.loca.len;
+        memcpy(tbls[7].tag, "maxp", 4u); tbls[7].data = bt.maxp.data; tbls[7].len = bt.maxp.len;
+        memcpy(tbls[8].tag, "name", 4u); tbls[8].data = bt.name.data; tbls[8].len = bt.name.len;
+        memcpy(tbls[9].tag, "post", 4u); tbls[9].data = bt.post.data; tbls[9].len = bt.post.len;
+        ttf = tcf_assemble_sfnt(tbls, 10u, &ttf_sz);
+        tcf_base_free(&bt);
+        LNV_REQUIRE(ttf != NULL);
+        memset(&src, 0, sizeof(src));
+        src.data = ttf;
+        src.data_size = ttf_sz;
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+        memset(&st, 0, sizeof(st));
+        st.font.family = "ThinFont";
+        st.size = 48.0f;
+        st.color = lnv_color8(0, 0, 0, 255);
+        ld.fonts = col;
+        ld.text = "A";
+        ld.text_len = 1u;
+        ld.styles = &st;
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &tc.text) == LNV_OK);
+    }
+#endif
+
+    /* Zero-area collapse check across all 5 primitive types. */
+    tc.rect = lnv_rect(-40.0f, -40.0f, 80.0f, 80.0f);
+    tc.radius = 8.0f;
+    xf[0] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.0f, 1.0f));
+    xf[1] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(1.0f, 0.0f));
+    xf[2] = lnv_mat3_translate(80.5f, 60.5f);
+    xf[2].m[3] = 1.0f;
+    xf[2].m[4] = 0.0f;
+
+    for (kind = 0; kind < 6; ++kind) {
+#if !defined(LNV_HAS_TEXT)
+        if (kind == 5) continue;
+#endif
+        tc.kind = kind;
+        for (xi = 0; xi < 3; ++xi) {
+            int darkest = 255;
+            tc.transform = xf[xi];
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            (void)er_total_ink(&f, NULL, &darkest);
+            if (darkest != 255) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s zero[%d]: expected blank (255), darkest=%d",
+                               k_names[kind], xi, darkest);
+            }
+        }
+    }
+
+    /* Total ink == area across heights 0.1..1.5, sub-pixel offsets (8-phase average including 0, 0.25, 0.5,
+     * H & V) and rotated 0.4 rad across all 5 primitives (rect, image_rgba/a8, rrect, ellipse, text).
+     * With saturate(0.5 - d) in the shader, a single fixed axis-aligned offset oscillates between h (off=0)
+     * and 0.5 + h/2 (off=0.5); its integral over offset is (0.5 + h/2)^2, which f(h) = 4h / (1 + h)^2 cancels. */
+    {
+        static const float heights[7] = {0.1f, 0.25f, 0.5f, 0.75f, 0.9f, 1.0f, 1.5f};
+        for (kind = 0; kind < 6; ++kind) {
+            double unit_ink = 0.0;
+            float base_h = 80.0f;
+            int hi;
+#if !defined(LNV_HAS_TEXT)
+            if (kind == 5) continue;
+#endif
+            tc.kind = kind;
+            if (kind == 5) {
+                /* Measure exact unit-scale glyph ink & pixel height from a 1:1 render. */
+                int min_y = SF_H, max_y = -1;
+                tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+                tc.transform = lnv_mat3_translate(80.0f, 60.0f);
+                LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+                sf_read(&f);
+                unit_ink = er_total_ink(&f, NULL, NULL);
+                for (y = 0; y < SF_H; ++y) {
+                    for (x = 0; x < SF_W; ++x) {
+                        if (sf_at(&f, x, y)[0] < 255u) {
+                            if (y < min_y) min_y = y;
+                            if (y > max_y) max_y = y;
+                        }
+                    }
+                }
+                base_h = (float)(max_y - min_y + 1);
+                LNV_REQUIRE(unit_ink > 100.0 && base_h > 4.0f);
+            }
+
+            for (hi = 0; hi < 7; ++hi) {
+                float h = heights[hi];
+                double expected;
+                int ori, oi;
+                if (kind == 5) {
+                    expected = unit_ink * (double)(h / base_h);
+                } else if (kind == 4) {
+                    expected = 3.14159265358979323846 * 40.0 * ((double)h * 0.5);
+                } else if (kind == 3) {
+                    double r = 0.5 * (double)h;
+                    if (r > 8.0) r = 8.0;
+                    expected = 80.0 * (double)h - (4.0 - 3.14159265358979323846) * r * r;
+                } else {
+                    expected = 80.0 * (double)h;
+                }
+
+                for (ori = 0; ori < 2; ++ori) {
+                    double sum_ink = 0.0;
+                    int sum_nz = 0;
+                    for (oi = 0; oi < 8; ++oi) {
+                        float off = (float)oi * 0.125f;
+                        int nz = 0;
+                        if (kind == 5) {
+                            float s = h / base_h;
+                            tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+                            tc.transform = ori == 0
+                                ? lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f + off), lnv_mat3_scale(1.0f, s))
+                                : lnv_mat3_mul(lnv_mat3_translate(80.0f + off, 60.0f), lnv_mat3_scale(s, 1.0f));
+                        } else if (ori == 0) {
+                            tc.rect = lnv_rect(-40.0f, -h * 0.5f, 80.0f, h);
+                            tc.radius = 8.0f;
+                            tc.transform = lnv_mat3_translate(80.0f, 60.0f + off);
+                        } else {
+                            tc.rect = lnv_rect(-h * 0.5f, -40.0f, h, 80.0f);
+                            tc.radius = 8.0f;
+                            tc.transform = lnv_mat3_translate(80.0f + off, 60.0f);
+                        }
+                        LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+                        sf_read(&f);
+                        sum_ink += er_total_ink(&f, &nz, NULL);
+                        sum_nz += nz;
+                    }
+                    {
+                        double avg_ink = sum_ink * 0.125;
+                        double q_margin = ((double)sum_nz * 0.125) * (0.5 / 255.0) + 0.05;
+                        if (kind == 5) {
+                            /* Glyph quads sit inside a 1-texel transparent atlas gutter, so outer AA samples
+                             * clamped to v0/v1 blend 50% gutter alpha (up to ~40% drop at h=0.1, ~14% at h=1.0). */
+                            LNV_CHECK(avg_ink >= expected * 0.55 - q_margin && avg_ink <= expected * 1.15 + q_margin);
+                        } else {
+                            /* Ellipse tapers to 0 at its tips so a uniform f(h) over-estimates thin tips by up to ~24%. */
+                            double rel_limit = (kind == 4) ? (h < 1.0f ? 0.25 : 0.06) : 0.02;
+                            double tol = expected * rel_limit + q_margin;
+                            if (fabs(avg_ink - expected) > tol) {
+                                lnv_test_failf(__FILE__, __LINE__,
+                                               "KI-2242 %s %s h=%.2f: avg_ink=%.3f expected=%.3f (rel=%+.1f%%)",
+                                               k_names[kind], ori == 0 ? "H" : "V", (double)h, avg_ink, expected,
+                                               100.0 * (avg_ink - expected) / expected);
+                            }
+                        }
+                    }
+                }
+                /* Rotated 0.4 rad: tolerance <= 10% (+ 8-bit rounding); ellipse tips up to ~20%;
+                 * glyph quads also lose up to ~35% at h=0.1 from the 1-texel transparent atlas gutter. */
+                {
+                    int nz = 0;
+                    double ink, q_margin;
+                    if (kind == 5) {
+                        float s = h / base_h;
+                        tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+                        tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f),
+                                                    lnv_mat3_mul(lnv_mat3_rotate(0.4f), lnv_mat3_scale(1.0f, s)));
+                    } else {
+                        tc.rect = lnv_rect(-40.0f, -h * 0.5f, 80.0f, h);
+                        tc.radius = 8.0f;
+                        tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate(0.4f));
+                    }
+                    LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+                    sf_read(&f);
+                    ink = er_total_ink(&f, &nz, NULL);
+                    q_margin = (double)nz * (0.5 / 255.0) + 0.05;
+                    if (kind == 5) {
+                        LNV_CHECK(ink >= expected * 0.55 - q_margin && ink <= expected * 1.15 + q_margin);
+                    } else {
+                        double rel_limit = (kind == 4 && h < 1.0f) ? 0.20 : 0.10;
+                        double tol = expected * rel_limit + q_margin;
+                        if (fabs(ink - expected) > tol) {
+                            lnv_test_failf(__FILE__, __LINE__,
+                                           "KI-2242 %s rot0.4 h=%.2f: ink=%.3f expected=%.3f (rel=%+.1f%%)",
+                                           k_names[kind], (double)h, ink, expected, 100.0 * (ink - expected) / expected);
+                        }
+                    }
+                }
+            }
+        }
+#if defined(LNV_HAS_TEXT)
+        /* Uniform tiny text (size_px < 0.25 -> uniform_pos path using ratio^2, disjoint from r2d_thin_scale). */
+        {
+            double ink_q, ink_h, ink_t;
+            tc.kind = 5;
+            tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+            tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_scale(0.25f / 48.0f, 0.25f / 48.0f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            ink_q = er_total_ink(&f, NULL, NULL);
+            tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_scale(0.125f / 48.0f, 0.125f / 48.0f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            ink_h = er_total_ink(&f, NULL, NULL);
+            tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_scale(0.05f / 48.0f, 0.05f / 48.0f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            ink_t = er_total_ink(&f, NULL, NULL);
+            LNV_CHECK(ink_h <= ink_q * 0.35 + 0.01 && ink_t <= ink_q * 0.10 + 0.01);
+        }
+#endif
+    }
+
+#if defined(LNV_HAS_TEXT)
+    lnv_text_layout_destroy(tc.text);
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    free(ttf);
+#endif
+    lnv_render2d_image_destroy(f.r2d, tc.img_a8);
+    lnv_render2d_image_destroy(f.r2d, tc.img_rgba);
+    sf_destroy(&f);
+}
+
+/* KI-2233 / KI-2234: sub-pixel point merging (<= 0.1 px error), skipping useless coarser retries,
+ * caching failed paths, and shrinking oversized reusable CPU buffers after idle frames. */
+static void er_draw_dense_circle(LnvCanvas *c, void *user)
+{
+    const int mode = *(const int *)user;
+    const int kind = mode >> 1;
+    LnvPaint ink = lnv_paint_solid(er_blue);
+    LnvPathData path;
+    uint32_t n = (mode & 1) ? 20000u : 200u, i;
+    /* kind==1 uses a half-circle (two sharp 90-deg corners) + BEVEL so r2d_stroke_pieces declines
+     * and r2d_tessellate_stroke is directly exercised. */
+    double sweep = (kind == 1) ? 3.14159265358979323846 : 6.28318530717958647692;
+    for (i = 0u; i < n; ++i) {
+        double a = sweep * (double)i / (double)(kind == 1 ? (n - 1u) : n);
+        er_verbs[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+        er_points[i] = lnv_vec2((float)(80.0 + 40.0 * cos(a)), (float)(60.0 + 40.0 * sin(a)));
+    }
+    er_verbs[n] = LNV_PATH_CLOSE;
+    memset(&path, 0, sizeof(path));
+    path.verbs = er_verbs;
+    path.verb_count = n + 1u;
+    path.points = er_points;
+    path.point_count = n;
+    if (kind == 0) {
+        lnv_canvas_fill_path(c, &path, LNV_FILL_NONZERO, &ink);
+    } else {
+        LnvStroke st;
+        memset(&st, 0, sizeof(st));
+        st.width = 6.0f;
+        st.join = kind == 1 ? LNV_STROKE_JOIN_BEVEL : LNV_STROKE_JOIN_MITER;
+        lnv_canvas_stroke_path(c, &path, &st, &ink);
+    }
+}
+
+static void er_draw_spikes(LnvCanvas *c, int which)
+{
+    LnvPaint ink = lnv_paint_solid(er_blue);
+    LnvStroke st;
+    LnvPathData path;
+    uint32_t n = (which == 0 || which == 3) ? LNV_CANVAS_MAX_PATH_POINTS : which == 1 ? 16384u : 8u;
+    uint32_t i;
+    memset(&st, 0, sizeof(st));
+    memset(&path, 0, sizeof(path));
+    st.width = (which == 0 || which == 3) ? 100.0f : 8.0f;
+    st.join = LNV_STROKE_JOIN_ROUND;
+    if (which == 3) {
+        /* 65,532 LINE_TO spikes + 1 small QUAD_TO: has curves, yet coarsening cannot make it fit. */
+        uint32_t vi = 0u, pi = 0u;
+        er_verbs[vi++] = LNV_PATH_MOVE_TO;
+        er_points[pi++] = lnv_vec2(10.0f, 10.0f);
+        er_verbs[vi++] = LNV_PATH_QUAD_TO;
+        er_points[pi++] = lnv_vec2(14.0f, 18.0f);
+        er_points[pi++] = lnv_vec2(18.0f, 10.0f);
+        for (i = 0u; i < n - 3u; ++i) {
+            er_verbs[vi++] = LNV_PATH_LINE_TO;
+            er_points[pi++] = lnv_vec2(10.0f + (float)(i % 120u), (i & 1u) ? 110.0f : 10.0f);
+        }
+        path.verbs = er_verbs;
+        path.points = er_points;
+        path.verb_count = vi;
+        path.point_count = pi;
+    } else {
+        for (i = 0u; i < n; ++i) {
+            er_verbs[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+            er_points[i] = lnv_vec2(10.0f + (float)(i % 120u), (i & 1u) ? 110.0f : 10.0f);
+        }
+        path.verbs = er_verbs;
+        path.points = er_points;
+        path.verb_count = path.point_count = n;
+    }
+    lnv_canvas_stroke_path(c, &path, &st, &ink);
+    er_rect(c, 40.0f, er_blue);
+}
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+static void er_draw_simple_rect(LnvCanvas *c, void *user)
+{
+    (void)user;
+    er_rect(c, 40.0f, er_blue);
+}
+#endif
+
+static void run_errors_dense_path(LnvGpuBackend backend)
+{
+    SfFx f;
+    ErLog log;
+    ErFrame e;
+    unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    LnvRender2DStats st;
+    int kind;
+    if (ref == NULL || !er_init(&f, &log, backend)) { free(ref); return; }
+
+    /* 1. Sub-pixel merging: 20,000-point dense path matches 200-point reference and emits far fewer tris/instances. */
+    for (kind = 0; kind < 3; ++kind) {
+        int m_ref = kind * 2, m_dense = kind * 2 + 1;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_dense_circle, &m_ref));
+        sf_read(&f);
+        memcpy(ref, f.px, (size_t)SF_PITCH * SF_H);
+        LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_dense_circle, &m_dense));
+        sf_read(&f);
+        st = lnv_render2d_stats_init();
+        lnv_render2d_stats(f.r2d, &st);
+        sf_expect_near(&f, ref, kind == 0 ? "dense circle fill" : kind == 1 ? "dense half-circle bevel" : "dense circle pieces", 12);
+        if (kind < 2) {
+            if (st.path_triangles == 0u || st.path_triangles > 2000u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2233 dense circle kind=%d emitted %u triangles (expected 1..2000)",
+                               kind, (unsigned)st.path_triangles);
+            }
+        } else {
+            if (st.instances == 0u || st.instances > 400u || st.path_triangles != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2233 dense circle pieces emitted %u instances, %u tris (expected 1..400 inst, 0 tris)",
+                               (unsigned)st.instances, (unsigned)st.path_triangles);
+            }
+        }
+    }
+
+    /* 2. KI-2234: failing LINE_TO (and mixed-curve) spike paths skip useless coarser retries and are cached. */
+    memset(&e, 0, sizeof(e));
+    e.draw = er_draw_spikes;
+    e.which = 0;
+    {
+        uint64_t t0 = lnv_time_now_ns(), dt1, dt2;
+        er_frame(&f, &e);
+        dt1 = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        t0 = lnv_time_now_ns();
+        er_frame(&f, &e);
+        dt2 = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        /* Cached second frame must skip tessellation completely (< 1/4 of first frame, and < 20 ms). */
+        if (dt2 * 4u > dt1 && dt2 > 20000000ULL) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2234 failed path not cached: frame1=%.2f ms, frame2=%.2f ms",
+                           (double)dt1 / 1e6, (double)dt2 / 1e6);
+        }
+        /* Mixed spikes + tiny curve must also skip retries and cache on second frame. */
+        e.which = 3;
+        er_frame(&f, &e);
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        t0 = lnv_time_now_ns();
+        er_frame(&f, &e);
+        dt2 = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        if (dt2 * 4u > dt1 && dt2 > 20000000ULL) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2234 mixed-curve failed path not cached: frame2=%.2f ms",
+                           (double)dt2 / 1e6);
+        }
+        /* Changing the path content must not stay stuck in failed state. */
+        e.which = 2;
+        er_frame(&f, &e);
+        LNV_CHECK_EQ_INT(e.seen, LNV_OK);
+    }
+
+    /* 3. KI-2233: oversized reusable buffers shrink after consecutive idle GPU frames, NOT after
+     *    many small canvases within a single frame that also draws a big canvas. */
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    {
+        uint32_t peak_verts, after_verts;
+        size_t peak_arena, after_arena;
+        LnvR2dPathVertex_ *saved_verts;
+        int fi, ci;
+        e.which = 1;
+        er_frame(&f, &e);
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        peak_verts = f.r2d->path_vert_capacity;
+        peak_arena = lnv_arena_reserved(&f.r2d->frame_arena);
+        saved_verts = f.r2d->path_verts;
+        LNV_CHECK(peak_verts > 65536u);
+        LNV_CHECK(peak_arena > 4u * 1024u * 1024u);
+
+        /* 5 frames, each with 80 small canvases followed by 1 big canvas: buffers must not shrink or reallocate. */
+        for (fi = 0; fi < 5; ++fi) {
+            LnvRender2DTarget t;
+            memset(&t, 0, sizeof(t));
+            t.size = (uint32_t)sizeof(t);
+            t.texture = f.rt;
+            t.load = LNV_GPU_LOAD_CLEAR;
+            t.clear_color = er_white;
+            t.content_scale = 1.0f;
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            for (ci = 0; ci < 80; ++ci) {
+                LnvCanvas *c = NULL;
+                LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+                er_draw_simple_rect(c, NULL);
+                LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            }
+            LNV_CHECK(f.r2d->path_verts == saved_verts && f.r2d->path_vert_capacity == peak_verts);
+            LNV_CHECK(lnv_arena_reserved(&f.r2d->frame_arena) == peak_arena);
+            {
+                LnvCanvas *c = NULL;
+                LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+                er_draw_spikes(c, 1);
+                LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            }
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_CHECK(f.r2d->path_verts == saved_verts && f.r2d->path_vert_capacity == peak_verts);
+            LNV_CHECK(lnv_arena_reserved(&f.r2d->frame_arena) == peak_arena);
+        }
+
+        for (fi = 0; fi < 75; ++fi) {
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_simple_rect, NULL));
+        }
+        after_verts = f.r2d->path_vert_capacity;
+        after_arena = lnv_arena_reserved(&f.r2d->frame_arena);
+        if (after_verts > peak_verts / 4u) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2233 path_verts did not shrink: peak=%u after=%u",
+                           (unsigned)peak_verts, (unsigned)after_verts);
+        }
+        if (after_arena > peak_arena / 4u) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2233 frame_arena did not shrink: peak=%zu after=%zu",
+                           peak_arena, after_arena);
+        }
+    }
+#endif
+
+    free(ref);
+    sf_destroy(&f);
+}
+
 #define DEFINE_ERRORS_SUITE(name, backend_enum)                                                      \
     static void er_##name##_command(void) { run_errors_command(backend_enum); }                      \
     static void er_##name##_push(void) { run_errors_push(backend_enum); }                            \
@@ -899,6 +1490,8 @@ static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
     static void er_##name##_huge(void) { run_errors_huge(backend_enum); }                            \
     static void er_##name##_long(void) { run_errors_long(backend_enum); }                            \
     static void er_##name##_parts(void) { run_errors_parts(backend_enum); }                          \
+    static void er_##name##_thin_scale(void) { run_errors_thin_scale(backend_enum); }                \
+    static void er_##name##_dense_path(void) { run_errors_dense_path(backend_enum); }                \
     LNV_TEST_SUITE(render2d_errors_##name) = {                                                       \
         {"render2d." #name ".errors_command", er_##name##_command},                                  \
         {"render2d." #name ".errors_push", er_##name##_push},                                        \
@@ -908,6 +1501,8 @@ static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
         {"render2d." #name ".far_corners", er_##name##_huge},                                        \
         {"render2d." #name ".errors_long", er_##name##_long},                                        \
         {"render2d." #name ".errors_parts", er_##name##_parts},                                      \
+        {"render2d." #name ".errors_thin_scale", er_##name##_thin_scale},                            \
+        {"render2d." #name ".errors_dense_path", er_##name##_dense_path},                            \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_errors_##name);
 

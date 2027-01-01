@@ -42,6 +42,7 @@
 #  include <windows.h>
 #else
 #  include <fcntl.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -54,8 +55,19 @@ static time_t faulty_time_(time_t *out)
     return now;
 }
 
+static LnvResult faulty_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode)
+{
+    LnvResult r = lnv_file_save_begin_(save, target, data, size, mode);
+    if (r == LNV_OK) {
+        ++settings_faults.save_begins;
+        if (settings_faults.after_save_begin != NULL) settings_faults.after_save_begin(settings_faults.save_begins);
+    }
+    return r;
+}
+
 static LnvResult faulty_last_step_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace)
 {
+    if (target == NULL) return lnv_file_save_end_(save, NULL, false);
     if (settings_faults.before_last_step != NULL) settings_faults.before_last_step();
     if (!settings_faults.last_step_fails) return lnv_file_save_end_(save, target, replace);
     (void)lnv_file_save_end_(save, NULL, false);
@@ -92,6 +104,22 @@ static BOOL faulty_read_win_(HANDLE h, LPVOID buf, DWORD len, LPDWORD out_rd, LP
     return ok;
 }
 #  define ReadFile(h, buf, len, out_rd, ov) faulty_read_win_(h, buf, len, out_rd, ov)
+
+static BOOL faulty_info_(HANDLE h, BY_HANDLE_FILE_INFORMATION *out)
+{
+    const BOOL ok = GetFileInformationByHandle(h, out);
+    if (ok && settings_faults.new_numbers) out->nFileIndexLow = ++settings_faults.numbers;
+    return ok;
+}
+#  define GetFileInformationByHandle(h, out) faulty_info_(h, out)
+
+static BOOL faulty_info_ex_(HANDLE h, FILE_INFO_BY_HANDLE_CLASS what, void *out, DWORD size)
+{
+    if (!settings_faults.new_numbers || what != FileIdInfo) return GetFileInformationByHandleEx(h, what, out, size);
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+#  define GetFileInformationByHandleEx(h, what, out, size) faulty_info_ex_(h, what, out, size)
 #else
 static int faulty_move_(const char *from, const char *to)
 {
@@ -120,9 +148,18 @@ static ssize_t faulty_read_posix_(int fd, void *buf, size_t len)
     return n;
 }
 #  define read(fd, buf, len) faulty_read_posix_(fd, buf, len)
+
+static int faulty_number_(int result, struct stat *out)
+{
+    if (result == 0 && settings_faults.new_numbers) out->st_ino = (ino_t)++settings_faults.numbers;
+    return result;
+}
+#  define stat(path, out) faulty_number_(stat(path, out), out)
+#  define fstat(fd, out) faulty_number_(fstat(fd, out), out)
 #endif
 
 #define time(out) faulty_time_(out)
+#define lnv_file_save_begin_ faulty_save_begin_
 #define lnv_file_save_end_ faulty_last_step_
 
 #include "../../src/core/settings.c"

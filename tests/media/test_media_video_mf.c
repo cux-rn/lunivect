@@ -80,6 +80,9 @@ typedef struct Fake_ {
     IMFByteStream           *stream;      /* the file as that reader has it, and the first piece that was read; as above */
     IMFAsyncResult          *piece;
     bool                     keep;
+    uint32_t                 early_eof_at;      /* inject MF_SOURCE_READERF_ENDOFSTREAM after N samples (KI-2180) */
+    uint32_t                 early_eof_readers; /* how many opened readers inject early EOF */
+    LONGLONG                 early_eof_pts_100ns; /* if > 0, inject EOF once sample time >= this (persists across readers) */
 } Fake_;
 
 static Fake_ g_fk_;
@@ -265,6 +268,8 @@ typedef struct Thief_ {
     IMFSourceReaderCallback     *to;
     IMFSample                   *kept[16];
     uint32_t                     count, wants, waits;
+    bool                         inject_eof;
+    uint32_t                     eof_after;
 } Thief_;
 
 static HRESULT STDMETHODCALLTYPE fk_thief_qi_(IMFSourceReaderCallback *This, REFIID iid, void **out)
@@ -293,6 +298,17 @@ static ULONG STDMETHODCALLTYPE fk_thief_release_(IMFSourceReaderCallback *This)
 static HRESULT STDMETHODCALLTYPE fk_thief_read_(IMFSourceReaderCallback *This, HRESULT hr, DWORD stream, DWORD flags, LONGLONG time, IMFSample *sample)
 {
     Thief_ *t = (Thief_ *)This;
+    if (SUCCEEDED(hr) && t->inject_eof && sample != NULL) {
+        if (g_fk_.early_eof_pts_100ns > 0) {
+            if (time >= g_fk_.early_eof_pts_100ns) {
+                return IMFSourceReaderCallback_OnReadSample(t->to, S_OK, stream, MF_SOURCE_READERF_ENDOFSTREAM, 0, NULL);
+            }
+        } else if (t->eof_after == 0u) {
+            return IMFSourceReaderCallback_OnReadSample(t->to, S_OK, stream, MF_SOURCE_READERF_ENDOFSTREAM, 0, NULL);
+        } else {
+            t->eof_after--;
+        }
+    }
     if (sample != NULL && g_fk_.leaving != NULL) {
         IMFSample_AddRef(sample);
         g_fk_.leaving->real = sample;
@@ -313,7 +329,7 @@ static IMFSourceReaderCallbackVtbl K_FK_THIEF_VTBL_ = {
     fk_thief_qi_, fk_thief_addref_, fk_thief_release_, fk_thief_read_, fk_thief_flush_, fk_thief_event_
 };
 
-static HRESULT fk_steal_(IMFAttributes *attrs)
+static HRESULT fk_steal_(IMFAttributes *attrs, bool inject_eof)
 {
     Thief_ *t = (Thief_ *)calloc(1u, sizeof(*t));
     HRESULT hr;
@@ -322,6 +338,8 @@ static HRESULT fk_steal_(IMFAttributes *attrs)
     t->refcount = 1;
     t->wants = g_fk_.steals < 16u ? g_fk_.steals : 16u;
     t->waits = g_fk_.steals_after;
+    t->inject_eof = inject_eof;
+    t->eof_after = g_fk_.early_eof_at;
     hr = IMFAttributes_GetUnknown(attrs, &K_FK_ASYNC, &K_FK_IID_CALLBACK, (void **)&t->to);
     if (FAILED(hr)) {
         free(t);
@@ -336,6 +354,7 @@ static HRESULT WINAPI fk_open_(IMFByteStream *bs, IMFAttributes *attrs, IMFSourc
 {
     FakeReader_ *f;
     HRESULT hr;
+    bool inject_eof = g_fk_.early_eof_readers > 0u && fk_get_(&g_fk_.opened) < g_fk_.early_eof_readers;
     *out = NULL;
     (void)lnv_atomic_fetch_add_u32(&g_fk_.opening, 1u, LNV_ORDER_ACQ_REL);
     if (fk_get_(&g_fk_.open_ms) > 0u) lnv_sleep_ns(FK_MS(fk_get_(&g_fk_.open_ms)));
@@ -347,7 +366,7 @@ static HRESULT WINAPI fk_open_(IMFByteStream *bs, IMFAttributes *attrs, IMFSourc
         g_fk_.stream = bs;
     }
     if (g_fk_.lost_ns != 0) g_fk_.rt->answer_ns = g_fk_.answer_ns;
-    if ((g_fk_.steals > 0u || g_fk_.leaving != NULL) && FAILED(fk_steal_(attrs))) return E_FAIL;
+    if ((g_fk_.steals > 0u || g_fk_.leaving != NULL || inject_eof) && FAILED(fk_steal_(attrs, inject_eof))) return E_FAIL;
     f = (FakeReader_ *)calloc(1u, sizeof(*f));
     if (f == NULL) return E_OUTOFMEMORY;
     hr = g_fk_.real.p_MFCreateSourceReaderFromByteStream(bs, attrs, &f->real);
@@ -3596,6 +3615,59 @@ static void test_media_mf_odd_dimensions_d3d11_zero_copy(void)
 #endif
 }
 
+/* KI-2180: when Media Foundation reports MF_SOURCE_READERF_ENDOFSTREAM before the last picture in the
+ * container's sample table, reopen a fresh reader and ask once; if the second reader also says EOF, accept it. */
+static void test_media_mf_early_eof(void)
+{
+    static Film_ m;
+    LnvMediaVideoDecoder *dec;
+    LnvMediaVideoFrame *f = NULL;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m));
+
+    /* 1. Reader #1 gives a spurious ENDOFSTREAM at picture 14 -> reader #2 recovers 14..29, real EOF opens no #3. */
+    fk_begin_(FK_MS(2000));
+    g_fk_.early_eof_at = 14u;
+    g_fk_.early_eof_readers = 1u;
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    for (n = 0u; n <= FK_PICTURES; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 2u);
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+
+    /* 2. Persistent early EOF (truncated/corrupt stream at pts[14]): retries ONCE ONLY (opened == 2), then accepts EOF. */
+    fk_begin_(FK_MS(2000));
+    g_fk_.early_eof_pts_100ns = m.pts[14] / 100LL;
+    g_fk_.early_eof_readers = 10u;
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    for (n = 0u; n < 14u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+    LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f));
+    LNV_CHECK(f == NULL);
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 2u);
+    /* A second read_frame after confirmed EOF must not reopen a 3rd reader. */
+    LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f));
+    LNV_CHECK(f == NULL);
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 2u);
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+
+    /* 3. Spurious ENDOFSTREAM right after a seek (before any frame from the seek): recovers with reader #2. */
+    fk_begin_(FK_MS(2000));
+    g_fk_.early_eof_at = 1u; /* allow initial shift_known read (frame 0), then inject EOF right after seek */
+    g_fk_.early_eof_readers = 1u;
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[15], LNV_MEDIA_SEEK_EXACT, NULL));
+    for (n = 15u; n <= FK_PICTURES; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 2u);
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+
+    film_close_(&m);
+}
+
 LNV_TEST_SUITE(media_mf) = {
     {"media.mf.lost_request", test_media_mf_lost_request},
     {"media.mf.no_answer_at_all", test_media_mf_no_answer_at_all},
@@ -3643,5 +3715,6 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.apartments", test_media_mf_apartments},
     {"media.mf.wakes_at_once", test_media_mf_wakes_at_once},
     {"media.mf.odd_dimensions_d3d11_zero_copy", test_media_mf_odd_dimensions_d3d11_zero_copy},
+    {"media.mf.early_eof", test_media_mf_early_eof},
 };
 LNV_TEST_SUITE_COUNT(media_mf);

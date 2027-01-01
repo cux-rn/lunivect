@@ -13,6 +13,7 @@
 #  define LNV_TEXT_ANDROID_HELPERS_TEST 1
 #endif
 #include "text_internal.h"
+#include "test_color_fonts.h"
 #include "test_named_font.h"
 
 #include <stdio.h>
@@ -976,6 +977,519 @@ static void test_font_list_lang_extension_subtags(void)
     LNV_CHECK_EQ_INT(s_us, s_ca);
 }
 
+#if defined(_WIN32)
+static bool fl_list_has_family_(const LnvFontFamilyList *list, const char *name)
+{
+    uint32_t i, n = lnv_font_family_list_count(list);
+    for (i = 0u; i < n; ++i) {
+        LnvFontFamilyInfo info = fl_get(list, i);
+        if (strcmp(info.name, name) == 0) return true;
+    }
+    return false;
+}
+
+static LnvTextLayout *fl_layout_ex_(LnvTextEngine *engine, const char *family, float size_dip,
+                                    const LnvFontVariation *vars, uint32_t var_count, const char *text)
+{
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *layout = NULL;
+    memset(&st, 0, sizeof(st));
+    st.font.family = family;
+    st.font.variations = vars;
+    st.font.variation_count = var_count;
+    st.size = size_dip;
+    ld.text = text;
+    ld.text_len = strlen(text);
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_CHECK_OK(lnv_text_layout_create(engine, &ld, &layout));
+    return layout;
+}
+#endif
+
+/* KI-2121: Windows named instances sharing one variable font file (SegUIVar.ttf, SitkaVF.ttf)
+ * must keep distinct variation axes, face IDs, family names, shaping advances, and glyph bitmaps. */
+static void test_font_list_win_variable_families(void)
+{
+#if defined(_WIN32)
+    static const struct {
+        const char *a;
+        const char *b;
+    } pairs[] = {
+        {"Segoe UI Variable Small", "Segoe UI Variable Display"},
+        {"Segoe UI Variable Small", "Segoe UI Variable Text"},
+        {"Sitka Banner", "Sitka Text"},
+        {"Sitka Small", "Sitka Banner"},
+    };
+    static const char sample[] = "Hamburgfonts 0123456789";
+    FlEngine f;
+    LnvFontFamilyList *list = NULL;
+    size_t pi;
+    uint32_t checked = 0u;
+
+    fl_open(&f);
+    LNV_REQUIRE(lnv_font_family_list_create(lnv_text_engine_system_fonts(f.engine), "en-US", &list) == LNV_OK);
+
+    for (pi = 0u; pi < sizeof(pairs) / sizeof(pairs[0]); ++pi) {
+        LnvTextLayout *la, *lb;
+        LnvGlyphRun ra, rb;
+        LnvTextMetrics ma, mb;
+        LnvGlyphRasterDesc rd;
+        LnvGlyphBitmap ba, bb;
+        uint8_t *copy_a = NULL;
+        uint32_t aw = 0u, ah = 0u, apitch = 0u;
+        bool pixels_differ = false;
+
+        if (!fl_list_has_family_(list, pairs[pi].a) || !fl_list_has_family_(list, pairs[pi].b)) continue;
+        checked++;
+
+        la = fl_layout_ex_(f.engine, pairs[pi].a, 24.0f, NULL, 0u, sample);
+        lb = fl_layout_ex_(f.engine, pairs[pi].b, 24.0f, NULL, 0u, sample);
+        LNV_REQUIRE(la != NULL && lb != NULL);
+
+        memset(&ra, 0, sizeof(ra));
+        memset(&rb, 0, sizeof(rb));
+        LNV_REQUIRE(lnv_text_layout_run(la, 0u, &ra) && ra.glyph_count > 0u);
+        LNV_REQUIRE(lnv_text_layout_run(lb, 0u, &rb) && rb.glyph_count > 0u);
+
+        lnv_text_layout_metrics(la, &ma);
+        lnv_text_layout_metrics(lb, &mb);
+        printf("  KI-2121 '%s' (got '%s', id=%u, w=%.3f) vs '%s' (got '%s', id=%u, w=%.3f)\n",
+               pairs[pi].a, lnv_font_face_family(ra.face), (unsigned)lnv_font_face_id(ra.face), ma.width,
+               pairs[pi].b, lnv_font_face_family(rb.face), (unsigned)lnv_font_face_id(rb.face), mb.width);
+
+        LNV_CHECK(strcmp(lnv_font_face_family(ra.face), pairs[pi].a) == 0);
+        LNV_CHECK(strcmp(lnv_font_face_family(rb.face), pairs[pi].b) == 0);
+        LNV_CHECK(lnv_font_face_id(ra.face) != lnv_font_face_id(rb.face));
+        LNV_CHECK(ma.width != mb.width);
+
+        /* Verify FreeType rasterizes different outlines/metrics for the two instances. */
+        memset(&rd, 0, sizeof(rd));
+        rd.size = (uint32_t)sizeof(rd);
+        rd.size_px = 40.0f;
+        memset(&ba, 0, sizeof(ba));
+        memset(&bb, 0, sizeof(bb));
+        LNV_REQUIRE(lnv_text_rasterize_glyph(f.engine, ra.face, ra.glyphs[0], &rd, &ba) == LNV_OK);
+        aw = ba.width;
+        ah = ba.height;
+        apitch = ba.pitch;
+        if (aw > 0u && ah > 0u && ba.pixels != NULL) {
+            size_t nb = (size_t)apitch * (size_t)ah;
+            copy_a = (uint8_t *)malloc(nb);
+            LNV_REQUIRE(copy_a != NULL);
+            memcpy(copy_a, ba.pixels, nb);
+        }
+        LNV_REQUIRE(lnv_text_rasterize_glyph(f.engine, rb.face, rb.glyphs[0], &rd, &bb) == LNV_OK);
+        if (aw != bb.width || ah != bb.height || apitch != bb.pitch) {
+            pixels_differ = true;
+        } else if (copy_a != NULL && bb.pixels != NULL) {
+            pixels_differ = (memcmp(copy_a, bb.pixels, (size_t)apitch * (size_t)ah) != 0);
+        }
+        free(copy_a);
+        LNV_CHECK(pixels_differ);
+
+        lnv_text_layout_destroy(la);
+        lnv_text_layout_destroy(lb);
+    }
+
+    /* Explicit opsz variation override on Display must still override the instance axis. */
+    if (fl_list_has_family_(list, "Segoe UI Variable Small") &&
+        fl_list_has_family_(list, "Segoe UI Variable Display")) {
+        LnvFontVariation opsz_small;
+        LnvTextLayout *la, *lb;
+        LnvTextMetrics ma, mb;
+        opsz_small.tag = LNV_FONT_TAG('o', 'p', 's', 'z');
+        opsz_small.value = 8.0f;
+        la = fl_layout_ex_(f.engine, "Segoe UI Variable Small", 24.0f, NULL, 0u, sample);
+        lb = fl_layout_ex_(f.engine, "Segoe UI Variable Display", 24.0f, &opsz_small, 1u, sample);
+        LNV_REQUIRE(la != NULL && lb != NULL);
+        lnv_text_layout_metrics(la, &ma);
+        lnv_text_layout_metrics(lb, &mb);
+        LNV_CHECK(ma.width - mb.width > -0.1f && ma.width - mb.width < 0.1f);
+        lnv_text_layout_destroy(la);
+        lnv_text_layout_destroy(lb);
+    }
+
+    /* All 6 Sitka optical-size families keep distinct face IDs and report their own family name. */
+    {
+        static const char *const sitka[6] = {"Sitka Banner", "Sitka Display", "Sitka Heading",
+                                             "Sitka Small",  "Sitka Subheading", "Sitka Text"};
+        uint32_t ids[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+        uint32_t n_sitka = 0u, si, sj;
+        for (si = 0u; si < 6u; ++si) {
+            LnvTextLayout *ls;
+            LnvGlyphRun rs;
+            if (!fl_list_has_family_(list, sitka[si])) continue;
+            ls = fl_layout_ex_(f.engine, sitka[si], 20.0f, NULL, 0u, "Ag");
+            LNV_REQUIRE(ls != NULL);
+            memset(&rs, 0, sizeof(rs));
+            LNV_REQUIRE(lnv_text_layout_run(ls, 0u, &rs) && rs.glyph_count > 0u);
+            LNV_CHECK(strcmp(lnv_font_face_family(rs.face), sitka[si]) == 0);
+            ids[n_sitka] = lnv_font_face_id(rs.face);
+            for (sj = 0u; sj < n_sitka; ++sj) {
+                LNV_CHECK(ids[n_sitka] != ids[sj]);
+            }
+            n_sitka++;
+            lnv_text_layout_destroy(ls);
+        }
+    }
+
+    lnv_font_family_list_destroy(list);
+    fl_close(&f);
+
+    /* Older-Windows fallback: when IDWriteFontFace5 is unavailable, matching and rasterization still succeed. */
+    {
+        FlEngine f_old;
+        LnvTextLayout *lo;
+        fl_open(&f_old);
+        lnv_text_plat_win_set_no_face5_for_test_(f_old.engine->plat, true);
+        lo = fl_layout_ex_(f_old.engine, "Segoe UI Variable Display", 24.0f, NULL, 0u, sample);
+        LNV_REQUIRE(lo != NULL);
+        fl_rasterize(f_old.engine, lo);
+        lnv_text_layout_destroy(lo);
+        fl_close(&f_old);
+    }
+    (void)checked;
+#endif
+}
+
+/* Synthetic single-family variable font with 'opsz' (8..72, default 14) + HVAR advance deltas for 'A'. */
+static uint8_t *fl_build_opsz_ttf_(const char *name_id1, const char *name_id16, size_t *out_size)
+{
+    TcfCmapPair_ pair = {'A', 1u};
+    TcfBaseTables_ bt;
+    TcfBuf_ fvar = {0}, hvar = {0};
+    TcfTable_ tbls[12];
+    uint8_t *base, *final_ttf;
+    size_t base_sz = 0u;
+
+    tcf_build_base(name_id1 != NULL ? name_id1 : "OpszSingle", 2u, &pair, 1u, true, &bt);
+
+    /* fvar: 1 axis 'opsz' (min=8, default=14, max=72), 0 named instances. */
+    tcf_u16(&fvar, 1u); tcf_u16(&fvar, 0u);
+    tcf_u16(&fvar, 16u);
+    tcf_u16(&fvar, 2u);
+    tcf_u16(&fvar, 1u);
+    tcf_u16(&fvar, 20u);
+    tcf_u16(&fvar, 0u);
+    tcf_u16(&fvar, 8u);
+    tcf_bytes(&fvar, "opsz", 4u);
+    tcf_i32(&fvar, tcf_fixed(8.0));
+    tcf_i32(&fvar, tcf_fixed(14.0));
+    tcf_i32(&fvar, tcf_fixed(72.0));
+    tcf_u16(&fvar, 0u);
+    tcf_u16(&fvar, 256u);
+
+    /* HVAR: direct mapping (advanceWidthMappingOffset=0) -> GID 1 ('A') delta -200 at opsz=8, +400 at opsz=72. */
+    tcf_u16(&hvar, 1u); tcf_u16(&hvar, 0u);
+    tcf_u32(&hvar, 20u); /* itemVariationStoreOffset */
+    tcf_u32(&hvar, 0u);  /* advanceWidthMappingOffset = 0 (direct GID) */
+    tcf_u32(&hvar, 0u);  /* lsbMappingOffset */
+    tcf_u32(&hvar, 0u);  /* rsbMappingOffset */
+    /* ItemVariationStore (at +20) */
+    tcf_u16(&hvar, 1u);
+    tcf_u32(&hvar, 12u); /* variationRegionListOffset */
+    tcf_u16(&hvar, 1u);  /* itemVariationDataCount */
+    tcf_u32(&hvar, 28u); /* itemVariationDataOffsets[0] = 12 + 16 */
+    /* VariationRegionList (16B): axisCount=1, regionCount=2 */
+    tcf_u16(&hvar, 1u); tcf_u16(&hvar, 2u);
+    tcf_i16(&hvar, -16384); tcf_i16(&hvar, -16384); tcf_i16(&hvar, 0);     /* region 0: opsz 8..14 */
+    tcf_i16(&hvar, 0);      tcf_i16(&hvar, 16384);  tcf_i16(&hvar, 16384); /* region 1: opsz 14..72 */
+    /* ItemVariationData: itemCount=2 (GID 0, GID 1), wordDeltaCount=2, regionIndexCount=2 */
+    tcf_u16(&hvar, 2u); tcf_u16(&hvar, 2u); tcf_u16(&hvar, 2u);
+    tcf_u16(&hvar, 0u); tcf_u16(&hvar, 1u);
+    tcf_i16(&hvar, 0);    tcf_i16(&hvar, 0);   /* GID 0 (.notdef) */
+    tcf_i16(&hvar, -200); tcf_i16(&hvar, 400); /* GID 1 ('A') */
+
+    memcpy(tbls[0].tag, "HVAR", 4u);  tbls[0].data = hvar.data;    tbls[0].len = hvar.len;
+    memcpy(tbls[1].tag, "OS/2", 4u);  tbls[1].data = bt.os2.data;  tbls[1].len = bt.os2.len;
+    memcpy(tbls[2].tag, "cmap", 4u);  tbls[2].data = bt.cmap.data; tbls[2].len = bt.cmap.len;
+    memcpy(tbls[3].tag, "fvar", 4u);  tbls[3].data = fvar.data;    tbls[3].len = fvar.len;
+    memcpy(tbls[4].tag, "glyf", 4u);  tbls[4].data = bt.glyf.data; tbls[4].len = bt.glyf.len;
+    memcpy(tbls[5].tag, "head", 4u);  tbls[5].data = bt.head.data; tbls[5].len = bt.head.len;
+    memcpy(tbls[6].tag, "hhea", 4u);  tbls[6].data = bt.hhea.data; tbls[6].len = bt.hhea.len;
+    memcpy(tbls[7].tag, "hmtx", 4u);  tbls[7].data = bt.hmtx.data; tbls[7].len = bt.hmtx.len;
+    memcpy(tbls[8].tag, "loca", 4u);  tbls[8].data = bt.loca.data; tbls[8].len = bt.loca.len;
+    memcpy(tbls[9].tag, "maxp", 4u);  tbls[9].data = bt.maxp.data; tbls[9].len = bt.maxp.len;
+    memcpy(tbls[10].tag, "name", 4u); tbls[10].data = bt.name.data; tbls[10].len = bt.name.len;
+    memcpy(tbls[11].tag, "post", 4u); tbls[11].data = bt.post.data; tbls[11].len = bt.post.len;
+
+    base = tcf_assemble_sfnt(tbls, 12u, &base_sz);
+    tcf_buf_free(&hvar);
+    tcf_buf_free(&fvar);
+    tcf_base_free(&bt);
+    if (base == NULL) return NULL;
+    if (name_id16 == NULL) {
+        *out_size = base_sz;
+        return base;
+    }
+    {
+        LnvTestFontName names[2];
+        names[0].name_id = 1u;
+        names[0].language = FL_EN;
+        names[0].text = name_id1;
+        names[1].name_id = 16u;
+        names[1].language = FL_EN;
+        names[1].text = name_id16;
+        final_ttf = lnv_test_font_renamed(base, names, 2u, 0u, out_size);
+        free(base);
+        return final_ttf;
+    }
+}
+
+static float fl_face_a_adv_norm_(const LnvFontFace *face)
+{
+    hb_codepoint_t gid = 0u;
+    if (face == NULL || !hb_font_get_nominal_glyph(face->hb_font, (hb_codepoint_t)'A', &gid)) return -1.0f;
+    return (float)hb_font_get_glyph_h_advance(face->hb_font, gid) / (float)face->upem;
+}
+
+/* KI-2121 follow-up: automatic opsz stays enabled when the OS family matches the file's own family
+ * (name ID 16, else ID 1), and locks to the OS opsz only when the OS split the file into another family. */
+static void test_font_list_auto_opsz(void)
+{
+    FlEngine f;
+    size_t sz_single = 0u, sz_typo = 0u;
+    uint8_t *ttf_single = fl_build_opsz_ttf_("OpszSingle", NULL, &sz_single);
+    uint8_t *ttf_typo = fl_build_opsz_ttf_("OpszTypo Display", "OpszTypo", &sz_typo);
+    LnvFontSource src[2];
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontCollection *col = NULL;
+    LnvTextBlob_ *blob_single = NULL, *blob_typo = NULL;
+    LnvFontFace *os_same = NULL, *os_split = NULL, *typo_same = NULL, *typo_split = NULL;
+    LnvFontVariation v_default, v_display, v_explicit;
+
+    LNV_REQUIRE(ttf_single != NULL && ttf_typo != NULL);
+    fl_open(&f);
+
+    memset(src, 0, sizeof(src));
+    src[0].data = ttf_single;
+    src[0].data_size = sz_single;
+    src[1].data = ttf_typo;
+    src[1].data_size = sz_typo;
+    cd.sources = src;
+    cd.source_count = 2u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &col) == LNV_OK);
+
+    v_default.tag = LNV_FONT_TAG('o', 'p', 's', 'z');
+    v_default.value = 14.0f;
+    v_display.tag = LNV_FONT_TAG('o', 'p', 's', 'z');
+    v_display.value = 48.0f;
+    v_explicit.tag = LNV_FONT_TAG('o', 'p', 's', 'z');
+    v_explicit.value = 8.0f;
+
+    /* 1. Single-family font where OS reports override_family == file's name ID 1 ("OpszSingle") + default opsz=14:
+     *    matching at 10 DIP vs 48 DIP must still vary opsz automatically. */
+    LNV_REQUIRE(lnv_text_blob_create_borrowed_(f.engine->alloc, ttf_single, sz_single, &blob_single) == LNV_OK);
+    LNV_REQUIRE(lnv_text_face_create_(f.engine, blob_single, 0u, "OpszSingle", &v_default, 1u, false, &os_same) == LNV_OK);
+    LNV_REQUIRE(lnv_text_face_create_(f.engine, blob_single, 0u, "OpszSingle Display", &v_display, 1u, false, &os_split) == LNV_OK);
+    {
+        LnvFontFace *orig0 = col->app_faces[0];
+        LnvFontFace *orig1 = col->app_faces[1];
+        LnvFontQuery q;
+        LnvTextMatchResult_ m10, m48, mexp;
+        float adv10, adv48, adv_exp;
+
+        col->app_faces[0] = os_same;
+        col->app_faces[1] = os_split;
+
+        memset(&q, 0, sizeof(q));
+        q.family = "OpszSingle";
+        m10 = lnv_text_match_font_(col, &q, "en", 10.0f);
+        m48 = lnv_text_match_font_(col, &q, "en", 48.0f);
+        LNV_REQUIRE(m10.face != NULL && m48.face != NULL);
+        adv10 = fl_face_a_adv_norm_(m10.face);
+        adv48 = fl_face_a_adv_norm_(m48.face);
+        LNV_CHECK(lnv_font_face_id(m10.face) != lnv_font_face_id(m48.face));
+        LNV_CHECK(adv48 > adv10 + 0.25f);
+
+        /* 2. Split-family instance ("OpszSingle Display" != "OpszSingle"): opsz locks to OS value 48 across sizes. */
+        q.family = "OpszSingle Display";
+        m10 = lnv_text_match_font_(col, &q, "en", 10.0f);
+        m48 = lnv_text_match_font_(col, &q, "en", 48.0f);
+        LNV_REQUIRE(m10.face != NULL && m48.face != NULL);
+        adv10 = fl_face_a_adv_norm_(m10.face);
+        adv48 = fl_face_a_adv_norm_(m48.face);
+        LNV_CHECK(lnv_font_face_id(m10.face) == lnv_font_face_id(m48.face));
+        LNV_CHECK(fabsf(adv48 - adv10) < 0.001f);
+        LNV_CHECK(adv10 > 1.15f);
+
+        /* Explicit query opsz still overrides a locked OS instance. */
+        q.variations = &v_explicit;
+        q.variation_count = 1u;
+        mexp = lnv_text_match_font_(col, &q, "en", 48.0f);
+        LNV_REQUIRE(mexp.face != NULL);
+        adv_exp = fl_face_a_adv_norm_(mexp.face);
+        LNV_CHECK(adv_exp < 0.85f);
+
+        col->app_faces[0] = orig0;
+        col->app_faces[1] = orig1;
+    }
+
+    /* 3. Name ID 16 ("OpszTypo") takes precedence over Name ID 1 ("OpszTypo Display") when checking equality. */
+    LNV_REQUIRE(lnv_text_blob_create_borrowed_(f.engine->alloc, ttf_typo, sz_typo, &blob_typo) == LNV_OK);
+    LNV_REQUIRE(lnv_text_face_create_(f.engine, blob_typo, 0u, "OpszTypo", &v_default, 1u, false, &typo_same) == LNV_OK);
+    LNV_REQUIRE(lnv_text_face_create_(f.engine, blob_typo, 0u, "OpszTypo Display", &v_display, 1u, false, &typo_split) == LNV_OK);
+    {
+        LnvFontFace *orig0 = col->app_faces[0];
+        LnvFontFace *orig1 = col->app_faces[1];
+        LnvFontQuery q;
+        LnvTextMatchResult_ m10, m48;
+
+        col->app_faces[0] = typo_same;
+        col->app_faces[1] = typo_split;
+
+        memset(&q, 0, sizeof(q));
+        q.family = "OpszTypo";
+        m10 = lnv_text_match_font_(col, &q, "en", 10.0f);
+        m48 = lnv_text_match_font_(col, &q, "en", 48.0f);
+        LNV_REQUIRE(m10.face != NULL && m48.face != NULL);
+        LNV_CHECK(fl_face_a_adv_norm_(m48.face) > fl_face_a_adv_norm_(m10.face) + 0.25f);
+
+        q.family = "OpszTypo Display";
+        m10 = lnv_text_match_font_(col, &q, "en", 10.0f);
+        m48 = lnv_text_match_font_(col, &q, "en", 48.0f);
+        LNV_REQUIRE(m10.face != NULL && m48.face != NULL);
+        LNV_CHECK(lnv_font_face_id(m10.face) == lnv_font_face_id(m48.face));
+        LNV_CHECK(fabsf(fl_face_a_adv_norm_(m48.face) - fl_face_a_adv_norm_(m10.face)) < 0.001f);
+
+        col->app_faces[0] = orig0;
+        col->app_faces[1] = orig1;
+    }
+
+    /* 4. Collection face cache keeps distinct entries when override_family differs at identical axes. */
+    {
+        const LnvFontFace *c_split = lnv_text_collection_cache_face_(col, blob_single, 0u, "OpszSingle Text", &v_default, 1u);
+        const LnvFontFace *c_same = lnv_text_collection_cache_face_(col, blob_single, 0u, "OpszSingle", &v_default, 1u);
+        LNV_REQUIRE(c_split != NULL && c_same != NULL);
+        LNV_CHECK(strcmp(lnv_font_face_family(c_split), "OpszSingle Text") == 0);
+        LNV_CHECK(strcmp(lnv_font_face_family(c_same), "OpszSingle") == 0);
+    }
+
+    lnv_text_face_destroy_(f.engine, os_same);
+    lnv_text_face_destroy_(f.engine, os_split);
+    lnv_text_face_destroy_(f.engine, typo_same);
+    lnv_text_face_destroy_(f.engine, typo_split);
+    lnv_text_blob_release_(blob_single);
+    lnv_text_blob_release_(blob_typo);
+    lnv_font_collection_release(col);
+    free(ttf_single);
+    free(ttf_typo);
+
+#if defined(_WIN32)
+    /* 5. Windows system fonts: Segoe UI Variable (same as file ID 16 -> auto opsz),
+     *    Segoe UI Variable Display & Sitka Text (different from file ID 16 -> locked OS opsz). */
+    {
+        static const char sample[] = "Hamburgfonts 0123456789";
+        LnvFontFamilyList *list = NULL;
+        LNV_REQUIRE(lnv_font_family_list_create(lnv_text_engine_system_fonts(f.engine), "en-US", &list) == LNV_OK);
+
+        if (fl_list_has_family_(list, "Segoe UI Variable Display")) {
+            LnvTextLayout *l10 = fl_layout_ex_(f.engine, "Segoe UI Variable Display", 10.0f, NULL, 0u, sample);
+            LnvTextLayout *l36 = fl_layout_ex_(f.engine, "Segoe UI Variable Display", 36.0f, NULL, 0u, sample);
+            LnvGlyphRun r10, r36;
+            LnvTextMetrics m10, m36;
+            memset(&r10, 0, sizeof(r10));
+            memset(&r36, 0, sizeof(r36));
+            LNV_REQUIRE(l10 != NULL && l36 != NULL);
+            LNV_REQUIRE(lnv_text_layout_run(l10, 0u, &r10) && lnv_text_layout_run(l36, 0u, &r36));
+            lnv_text_layout_metrics(l10, &m10);
+            lnv_text_layout_metrics(l36, &m36);
+            printf("  KI-2121 Display 10->%.4f/dip (id=%u), 36->%.4f/dip (id=%u)\n",
+                   m10.width / 10.0f, (unsigned)lnv_font_face_id(r10.face),
+                   m36.width / 36.0f, (unsigned)lnv_font_face_id(r36.face));
+            LNV_CHECK(lnv_font_face_id(r10.face) == lnv_font_face_id(r36.face));
+            LNV_CHECK(fabsf((m36.width / 36.0f) - (m10.width / 10.0f)) < 0.02f);
+
+            /* Also exercise SegUIVar.ttf under its own family name "Segoe UI Variable" (same as name ID 16):
+             * even with OS-supplied default opsz=10.5, auto opsz must differ across 8 DIP vs 36 DIP. */
+            {
+                LnvFontCollection *seg_col = NULL;
+                LnvFontCollectionDesc scd = lnv_font_collection_desc_default();
+                LnvFontSource ssrc;
+                LnvFontFace *seg_os = NULL;
+                LnvFontVariation seg_vars[2];
+                memset(&ssrc, 0, sizeof(ssrc));
+                ssrc.data = r10.face->blob->data;
+                ssrc.data_size = r10.face->blob->size;
+                scd.sources = &ssrc;
+                scd.source_count = 1u;
+                scd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+                LNV_REQUIRE(lnv_font_collection_create(f.engine, &scd, &seg_col) == LNV_OK);
+                seg_vars[0].tag = LNV_FONT_TAG('w', 'g', 'h', 't');
+                seg_vars[0].value = 400.0f;
+                seg_vars[1].tag = LNV_FONT_TAG('o', 'p', 's', 'z');
+                seg_vars[1].value = 10.5f;
+                LNV_REQUIRE(lnv_text_face_create_(f.engine, r10.face->blob, r10.face->face_index,
+                                                  "Segoe UI Variable", seg_vars, 2u, false, &seg_os) == LNV_OK);
+                {
+                    LnvFontFace *orig0 = seg_col->app_faces[0];
+                    LnvFontQuery q;
+                    LnvTextMatchResult_ s8, s36;
+                    seg_col->app_faces[0] = seg_os;
+                    memset(&q, 0, sizeof(q));
+                    q.family = "Segoe UI Variable";
+                    s8 = lnv_text_match_font_(seg_col, &q, "en", 8.0f);
+                    s36 = lnv_text_match_font_(seg_col, &q, "en", 36.0f);
+                    LNV_REQUIRE(s8.face != NULL && s36.face != NULL);
+                    LNV_CHECK(lnv_font_face_id(s8.face) != lnv_font_face_id(s36.face));
+                    seg_col->app_faces[0] = orig0;
+                }
+                lnv_text_face_destroy_(f.engine, seg_os);
+                lnv_font_collection_release(seg_col);
+            }
+            lnv_text_layout_destroy(l10);
+            lnv_text_layout_destroy(l36);
+        }
+
+        if (fl_list_has_family_(list, "Segoe UI Variable")) {
+            LnvTextLayout *l8 = fl_layout_ex_(f.engine, "Segoe UI Variable", 8.0f, NULL, 0u, sample);
+            LnvTextLayout *l36 = fl_layout_ex_(f.engine, "Segoe UI Variable", 36.0f, NULL, 0u, sample);
+            LnvGlyphRun r8, r36;
+            LnvTextMetrics m8, m36;
+            memset(&r8, 0, sizeof(r8));
+            memset(&r36, 0, sizeof(r36));
+            LNV_REQUIRE(l8 != NULL && l36 != NULL);
+            LNV_REQUIRE(lnv_text_layout_run(l8, 0u, &r8) && lnv_text_layout_run(l36, 0u, &r36));
+            lnv_text_layout_metrics(l8, &m8);
+            lnv_text_layout_metrics(l36, &m36);
+            printf("  KI-2121 Segoe UI Variable 8->%.4f/dip (id=%u), 36->%.4f/dip (id=%u)\n",
+                   m8.width / 8.0f, (unsigned)lnv_font_face_id(r8.face),
+                   m36.width / 36.0f, (unsigned)lnv_font_face_id(r36.face));
+            LNV_CHECK(lnv_font_face_id(r8.face) != lnv_font_face_id(r36.face));
+            LNV_CHECK(fabsf((m36.width / 36.0f) - (m8.width / 8.0f)) > 0.05f);
+            lnv_text_layout_destroy(l8);
+            lnv_text_layout_destroy(l36);
+        }
+
+        if (fl_list_has_family_(list, "Sitka Text")) {
+            LnvTextLayout *l10 = fl_layout_ex_(f.engine, "Sitka Text", 10.0f, NULL, 0u, sample);
+            LnvTextLayout *l36 = fl_layout_ex_(f.engine, "Sitka Text", 36.0f, NULL, 0u, sample);
+            LnvGlyphRun r10, r36;
+            LnvTextMetrics m10, m36;
+            memset(&r10, 0, sizeof(r10));
+            memset(&r36, 0, sizeof(r36));
+            LNV_REQUIRE(l10 != NULL && l36 != NULL);
+            LNV_REQUIRE(lnv_text_layout_run(l10, 0u, &r10) && lnv_text_layout_run(l36, 0u, &r36));
+            lnv_text_layout_metrics(l10, &m10);
+            lnv_text_layout_metrics(l36, &m36);
+            printf("  KI-2121 Sitka Text 10->%.4f/dip (id=%u), 36->%.4f/dip (id=%u)\n",
+                   m10.width / 10.0f, (unsigned)lnv_font_face_id(r10.face),
+                   m36.width / 36.0f, (unsigned)lnv_font_face_id(r36.face));
+            LNV_CHECK(lnv_font_face_id(r10.face) == lnv_font_face_id(r36.face));
+            LNV_CHECK(fabsf((m36.width / 36.0f) - (m10.width / 10.0f)) < 0.02f);
+            lnv_text_layout_destroy(l10);
+            lnv_text_layout_destroy(l36);
+        }
+
+        lnv_font_family_list_destroy(list);
+    }
+#endif
+    fl_close(&f);
+}
+
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
     {"text.font_list.names_outside", test_font_list_names_outside},
@@ -992,5 +1506,7 @@ LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.threads", test_font_list_threads},
     {"text.font_list.empty_local_name", test_font_list_empty_local_name},
     {"text.font_list.lang_extension_subtags", test_font_list_lang_extension_subtags},
+    {"text.font_list.win_variable_families", test_font_list_win_variable_families},
+    {"text.font_list.auto_opsz", test_font_list_auto_opsz},
 };
 LNV_TEST_SUITE_COUNT(text_font_list);

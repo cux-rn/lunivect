@@ -1652,12 +1652,22 @@ static LnvResult mac_at_go_(MacAtDecImpl_ *imp, uint64_t frame)
     return st == noErr || imp->at_end ? LNV_OK : LNV_ERR_IO;
 }
 
+/* How much there is to play, for a file that does not say it itself (.aac: AudioToolbox counts its packets, once). 0: unknown. */
+static uint64_t mac_at_length_(const MacAtDecImpl_ *imp)
+{
+    SInt64 frames = 0;
+    UInt32 size = (UInt32)sizeof(frames);
+    if (ExtAudioFileGetProperty(imp->ext, kExtAudioFileProperty_FileLengthFrames, &size, &frames) != noErr) return 0u;
+    return frames > 0 && (uint64_t)frames > imp->delay ? (uint64_t)frames - imp->delay : 0u;
+}
+
 static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
                               LnvMediaSeekMode mode, uint64_t *out_actual)
 {
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
     uint64_t total = lnv_media_out_frames_(dec, lnv_media_sound_frames_(dec->source));
     (void)mode;
+    if (total == 0u) total = mac_at_length_(imp);
     if (total > 0u && target_frame >= total) {
         /* The last packet can hold more than what the track says. */
         target_frame = total;

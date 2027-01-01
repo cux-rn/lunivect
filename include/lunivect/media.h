@@ -1183,7 +1183,7 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_ENDED                6u
 #define LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW    7u  /* detail + fallback_reason */
 #define LNV_MEDIA_EVENT_KEYFRAME_FALLBACK    8u  /* rate > 2x decode lag -> keyframe-only */
-#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE 9u  /* rate outside [0.5, 2.0], or not 1 on a BITPERFECT output */
+#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE 9u  /* rate outside [0.5, 2.0], or not 1 on a BITPERFECT or LOW_LATENCY output */
 #define LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED   10u
 #define LNV_MEDIA_EVENT_DEVICE_RESTORED      11u
 #define LNV_MEDIA_EVENT_ERROR                12u
@@ -1559,9 +1559,9 @@ LNV_API LnvResult lnv_media_player_stop(LnvMediaPlayer *player);
 LNV_API LnvResult lnv_media_player_seek(LnvMediaPlayer *player, int64_t target_ns, LnvMediaSeekMode mode);
 
 /**
- * Set playback speed in `[0.25f, 4.0f]`. Rates outside `[0.5f, 2.0f]`, and on a `BITPERFECT` output every rate but 1,
- * automatically mute audio (`LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`) and use the monotonic clock. Back in range the
- * sound returns at the current position.
+ * Set playback speed in `[0.25f, 4.0f]`. Rates outside `[0.5f, 2.0f]`, and on a `BITPERFECT` or `LOW_LATENCY` output
+ * every rate but 1, automatically mute audio (`LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`) and use the monotonic clock. Back
+ * in range the sound returns at the current position.
  *
  * @thread owner-thread
  * @ownership Updates playback rate and audio stretch/mute state.

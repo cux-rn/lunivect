@@ -1106,6 +1106,7 @@ LnvResult lnv_fsw_poll_at_(LnvFsWatch *watch, LnvFsWatchEvent *out_events, uint3
             r->overflow_pending = false;
             r->rescanning = true; /* the application reads the folder now */
             r->rescan_over = false;
+            kick = true; /* wake worker so retries preserved across OVERFLOW resume (KI-391) */
         }
         count++;
         flagged--;

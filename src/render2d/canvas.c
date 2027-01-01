@@ -184,6 +184,29 @@ static void r2d_aa_margin(const float xform_m[4], float pad_px, float *out_mx, f
     }
 }
 
+/* Per-axis sub-pixel ink correction f(v) = 4v / (1 + v)^2 for v < 1, matching the
+ * continuous integral (0.5 + v/2)^2 of saturate(0.5 - d) with smooth derivative 0 at v = 1 (KI-2242). */
+static float r2d_thin_axis(float v)
+{
+    if (v >= 1.0f) return 1.0f;
+    if (!(v > 0.0f)) return 0.0f;
+    return (4.0f * v) / ((1.0f + v) * (1.0f + v));
+}
+
+/* Sub-pixel coverage factor f(pixel_w) * f(pixel_h) for transformed shapes scaled near or to zero
+ * (KI-2242). Uses longest side and perpendicular altitude so rotation and shear match axis-aligned scaling. */
+static float r2d_thin_scale(const float m[4], float hx, float hy)
+{
+    float vx = 2.0f * hx * sqrtf(m[0] * m[0] + m[1] * m[1]);
+    float vy = 2.0f * hy * sqrtf(m[2] * m[2] + m[3] * m[3]);
+    float area = fabsf(m[0] * m[3] - m[1] * m[2]) * 4.0f * hx * hy;
+    float long_side = vx > vy ? vx : vy;
+    float alt;
+    if (!(area > 0.0f) || !(long_side > 0.0f)) return 0.0f;
+    alt = area / long_side;
+    return r2d_thin_axis(long_side) * r2d_thin_axis(alt);
+}
+
 static void r2d_premul_color(LnvColor8 col, float opacity, float out[4])
 {
     float a = ((float)col.a / 255.0f) * opacity;
@@ -1206,14 +1229,27 @@ static LnvR2dBox_ r2d_box_from_phys(const LnvCanvas *c, float x0, float y0, floa
 }
 #endif
 
+static bool r2d_validate_canvas_filters(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const char *fn)
+{
+    uint32_t i = 0u;
+    const char *why = NULL;
+    LnvResult res = lnv_r2d_filter_check_(c->r2d, ops, count, &i, &why);
+    if (res == LNV_OK) return true;
+    if (why != NULL) {
+        lnv_r2d_canvas_fail_(c, res, "%s: filter %u (kind %u): %s", fn, (unsigned)i, (unsigned)ops[i].kind, why);
+    } else if (res == LNV_ERR_LIMIT_EXCEEDED) {
+        lnv_r2d_canvas_fail_(c, res, "%s: filter_count %u exceeds %u", fn, (unsigned)count,
+                             (unsigned)LNV_CANVAS_MAX_LAYER_FILTERS);
+    } else {
+        lnv_r2d_canvas_fail_(c, res, "%s: filters is NULL", fn);
+    }
+    return false;
+}
+
 static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const LnvFilterOp *ops, uint32_t count)
 {
     static const char fn[] = "lnv_canvas_push_layer";
-    LnvResult res = lnv_r2d_filter_validate_(c->r2d, ops, count, fn);
-    if (res != LNV_OK) {
-        lnv_r2d_canvas_note_(c, res);   /* lnv_r2d_filter_validate_ has recorded the message */
-        return;
-    }
+    if (!r2d_validate_canvas_filters(c, ops, count, fn)) return;
 #if LNV_RENDER2D_HAS_FILTERS
     {
         LnvR2dFilterChain_ *chain = NULL;
@@ -1241,7 +1277,7 @@ static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, c
         /* Under a transform that has overflowed nothing has a place on the canvas: an empty layer. */
         has_box = !c->scissor_empty && clip.x1 > clip.x0 && clip.y1 > clip.y0 && r2d_mat3_is_finite(&mp);
         if (has_box) {
-            res = lnv_r2d_filter_resolve_(c, ops, count, &mp, has_bounds, bounds, clip, &chain, &area);
+            LnvResult res = lnv_r2d_filter_resolve_(c, ops, count, &mp, has_bounds, bounds, clip, &chain, &area);
             if (res != LNV_OK) {
                 lnv_r2d_canvas_fail_(c, res, "%s: out of memory resolving filters", fn);
                 return;
@@ -1598,6 +1634,8 @@ static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     float stroke_w = 0.0f;
     float align_off = 0.0f;
     float out_ext = 0.0f;
+    float thin = 1.0f;
+    float saved_opacity;
     bool snap;
 
     if (!r2d_usable(c)) return;
@@ -1695,6 +1733,8 @@ static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
 
         inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
         inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+        thin = r2d_thin_scale(inst.xform_m, hx + out_ext, hy + out_ext);
+        if (thin <= 0.0f) return;
         inst.xform_t_size[0] = ctr_phys.x;
         inst.xform_t_size[1] = ctr_phys.y;
         inst.xform_t_size[2] = hx;
@@ -1718,7 +1758,13 @@ static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     inst.meta[0] = (float)LNV_R2D_KIND_RRECT;
     inst.meta[2] = (float)LNV_R2D_TEX_NONE;
 
-    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) return;
+    saved_opacity = c->opacity;
+    c->opacity *= thin;
+    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) {
+        c->opacity = saved_opacity;
+        return;
+    }
+    c->opacity = saved_opacity;
     r2d_emit_item(c, &inst);
 }
 
@@ -1753,6 +1799,7 @@ static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke 
     LnvVec2 ctr_phys;
     float cx, cy, rx, ry, mx, my;
     float stroke_w = 0.0f, align_off = 0.0f, out_ext = 0.0f;
+    float thin, saved_opacity;
 
     if (!r2d_usable(c)) return;
     if (!r2d_finite_rect(bounds)) {
@@ -1787,6 +1834,8 @@ static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke 
     memset(&inst, 0, sizeof(inst));
     inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
     inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    thin = r2d_thin_scale(inst.xform_m, rx + out_ext, ry + out_ext);
+    if (thin <= 0.0f) return;
     inst.xform_t_size[0] = ctr_phys.x;
     inst.xform_t_size[1] = ctr_phys.y;
     inst.xform_t_size[2] = rx;
@@ -1802,7 +1851,13 @@ static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke 
     inst.meta[2] = (float)LNV_R2D_TEX_NONE;
 
     local_from_dip = lnv_mat3_translate(-cx, -cy);
-    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) return;
+    saved_opacity = c->opacity;
+    c->opacity *= thin;
+    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) {
+        c->opacity = saved_opacity;
+        return;
+    }
+    c->opacity = saved_opacity;
     r2d_emit_item(c, &inst);
 }
 
@@ -2121,7 +2176,8 @@ static void r2d_emit_piece(LnvCanvas *c, const LnvMat3 *mp, const R2dPiece_ *q, 
 }
 
 /* False if this path has to be made of triangles; then nothing is drawn. */
-static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint, const LnvMat3 *mp)
+static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint,
+                              const LnvMat3 *mp, LnvR2dKeep_ *keep)
 {
     LnvArena *arena = &c->r2d->frame_arena;
     double det = fabs((double)mp->m[0] * mp->m[4] - (double)mp->m[1] * mp->m[3]);
@@ -2134,8 +2190,9 @@ static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvSt
     LnvResult res;
 
     if (!isfinite(px)) return false;
-    res = lnv_r2d_path_flatten_(arena, path, mp, 0.25, &flat);
+    res = lnv_r2d_path_flatten_simplified_(arena, path, mp, 0.25, &flat);
     if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED && keep != NULL) lnv_r2d_keep_failed_(c->r2d, keep);
         r2d_fail_path(c, res, "lnv_canvas_stroke_path");
         return true;
     }
@@ -2149,30 +2206,42 @@ static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvSt
         const LnvR2dFlatContour_ *q = &flat.contours[i];
         const double(*pts)[2] = (const double(*)[2])flat.points + q->first;
         uint32_t first = n, count = q->closed ? q->count : q->count - 1u;
-        for (k = 0u; k < count || (count == 0u && k == 0u); ++k) {
+        bool is_dot = false;
+        for (k = 0u; k < count; ++k) {
             const double *a = pts[k], *b = pts[k + 1u < q->count ? k + 1u : 0u];
             double dx = b[0] - a[0], dy = b[1] - a[1], len = hypot(dx, dy);
-            R2dPiece_ *s = &all[n];
-            if (len <= 1e-6) {
-                if (count != 0u || stroke->cap == LNV_STROKE_CAP_BUTT) continue;
-                dx = len = 1.0;   /* a dot */
-                dy = 0.0;
-            }
+            R2dPiece_ *s;
+            if (len <= 1e-6) continue;
+            s = &all[n];
             memset(s, 0, sizeof(*s));
             s->from[0] = a[0];
             s->from[1] = a[1];
             s->dir[0] = dx / len;
             s->dir[1] = dy / len;
-            s->len = count == 0u ? 0.0 : len;
+            s->len = len;
             s->cap[0] = s->cap[1] = R2D_CAP_ON;
             s->cut[0].c = -1.0f;   /* none: 0 >= -1, and not 0 >= 1 */
             s->cut[1].c = 1.0f;
             n++;
         }
+        if (n == first && q->count > 0u && stroke->cap != LNV_STROKE_CAP_BUTT) {
+            /* Zero-length contour (M x y, M x y Z, or coincident points): draw a dot with ROUND/SQUARE caps (KI-2236). */
+            R2dPiece_ *s = &all[n++];
+            memset(s, 0, sizeof(*s));
+            s->from[0] = pts[0][0];
+            s->from[1] = pts[0][1];
+            s->dir[0] = 1.0;
+            s->dir[1] = 0.0;
+            s->len = 0.0;
+            s->cap[0] = s->cap[1] = R2D_CAP_ON;
+            s->cut[0].c = -1.0f;
+            s->cut[1].c = 1.0f;
+            is_dot = true;
+        }
         for (k = first; k + 1u < n; ++k) {
             if (!r2d_join_pieces(mp, stroke, px, &all[k], &all[k + 1u])) return false;
         }
-        if (n > first && q->closed) {
+        if (n > first && q->closed && !is_dot) {
             if (n - first < 3u || !r2d_join_pieces(mp, stroke, px, &all[n - 1u], &all[first])) return false;
         } else if (n > first) {
             all[first].cap[0] = all[n - 1u].cap[1] = (uint32_t)stroke->cap;
@@ -2319,11 +2388,16 @@ void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule,
 
     mp = r2d_phys_transform(c);
     if (lnv_r2d_kept_path_(c->r2d, path, rule, NULL, triangles ? LNV_R2D_INK_FADES : r2d_ink_of(c, paint), &mp, &keep)) {
+        if (keep.shape->state == LNV_R2D_SHAPE_FAILED) {
+            r2d_fail_path(c, LNV_ERR_LIMIT_EXCEEDED, "lnv_canvas_fill_path");
+            return;
+        }
         r2d_emit_kept(c, &keep, paint);
         return;
     }
     res = lnv_r2d_path_fill_here_(&c->r2d->frame_arena, path, rule, &mp, &mesh);
     if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED) lnv_r2d_keep_failed_(c->r2d, &keep);
         r2d_fail_path(c, res, "lnv_canvas_fill_path");
         return;
     }
@@ -2345,12 +2419,17 @@ void lnv_canvas_stroke_path(LnvCanvas *c, const LnvPathData *path, const LnvStro
 
     mp = r2d_phys_transform(c);
     if (lnv_r2d_kept_path_(c->r2d, path, LNV_FILL_NONZERO, stroke, r2d_ink_of(c, paint), &mp, &keep)) {
+        if (keep.shape->state == LNV_R2D_SHAPE_FAILED) {
+            r2d_fail_path(c, LNV_ERR_LIMIT_EXCEEDED, "lnv_canvas_stroke_path");
+            return;
+        }
         r2d_emit_kept(c, &keep, paint);
         return;
     }
-    if (r2d_stroke_pieces(c, path, stroke, paint, &mp)) return;
+    if (r2d_stroke_pieces(c, path, stroke, paint, &mp, &keep)) return;
     res = lnv_r2d_path_tessellate_stroke_(&c->r2d->frame_arena, path, stroke, &mp, true, &mesh);
     if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED) lnv_r2d_keep_failed_(c->r2d, &keep);
         r2d_fail_path(c, res, "lnv_canvas_stroke_path");
         return;
     }
@@ -2578,7 +2657,7 @@ static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0
     LnvR2dInstance_ inst;
     LnvMat3 mp = r2d_phys_transform(c);
     bool snap = c->snapping && r2d_is_axis_aligned_positive(&c->transform);
-    float mx, my;
+    float mx, my, thin = 1.0f;
 
     if (dst.w <= 0.0f || dst.h <= 0.0f) return;
     memset(&inst, 0, sizeof(inst));
@@ -2611,6 +2690,8 @@ static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0
         LnvVec2 ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
         inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
         inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+        thin = r2d_thin_scale(inst.xform_m, hx, hy);
+        if (thin <= 0.0f) return;
         inst.xform_t_size[0] = ctr_phys.x;
         inst.xform_t_size[1] = ctr_phys.y;
         inst.xform_t_size[2] = hx;
@@ -2630,13 +2711,13 @@ static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0
     inst.extra[1] = layer;
     if (texels == R2D_TEXELS_STORED_) {
         /* Target and source texture are both linear: convert tint to linear so shader skips double decode. */
-        float a = ((float)tint.a / 255.0f) * c->opacity;
+        float a = ((float)tint.a / 255.0f) * c->opacity * thin;
         inst.paint0[0] = lnv_srgb_to_linear((float)tint.r / 255.0f) * a;
         inst.paint0[1] = lnv_srgb_to_linear((float)tint.g / 255.0f) * a;
         inst.paint0[2] = lnv_srgb_to_linear((float)tint.b / 255.0f) * a;
         inst.paint0[3] = a;
     } else {
-        r2d_premul_color(tint, c->opacity, inst.paint0);
+        r2d_premul_color(tint, c->opacity * thin, inst.paint0);
     }
     inst.meta[0] = (float)kind;
     inst.meta[1] = (float)texels;
@@ -2947,7 +3028,7 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
 {
     LnvR2dInstance_ inst;
     LnvMat3 mp = r2d_phys_transform(c);
-    float cx, cy, hx, hy, mx, my;
+    float cx, cy, hx, hy, mx, my, thin, saved_opacity;
     LnvVec2 ctr_phys;
     uint32_t tex_src;
     if (dst_dip.w <= 0.0f || dst_dip.h <= 0.0f || c->scissor_empty) return;
@@ -2961,6 +3042,8 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
     memset(&inst, 0, sizeof(inst));
     inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
     inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    thin = r2d_thin_scale(inst.xform_m, hx, hy);
+    if (thin <= 0.0f) return;
     inst.xform_t_size[0] = ctr_phys.x;
     inst.xform_t_size[1] = ctr_phys.y;
     inst.xform_t_size[2] = hx;
@@ -2978,7 +3061,7 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
     inst.params[3] = v1;
     inst.extra[1] = (float)layer_idx;
     if (is_rgba) {
-        float a = ((float)color.a / 255.0f) * c->opacity;
+        float a = ((float)color.a / 255.0f) * c->opacity * thin;
         inst.paint0[0] = a;
         inst.paint0[1] = a;
         inst.paint0[2] = a;
@@ -2987,7 +3070,10 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
         inst.meta[1] = 0.0f;
     } else {
+        saved_opacity = c->opacity;
+        c->opacity *= thin;
         r2d_ink_color(c, color, inst.paint0);
+        c->opacity = saved_opacity;
         tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
         inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
@@ -3414,7 +3500,6 @@ static void r2d_draw_glass(LnvCanvas *c, const LnvCanvasGlass *d)
 void lnv_canvas_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *backdrop)
 {
     static const char fn[] = "lnv_canvas_draw_backdrop";
-    LnvResult res;
     if (!r2d_usable(c)) return;
     if (backdrop == NULL || !LNV_DESC_HAS(backdrop, LnvCanvasBackdrop, opacity)) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: backdrop is NULL or its size is too small", fn);
@@ -3429,11 +3514,7 @@ void lnv_canvas_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *backdrop)
         return;
     }
     if (backdrop->filter_count == 0u) return;
-    res = lnv_r2d_filter_validate_(c->r2d, backdrop->filters, backdrop->filter_count, fn);
-    if (res != LNV_OK) {
-        lnv_r2d_canvas_note_(c, res);   /* lnv_r2d_filter_validate_ has recorded the message */
-        return;
-    }
+    if (!r2d_validate_canvas_filters(c, backdrop->filters, backdrop->filter_count, fn)) return;
 #if LNV_RENDER2D_HAS_FILTERS
     r2d_draw_backdrop(c, backdrop);
 #else
@@ -3449,7 +3530,6 @@ static bool r2d_glass_length_ok(float v)
 void lnv_canvas_draw_glass(LnvCanvas *c, const LnvCanvasGlass *glass)
 {
     static const char fn[] = "lnv_canvas_draw_glass";
-    LnvResult res;
     uint32_t i;
     if (!r2d_usable(c)) return;
     if (glass == NULL || !LNV_DESC_HAS(glass, LnvCanvasGlass, opacity)) {
@@ -3484,11 +3564,7 @@ void lnv_canvas_draw_glass(LnvCanvas *c, const LnvCanvasGlass *glass)
         return;
     }
     if (glass->filter_count > 0u) {
-        res = lnv_r2d_filter_validate_(c->r2d, glass->filters, glass->filter_count, fn);
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_note_(c, res);   /* lnv_r2d_filter_validate_ has recorded the message */
-            return;
-        }
+        if (!r2d_validate_canvas_filters(c, glass->filters, glass->filter_count, fn)) return;
     }
 #if LNV_RENDER2D_HAS_FILTERS
     r2d_draw_glass(c, glass);

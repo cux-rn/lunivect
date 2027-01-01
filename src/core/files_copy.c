@@ -48,6 +48,38 @@ static bool files_copy_tell_(FilesCopy_ *c, uint64_t done)
 
 #if defined(LNV_PLATFORM_WINDOWS)
 
+/* Inspects an already-opened handle so the source is never re-resolved by path (KI-1207). */
+static LnvResult files_copy_inspect_(HANDLE h, LnvFileInfo *info)
+{
+    BY_HANDLE_FILE_INFORMATION raw;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    FILE_ID_INFO id;
+    memset(info, 0, sizeof(*info));
+    info->size = (uint32_t)sizeof(*info);
+    if (GetFileType(h) != FILE_TYPE_DISK) return LNV_ERR_PRECONDITION;
+    if (!GetFileInformationByHandle(h, &raw)) return lnv_os_result_(GetLastError());
+    if ((raw.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) return LNV_ERR_PRECONDITION;
+    if ((raw.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        tag.ReparseTag = 0u;
+        if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, (DWORD)sizeof(tag))) {
+            return lnv_os_result_(GetLastError());
+        }
+        if (IsReparseTagNameSurrogate(tag.ReparseTag)) return LNV_ERR_PRECONDITION;
+    }
+    info->type = LNV_FILE_TYPE_FILE;
+    if (GetFileInformationByHandleEx(h, FileIdInfo, &id, (DWORD)sizeof(id))) {
+        uint64_t part[2];
+        memcpy(part, &id.FileId, sizeof(part));
+        if (!(part[0] == part[1] && (part[0] == 0u || part[0] == UINT64_MAX))) {
+            info->attributes |= LNV_FILE_ATTR_HAS_ID;
+            info->id.volume = id.VolumeSerialNumber;
+            info->id.file[0] = part[0];
+            info->id.file[1] = part[1];
+        }
+    }
+    return LNV_OK;
+}
+
 /* Opens the file, and keeps it: as long as it is open nobody can rename or delete it, so nothing else takes its place. */
 static LnvResult files_copy_open_(FilesCopy_ *c, const char *from, bool follow, LnvFileInfo *info)
 {
@@ -55,12 +87,22 @@ static LnvResult files_copy_open_(FilesCopy_ *c, const char *from, bool follow, 
     LnvResult r;
     c->source = CreateFileW(c->from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                             FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0u : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
-    error = GetLastError();
-    r = lnv_fs_stat(from, follow ? LNV_FS_FOLLOW_LINKS : 0u, info);
-    if (r == LNV_OK && info->type != LNV_FILE_TYPE_FILE) r = LNV_ERR_PRECONDITION;
-    if (r == LNV_OK && c->source == INVALID_HANDLE_VALUE) r = lnv_os_result_(error);
-    if (r != LNV_OK && c->source != INVALID_HANDLE_VALUE) (void)CloseHandle(c->source);
-    return r;
+    if (c->source == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+        if (error == ERROR_DIRECTORY) return LNV_ERR_PRECONDITION;
+        if (error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED) {
+            r = lnv_fs_stat(from, follow ? LNV_FS_FOLLOW_LINKS : 0u, info);
+            if (r == LNV_OK && info->type != LNV_FILE_TYPE_FILE) return LNV_ERR_PRECONDITION;
+        }
+        return lnv_os_result_(error);
+    }
+    r = files_copy_inspect_(c->source, info);
+    if (r != LNV_OK) {
+        (void)CloseHandle(c->source);
+        c->source = INVALID_HANDLE_VALUE;
+        return r;
+    }
+    return LNV_OK;
 }
 
 static void files_copy_close_(FilesCopy_ *c) { (void)CloseHandle(c->source); }
@@ -97,16 +139,25 @@ static uint32_t files_copy_take_(FilesCopy_ *c)
     return error;
 }
 
-/* Everything but the name. Nothing is left after a failure. */
+/* Everything but the name. Nothing is left after a failure. Copies via the verified final path of `c->source` (KI-1207). */
 static LnvResult files_copy_data_(FilesCopy_ *c)
 {
+    wchar_t final_from[LNV_OS_PATH_CHARS_];
+    const wchar_t *src = c->from;
+    uint32_t final_len = 0u, final_err = 0u;
     LARGE_INTEGER now, copied;
     uint32_t error = ERROR_FILE_EXISTS, i;
+    /* `c->source` is open without DELETE share, so neither it nor its real parent folders can be renamed; the final path has no links. */
+    const LnvResult fr = lnv_os_final_path_(c->source, final_from, LNV_OS_PATH_CHARS_,
+                                            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, &final_len, &final_err);
+    if (fr == LNV_OK && final_len > 0u) src = final_from;
+    else if (fr == LNV_ERR_BUSY || fr == LNV_ERR_LIMIT_EXCEEDED) return fr;
+    /* LNV_ERR_IO: volume cannot report a final path; fall back to `c->from`. */
     c->error = 0u;
     c->begun = false;
     for (i = 0u; i < FILES_COPY_TRIES_ && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS); ++i) {
         lnv_os_temp_name_(c->save.temp, c->to);
-        error = CopyFileExW(c->from, c->save.temp, files_copy_step_, c, NULL, COPY_FILE_FAIL_IF_EXISTS) ? 0u : GetLastError();
+        error = CopyFileExW(src, c->save.temp, files_copy_step_, c, NULL, COPY_FILE_FAIL_IF_EXISTS) ? 0u : GetLastError();
     }
     if (c->error != 0u) error = c->error;
     if (error == 0u) {

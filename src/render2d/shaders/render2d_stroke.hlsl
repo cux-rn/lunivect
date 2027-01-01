@@ -608,8 +608,13 @@ float beyond_cov(float2 p, float2 e, int far_end)
 bool owns(float2 p, float len, float2 other, float3 divide, float2 pixel, bool at_start, int far_mine, int far_other)
 {
     float len_other = length(other);
+    // On a 180-degree foldback both pieces share the same line, so a 1-ULP split at the shorter piece's end can put one
+    // piece in `if` and the other in `else` (KI-2236). Step the gate back by 0.6 px there so both enter `else` at the end
+    // and any 1-ULP split at the shifted boundary lies inside full coverage where the tiebreaker agrees with `divide`.
+    bool foldback = other.x > 0.999 * len_other;
+    float inset = foldback ? (0.6 * px_along(float2(1.0, 0.0))) : 0.0;
     bool res;
-    if (p.x < len && dot(p, other) < len_other * len_other)
+    if (p.x < len - inset && dot(p, other) < len_other * (len_other - inset))
     {
         // Rounded, because the compiler may calculate the two calls of this differently, and pixels lie exactly on the line often.
         float d = floor((dot(divide.xy, pixel) - divide.z) * 1024.0 + 0.5);
@@ -627,10 +632,19 @@ bool owns(float2 p, float len, float2 other, float3 divide, float2 pixel, bool a
         res = its < 0.998;
         if (!res && mine >= 0.998)
         {
-            // Both cover it: the nearer one. A contour of two points has the same line twice; then the other corner decides.
+            // Both cover it: the nearer one. On a foldback both distances tie; use `divide` so one piece owns it.
             float d_mine = dist2_to_line(p, float2(len, 0.0));
             float d_its = dist2_to_line(p, other);
-            res = d_mine <= d_its + 1e-4 * (d_its + 1e-3 * g_hw * g_hw);
+            float tol = 1e-4 * (d_its + 1e-3 * g_hw * g_hw);
+            if (foldback && abs(d_mine - d_its) <= tol)
+            {
+                float d = floor((dot(divide.xy, pixel) - divide.z) * 1024.0 + 0.5);
+                res = at_start ? (d > 0.0) : (d <= 0.0);
+            }
+            else
+            {
+                res = d_mine <= d_its + tol;
+            }
         }
     }
     return res;
