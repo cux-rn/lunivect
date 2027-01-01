@@ -389,6 +389,14 @@ static void test_cocoa_material(void)
 }
 
 /* In full screen there are no corners, no shadow, and the title bar has a ground of its own again. */
+static void size_log(LnvPlatformWindow *w, NSWindow *ns, const char *when)
+{
+    int32_t dw = 0, dh = 0;
+    lnv_platform_window_size(w, &dw, &dh);
+    printf("    %s: ours %dx%d, frame %.0fx%.0f at %.0f %.0f, content %.0fx%.0f, style 0x%lx\n", when, (int)dw, (int)dh, ns.frame.size.width, ns.frame.size.height,
+           ns.frame.origin.x, ns.frame.origin.y, ns.contentView.bounds.size.width, ns.contentView.bounds.size.height, (unsigned long)ns.styleMask);
+}
+
 static void test_cocoa_fullscreen(void)
 {
     static const LnvPlatformWindowFlags k_frames[] = {LNV_PLATFORM_WINDOW_RESIZABLE, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME};
@@ -403,8 +411,11 @@ static void test_cocoa_fullscreen(void)
         LNV_CHECK_OK(lnv_platform_window_set_material(f.p, w, LNV_WINDOW_MATERIAL_MAIN, true));
         LNV_CHECK(ns.hasShadow && ns.titlebarAppearsTransparent == (i == 0u));
         LNV_CHECK((ns.contentView.layer.cornerRadius > 0.0) == (i == 1u));
+        LNV_CHECK_OK(lnv_platform_window_set_size(w, 340, 230));
+        fx_run(&f, 200);
         for (turn = 0; turn < 2; ++turn) {
             const bool full = turn == 0;
+            size_log(w, ns, full ? "before full screen" : "before it goes back");
             LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, full));
             for (k = 0; k < 50 && (((ns.styleMask & NSWindowStyleMaskFullScreen) != 0) != full || (full && ns.frame.size.width < 800.0)); ++k) fx_run(&f, 100);
             fx_run(&f, 1000);
@@ -412,6 +423,8 @@ static void test_cocoa_fullscreen(void)
                 printf("  the system does not go %s full screen\n", full ? "into" : "out of");
                 break;
             }
+            size_log(w, ns, full ? "full screen" : "back");
+            LNV_CHECK(full || (ns.contentView.bounds.size.width == 340.0 && ns.contentView.bounds.size.height == 230.0));
             LNV_CHECK(ns.hasShadow == !full);
             LNV_CHECK(ns.titlebarAppearsTransparent == (i == 0u && !full));
             LNV_CHECK((ns.contentView.layer.cornerRadius > 0.0) == (i == 1u && !full));
@@ -527,10 +540,21 @@ static void fx_forget(CocoaFx *f, Other *o)
     f->text[0] = '\0';
 }
 
-/* Which window is in front at a place, by its number. */
+/* Which window is in front at a place, by its number, as the screen has them: +windowNumberAtPoint: looks through what is clear. Not
+ * the Dock, which has one over everything. */
 static NSInteger fx_top_at(double x, double y)
 {
-    return [NSWindow windowNumberAtPoint:NSMakePoint(x, y) belowWindowWithWindowNumber:0];
+    CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    NSInteger number = 0;
+    for (NSDictionary *d in (NSArray *)all) {
+        CGRect r = CGRectZero;
+        if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)[d objectForKey:(NSString *)kCGWindowBounds], &r)) continue;
+        if (!CGRectContainsPoint(r, CGPointMake(x, mac_flip(y))) || [[d objectForKey:(NSString *)kCGWindowLayer] intValue] >= 20) continue;
+        number = [[d objectForKey:(NSString *)kCGWindowNumber] integerValue];
+        break;
+    }
+    if (all != NULL) CFRelease(all);
+    return number;
 }
 
 /* ==== The ground of a window, and its border (KI-301) ============================================== */
@@ -865,12 +889,19 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_set_size(w, 320, 220));
         fx_run(&f, 200);
         LNV_CHECK(!fx_in_front() && !ns.keyWindow);
+        size_log(w, ns, "before full screen");
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
+        size_log(w, ns, "told to go full screen");
         fx_run(&f, 1500);
         fx_who(&f, &o, ns, "full screen");
         LNV_CHECK(NSEqualSizes(ns.frame.size, ns.screen.frame.size));
+        size_log(w, ns, "before it goes back");
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, false));
-        for (wait = 0; wait < 50 && ns.contentView.bounds.size.width != 320.0; ++wait) fx_run(&f, 100);
+        size_log(w, ns, "told to go back");
+        for (wait = 0; wait < 50 && ns.contentView.bounds.size.width != 320.0; ++wait) {
+            fx_run(&f, 100);
+            if (wait < 20 && wait % 2 == 0) size_log(w, ns, "going back");
+        }
         fx_run(&f, 500);
         fx_who(&f, &o, ns, "and back");
         LNV_CHECK(ns.contentView.bounds.size.width == 320.0 && ns.contentView.bounds.size.height == 220.0);
@@ -906,14 +937,15 @@ static void test_cocoa_no_activate(void)
         mac_key(0);
         fx_run(&f, 200);
         LNV_CHECK_EQ_U64(f.keys, 1u);
-        /* The parent goes first: the child is off the screen, and can still be destroyed. */
+        /* The parent goes first: the child stays, as everywhere, and goes when it is told to. */
         {
             const NSInteger number = ns2.windowNumber;
             lnv_platform_window_destroy(w);
             fx_run(&f, 100);
+            LNV_CHECK(ns2.parentWindow == nil && fx_is_top(&f, 350, 420, number, true));
+            lnv_platform_window_destroy(q);
             LNV_CHECK(fx_is_top(&f, 350, 420, number, false));
         }
-        lnv_platform_window_destroy(q);
         lnv_platform_window_destroy(q2);
     }
     fx_end_other(&f, &o);
