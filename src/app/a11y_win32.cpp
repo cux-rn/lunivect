@@ -179,7 +179,14 @@ static long role_to_uia_control_type(LnvSemanticRole role)
     case LNV_ROLE_SCROLL_VIEW: return UIA_PaneControlTypeId;
     case LNV_ROLE_LIST:        return UIA_ListControlTypeId;
     case LNV_ROLE_LIST_ITEM:   return UIA_ListItemControlTypeId;
+    case LNV_ROLE_TREE:        return UIA_TreeControlTypeId;
+    case LNV_ROLE_TREE_ITEM:   return UIA_TreeItemControlTypeId;
+    case LNV_ROLE_TABLE:       return UIA_DataGridControlTypeId;
+    case LNV_ROLE_TABLE_ROW:   return UIA_DataItemControlTypeId;
+    case LNV_ROLE_TABLE_CELL:  return UIA_DataItemControlTypeId;
     case LNV_ROLE_TABLE_HEADER: return UIA_HeaderItemControlTypeId;
+    case LNV_ROLE_DOCK_SPACE:  return UIA_PaneControlTypeId;
+    case LNV_ROLE_GRAPH:       return UIA_ImageControlTypeId;
     case LNV_ROLE_SPLITTER:    return UIA_ThumbControlTypeId;
     case LNV_ROLE_MENU:        return UIA_MenuControlTypeId;
     case LNV_ROLE_MENU_ITEM:   return UIA_MenuItemControlTypeId;
@@ -381,6 +388,67 @@ static HRESULT set_not_supported_variant(VARIANT *ret)
 static bool is_textfield_readonly(const LnvSemanticInfo &info)
 {
     return (info.base.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u;
+}
+
+static bool container_is_selectable(const LnvUi *ui, LnvSemanticId target)
+{
+    if (target.sub_id == 0u) {
+        LnvWidgetClassId w = lnv_node_widget(ui, target.node);
+        if (w != 0u && lnv_ui_widget_has_property(ui, w, LNV_PROP_SELECTION_MODE)) {
+            LnvValue v = {};
+            if (lnv_node_get(ui, target.node, LNV_PROP_SELECTION_MODE, &v) == LNV_OK &&
+                v.type == LNV_VALUE_ENUM && v.u.bits == 0u) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool is_grid_cell(LnvSemanticRole role, const LnvSemanticInfo &info)
+{
+    return info.row_index > 0u && info.col_index > 0u &&
+           role != LNV_ROLE_TABLE_HEADER && role != LNV_ROLE_TABLE_ROW;
+}
+
+static LnvSemanticId find_containing_table(const LnvUi *ui, LnvSemanticId id)
+{
+    LnvSemanticId cur = id;
+    for (uint32_t hop = 0u; hop < 4u; ++hop) {
+        LnvSemanticId p = lnv_ui_semantic_parent(ui, cur);
+        if (p.node.id == 0u) break;
+        LnvSemanticInfo pi = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, p, &pi) == LNV_OK && pi.base.role == LNV_ROLE_TABLE) {
+            return p;
+        }
+        cur = p;
+    }
+    LnvSemanticId none = {{0u}, 0u, 0u};
+    return none;
+}
+
+static bool table_has_headers(const LnvUi *ui, LnvSemanticId table_id)
+{
+    uint32_t n = lnv_ui_semantic_children_ex(ui, table_id, nullptr, 0u);
+    if (n == 0u) return false;
+    LnvSemanticId stack_buf[64];
+    LnvSemanticId *buf = stack_buf;
+    if (n > 64u) {
+        buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
+        if (buf == nullptr) return false;
+    }
+    uint32_t got = lnv_ui_semantic_children_ex(ui, table_id, buf, n);
+    if (got > n) got = n;
+    bool found = false;
+    for (uint32_t i = 0u; i < got; ++i) {
+        LnvSemanticInfo ci = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK && ci.base.role == LNV_ROLE_TABLE_HEADER) {
+            found = true;
+            break;
+        }
+    }
+    if (buf != stack_buf) free(buf);
+    return found;
 }
 
 static size_t step_unit_forward(LnvUi *ui, LnvSemanticId id, const char *text, size_t len, size_t pos,
@@ -1174,7 +1242,11 @@ class A11yNodeProvider final : public IRawElementProviderSimple,
                                public IScrollProvider,
                                public IScrollItemProvider,
                                public IExpandCollapseProvider,
-                               public IWindowProvider {
+                               public IWindowProvider,
+                               public IGridProvider,
+                               public IGridItemProvider,
+                               public ITableProvider,
+                               public ITableItemProvider {
 public:
     A11yBridgeCore   *core_;
     LnvSemanticId     id_;
@@ -1261,6 +1333,14 @@ public:
             *ppv = static_cast<IExpandCollapseProvider *>(this);
         } else if (IsEqualIID(riid, IID_IWindowProvider)) {
             *ppv = static_cast<IWindowProvider *>(this);
+        } else if (IsEqualIID(riid, IID_IGridProvider)) {
+            *ppv = static_cast<IGridProvider *>(this);
+        } else if (IsEqualIID(riid, IID_IGridItemProvider)) {
+            *ppv = static_cast<IGridItemProvider *>(this);
+        } else if (IsEqualIID(riid, IID_ITableProvider)) {
+            *ppv = static_cast<ITableProvider *>(this);
+        } else if (IsEqualIID(riid, IID_ITableItemProvider)) {
+            *ppv = static_cast<ITableItemProvider *>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -1326,7 +1406,8 @@ public:
         case UIA_ValuePatternId:
             if (role == LNV_ROLE_TEXT_FIELD || role == LNV_ROLE_TEXT_AREA ||
                 role == LNV_ROLE_COMBO_BOX || role == LNV_ROLE_SLIDER ||
-                role == LNV_ROLE_SPIN_BUTTON) {
+                role == LNV_ROLE_SPIN_BUTTON ||
+                (role == LNV_ROLE_TABLE_ROW && info.base.value_text != nullptr && info.base.value_text[0] != '\0')) {
                 *ret = static_cast<IValueProvider *>(this);
                 AddRef();
             }
@@ -1339,27 +1420,64 @@ public:
             }
             break;
         case UIA_SelectionPatternId:
-            if (role == LNV_ROLE_TAB_LIST || role == LNV_ROLE_LIST || role == LNV_ROLE_COMBO_BOX) {
+            if (role == LNV_ROLE_TAB_LIST || role == LNV_ROLE_COMBO_BOX ||
+                ((role == LNV_ROLE_LIST || role == LNV_ROLE_TREE || role == LNV_ROLE_TABLE) &&
+                 container_is_selectable(ui, target))) {
                 *ret = static_cast<ISelectionProvider *>(this);
                 AddRef();
             }
             break;
         case UIA_SelectionItemPatternId:
-            if (role == LNV_ROLE_TAB || role == LNV_ROLE_LIST_ITEM || role == LNV_ROLE_RADIO) {
+            if (role == LNV_ROLE_TAB || role == LNV_ROLE_LIST_ITEM || role == LNV_ROLE_RADIO ||
+                ((role == LNV_ROLE_TREE_ITEM || role == LNV_ROLE_TABLE_ROW) &&
+                 (info.base.actions & LNV_SEM_ACTION_SELECT) != 0u)) {
                 *ret = static_cast<ISelectionItemProvider *>(this);
                 AddRef();
             }
             break;
         case UIA_ScrollPatternId:
-            if (role == LNV_ROLE_SCROLL_VIEW || role == LNV_ROLE_LIST || role == LNV_ROLE_TEXT_AREA) {
+            if (role == LNV_ROLE_SCROLL_VIEW || role == LNV_ROLE_LIST || role == LNV_ROLE_TEXT_AREA ||
+                ((role == LNV_ROLE_TREE || role == LNV_ROLE_TABLE) &&
+                 ((info.base.actions & LNV_SEM_ACTION_SCROLL) != 0u ||
+                  info.scroll_h_percent >= 0.0f || info.scroll_v_percent >= 0.0f))) {
                 *ret = static_cast<IScrollProvider *>(this);
                 AddRef();
             }
             break;
         case UIA_ScrollItemPatternId:
-            if (role == LNV_ROLE_LIST_ITEM) {
+            if (role == LNV_ROLE_LIST_ITEM ||
+                ((role == LNV_ROLE_TREE_ITEM || role == LNV_ROLE_TABLE_ROW ||
+                  role == LNV_ROLE_TABLE_HEADER || is_grid_cell(role, info)) &&
+                 (info.base.actions & LNV_SEM_ACTION_SCROLL_INTO_VIEW) != 0u)) {
                 *ret = static_cast<IScrollItemProvider *>(this);
                 AddRef();
+            }
+            break;
+        case UIA_GridPatternId:
+            if (role == LNV_ROLE_TABLE && info.col_count > 0u) {
+                *ret = static_cast<IGridProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_TablePatternId:
+            if (role == LNV_ROLE_TABLE && info.col_count > 0u && table_has_headers(ui, target)) {
+                *ret = static_cast<ITableProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_GridItemPatternId:
+            if (is_grid_cell(role, info)) {
+                *ret = static_cast<IGridItemProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_TableItemPatternId:
+            if (is_grid_cell(role, info)) {
+                LnvSemanticId grid = find_containing_table(ui, target);
+                if (grid.node.id != 0u && table_has_headers(ui, grid)) {
+                    *ret = static_cast<ITableItemProvider *>(this);
+                    AddRef();
+                }
             }
             break;
         case UIA_ExpandCollapsePatternId:
@@ -1408,6 +1526,12 @@ public:
             ret->lVal = have_sem && info.level != 0u && info.base.role != LNV_ROLE_TREE_ITEM
                             ? HeadingLevel1 + static_cast<long>(info.level < 9u ? info.level : 9u) - 1
                             : HeadingLevel_None;
+            break;
+        case UIA_LevelPropertyId:
+            if (have_sem && info.base.role == LNV_ROLE_TREE_ITEM && info.level > 0u) {
+                ret->vt = VT_I4;
+                ret->lVal = static_cast<LONG>(info.level);
+            }
             break;
         case UIA_NamePropertyId: {
             const char *name = (have_sem && info.base.name != nullptr) ? info.base.name : "";
@@ -1523,12 +1647,17 @@ public:
             break;
         case UIA_IsContentElementPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = is_root_ || (have_sem && info.base.role != LNV_ROLE_SEPARATOR && !lnv_a11y_is_silent_(ui, target, &info)) ? VARIANT_TRUE
-                                                                                                                                     : VARIANT_FALSE;
+            ret->boolVal = is_root_ || (have_sem && info.base.role != LNV_ROLE_SEPARATOR &&
+                                        (is_grid_cell(info.base.role, info) || !lnv_a11y_is_silent_(ui, target, &info)))
+                               ? VARIANT_TRUE
+                               : VARIANT_FALSE;
             break;
         case UIA_IsControlElementPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = is_root_ || !have_sem || !lnv_a11y_is_silent_(ui, target, &info) ? VARIANT_TRUE : VARIANT_FALSE;
+            ret->boolVal = is_root_ || !have_sem || is_grid_cell(info.base.role, info) ||
+                           !lnv_a11y_is_silent_(ui, target, &info)
+                               ? VARIANT_TRUE
+                               : VARIANT_FALSE;
             break;
         case UIA_FrameworkIdPropertyId: {
             BSTR bs = SysAllocString(L"Lunivect");
@@ -1890,7 +2019,7 @@ public:
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
         *ret = ((info.base.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u ||
-                info.base.role == LNV_ROLE_PROGRESS)
+                info.base.role == LNV_ROLE_PROGRESS || info.base.role == LNV_ROLE_TABLE_ROW)
                    ? TRUE
                    : FALSE;
         return S_OK;
@@ -2003,6 +2132,9 @@ public:
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
         LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo self_info = lnv_semantic_info_init();
+        (void)lnv_ui_semantic_info(ui, target, &self_info);
+        const bool rows_only = (self_info.base.role == LNV_ROLE_TABLE || self_info.base.role == LNV_ROLE_TREE);
         uint32_t n = lnv_ui_semantic_children_ex(ui, target, nullptr, 0u);
         LnvSemanticId stack_buf[64];
         LnvSemanticId *buf = stack_buf;
@@ -2012,13 +2144,17 @@ public:
         }
         if (n > 0u) (void)lnv_ui_semantic_children_ex(ui, target, buf, n);
 
+        auto child_is_selected = [&](LnvSemanticId cid) -> bool {
+            LnvSemanticInfo ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, cid, &ci) != LNV_OK) return false;
+            if ((ci.base.states & LNV_SEM_STATE_SELECTED) == 0u) return false;
+            if (rows_only && ci.base.role != LNV_ROLE_TABLE_ROW && ci.base.role != LNV_ROLE_TREE_ITEM) return false;
+            return true;
+        };
+
         uint32_t sel_count = 0u;
         for (uint32_t i = 0u; i < n; ++i) {
-            LnvSemanticInfo ci = lnv_semantic_info_init();
-            if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK &&
-                (ci.base.states & LNV_SEM_STATE_SELECTED) != 0u) {
-                sel_count++;
-            }
+            if (child_is_selected(buf[i])) sel_count++;
         }
         SAFEARRAY *sa = SafeArrayCreateVector(VT_UNKNOWN, 0, sel_count);
         if (sa == nullptr) {
@@ -2027,9 +2163,7 @@ public:
         }
         LONG out_i = 0;
         for (uint32_t i = 0u; i < n && static_cast<uint32_t>(out_i) < sel_count; ++i) {
-            LnvSemanticInfo ci = lnv_semantic_info_init();
-            if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK &&
-                (ci.base.states & LNV_SEM_STATE_SELECTED) != 0u) {
+            if (child_is_selected(buf[i])) {
                 A11yNodeProvider *prov = core_->find_or_create_sem(buf[i], false);
                 if (prov == nullptr) {
                     SafeArrayDestroy(sa);
@@ -2264,7 +2398,15 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvResult r = lnv_ui_semantic_action_ex(ui, effective_id(ui), LNV_SEM_ACTION_EXPAND, nullptr);
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        if ((info.base.states & LNV_SEM_STATE_DISABLED) != 0u) return UIA_E_ELEMENTNOTENABLED;
+        if ((info.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE)) == 0u) {
+            return UIA_E_INVALIDOPERATION;
+        }
+        if ((info.base.states & LNV_SEM_STATE_EXPANDED) != 0u) return S_OK;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_EXPAND, nullptr);
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
     }
 
@@ -2272,7 +2414,15 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvResult r = lnv_ui_semantic_action_ex(ui, effective_id(ui), LNV_SEM_ACTION_COLLAPSE, nullptr);
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        if ((info.base.states & LNV_SEM_STATE_DISABLED) != 0u) return UIA_E_ELEMENTNOTENABLED;
+        if ((info.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE)) == 0u) {
+            return UIA_E_INVALIDOPERATION;
+        }
+        if ((info.base.states & LNV_SEM_STATE_EXPANDED) == 0u) return S_OK;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_COLLAPSE, nullptr);
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
     }
 
@@ -2385,6 +2535,261 @@ public:
         if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
         *ret = TRUE;
         return S_OK;
+    }
+
+    /* ---- IGridProvider (KI-2112) -------------------------------------------------------------- */
+    HRESULT STDMETHODCALLTYPE GetItem(int row, int column, IRawElementProviderSimple **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        if (row < 0 || column < 0 || static_cast<uint32_t>(row) >= info.row_count ||
+            static_cast<uint32_t>(column) >= info.col_count) {
+            return E_INVALIDARG;
+        }
+        const uint32_t want_r = static_cast<uint32_t>(row) + 1u;
+        const uint32_t want_c = static_cast<uint32_t>(column) + 1u;
+        uint32_t n = lnv_ui_semantic_children_ex(ui, target, nullptr, 0u);
+        if (n == 0u) return S_OK; /* virtualized/unrealized row: return NULL without materializing */
+        LnvSemanticId stack_buf[64];
+        LnvSemanticId *buf = stack_buf;
+        if (n > 64u) {
+            buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
+            if (buf == nullptr) return E_OUTOFMEMORY;
+        }
+        uint32_t got = lnv_ui_semantic_children_ex(ui, target, buf, n);
+        if (got > n) got = n;
+        LnvSemanticId found = {{0u}, 0u, 0u};
+        for (uint32_t i = 0u; i < got && found.node.id == 0u; ++i) {
+            LnvSemanticInfo ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, buf[i], &ci) != LNV_OK) continue;
+            if (is_grid_cell(ci.base.role, ci) && ci.row_index == want_r && ci.col_index == want_c) {
+                found = buf[i];
+                break;
+            }
+            if (ci.base.role == LNV_ROLE_TABLE_ROW && (ci.row_index == 0u || ci.row_index == want_r)) {
+                LnvSemanticId row_buf[32];
+                uint32_t rn = lnv_ui_semantic_children_ex(ui, buf[i], row_buf, 32u);
+                if (rn > 32u) rn = 32u;
+                for (uint32_t j = 0u; j < rn; ++j) {
+                    LnvSemanticInfo gi = lnv_semantic_info_init();
+                    if (lnv_ui_semantic_info(ui, row_buf[j], &gi) == LNV_OK &&
+                        is_grid_cell(gi.base.role, gi) && gi.row_index == want_r && gi.col_index == want_c) {
+                        found = row_buf[j];
+                        break;
+                    }
+                }
+            }
+        }
+        if (buf != stack_buf) free(buf);
+        if (found.node.id == 0u) return S_OK; /* cell in a virtualized off-screen row: leave *ret = nullptr */
+        A11yNodeProvider *prov = core_->find_or_create_sem(found, false);
+        if (prov == nullptr) return E_OUTOFMEMORY;
+        *ret = static_cast<IRawElementProviderSimple *>(prov);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_RowCount(int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = static_cast<int>(info.row_count);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_ColumnCount(int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = static_cast<int>(info.col_count);
+        return S_OK;
+    }
+
+    /* ---- IGridItemProvider (KI-2112) ---------------------------------------------------------- */
+    HRESULT STDMETHODCALLTYPE get_Row(int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = info.row_index > 0u ? static_cast<int>(info.row_index - 1u) : 0;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_Column(int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = info.col_index > 0u ? static_cast<int>(info.col_index - 1u) : 0;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_RowSpan(int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 1;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_ColumnSpan(int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 1;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_ContainingGrid(IRawElementProviderSimple **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId grid = find_containing_table(ui, effective_id(ui));
+        if (grid.node.id == 0u) return S_OK;
+        LnvSemanticId root = lnv_ui_semantic_root(ui);
+        A11yNodeProvider *prov =
+            core_->find_or_create_sem(grid, grid.node.id == root.node.id && grid.sub_id == 0u);
+        if (prov == nullptr) return E_OUTOFMEMORY;
+        *ret = static_cast<IRawElementProviderSimple *>(prov);
+        return S_OK;
+    }
+
+    /* ---- ITableProvider & ITableItemProvider (KI-2112) ---------------------------------------- */
+    HRESULT build_header_array(LnvUi *ui, LnvSemanticId table_id, uint32_t match_col_index, SAFEARRAY **ret)
+    {
+        uint32_t n = lnv_ui_semantic_children_ex(ui, table_id, nullptr, 0u);
+        LnvSemanticId stack_buf[64];
+        LnvSemanticId *buf = stack_buf;
+        if (n > 64u) {
+            buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
+            if (buf == nullptr) return E_OUTOFMEMORY;
+        }
+        uint32_t got = (n > 0u) ? lnv_ui_semantic_children_ex(ui, table_id, buf, n) : 0u;
+        if (got > n) got = n;
+
+        uint32_t hcount = 0u;
+        for (uint32_t i = 0u; i < got; ++i) {
+            LnvSemanticInfo ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK && ci.base.role == LNV_ROLE_TABLE_HEADER &&
+                (match_col_index == 0u || ci.col_index == match_col_index)) {
+                hcount++;
+            }
+        }
+        SAFEARRAY *sa = SafeArrayCreateVector(VT_UNKNOWN, 0, hcount);
+        if (sa == nullptr) {
+            if (buf != stack_buf) free(buf);
+            return E_OUTOFMEMORY;
+        }
+        LONG out_i = 0;
+        for (uint32_t i = 0u; i < got && static_cast<uint32_t>(out_i) < hcount; ++i) {
+            LnvSemanticInfo ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK && ci.base.role == LNV_ROLE_TABLE_HEADER &&
+                (match_col_index == 0u || ci.col_index == match_col_index)) {
+                A11yNodeProvider *prov = core_->find_or_create_sem(buf[i], false);
+                if (prov == nullptr) {
+                    SafeArrayDestroy(sa);
+                    if (buf != stack_buf) free(buf);
+                    return E_OUTOFMEMORY;
+                }
+                IUnknown *unk = static_cast<IRawElementProviderSimple *>(prov);
+                HRESULT hr = SafeArrayPutElement(sa, &out_i, unk);
+                prov->Release();
+                if (FAILED(hr)) {
+                    SafeArrayDestroy(sa);
+                    if (buf != stack_buf) free(buf);
+                    return hr;
+                }
+                out_i++;
+            }
+        }
+        if (buf != stack_buf) free(buf);
+        *ret = sa;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetRowHeaders(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+        return (*ret != nullptr) ? S_OK : E_OUTOFMEMORY;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetColumnHeaders(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        return build_header_array(ui, effective_id(ui), 0u, ret);
+    }
+
+    HRESULT STDMETHODCALLTYPE get_RowOrColumnMajor(RowOrColumnMajor *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = RowOrColumnMajor_RowMajor;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetRowHeaderItems(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+        return (*ret != nullptr) ? S_OK : E_OUTOFMEMORY;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetColumnHeaderItems(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId grid = find_containing_table(ui, target);
+        if (grid.node.id == 0u || info.col_index == 0u) {
+            *ret = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+            return (*ret != nullptr) ? S_OK : E_OUTOFMEMORY;
+        }
+        return build_header_array(ui, grid, info.col_index, ret);
     }
 };
 

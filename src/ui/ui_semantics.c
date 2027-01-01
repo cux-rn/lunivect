@@ -405,11 +405,11 @@ LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out)
     if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE) return LNV_OK;
     if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && lnv_ui_semantics(ui, top, &sem) == LNV_OK) {
         const bool shows = sem.role == LNV_ROLE_TEXT || sem.role == LNV_ROLE_IMAGE || sem.role == LNV_ROLE_CANVAS || sem.role == LNV_ROLE_GRAPH;
-        if (shows && sem.name != NULL && sem.name[0] != '\0') {
+        if ((shows || sem.role == LNV_ROLE_TABLE_CELL) && sem.name != NULL && sem.name[0] != '\0') {
             if (out->len != 0u) r = lnv_strbuf_append_cstr(out, ", ");
             return r == LNV_OK ? lnv_strbuf_append_cstr(out, sem.name) : r;
         }
-        if (!shows && sem.role != LNV_ROLE_GENERIC) return LNV_OK;
+        if (!shows && sem.role != LNV_ROLE_GENERIC && sem.role != LNV_ROLE_TABLE_CELL) return LNV_OK;
     }
     n = lnv_ui_get_node_(ui, top);
     ch.id = n != NULL ? n->first_child.id : 0u;
