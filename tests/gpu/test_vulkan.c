@@ -1321,7 +1321,6 @@ static void test_vulkan_pretransform_and_extent(void)
     LNV_CHECK_EQ_U64(ext.height, 1080u);
 }
 
-/* A number of samples below caps.max_msaa_samples may still be missing (lavapipe has 1 and 4): that is an error that says which. */
 /* One device gives it, the next takes it (RFC-0060), and draws the same. */
 static void test_vulkan_pipeline_cache(void)
 {
@@ -1373,6 +1372,7 @@ static void test_vulkan_pipeline_cache(void)
     free(kept);
 }
 
+/* A number of samples below caps.max_msaa_samples may still be missing (lavapipe has 1 and 4): that is an error that says which. */
 static void test_vulkan_samples(void)
 {
     static const LnvGpuFormat formats[2] = {LNV_GPU_FORMAT_RGBA16_FLOAT, LNV_GPU_FORMAT_D32_FLOAT};

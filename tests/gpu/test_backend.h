@@ -122,8 +122,9 @@ void tb_disable_timing(TestBackend *tb);
 /* Install optional RFC-0033 §2.3 presentation feedback SPI slots. */
 void tb_enable_present_feedback(TestBackend *tb);
 /* Install the optional colour spaces group (RFC-0055); the surface has `bits`. */
-void tb_enable_pipeline_cache(TestBackend *tb, size_t made_size);
 void tb_enable_color_spaces(TestBackend *tb, uint32_t bits);
+/* Install the optional pipeline cache group (RFC-0060); the driver has `made_size` bytes. */
+void tb_enable_pipeline_cache(TestBackend *tb, size_t made_size);
 /* The simulated GPU finishes every frame <= frame (bounded by the last ended frame). */
 void tb_complete(TestBackend *tb, uint64_t frame);
 /* Release the backend's memory after the device that owned it was destroyed. */

@@ -318,6 +318,11 @@ typedef struct LnvGpuBackendInterface {
 } LnvGpuBackendInterface;
 ```
 
+Function table of one backend device. `self` is the backend's device state; the common layer
+owns it after lnv_gpu_device_create_custom succeeds and releases it with `destroy`.
+Members marked optional may be NULL. Errors: return a LnvResult; LNV_ERR_DEVICE_LOST puts the
+device into the lost state.
+
 #### `lnv_gpu_device_create_custom`
 
 ```c

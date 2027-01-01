@@ -149,18 +149,18 @@ typedef struct LnvGpuCmd {
 
 /* ==== Backend interface ======================================================================= */
 
-/*
- * Function table of one backend device. `self` is the backend's device state; the common layer
- * owns it after lnv_gpu_device_create_custom succeeds and releases it with `destroy`.
- * Members marked optional may be NULL. Errors: return a LnvResult; LNV_ERR_DEVICE_LOST puts the
- * device into the lost state.
- */
 /* Which driver has made a pipeline cache: another one cannot use it. */
 typedef struct LnvGpuPipelineCacheKey {
     uint32_t vendor_id, device_id, driver_version;
     uint8_t uuid[16];
 } LnvGpuPipelineCacheKey;
 
+/*
+ * Function table of one backend device. `self` is the backend's device state; the common layer
+ * owns it after lnv_gpu_device_create_custom succeeds and releases it with `destroy`.
+ * Members marked optional may be NULL. Errors: return a LnvResult; LNV_ERR_DEVICE_LOST puts the
+ * device into the lost state.
+ */
 typedef struct LnvGpuBackendInterface {
     uint32_t size;                 /* = sizeof(LnvGpuBackendInterface) */
     LnvGpuBackend kind;
