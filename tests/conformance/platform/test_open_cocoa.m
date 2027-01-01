@@ -95,8 +95,9 @@ static void test_open_start(void)
     (void)waitpid(pid, &status, 0);
     LNV_CHECK_EQ_INT(status, 0);
     said = [NSString stringWithContentsOfFile:@"/tmp/lnv-opened.txt" encoding:NSUTF8StringEncoding error:NULL];
+    said = [said stringByReplacingOccurrencesOfString:@"/private/tmp/" withString:@"/tmp/"];       /* /tmp is a link, and `open` follows it */
     if (![said isEqualToString:@"event 2\n/tmp/lnv-open-1.txt\n/tmp/lnv-open-2.txt\n"]) {
-        lnv_test_failf(__FILE__, __LINE__, "it has got: %s", said != nil ? said.UTF8String : "nothing");
+        lnv_test_failf(__FILE__, __LINE__, "it has got: %s", said != nil ? [said stringByReplacingOccurrencesOfString:@"\n" withString:@"; "].UTF8String : "nothing");
     }
     (void)unlink("/tmp/lnv-open-1.txt");
     (void)unlink("/tmp/lnv-open-2.txt");

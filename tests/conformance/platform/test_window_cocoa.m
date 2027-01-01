@@ -539,12 +539,13 @@ typedef struct Pull {
     CocoaFx *f;
     LnvPlatformWindow *w;
     LnvGpuSwapchain *sc;
-    uint32_t frames;
+    uint32_t frames, together;   /* together: with the border */
     double x, y;                 /* the corner at the right and the bottom */
     NSRect around;
     int pictures, sizes, late;   /* how many, of how many different widths, and with how many something not drawn was to be seen */
     int worst;                   /* points of it */
     atomic_bool done;
+    bool trace;
 } Pull;
 
 static void pull_draw(Pull *u)
@@ -555,6 +556,16 @@ static void pull_draw(Pull *u)
     LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
     int32_t pw = 0, ph = 0;
     lnv_platform_window_pixel_size(u->w, &pw, &ph);
+    {
+        LnvNativeSurface s;
+        LNV_CHECK_OK(lnv_platform_window_native_surface(u->w, &s));
+        u->together += ((CAMetalLayer *)s.layer).presentsWithTransaction;
+        if (u->trace) {
+            const CAMetalLayer *l = (CAMetalLayer *)s.layer;
+            printf("    draws %d, layer %.0f, drawables %.0f, live %d, together %d\n", (int)pw, l.bounds.size.width, l.drawableSize.width, ((NSView *)s.window).window.inLiveResize,
+                   l.presentsWithTransaction);
+        }
+    }
     LNV_CHECK_OK(lnv_gpu_swapchain_wait(u->sc, 2 * LNV_NS_PER_SEC));
     LNV_CHECK_OK(lnv_gpu_swapchain_resize(u->sc, (uint32_t)pw, (uint32_t)ph));
     LNV_REQUIRE(lnv_gpu_begin_frame(u->f->dev, NULL) == LNV_OK);
@@ -622,6 +633,7 @@ static void *pull_hand(void *user)
         mac_mouse(kCGEventLeftMouseDragged, u->x + far, u->y - far / 4.0);
         usleep(4000);
         @autoreleasepool { pull_look(u, &drawn, &ground); }
+        if (u->trace) printf("  %d: drawn %d, ground %d\n", i, drawn, ground);
         u->pictures += 1;
         u->sizes += drawn + ground != last;
         u->late += ground != 0;
@@ -671,7 +683,7 @@ static void test_cocoa_ground(void)
         u.sc = fx_swapchain(&f, u.w, LNV_GPU_ALPHA_OPAQUE);
         LNV_REQUIRE(u.sc != NULL);
         fx_fill(&f, u.sc, 0.0f, 0.5f, 0.0f, 1.0f);
-        LNV_CHECK(near_(fx_see(&f, ns, 295, -5), 0, 188, 0, 80));
+        LNV_CHECK(near_(fx_see(&f, ns, 260, -40), 0, 188, 0, 80));        /* the corners are round */
         LNV_CHECK_OK(lnv_platform_window_set_size(u.w, 400, 260));
         fx_run(&f, 300);
         LNV_CHECK(near_(fx_see(&f, ns, 290, -70), 0, 188, 0, 80));
@@ -689,12 +701,13 @@ static void test_cocoa_ground(void)
         u.x = NSMaxX(ns.frame) - 2.0;
         u.y = NSMinY(ns.frame) + 2.0;
         u.around = f.below.frame;
-        u.frames = 0u;
+        u.frames = u.together = 0u;
+        u.trace = true;
         LNV_CHECK(pthread_create(&hand, NULL, pull_hand, &u) == 0);
         while (!atomic_load(&u.done)) fx_run(&f, 20);
         (void)pthread_join(hand, NULL);
         fx_run(&f, 200);
-        printf("  pulled: %d pictures of %d widths, %u frames; the ground was to be seen in %d, at most %d points\n", u.pictures, u.sizes, u.frames, u.late, u.worst);
+        printf("  pulled: %d pictures of %d widths, %u frames, %u of them with the border; the ground was to be seen in %d, at most %d points\n", u.pictures, u.sizes, u.frames, u.together, u.late, u.worst);
         LNV_CHECK(u.sizes >= 10);
         LNV_CHECK_EQ_INT(u.late, 0);
         LNV_CHECK(!((CAMetalLayer *)s.layer).presentsWithTransaction);
@@ -723,6 +736,16 @@ static LnvPlatformWindow *fx_quiet(CocoaFx *f, LnvPlatformWindowFlags flags, Lnv
     *ns = ((NSView *)s.window).window;
     [*ns setFrameOrigin:NSMakePoint(200, 320)];
     return w;
+}
+
+static void fx_who(const CocoaFx *f, Other *o, NSWindow *ns, const char *when)
+{
+    const char *c;
+    other_hear(o);
+    printf("  %s: active %d, key %d, style 0x%lx, in front %s, gained %u, lost %u, pressed %u, keys %u, the other one: ", when, NSApp.active, ns.keyWindow,
+           (unsigned long)ns.styleMask, NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String, f->gained, f->lost, f->pressed, f->keys);
+    for (c = o->said; *c != '\0'; ++c) (void)putchar(*c == '\n' ? '|' : *c);
+    (void)putchar('\n');
 }
 
 static void test_cocoa_no_activate(void)
@@ -792,6 +815,7 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, NULL));
         LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, (LnvRect){10.0f, 10.0f, 1.0f, 16.0f}));
         fx_run(&f, 200);
+        fx_who(&f, &o, ns, "raised");
         LNV_CHECK(ns.keyWindow && !NSApp.active && f.gained == 1u);
         fx_forget(&f, &o);
         mac_key(11);
@@ -801,11 +825,13 @@ static void test_cocoa_no_activate(void)
 
         /* The user goes back to the other one. A click here does not take the keyboard again. */
         fx_click(&f, 660, 420);
+        fx_who(&f, &o, ns, "the other one clicked");
         LNV_CHECK(!ns.keyWindow && f.lost == 1u);
         LNV_CHECK(fx_wait_other(&f, &o, "down"));
         [ns orderFrontRegardless];
         fx_forget(&f, &o);
         fx_click(&f, x, y);
+        fx_who(&f, &o, ns, "clicked again");
         mac_key(8);
         LNV_CHECK(fx_wait_other(&f, &o, "key c"));
         LNV_CHECK(f.pressed == 1u && f.keys == 0u && !ns.keyWindow && !NSApp.active);
@@ -818,8 +844,7 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
         LNV_CHECK_OK(lnv_platform_window_show(w));
         fx_run(&f, 1500);
-        printf("  full screen: %.0f x %.0f, style 0x%lx, active %d, key %d\n", ns.frame.size.width, ns.frame.size.height, (unsigned long)ns.styleMask, NSApp.active,
-               ns.keyWindow);
+        fx_who(&f, &o, ns, "full screen");
         LNV_CHECK(NSEqualSizes(ns.frame.size, ns.screen.frame.size));
         LNV_CHECK(!NSApp.active && !ns.keyWindow);
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, false));

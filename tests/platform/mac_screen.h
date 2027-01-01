@@ -71,6 +71,7 @@ static inline void mac_key(unsigned short code)
     int i;
     for (i = 0; i < 2; ++i) {
         CGEventRef e = CGEventCreateKeyboardEvent(NULL, code, i == 0);
+        CGEventSetFlags(e, 0);                   /* else it has what the system believes to be held: Ctrl, after some tests */
         CGEventPost(kCGHIDEventTap, e);
         CFRelease(e);
         usleep(20000);

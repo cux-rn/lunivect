@@ -588,6 +588,7 @@ static void lnv_sdl_opened_send_(LnvPlatform *p)
     const size_t n = s->opened_count;
     const char **strings;
     LnvEvent ev;
+    LnvResult r;
     size_t i;
     if (n == 0u) return;
     strings = (const char **)SDL_malloc((n + 2u) * sizeof(*strings));
@@ -599,9 +600,9 @@ static void lnv_sdl_opened_send_(LnvPlatform *p)
     ev.type = LNV_EVENT_OPEN_FILES;
     ev.timestamp_ns = lnv_time_now_ns();
     ev.u.open_files.count = (uint32_t)n;
-    (void)lnv_platform_queue_event_(p, &ev, strings, (uint32_t)n + 2u);
+    r = lnv_platform_queue_event_(p, &ev, strings, (uint32_t)n + 2u);
     SDL_free((void *)strings);
-    lnv_sdl_opened_forget_(s);
+    if (r != LNV_ERR_OUT_OF_MEMORY) lnv_sdl_opened_forget_(s);      /* else again with the next events */
 }
 #endif
 
