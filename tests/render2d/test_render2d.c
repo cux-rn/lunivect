@@ -5634,20 +5634,23 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
             LnvRender2DStats base;
             uint64_t canary;
         } GrownStats_;
-        struct {
-            uint32_t size;
-            uint32_t batches;
-            uint32_t canary;
+        union {
+            struct {
+                uint32_t size;
+                uint32_t batches;
+                uint32_t canary;
+            } s;
+            uint64_t aligned;
         } small_st;
         GrownStats_ grown;
 
-        small_st.size = 8u;
-        small_st.batches = 0x12345678u;
-        small_st.canary = 0xA5A5A5A5u;
+        small_st.s.size = 8u;
+        small_st.s.batches = 0x12345678u;
+        small_st.s.canary = 0xA5A5A5A5u;
         lnv_render2d_stats(NULL, (LnvRender2DStats *)&small_st);
-        LNV_CHECK_EQ_U64(small_st.size, 8u);
-        LNV_CHECK_EQ_U64(small_st.batches, 0u);
-        LNV_CHECK_EQ_U64(small_st.canary, 0xA5A5A5A5u);
+        LNV_CHECK_EQ_U64(small_st.s.size, 8u);
+        LNV_CHECK_EQ_U64(small_st.s.batches, 0u);
+        LNV_CHECK_EQ_U64(small_st.s.canary, 0xA5A5A5A5u);
 
         memset(&grown, 0, sizeof(grown));
         grown.base.size = (uint32_t)sizeof(grown);

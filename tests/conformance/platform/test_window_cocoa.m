@@ -1020,7 +1020,7 @@ static void *send_signal(void *sig)
 }
 
 /* KI-2305: `kill` ends a program that waits and has nothing to do. Without a window SDL does not wait in AppKit. */
-static void test_cocoa_signal(LnvTestContext *lnv_test_ctx_)
+static void test_cocoa_signal(void)
 {
     static const int k_signals[] = {SIGTERM, SIGINT};
     CocoaFx f;

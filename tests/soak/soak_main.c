@@ -17,6 +17,8 @@
  *   audio     four streams are mixed, and jump
  *   lost      the GPU device is lost and comes back
  *   resize    the window changes its size
+ * In a run of less than twelve minutes every round does exactly the same, so nothing at all may grow once the caches are full. In a longer one
+ * the text is always new, and the caches throw the oldest away.
  * After a round all of it is gone again, and what is left is written down: see SoakWhat in soak.h. soak_judge.c has what counts as growing and how
  * the limits were found. The result is 0 only if nothing grows; every number of every round is in soak.csv.
  */
@@ -60,6 +62,7 @@ typedef struct Soak {
     LnvWindow *second;
     uint32_t random;
     uint32_t letter;
+    bool varied;            /* something new in each round; otherwise every round does exactly the same */
     uint64_t losses, shown;
     const char *failed;         /* the first thing that went wrong */
     LnvResult why;
@@ -257,6 +260,12 @@ static void list_stop(Soak *s)
     SoakRows *r = &s->rows;
     if (r->count > SOAK_ROWS) rows_remove(r, SOAK_ROWS, r->count - SOAK_ROWS);
     if (r->count < SOAK_ROWS) rows_insert(r, r->count, SOAK_ROWS - r->count);
+    if (!s->varied) {                                          /* the same numbers again in the next round */
+        uint32_t i;
+        r->next_key = 0u;
+        for (i = 0u; i < SOAK_ROWS; ++i) r->keys[i] = ++r->next_key;
+        rows_change(r, LNV_LIST_CHANGE_RESET, 0u, 0u);
+    }
     (void)lnv_list_view_scroll_to_index(s->ui, s->list, 0u, LNV_LIST_SCROLL_START, false);
 }
 
@@ -523,16 +532,23 @@ static uint64_t soak_teardown(Soak *s)
     return st.live_count;
 }
 
-static bool soak_frames(Soak *s, const SoakLoad *load, int64_t ns)
+/* As many frames as the first time, which took `ns`: each round does the same work. */
+static bool soak_frames(Soak *s, const SoakLoad *load, int64_t ns, uint32_t *frames)
 {
     const int64_t until = lnv_time_now_ns() + ns;
     uint32_t frame = 0u;
     bool quit = false;
-    while (lnv_time_now_ns() < until && !quit && s->failed == NULL) {
-        if (load != NULL) load->frame(s, frame++);
+    if (!s->varied) {
+        s->random = 12345u;
+        s->letter = 0u;
+    }
+    while ((frames != NULL && *frames != 0u ? frame < *frames : lnv_time_now_ns() < until) && !quit && s->failed == NULL) {
+        if (load != NULL) load->frame(s, frame);
+        ++frame;
         soak_must(s, lnv_app_poll(s->app, &quit), "a frame");
     }
     if (load != NULL && load->stop != NULL) load->stop(s);
+    if (frames != NULL) *frames = frame;
     if (quit && s->failed == NULL) s->failed = "the app wants to end";
     return s->failed == NULL;
 }
@@ -596,7 +612,7 @@ int main(int argc, char **argv)
     double minutes = 3.0;
     bool software = false, own_desktop = false;
     SoakLeak leak = SOAK_LEAK_NONE;
-    uint32_t rounds, round = 0u, i, k, loads = 0u;
+    uint32_t rounds, round = 0u, i, k, loads = 0u, frames_of[SOAK_LOADS] = { 0u };
     int64_t slice, start;
     uint64_t left;
     LnvStrBuf csv;
@@ -636,6 +652,9 @@ int main(int argc, char **argv)
     slice = (int64_t)(minutes * 60e9 / (double)rounds - 0.6e9) / (int64_t)loads;
     if (slice < 100 * LNV_NS_PER_MS) slice = 100 * LNV_NS_PER_MS;
 
+    /* A short run shows the same text in each round, so that the caches of text are full after the first ones and then nothing may grow at all.
+     * A long run has time to fill them (4 MiB, about ten rounds) and shows something new all the time. */
+    s.varied = rounds >= 60u;
     s.random = 12345u;
     if (!soak_setup(&s, software)) {
         fprintf(stderr, "lnv_soak: %s: %s\n", s.failed, lnv_result_name(s.why));
@@ -659,14 +678,14 @@ int main(int argc, char **argv)
         memset(now, 0, sizeof(now));
         for (i = 0u; i < (uint32_t)SOAK_LOADS; ++i) {
             if (only != NULL && strstr(only, g_loads[i].name) == NULL) continue;
-            if (!soak_frames(&s, &g_loads[i], slice)) {
+            if (!soak_frames(&s, &g_loads[i], slice, &frames_of[i])) {
                 fprintf(stderr, "lnv_soak: round %u, %s: %s: %s\n", (unsigned)round + 1u, g_loads[i].name, s.failed, lnv_result_name(s.why));
                 break;
             }
         }
         if (s.failed != NULL) break;
         soak_leak(&s, leak);
-        (void)soak_frames(&s, NULL, 600 * LNV_NS_PER_MS);         /* what is no longer used is given back after a few frames */
+        (void)soak_frames(&s, NULL, 600 * LNV_NS_PER_MS, NULL);       /* what is no longer used is given back after a few frames */
         frames = soak_frame_times(&s, round_start, now);
         lnv_tracking_allocator_stats(&s.heap, &st);
         now[SOAK_HEAP_BYTES] = (double)st.live_bytes;
