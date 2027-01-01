@@ -1,6 +1,6 @@
 /*
  * Lunivect Platform - a window of a Mac that is seen through, and the material that lies under it (RFC-0030 section 4.2, RFC-0054
- * section 4).
+ * section 4), and one that does not take the keyboard (RFC-0030 section 4.3).
  * SPDX-License-Identifier: MIT
  *
  * The material is a view of the system under the view that Metal draws into. That it turns into a plain colour while another program is
@@ -136,6 +136,189 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
         lnv_cocoa_ground_keep_(g, w.ignoresMouseEvents);
         [w invalidateShadow];
         return true;
+    }
+}
+
+/* ==== a window without the keyboard (RFC-0030 section 4.3) ======================================= */
+
+@interface LnvCocoaPanel_ : NSPanel {
+@public
+    BOOL wanted;                       /* the application has asked for the keyboard: lnv_platform_window_raise */
+}
+@end
+
+@implementation LnvCocoaPanel_
+- (BOOL)canBecomeKeyWindow
+{
+    return wanted;
+}
+- (BOOL)canBecomeMainWindow
+{
+    return NO;
+}
+- (void)resignKeyWindow
+{
+    wanted = NO;                       /* the next click does not bring it back */
+    [super resignKeyWindow];
+}
+/* SDL writes the whole of both of these when the frame changes and around full screen. */
+- (void)setStyleMask:(NSWindowStyleMask)mask
+{
+    [super setStyleMask:mask | NSWindowStyleMaskNonactivatingPanel];
+}
+- (void)setCollectionBehavior:(NSWindowCollectionBehavior)b
+{
+    /* So that it can lie over a window that fills the screen. */
+    if ((b & NSWindowCollectionBehaviorFullScreenPrimary) == 0u) {
+        b = (b & ~(NSWindowCollectionBehavior)NSWindowCollectionBehaviorFullScreenNone) | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    }
+    [super setCollectionBehavior:b];
+}
+/* No beep for a key that nothing takes. */
+- (void)doCommandBySelector:(SEL)what
+{
+    (void)what;
+}
+@end
+
+/* What the view of SDL does in a window that SDL makes. */
+@interface LnvCocoaPanelView_ : NSView {
+@public
+    NSCursor *cursor;
+}
+@end
+
+@implementation LnvCocoaPanelView_
+- (void)dealloc
+{
+    [cursor release];
+    [super dealloc];
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)e
+{
+    (void)e;
+    return YES;
+}
+- (BOOL)mouseDownCanMoveWindow
+{
+    return YES;                        /* only while SDL has the window moved by its ground */
+}
+- (void)rightMouseDown:(NSEvent *)e
+{
+    [self.nextResponder rightMouseDown:e];
+}
+- (void)updateTrackingAreas
+{
+    const NSTrackingAreaOptions o = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingCursorUpdate | NSTrackingActiveAlways |
+                                    NSTrackingInVisibleRect;
+    [super updateTrackingAreas];
+    if (self.trackingAreas.count != 0u) return;
+    [self addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect options:o owner:self userInfo:nil] autorelease]];
+}
+- (void)mouseEntered:(NSEvent *)e
+{
+    [self.nextResponder mouseMoved:e];
+}
+- (void)mouseExited:(NSEvent *)e
+{
+    [self.nextResponder mouseMoved:e];
+}
+- (void)resetCursorRects
+{
+    if (cursor != nil) [self addCursorRect:self.bounds cursor:cursor];
+}
+/* A window without the keyboard has no cursor rectangles. */
+- (void)cursorUpdate:(NSEvent *)e
+{
+    (void)e;
+    if (!self.window.keyWindow) [cursor set];
+}
+@end
+
+void *lnv_cocoa_panel_create_(const char *title, int32_t width, int32_t height, bool bare, bool resizable)
+{
+    @autoreleasepool {
+        const NSRect screen = NSScreen.screens.count != 0u ? NSScreen.screens.firstObject.frame : NSZeroRect;
+        const NSRect r = NSMakeRect(floor(NSMidX(screen) - width / 2.0), floor(NSMidY(screen) - height / 2.0), width, height);
+        const NSWindowStyleMask mask = NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskMiniaturizable |
+                                       (bare ? 0u : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable) | (resizable ? NSWindowStyleMaskResizable : 0u);
+        LnvCocoaPanel_ *w = [[LnvCocoaPanel_ alloc] initWithContentRect:r styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+        LnvCocoaPanelView_ *v = [[[LnvCocoaPanelView_ alloc] initWithFrame:NSMakeRect(0, 0, width, height)] autorelease];
+        NSString *name = title != NULL ? [NSString stringWithUTF8String:title] : nil;
+        if (w == nil || v == nil) {
+            [w release];
+            return NULL;
+        }
+        w.releasedWhenClosed = NO;
+        w.hidesOnDeactivate = NO;
+        w.colorSpace = NSColorSpace.sRGBColorSpace;
+        w.tabbingMode = NSWindowTabbingModeDisallowed;
+        w.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
+        w.contentView = v;
+        if (name != nil) w.title = name;
+        return w;
+    }
+}
+
+void lnv_cocoa_panel_destroy_(void *panel)
+{
+    @autoreleasepool {
+        LnvCocoaPanel_ *w = (LnvCocoaPanel_ *)panel;
+        if (w == nil) return;
+        [w.parentWindow removeChildWindow:w];
+        [w orderOut:nil];
+        w.contentView = nil;
+        [w close];
+        [w release];
+    }
+}
+
+void lnv_cocoa_panel_show_(void *panel)
+{
+    @autoreleasepool {
+        [(LnvCocoaPanel_ *)panel orderFrontRegardless];
+    }
+}
+
+void lnv_cocoa_panel_raise_(void *panel)
+{
+    @autoreleasepool {
+        LnvCocoaPanel_ *w = (LnvCocoaPanel_ *)panel;
+        if (w.miniaturized) [w deminiaturize:nil];
+        [w orderFrontRegardless];
+        w->wanted = YES;
+        [w makeKeyWindow];
+        if (!w.keyWindow) w->wanted = NO;
+    }
+}
+
+static NSCursor *lnv_cocoa_panel_shape_(LnvSystemCursor cursor)
+{
+    switch (cursor) {
+    case LNV_CURSOR_TEXT: return NSCursor.IBeamCursor;
+    case LNV_CURSOR_CROSSHAIR: return NSCursor.crosshairCursor;
+    case LNV_CURSOR_RESIZE_EW: return NSCursor.resizeLeftRightCursor;
+    case LNV_CURSOR_RESIZE_NS: return NSCursor.resizeUpDownCursor;
+    case LNV_CURSOR_NOT_ALLOWED: return NSCursor.operationNotAllowedCursor;
+    case LNV_CURSOR_POINTER: return NSCursor.pointingHandCursor;
+    case LNV_CURSOR_GRAB: return NSCursor.openHandCursor;
+    case LNV_CURSOR_GRABBING: return NSCursor.closedHandCursor;
+    case LNV_CURSOR_HIDDEN:
+        return [[[NSCursor alloc] initWithImage:[[[NSImage alloc] initWithSize:NSMakeSize(1, 1)] autorelease] hotSpot:NSZeroPoint] autorelease];
+    default: return NSCursor.arrowCursor;
+    }
+}
+
+void lnv_cocoa_panel_cursor_(void *panel, LnvSystemCursor cursor)
+{
+    @autoreleasepool {
+        LnvCocoaPanel_ *w = (LnvCocoaPanel_ *)panel;
+        LnvCocoaPanelView_ *v = (LnvCocoaPanelView_ *)w.contentView;
+        NSCursor *shape = [lnv_cocoa_panel_shape_(cursor) retain];
+        [v->cursor release];
+        v->cursor = shape;
+        if (w.keyWindow) [w invalidateCursorRectsForView:v];
+        else [shape set];
     }
 }
 

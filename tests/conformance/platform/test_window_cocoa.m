@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../platform/mac_other.h"
 #include "../../platform/mac_screen.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -23,6 +24,8 @@ typedef struct CocoaFx {
     LnvGpuDevice *dev;
     NSWindow *below;             /* blue on the left, white on the right */
     uint32_t pressed;            /* in windows of Lunivect */
+    uint32_t moved, keys, gained, lost, closes;
+    char text[32];
 } CocoaFx;
 
 @interface LnvTestBelow_ : NSView {
@@ -66,7 +69,14 @@ static void fx_run(CocoaFx *f, int ms)
     while (lnv_time_now_ns() < end) {
         LnvEvent e;
         @autoreleasepool {
-            if (lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e) && e.type == LNV_EVENT_POINTER_DOWN) f->pressed += 1u;
+            if (!lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e)) continue;
+            f->pressed += e.type == LNV_EVENT_POINTER_DOWN;
+            f->moved += e.type == LNV_EVENT_POINTER_MOVE;
+            f->keys += e.type == LNV_EVENT_KEY_DOWN;
+            f->gained += e.type == LNV_EVENT_WINDOW_FOCUS_GAINED;
+            f->lost += e.type == LNV_EVENT_WINDOW_FOCUS_LOST;
+            f->closes += e.type == LNV_EVENT_WINDOW_CLOSE_REQUESTED;
+            if (e.type == LNV_EVENT_TEXT_INPUT) (void)snprintf(f->text, sizeof(f->text), "%s", e.u.text.text);
         }
     }
 }
@@ -490,10 +500,265 @@ static void test_cocoa_click_through(void)
     fx_done(&f);
 }
 
+/* ==== A window that does not take the keyboard (RFC-0030 section 4.3) ============================================== */
+
+static bool fx_wait_other(CocoaFx *f, Other *o, const char *line)
+{
+    int i;
+    for (i = 0; i < 300 && !other_said(o, line); ++i) fx_run(f, 10);
+    if (i == 300) printf("  the other program has not said \"%s\", but: %s\n", line, o->said);
+    return i < 300;
+}
+
+static void fx_end_other(CocoaFx *f, Other *o)
+{
+    (void)close(o->in);
+    fx_run(f, 100);
+    other_gone(o);
+}
+
+static void fx_forget(CocoaFx *f, Other *o)
+{
+    o->len = 0u;
+    o->said[0] = '\0';
+    f->pressed = f->moved = f->keys = f->gained = f->lost = f->closes = 0u;
+    f->text[0] = '\0';
+}
+
+/* Which window is in front at a place, by its number. */
+static NSInteger fx_top_at(double x, double y)
+{
+    return [NSWindow windowNumberAtPoint:NSMakePoint(x, y) belowWindowWithWindowNumber:0];
+}
+
+static LnvPlatformWindow *fx_quiet(CocoaFx *f, LnvPlatformWindowFlags flags, LnvPlatformWindow *parent, NSWindow **ns)
+{
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvNativeSurface s;
+    d.title = "Quiet";
+    d.width = 300;
+    d.height = 200;
+    d.parent = parent;
+    d.flags = flags | LNV_PLATFORM_WINDOW_NO_ACTIVATE | LNV_PLATFORM_WINDOW_HIDDEN;
+    *ns = nil;
+    if (lnv_platform_window_create(f->p, &d, &w) != LNV_OK || lnv_platform_window_native_surface(w, &s) != LNV_OK) {
+        printf("  %s\n", lnv_context_last_error(f->ctx));
+        return NULL;
+    }
+    *ns = ((NSView *)s.window).window;
+    [*ns setFrameOrigin:NSMakePoint(200, 320)];
+    return w;
+}
+
+static void test_cocoa_no_activate(void)
+{
+    static const LnvPlatformWindowFlags k_flags[] = {
+        LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP,
+        0u,
+        LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME | LNV_PLATFORM_WINDOW_TRANSPARENT,
+    };
+    static Other o;
+    static const char *const k_other[] = {"keys", "plain", NULL};
+    CocoaFx f;
+    LnvPlatformCapsEx cx;
+    size_t i;
+    LNV_REQUIRE(fx_init(&f));
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK(cx.window_no_activate);
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        fx_done(&f);
+        return;
+    }
+    LNV_REQUIRE(other_start(&o, k_other));
+    LNV_CHECK(fx_wait_other(&f, &o, "ready") && fx_wait_other(&f, &o, "has the keyboard"));
+    LNV_CHECK(!NSApp.active);
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_flags); ++i) {
+        const int failed = lnv_test_current_failed();
+        NSWindow *ns;
+        LnvPlatformWindow *w = fx_quiet(&f, k_flags[i], NULL, &ns);
+        int32_t width = 0, height = 0;
+        double x, y;
+        LNV_REQUIRE(w != NULL);
+        x = NSMidX(ns.frame);
+        y = NSMidY(ns.frame);
+        fx_forget(&f, &o);
+        lnv_platform_window_size(w, &width, &height);
+        LNV_CHECK(width == 300 && height == 200 && ns.contentView.bounds.size.width == 300.0 && ns.contentView.bounds.size.height == 200.0);
+        LNV_CHECK([ns.title isEqualToString:@"Quiet"]);
+        LNV_CHECK(((ns.styleMask & NSWindowStyleMaskTitled) != 0u) == (i == 1u));
+        LNV_CHECK(((ns.styleMask & NSWindowStyleMaskResizable) != 0u) == (i == 2u));
+        LNV_CHECK(!ns.visible);
+
+        /* Shown: it lies on top, and the keyboard stays where it is. */
+        LNV_CHECK_OK(lnv_platform_window_show(w));
+        fx_run(&f, 200);
+        LNV_CHECK(ns.visible && fx_top_at(x, y) == ns.windowNumber);
+        LNV_CHECK(!NSApp.active && !ns.keyWindow);
+
+        /* The mouse: moves and clicks arrive, the first one as well. */
+        mac_mouse(kCGEventMouseMoved, x - 20, y);
+        fx_run(&f, 100);
+        mac_mouse(kCGEventMouseMoved, x + 20, y);
+        fx_run(&f, 100);
+        LNV_CHECK(f.moved > 0u);
+        fx_click(&f, x, y);
+        fx_click(&f, x + 10, y);
+        LNV_CHECK_EQ_U64(f.pressed, 2u);
+        LNV_CHECK(!NSApp.active && !ns.keyWindow && f.gained == 0u);
+        mac_key(0);
+        LNV_CHECK(fx_wait_other(&f, &o, "key a"));
+        LNV_CHECK(f.keys == 0u && !other_said(&o, "has lost it"));
+
+        /* Asked for: the keys go to it, and the other program still is the one in front. */
+        LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, NULL));
+        LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, (LnvRect){10.0f, 10.0f, 1.0f, 16.0f}));
+        fx_run(&f, 200);
+        LNV_CHECK(ns.keyWindow && !NSApp.active && f.gained == 1u);
+        fx_forget(&f, &o);
+        mac_key(11);
+        fx_run(&f, 300);
+        LNV_CHECK(f.keys == 1u && strcmp(f.text, "b") == 0);
+        LNV_CHECK(!other_said(&o, "key b"));
+
+        /* The user goes back to the other one. A click here does not take the keyboard again. */
+        fx_click(&f, 660, 420);
+        LNV_CHECK(!ns.keyWindow && f.lost == 1u);
+        LNV_CHECK(fx_wait_other(&f, &o, "down"));
+        [ns orderFrontRegardless];
+        fx_forget(&f, &o);
+        fx_click(&f, x, y);
+        mac_key(8);
+        LNV_CHECK(fx_wait_other(&f, &o, "key c"));
+        LNV_CHECK(f.pressed == 1u && f.keys == 0u && !ns.keyWindow && !NSApp.active);
+
+        /* SDL writes the style anew with all of these. */
+        LNV_CHECK_OK(lnv_platform_window_set_size(w, 320, 220));
+        LNV_CHECK_OK(lnv_platform_window_hide(w));
+        fx_run(&f, 100);
+        LNV_CHECK(!ns.visible);
+        LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
+        LNV_CHECK_OK(lnv_platform_window_show(w));
+        fx_run(&f, 1500);
+        printf("  full screen: %.0f x %.0f, style 0x%lx, active %d, key %d\n", ns.frame.size.width, ns.frame.size.height, (unsigned long)ns.styleMask, NSApp.active,
+               ns.keyWindow);
+        LNV_CHECK(NSEqualSizes(ns.frame.size, ns.screen.frame.size));
+        LNV_CHECK(!NSApp.active && !ns.keyWindow);
+        LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, false));
+        fx_run(&f, 1500);
+        LNV_CHECK(ns.contentView.bounds.size.width == 320.0 && ns.contentView.bounds.size.height == 220.0);
+        LNV_CHECK((ns.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0u);
+        LNV_CHECK(((ns.styleMask & NSWindowStyleMaskTitled) != 0u) == (i == 1u));
+        LNV_CHECK(!NSApp.active && !ns.keyWindow);
+        if (i == 1u) {
+            [ns performClose:nil];
+            fx_run(&f, 100);
+            LNV_CHECK_EQ_U64(f.closes, 1u);
+        }
+        lnv_platform_window_destroy(w);
+        fx_run(&f, 100);
+        LNV_CHECK(!other_said(&o, "has lost it"));
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", (int)i);
+    }
+
+    /* Another window of ours has the keyboard, and keeps it. */
+    {
+        NSWindow *ns, *ns2, *ns3;
+        LnvPlatformWindow *w = fx_window(&f, 0u, &ns), *q, *q2;
+        LNV_REQUIRE(w != NULL);
+        LNV_CHECK(fx_front(&f, w, ns));
+        q = fx_quiet(&f, LNV_PLATFORM_WINDOW_BORDERLESS, w, &ns2);
+        q2 = fx_quiet(&f, LNV_PLATFORM_WINDOW_BORDERLESS, NULL, &ns3);
+        LNV_REQUIRE(q != NULL && q2 != NULL);
+        [ns3 setFrameOrigin:NSMakePoint(200, 80)];
+        LNV_CHECK_OK(lnv_platform_window_show(q));
+        LNV_CHECK_OK(lnv_platform_window_show(q2));
+        fx_forget(&f, &o);
+        fx_click(&f, NSMidX(ns2.frame), NSMidY(ns2.frame));
+        fx_click(&f, NSMidX(ns3.frame), NSMidY(ns3.frame));
+        LNV_CHECK(f.pressed == 2u && ns.keyWindow && NSApp.keyWindow == ns && f.lost == 0u && f.gained == 0u);
+        mac_key(0);
+        fx_run(&f, 200);
+        LNV_CHECK_EQ_U64(f.keys, 1u);
+        /* The parent goes first: the child is off the screen, and can still be destroyed. */
+        {
+            const NSInteger number = ns2.windowNumber;
+            lnv_platform_window_destroy(w);
+            fx_run(&f, 100);
+            LNV_CHECK(fx_top_at(350, 420) != number);
+        }
+        lnv_platform_window_destroy(q);
+        lnv_platform_window_destroy(q2);
+    }
+    fx_end_other(&f, &o);
+    fx_done(&f);
+}
+
+/* Over a window of another program that fills the screen, and on a second screen with twice the pixels. */
+static void test_cocoa_no_activate_over(void)
+{
+    static Other o;
+    static const char *const k_other[] = {"keys", "full", NULL};
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w;
+    id second;
+    LNV_REQUIRE(fx_init(&f));
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        fx_done(&f);
+        return;
+    }
+    w = fx_quiet(&f, LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP, NULL, &ns);
+    LNV_REQUIRE(w != NULL);
+    LNV_REQUIRE(other_start(&o, k_other));
+    LNV_CHECK(fx_wait_other(&f, &o, "ready"));
+    if (fx_wait_other(&f, &o, "full")) {
+        fx_run(&f, 500);
+        LNV_CHECK_OK(lnv_platform_window_show(w));
+        fx_run(&f, 500);
+        LNV_CHECK(fx_top_at(350, 420) == ns.windowNumber && ns.onActiveSpace);
+        if (fx_top_at(350, 420) != ns.windowNumber) mac_say_who("over the full screen", 350, 420);
+        fx_forget(&f, &o);
+        fx_click(&f, 350, 420);
+        mac_key(0);
+        LNV_CHECK(fx_wait_other(&f, &o, "key a"));
+        LNV_CHECK(f.pressed == 1u && !NSApp.active && !ns.keyWindow);
+    }
+    fx_end_other(&f, &o);
+    fx_run(&f, 1000);
+
+    second = mac_screen_add(900u, 600u, true);
+    fx_run(&f, 1500);
+    printf("  screens: %d\n", (int)NSScreen.screens.count);
+    if (second != nil && NSScreen.screens.count > 1u) {
+        NSScreen *s = NSScreen.screens.lastObject;
+        int32_t pw = 0, ph = 0;
+        printf("  the second one: %.0f x %.0f, %.0f pixels to a point\n", s.frame.size.width, s.frame.size.height, s.backingScaleFactor);
+        [ns setFrameOrigin:NSMakePoint(NSMinX(s.frame) + 100.0, NSMinY(s.frame) + 100.0)];
+        fx_run(&f, 500);
+        lnv_platform_window_pixel_size(w, &pw, &ph);
+        LNV_CHECK(ns.screen == s);
+        LNV_CHECK(pw == (int32_t)(300.0 * s.backingScaleFactor) && ph == (int32_t)(200.0 * s.backingScaleFactor));
+        f.pressed = 0u;
+        fx_click(&f, NSMidX(ns.frame), NSMidY(ns.frame));
+        LNV_CHECK(f.pressed == 1u && !NSApp.active && !ns.keyWindow);
+    } else {
+        printf("  not tested: there is no second screen here\n");
+    }
+    lnv_platform_window_destroy(w);
+    [second release];
+    fx_run(&f, 500);
+    fx_done(&f);
+}
+
 LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.transparent", test_cocoa_transparent},
     {"conformance.platform.cocoa.material", test_cocoa_material},
     {"conformance.platform.cocoa.fullscreen", test_cocoa_fullscreen},
     {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
+    {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
+    {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},
 };
 LNV_TEST_SUITE_COUNT(window_cocoa);

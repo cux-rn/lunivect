@@ -4,6 +4,7 @@
  *
  *     mac_other give text|html|files|web <path>...     a red window; dragging from it gives that
  *     mac_other take copy|move|none                    a green window; says what it gets
+ *     mac_other keys plain|full                        a yellow window, in front with the keyboard; says what is typed. full: fills the screen
  *     mac_other read <type>                            what the clipboard has for a type of the system
  *     mac_other write <text>
  * One line on stdout for everything that happens. It ends when its stdin does.
@@ -100,6 +101,31 @@ static void say_content(NSPasteboard *pb)
 }
 @end
 
+@interface Keys : NSView
+@end
+@implementation Keys
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouseDown:(NSEvent *)e { (void)e; say(@"down"); }
+- (void)keyDown:(NSEvent *)e { say([NSString stringWithFormat:@"key %@", e.characters]); }
+@end
+
+static void keys(bool full)
+{
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(560, 320, 200, 200) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable
+                                                backing:NSBackingStoreBuffered defer:NO];
+    w.backgroundColor = NSColor.yellowColor;
+    w.contentView = [[[Keys alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
+    w.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; say(@"has the keyboard"); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; say(@"has lost it"); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; say(@"full"); }];
+    [w makeFirstResponder:w.contentView];
+    [NSApp activateIgnoringOtherApps:YES];
+    [w makeKeyAndOrderFront:nil];
+    if (full) [w performSelector:@selector(toggleFullScreen:) withObject:nil afterDelay:0.5];
+}
+
 static void window(NSView *v, NSColor *color, double x)
 {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, 320, 200, 200) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
@@ -136,7 +162,9 @@ int main(int argc, char **argv)
         }
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp finishLaunching];
-        if (strcmp(mode, "take") == 0) {
+        if (strcmp(mode, "keys") == 0) {
+            keys(strcmp(what, "full") == 0);
+        } else if (strcmp(mode, "take") == 0) {
             Take *t = [[[Take alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
             t->op = strcmp(what, "copy") == 0 ? NSDragOperationCopy : strcmp(what, "move") == 0 ? NSDragOperationMove : NSDragOperationNone;
             [t registerForDraggedTypes:@[ @"public.data", NSPasteboardTypeString, NSPasteboardTypeFileURL, NSPasteboardTypeHTML, @"org.lunivect.drag" ]];

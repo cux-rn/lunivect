@@ -13,19 +13,15 @@
 #include "lunivect/core/transfer.h"
 #include "lunivect/platform.h"
 
-#include <fcntl.h>
 #include <pthread.h>
-#include <signal.h>
-#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../platform/mac_other.h"
 #include "../../platform/mac_screen.h"
-
-extern char **environ;
 
 #define LNV_ERR_UNKNOWN_YET LNV_ERR_WRONG_THREAD          /* nothing here returns it */
 #define LNV_CHECK_EQ_STR(a, b) same_text(__LINE__, (a), (b))
@@ -33,31 +29,6 @@ extern char **environ;
 static void same_text(int line, const char *got, const char *want)
 {
     if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, line, "\"%s\" instead of \"%s\"", got, want);
-}
-
-/* ==== The other program ============================================================================================ */
-
-typedef struct Other {
-    pid_t pid;
-    int in, out;
-    char said[16384];
-    size_t len;
-} Other;
-
-static void other_hear(Other *o)
-{
-    ssize_t n;
-    if (o->pid <= 0) return;           /* the pipe is closed */
-    while (o->len + 1u < sizeof(o->said) && (n = read(o->out, o->said + o->len, sizeof(o->said) - o->len - 1u)) > 0) o->len += (size_t)n;
-    o->said[o->len] = '\0';
-}
-
-static bool other_said(Other *o, const char *line)
-{
-    char want[512];
-    other_hear(o);
-    (void)snprintf(want, sizeof(want), "%s\n", line);
-    return strncmp(o->said, want, strlen(want)) == 0 || (strstr(o->said, want) != NULL && strstr(o->said, want)[-1] == '\n');
 }
 
 /* ==== Ours ========================================================================================================= */
@@ -137,7 +108,10 @@ static void dfx_live(void *user, LnvPlatform *p, uint32_t window_id)
     f->frames += 1u;
     if (f->last_frame_ns != 0 && now - f->last_frame_ns > f->longest_ns) f->longest_ns = now - f->last_frame_ns;
     f->last_frame_ns = now;
-    if (f->writes_early && f->frames == 10u) LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-1.txt", "early", 5u, LNV_FS_REPLACE));
+    if (f->writes_early && f->frames == 10u) {
+        LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-1.txt", "early", 5u, LNV_FS_REPLACE));
+        LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-2.txt", NULL, 0u, LNV_FS_REPLACE));      /* as empty as ours, but another file */
+    }
     if (f->give_up_after != 0u && f->frames == f->give_up_after) LNV_CHECK_OK(lnv_platform_cancel_drag(p, f->drag_id));
 }
 
@@ -164,32 +138,6 @@ static void dfx_run(DragFx *f, int ms)
     }
 }
 
-static bool dfx_start_other(DragFx *f, const char *const *args)
-{
-    Other *o = &f->other;
-    char *argv[8] = {(char *)(uintptr_t)LNV_TEST_MAC_OTHER, NULL};
-    posix_spawn_file_actions_t fa;
-    int in[2], out[2], i, r;
-    memset(o, 0, sizeof(*o));
-    for (i = 0; args[i] != NULL && i < 6; ++i) argv[i + 1] = (char *)(uintptr_t)args[i];
-    if (pipe(in) != 0) return false;
-    if (pipe(out) != 0) return false;
-    (void)posix_spawn_file_actions_init(&fa);
-    (void)posix_spawn_file_actions_adddup2(&fa, in[0], 0);
-    (void)posix_spawn_file_actions_adddup2(&fa, out[1], 1);
-    (void)posix_spawn_file_actions_addclose(&fa, in[1]);
-    (void)posix_spawn_file_actions_addclose(&fa, out[0]);
-    r = posix_spawn(&o->pid, LNV_TEST_MAC_OTHER, &fa, NULL, argv, environ);
-    (void)posix_spawn_file_actions_destroy(&fa);
-    (void)close(in[0]);
-    (void)close(out[1]);
-    o->in = in[1];
-    o->out = out[0];
-    (void)fcntl(o->out, F_SETFL, O_NONBLOCK);
-    if (r != 0) o->pid = 0;
-    return r == 0;
-}
-
 /* Until it has said `line`, or for three seconds. The platform runs meanwhile: it may want something of us. */
 static bool dfx_wait_other(DragFx *f, const char *line)
 {
@@ -201,16 +149,11 @@ static bool dfx_wait_other(DragFx *f, const char *line)
 static void dfx_end_other(DragFx *f)
 {
     Other *o = &f->other;
-    int status;
     f->gives = false;
     if (o->pid <= 0) return;
     (void)close(o->in);
     dfx_run(f, 100);
-    other_hear(o);
-    (void)kill(o->pid, SIGKILL);
-    (void)waitpid(o->pid, &status, 0);
-    (void)close(o->out);
-    o->pid = 0;
+    other_gone(o);
 }
 
 /* Runs it to its end and returns what it has said, without the last end of line. */
@@ -221,7 +164,7 @@ static const char *dfx_ask_other(DragFx *f, const char *mode, const char *what)
     args[0] = mode;
     args[1] = what;
     args[2] = NULL;
-    if (!dfx_start_other(f, args)) return "";
+    if (!other_start(&f->other, args)) return "";
     for (i = 0; i < 1000 && waitpid(f->other.pid, &status, WNOHANG) == 0; ++i) dfx_run(f, 10);
     other_hear(&f->other);
     (void)close(f->other.in);
@@ -344,7 +287,7 @@ static bool dfx_other(DragFx *f, const char *a, const char *b, const char *c, co
     args[4] = NULL;
     dfx_forget(f);
     f->gives = strcmp(a, "give") == 0;
-    if (dfx_start_other(f, args) && dfx_wait_other(f, "ready")) {
+    if (other_start(&f->other, args) && dfx_wait_other(f, "ready")) {
         if (strcmp(a, "take") == 0) dfx_click(f, 250, 500);        /* SDL keeps the click for itself that brings a window to the front */
         return true;
     }
@@ -695,7 +638,20 @@ static void test_cocoa_drag_out(void)
         dfx_drag(&f, 350, 420, 350, 200);
         got = [NSString stringWithContentsOfFile:@"/tmp/lnv-made-1.txt" encoding:NSUTF8StringEncoding error:NULL];
         LNV_CHECK([got isEqualToString:@"early"]);
-        LNV_CHECK(!is_there("/tmp/lnv-made-2.txt"));
+        LNV_CHECK(is_there("/tmp/lnv-made-2.txt"));
+        (void)unlink("/tmp/lnv-made-1.txt");
+
+        /* One that was there before the drag is not touched. The other place is free, and free again afterwards. */
+        LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-1.txt", "before", 6u, 0u));
+        (void)unlink("/tmp/lnv-made-2.txt");
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);
+        f.want_drag = true;
+        f.path.esc = true;
+        dfx_drag(&f, 350, 420, 350, 200);
+        got = [NSString stringWithContentsOfFile:@"/tmp/lnv-made-1.txt" encoding:NSUTF8StringEncoding error:NULL];
+        LNV_CHECK([got isEqualToString:@"before"]);
+        LNV_CHECK(g.made == 0u && !is_there("/tmp/lnv-made-2.txt"));
         (void)unlink("/tmp/lnv-made-1.txt");
     }
 

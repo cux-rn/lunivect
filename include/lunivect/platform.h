@@ -449,7 +449,8 @@ typedef uint32_t LnvPlatformWindowFlags;
 #define LNV_PLATFORM_WINDOW_UTILITY 0x100u
 /** Per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NOREDIRECTIONBITMAP) (RFC-0030 §3.1). @stability experimental */
 #define LNV_PLATFORM_WINDOW_TRANSPARENT 0x200u
-/** Do not steal keyboard focus on show/click (RFC-0030 §3.1). Not on macOS, where only a panel can do that (§4.3). @stability experimental */
+/** Do not steal keyboard focus on show/click (RFC-0030 §3.1): the program in front stays there, and keys go on to it. A text field in
+ * such a window gets them after lnv_platform_window_raise (Windows, macOS). @stability experimental */
 #define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u
 
 typedef struct LnvPlatformWindowDesc {
@@ -1153,7 +1154,8 @@ typedef void (*LnvClipboardReadFn)(void *user, LnvResult result, const char *typ
  * lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
  * destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
  * Windows and iOS read on another thread; elsewhere the content is read inside that later call, which can take as long as
- * lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
+ * lnv_platform_clipboard_get_data. So on macOS, where the clipboard must not be used on other threads, the call for events that runs `fn`
+ * waits while the program that has the content makes it. On iOS the user is asked before a program reads what another one has copied: read only when they
  * paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,

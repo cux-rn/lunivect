@@ -232,30 +232,57 @@ void lnv_cocoa_clip_offer_flush_(LnvPlatform *p)
 /* Files that the application makes when they are dropped. The Finder and others want to see them as soon as the drag comes, so until then there
  * is an empty one in the place of each that is missing. There is one drag at a time; nil: none. */
 static NSMutableArray<NSURL *> *g_lnv_cocoao_empty_;
+typedef struct LnvCocoaPlaced_ {
+    dev_t dev;
+    ino_t ino;
+} LnvCocoaPlaced_;
+static NSMutableData *g_lnv_cocoao_placed_;                /* which file each of them is */
 
+/* What is there already stays as it is. */
 static void lnv_cocoao_empty_(NSArray<NSURL *> *files)
 {
     g_lnv_cocoao_empty_ = [[NSMutableArray alloc] init];
+    g_lnv_cocoao_placed_ = [[NSMutableData alloc] init];
     for (NSURL *u in files) {
         const char *path = u.fileSystemRepresentation;
+        LnvCocoaPlaced_ placed;
+        struct stat st;
         int fd = -1;
-        if (u.hasDirectoryPath ? mkdir(path, 0700) != 0 : (fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600)) < 0) continue;
-        if (fd >= 0) (void)close(fd);
+        bool known;
+        if (u.hasDirectoryPath) {
+            if (mkdir(path, 0700) != 0) continue;
+            known = lstat(path, &st) == 0;
+        } else {
+            fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (fd < 0) continue;
+            known = fstat(fd, &st) == 0;
+            (void)close(fd);
+        }
+        if (!known) continue;          /* then it stays: better one too many than one that is not ours */
+        memset(&placed, 0, sizeof(placed));
+        placed.dev = st.st_dev;
+        placed.ino = st.st_ino;
+        [g_lnv_cocoao_placed_ appendBytes:&placed length:sizeof(placed)];
         [g_lnv_cocoao_empty_ addObject:u];
     }
 }
 
-/* What has something in it by now is not ours: the application has not waited for `make_files`. */
+/* Only the very file that was put there, and only while nothing is in it: the application may not have waited for `make_files`. */
 static void lnv_cocoao_over_(void)
 {
+    const LnvCocoaPlaced_ *placed = (const LnvCocoaPlaced_ *)g_lnv_cocoao_placed_.bytes;
     for (NSURL *u in g_lnv_cocoao_empty_) {
         const char *path = u.fileSystemRepresentation;
+        const LnvCocoaPlaced_ was = *placed++;
         struct stat st;
-        if (u.hasDirectoryPath) (void)rmdir(path);
-        else if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0) (void)unlink(path);
+        if (lstat(path, &st) != 0 || st.st_dev != was.dev || st.st_ino != was.ino) continue;
+        if (S_ISDIR(st.st_mode)) (void)rmdir(path);        /* only an empty one goes */
+        else if (S_ISREG(st.st_mode) && st.st_size == 0) (void)unlink(path);
     }
     [g_lnv_cocoao_empty_ release];
+    [g_lnv_cocoao_placed_ release];
     g_lnv_cocoao_empty_ = nil;
+    g_lnv_cocoao_placed_ = nil;
 }
 
 /* `user` is the platform. */

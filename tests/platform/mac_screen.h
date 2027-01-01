@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <math.h>
+#include <objc/message.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -62,6 +63,56 @@ static inline void mac_mouse(CGEventType type, double x, double y)
     if (type != kCGEventMouseMoved) CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
+}
+
+/* A key of the American keyboard, by its number there: a 0, b 11, c 8, esc 53. */
+static inline void mac_key(unsigned short code)
+{
+    int i;
+    for (i = 0; i < 2; ++i) {
+        CGEventRef e = CGEventCreateKeyboardEvent(NULL, code, i == 0);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+        usleep(20000);
+    }
+}
+
+/*
+ * A second screen that nobody sees, as long as what this returns lives (the caller releases it); nil if there is none to be had.
+ * `twice`: two pixels for every point. The system has this for itself and does not declare it.
+ */
+static inline id mac_screen_add(unsigned width, unsigned height, bool twice)
+{
+    Class dc = NSClassFromString(@"CGVirtualDisplayDescriptor"), mc = NSClassFromString(@"CGVirtualDisplayMode");
+    Class sc = NSClassFromString(@"CGVirtualDisplaySettings"), vc = NSClassFromString(@"CGVirtualDisplay");
+    id d, m, s, v;
+    const unsigned k = twice ? 2u : 1u;
+    if (dc == Nil || mc == Nil || sc == Nil || vc == Nil) return nil;
+    @try {
+        d = [[[dc alloc] init] autorelease];
+        [d setValue:dispatch_get_main_queue() forKey:@"queue"];
+        [d setValue:@"Lunivect test" forKey:@"name"];
+        [d setValue:@(width * k) forKey:@"maxPixelsWide"];
+        [d setValue:@(height * k) forKey:@"maxPixelsHigh"];
+        [d setValue:[NSValue valueWithSize:NSMakeSize(width * 0.25, height * 0.25)] forKey:@"sizeInMillimeters"];
+        [d setValue:@0x1234 forKey:@"productID"];
+        [d setValue:@0x3456 forKey:@"vendorID"];
+        [d setValue:@1 forKey:@"serialNum"];
+        m = ((id (*)(id, SEL, unsigned, unsigned, double))objc_msgSend)([mc alloc], NSSelectorFromString(@"initWithWidth:height:refreshRate:"), width, height, 60.0);
+        s = [[[sc alloc] init] autorelease];
+        [s setValue:@(twice ? 1u : 0u) forKey:@"hiDPI"];
+        [s setValue:@[ [m autorelease] ] forKey:@"modes"];
+        v = ((id (*)(id, SEL, id))objc_msgSend)([vc alloc], NSSelectorFromString(@"initWithDescriptor:"), d);
+        if (v == nil) return nil;
+        if (!((BOOL (*)(id, SEL, id))objc_msgSend)(v, NSSelectorFromString(@"applySettings:"), s)) {
+            [v release];
+            return nil;
+        }
+        return v;
+    } @catch (NSException *e) {
+        printf("  no second screen: %s\n", e.reason.UTF8String);
+        return nil;
+    }
 }
 
 /* For a test that has failed: whose windows are at a place, from the front to the back. */

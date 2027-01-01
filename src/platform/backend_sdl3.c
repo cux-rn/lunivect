@@ -59,6 +59,8 @@ typedef struct LnvSdlWindow_ {
 #if defined(__APPLE__)
     void *nswindow;
     LnvCocoaGround_ ground;            /* of a window that is seen through (RFC-0030, RFC-0054) */
+    void *panel;                       /* the same window as nswindow, if Platform has made it: NO_ACTIVATE */
+    bool panel_after_parent;           /* as destroy_owned_after_parent */
 #endif
 #if defined(_WIN32)
     HWND hwnd;
@@ -1503,14 +1505,8 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
                                   "lnv_platform_window_create: LNV_PLATFORM_WINDOW_TRANSPARENT is unsupported on this SDL3 video driver");
     }
     if (want_no_activate && !cx.window_no_activate) {
-#if defined(__APPLE__)
-        /* A click on a window brings its program to the front unless the window is an NSPanel, and SDL makes none: an NSWindow takes the
-         * style of one and behaves as before (RFC-0030 section 4.3). */
-        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_create: LNV_PLATFORM_WINDOW_NO_ACTIVATE is unsupported on macOS");
-#else
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: LNV_PLATFORM_WINDOW_NO_ACTIVATE is unsupported on this SDL3 video driver");
-#endif
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
     if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) flags |= SDL_WINDOW_BORDERLESS;
@@ -1596,6 +1592,23 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
             }
             sw->overlay_state = ov;
         }
+    } else {
+        sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
+    }
+#elif defined(__APPLE__)
+    if (want_no_activate) {
+        /* A click on a window brings its program to the front unless the window is an NSPanel, and SDL makes none (RFC-0030 §4.3). */
+        const bool bare = (flags & SDL_WINDOW_BORDERLESS) != 0;
+        const SDL_PropertiesID wp = SDL_CreateProperties();
+        sw->panel = lnv_cocoa_panel_create_(w->title, desc->width, desc->height, bare, (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) != 0u);
+        if (wp != 0 && sw->panel != NULL && SDL_SetNumberProperty(wp, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)(flags | SDL_WINDOW_HIDDEN)) &&
+            SDL_SetPointerProperty(wp, SDL_PROP_WINDOW_CREATE_COCOA_WINDOW_POINTER, sw->panel)) {
+            sw->win = SDL_CreateWindowWithProperties(wp);
+        }
+        SDL_DestroyProperties(wp);
+        if (sw->win == NULL) lnv_cocoa_panel_destroy_(sw->panel);
+        /* SDL has read the style, and does not know a window without a frame that is a panel. */
+        else if (bare) (void)SDL_SetWindowBordered(sw->win, false);
     } else {
         sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
     }
@@ -1720,7 +1733,12 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     /* Always go through SDL_ShowWindow: WIN_ShowWindow detects WS_EX_NOACTIVATE and uses
      * SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE) with showing_window=true so SDL_OnWindowShown
      * does not trigger ShowWindow(SW_RESTORE) and steal focus. */
-    if (!(desc->flags & LNV_PLATFORM_WINDOW_HIDDEN)) (void)SDL_ShowWindow(sw->win);
+    if (!(desc->flags & LNV_PLATFORM_WINDOW_HIDDEN)) {
+        (void)SDL_ShowWindow(sw->win);
+#if defined(__APPLE__)
+        if (sw->panel != NULL) lnv_cocoa_panel_show_(sw->panel);
+#endif
+    }
     /* Initial state; later changes arrive as RESIZED / SCALE_CHANGED events. */
     {
         int cw = 0, ch = 0;
@@ -1818,6 +1836,8 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 if (c_sw->owned_hwnd != NULL) {
                     c_sw->destroy_owned_after_parent = true;
                 }
+#elif defined(__APPLE__)
+                if (c_sw->panel != NULL) c_sw->panel_after_parent = true;
 #endif
                 c->native_lost = true;
                 c->parent = NULL;
@@ -1843,6 +1863,14 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 }
             }
         }
+#elif defined(__APPLE__)
+        for (c = p->windows; c != NULL; c = c->next) {
+            LnvSdlWindow_ *c_sw = c != w ? lnv_sdl_win_(c) : NULL;
+            if (c_sw == NULL || !c_sw->panel_after_parent) continue;
+            c_sw->panel_after_parent = false;
+            lnv_cocoa_panel_destroy_(c_sw->panel);
+            c_sw->panel = NULL;
+        }
 #endif
     } else {
         lnv_sdl_teardown_native_hooks_(p, sw);
@@ -1853,6 +1881,8 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
         if (IsWindow(sw->owned_hwnd)) (void)DestroyWindow(sw->owned_hwnd);
         sw->owned_hwnd = NULL;
     }
+#elif defined(__APPLE__)
+    lnv_cocoa_panel_destroy_(sw->panel);       /* nor an NSWindow that it was given */
 #endif
     lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     w->backend = NULL;
@@ -1893,6 +1923,9 @@ static LnvResult lnv_sdl_show(LnvPlatform *p, LnvPlatformWindow *w, bool show)
      * SDL's internal showing_window flag in sync (calling ShowWindow directly causes
      * SDL_OnWindowShown -> WIN_RestoreWindow -> SW_RESTORE to steal foreground focus). */
     bool ok = show ? SDL_ShowWindow(sw->win) : SDL_HideWindow(sw->win);
+#if defined(__APPLE__)
+    if (show && ok && sw->panel != NULL) lnv_cocoa_panel_show_(sw->panel);       /* SDL puts it under the windows of the program in front */
+#endif
     return ok ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, show ? "SDL_ShowWindow" : "SDL_HideWindow");
 }
 
@@ -1933,6 +1966,9 @@ static LnvResult lnv_sdl_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSys
     LnvSdl_ *s = lnv_sdl_(p);
     w->cursor = cursor;
     if (SDL_GetMouseFocus() != lnv_sdl_win_(w)->win) return LNV_OK;   /* applied when the pointer enters */
+#if defined(__APPLE__)
+    if (lnv_sdl_win_(w)->panel != NULL) lnv_cocoa_panel_cursor_(lnv_sdl_win_(w)->panel, cursor);
+#endif
     if (cursor == LNV_CURSOR_HIDDEN) return SDL_HideCursor() ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_HideCursor");
     if (s->cursors[cursor] == NULL) {
 #if defined(__APPLE__)
@@ -2731,6 +2767,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_transparent = cocoa;
         out->window_click_through = cocoa;
         out->window_opacity = cocoa;
+        out->window_no_activate = cocoa;
         out->window_materials = cocoa ? LNV_COCOA_MATERIALS_ : 0u;
         out->window_display_color = true;
     }
@@ -3650,6 +3687,12 @@ static LnvResult lnv_sdl_window_raise(LnvPlatform *p, LnvPlatformWindow *w, cons
     if (sw->hwnd != NULL && IsWindow(sw->hwnd)) {
         if (IsIconic(sw->hwnd)) (void)ShowWindow(sw->hwnd, SW_RESTORE);
         (void)SetForegroundWindow(sw->hwnd);
+    }
+#endif
+#if defined(__APPLE__)
+    if (sw->panel != NULL) {                       /* SDL would bring the program to the front */
+        lnv_cocoa_panel_raise_(sw->panel);
+        return LNV_OK;
     }
 #endif
     if (!SDL_RaiseWindow(sw->win)) {
