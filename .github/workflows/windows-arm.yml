@@ -165,12 +165,20 @@ jobs:
           LNV_CORE: ${{ inputs.core }}
         shell: bash
         run: |
-          args=()
+          without='^$'
           if [ "$LNV_CORE" = true ]; then
             # The single file, the benchmarks, the seeds of the fuzzers, the real desktop, the examples, and a few that wait for the clock.
-            args=(-E '^(amal|bench|fuzz|conformance|example|ai_eval|shared)\.|^media\.(mf|player)$|^platform\.fswatch$|^core\.files_')
+            without+='|^(amal|bench|fuzz|conformance|example|ai_eval|shared)\.|^media\.(mf|player)$|^platform\.fswatch$|^core\.files_'
           fi
-          ctest --preset ${{ matrix.preset }} --output-on-failure "${args[@]}"
+          if [ "$LNV_TEST_VK_OPTIONAL" = 1 ]; then
+            # T7-WIN-01: no Vulkan driver for Windows on ARM64 that runs without a graphics card. The groups that need one from the start; the
+            # others print SKIP themselves.
+            vulkan='golden\.vulkan|^example\.embed_vulkan$'
+            echo "No Vulkan driver on this machine, so these do not run:"
+            ctest --preset ${{ matrix.preset }} -N -R "$vulkan" | grep 'Test *#'
+            without+="|$vulkan"
+          fi
+          ctest --preset ${{ matrix.preset }} --output-on-failure -E "$without"
       - name: Upload the pictures
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
