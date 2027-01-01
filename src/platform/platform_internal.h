@@ -904,6 +904,8 @@ void lnv_cocoa_drag_destroy_(LnvPlatform *p, void *state);
 void lnv_cocoa_drag_pump_(LnvPlatform *p, void *state);
 LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                 LnvDragPayload_ *payload, bool *out_is_sync);
+/* Not in the table of the backend: only programs that drag something out contain it (backend_sdl3.c). */
+LnvResult lnv_sdl_cocoa_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id, LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_cocoa_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 /* Like lnv_win32_window_covered_ (src/platform/pasteboard_cocoa.m). */

@@ -3561,8 +3561,7 @@ static LnvResult lnv_sdl_tray_set_menu(LnvPlatform *p, LnvPlatformTray *tray,
 }
 
 #if !defined(_WIN32) && defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
-static LnvResult lnv_sdl_cocoa_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
-                                                LnvDragPayload_ *payload, bool *out_is_sync)
+LnvResult lnv_sdl_cocoa_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id, LnvDragPayload_ *payload, bool *out_is_sync)
 {
     return lnv_cocoa_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
 }
@@ -3815,7 +3814,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_win32_cancel_drag_,
     lnv_win32_cleanup_drag_,
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
-    lnv_sdl_cocoa_start_drag_wrap_,
+    NULL,   /* start_drag: lnv_platform_start_drag calls lnv_sdl_cocoa_start_drag_ itself */
     lnv_sdl_cocoa_cancel_drag_wrap_,
     lnv_sdl_cocoa_cleanup_drag_wrap_,
 #elif defined(__linux__) && !defined(__ANDROID__)

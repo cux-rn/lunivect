@@ -450,7 +450,10 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     }
 #endif
 #if defined(LNV_CLIP_COCOA_)
-    on_demand = platform->kind != LNV_PLATFORM_BACKEND_HOST;
+    if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {      /* as above */
+        start = lnv_sdl_cocoa_start_drag_;
+        on_demand = true;
+    }
 #endif
     if (start == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
