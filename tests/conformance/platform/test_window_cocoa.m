@@ -744,7 +744,10 @@ static bool fx_is_top(CocoaFx *f, double x, double y, NSInteger number, bool yes
 {
     int i;
     for (i = 0; i < 20 && (fx_top_at(x, y) == number) != yes; ++i) fx_run(f, 100);
-    if (i == 20) mac_say_who(yes ? "it is not on top; at" : "it is still on top; at", x, y);
+    if (i == 20) {
+        printf("  number %d, the one at the place %d, the one below %d;", (int)number, (int)fx_top_at(x, y), (int)f->below.windowNumber);
+        mac_say_who(yes ? "it is not on top; at" : "it is still on top; at", x, y);
+    }
     return i < 20;
 }
 
@@ -855,13 +858,14 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK(!other_said(&o, "has lost it"));
 
         /* SDL writes the style anew with all of these. Full screen is a space of its own, and there the program is in front. */
-        LNV_CHECK_OK(lnv_platform_window_set_size(w, 320, 220));
         LNV_CHECK_OK(lnv_platform_window_hide(w));
         fx_run(&f, 100);
         LNV_CHECK(!ns.visible);
-        fx_who(&f, &o, ns, "larger, and hidden");
-        LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
         LNV_CHECK_OK(lnv_platform_window_show(w));
+        LNV_CHECK_OK(lnv_platform_window_set_size(w, 320, 220));
+        fx_run(&f, 200);
+        LNV_CHECK(!fx_in_front() && !ns.keyWindow);
+        LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
         fx_run(&f, 1500);
         fx_who(&f, &o, ns, "full screen");
         LNV_CHECK(NSEqualSizes(ns.frame.size, ns.screen.frame.size));

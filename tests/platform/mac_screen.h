@@ -127,7 +127,8 @@ static inline void mac_say_who(const char *what, double x, double y)
         CGRect r = CGRectZero;
         if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)[d objectForKey:(NSString *)kCGWindowBounds], &r)) continue;
         if (!CGRectContainsPoint(r, CGPointMake(x, mac_flip(y)))) continue;
-        printf(" %s/%d;", [[d objectForKey:(NSString *)kCGWindowOwnerName] UTF8String], [[d objectForKey:(NSString *)kCGWindowLayer] intValue]);
+        printf(" %s/%d#%d;", [[d objectForKey:(NSString *)kCGWindowOwnerName] UTF8String], [[d objectForKey:(NSString *)kCGWindowLayer] intValue],
+               [[d objectForKey:(NSString *)kCGWindowNumber] intValue]);
     }
     printf("\n");
     if (all != NULL) CFRelease(all);
