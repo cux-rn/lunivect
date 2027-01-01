@@ -2930,6 +2930,98 @@ static void test_x11_idle_window_wakeup(void)
     tx11_destroy_platform_(&tr, ctx, p);
 }
 
+/* KI-2403 #3: TIMESTAMP replies with the X server timestamp used to acquire CLIPBOARD ownership, not local clock. */
+static unsigned long tx11_peer_server_time_(const TX11Api *api, void *dpy, TX11Xid win, TX11Atom prop)
+{
+    static const unsigned char empty = 0u;
+    int64_t deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    api->change_property(dpy, win, prop, T_X11_XA_INTEGER_, 8, T_X11_PROP_REPLACE_, &empty, 0);
+    api->flush(dpy);
+    while (lnv_time_now_ns() < deadline) {
+        while (api->pending(dpy) > 0) {
+            TX11Event xev;
+            api->next_event(dpy, &xev);
+            if (xev.type == T_X11_PROPERTY_NOTIFY_ && xev.xproperty.window == win &&
+                xev.xproperty.atom == prop && xev.xproperty.state == T_X11_PROP_NEW_VALUE_) {
+                return xev.xproperty.time;
+            }
+        }
+        lnv_sleep_ns(2LL * LNV_NS_PER_MS);
+    }
+    return 0ul;
+}
+
+static void test_x11_clip_timestamp_server_time(void)
+{
+    TX11Api api;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    void *peer_dpy = NULL;
+    TX11Xid peer_win = 0ul;
+    TX11Atom a_ts, a_probe;
+    unsigned long t_before, t_after, ts1 = 0ul, ts2 = 0ul;
+    uint8_t *raw = NULL;
+    size_t raw_len = 0u;
+    TX11Atom out_type = 0ul;
+
+    if (!tx11_load_(&api)) return;
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    peer_dpy = api.open_display(NULL);
+    LNV_REQUIRE(peer_dpy != NULL);
+    peer_win = api.create_window(peer_dpy, api.root_window(peer_dpy, api.default_screen(peer_dpy)),
+                                 0, 0, 1, 1, 0, 0, 2u, NULL, 0ul, NULL);
+    LNV_REQUIRE(peer_win != 0ul);
+    api.select_input(peer_dpy, peer_win, T_X11_PROP_CHANGE_MASK_);
+    a_ts = api.intern_atom(peer_dpy, "TIMESTAMP", 0);
+    a_probe = api.intern_atom(peer_dpy, "LNV_TEST_TS_PROBE", 0);
+
+    /* 1. Eager clipboard set_text: TIMESTAMP falls within server time [t_before, t_after]. */
+    t_before = tx11_peer_server_time_(&api, peer_dpy, peer_win, a_probe);
+    LNV_REQUIRE(t_before != 0ul);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "server-ts-1"));
+    t_after = tx11_peer_server_time_(&api, peer_dpy, peer_win, a_probe);
+    LNV_REQUIRE(t_after != 0ul);
+    LNV_CHECK(tx11_peer_request_clip_(&api, peer_dpy, peer_win, p, a_ts, &raw, &raw_len, &out_type, NULL));
+    LNV_CHECK(out_type == T_X11_XA_INTEGER_);
+    LNV_CHECK_EQ_U64(raw_len, sizeof(unsigned long));
+    if (raw != NULL && raw_len == sizeof(unsigned long)) memcpy(&ts1, raw, sizeof(ts1));
+    free(raw);
+    raw = NULL;
+    LNV_CHECK(ts1 != 0ul);
+    LNV_CHECK((uint32_t)(ts1 - t_before) <= (uint32_t)(t_after - t_before));
+
+    /* 2. Lazy clipboard offer: TIMESTAMP also uses real server time and advances monotonically. */
+    lnv_sleep_ns(15LL * LNV_NS_PER_MS);
+    {
+        static const char *const k_types[1] = {"text/plain"};
+        TX11OfferState ost;
+        LnvDataOffer off = lnv_data_offer_default();
+        memset(&ost, 0, sizeof(ost));
+        off.types = k_types;
+        off.type_count = 1u;
+        off.provide = tx11_offer_provide_;
+        off.release = tx11_offer_release_;
+        off.user = &ost;
+        t_before = tx11_peer_server_time_(&api, peer_dpy, peer_win, a_probe);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &off));
+        t_after = tx11_peer_server_time_(&api, peer_dpy, peer_win, a_probe);
+        LNV_CHECK(tx11_peer_request_clip_(&api, peer_dpy, peer_win, p, a_ts, &raw, &raw_len, &out_type, NULL));
+        LNV_CHECK(out_type == T_X11_XA_INTEGER_);
+        LNV_CHECK_EQ_U64(raw_len, sizeof(unsigned long));
+        if (raw != NULL && raw_len == sizeof(unsigned long)) memcpy(&ts2, raw, sizeof(ts2));
+        free(raw);
+        LNV_CHECK(ts2 != 0ul);
+        LNV_CHECK((uint32_t)(ts2 - t_before) <= (uint32_t)(t_after - t_before));
+        LNV_CHECK((uint32_t)(ts2 - ts1) < 0x80000000u && ts2 != ts1);
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    }
+
+    api.destroy_window(peer_dpy, peer_win);
+    api.close_display(peer_dpy);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
 LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.clip_basic_and_lazy", test_x11_clip_basic_and_lazy},
     {"conformance.platform.x11_transfer.clip_incr_and_ki2062", test_x11_clip_incr_and_ki2062},
@@ -2947,6 +3039,7 @@ LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.drop_foreign_answers", test_x11_drop_foreign_answers},
     {"conformance.platform.x11_transfer.own_drag_moved", test_x11_own_drag_moved},
     {"conformance.platform.x11_transfer.idle_window_wakeup", test_x11_idle_window_wakeup},
+    {"conformance.platform.x11_transfer.clip_timestamp_server_time", test_x11_clip_timestamp_server_time},
 };
 LNV_TEST_SUITE_COUNT(x11_transfer);
 
