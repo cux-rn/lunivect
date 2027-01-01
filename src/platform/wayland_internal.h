@@ -213,6 +213,7 @@ void lnv_wl_core_dnd_set_accept_(LnvWlDragState_ *st, LnvWlOffer_ *offer, uint32
                                  bool own_session);
 void lnv_wl_core_dnd_leave_hover_(LnvWlDragState_ *st, uint32_t session_gen);
 void lnv_wl_core_dnd_finish_offer_(LnvWlDragState_ *st, LnvWlOffer_ *offer, bool accepted);
+void lnv_wl_core_note_own_drop_(LnvWlDragState_ *st);
 LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w, const char *activation_token);
 bool lnv_wl_has_compositor_(const void *state);
 bool lnv_wl_has_alpha_modifier_(const void *state);

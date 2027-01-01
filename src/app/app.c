@@ -65,6 +65,7 @@ bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 bool lnv_platform_in_callback_(const LnvPlatform *p);
 bool lnv_platform_in_drag_(const LnvPlatform *p);
+uint64_t lnv_platform_active_drag_id_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);
@@ -73,7 +74,7 @@ void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
 #  define LNV_APP_DRAGS_OUT_ 1
 #  define lnv_app_covered_ lnv_win32_window_covered_
-#elif defined(__APPLE__) && TARGET_OS_OSX
+#elif (defined(__APPLE__) && TARGET_OS_OSX) || (defined(__linux__) && !defined(__ANDROID__))
 #  define LNV_APP_DRAGS_OUT_ 1
 #  define lnv_app_covered_ lnv_platform_window_covered_
 #endif
@@ -4376,8 +4377,11 @@ static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const L
 static void lnv_app_drag_cancel_(void *user, uint64_t drag_id)
 {
     LnvApp *app = ((LnvWindow *)user)->app;
-    /* Afterwards the end is only waiting to be told. */
-    if (app->drag->holds_thread && *app->drag->running == drag_id) (void)lnv_platform_cancel_drag(app->platform, drag_id);
+    /* Afterwards the end is only waiting to be told; on async backends (Linux) the drag is still live in platform. */
+    if ((app->drag->holds_thread && *app->drag->running == drag_id) ||
+        (app->drag->out_id == drag_id && lnv_platform_active_drag_id_(app->platform) == drag_id)) {
+        (void)lnv_platform_cancel_drag(app->platform, drag_id);
+    }
 }
 #endif
 

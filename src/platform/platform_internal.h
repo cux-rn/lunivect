@@ -17,7 +17,26 @@ typedef struct LnvDragMimeItem_ {
     size_t size;
 } LnvDragMimeItem_;
 
-typedef struct LnvDragPayload_ {
+struct LnvClipOffer_;
+typedef struct LnvDragPayload_ LnvDragPayload_;
+
+typedef struct LnvDragOfferCacheEntry_ {
+    bool tried;
+    LnvResult result;
+    uint8_t *bytes;                    /* allocator-owned copy (NULL if len == 0) */
+    size_t len;
+} LnvDragOfferCacheEntry_;
+
+typedef struct LnvDragOfferOps_ {
+    bool (*provide_malloc)(LnvPlatform *p, LnvDragPayload_ *pl, const char *mime,
+                           bool dropped_external, uint8_t **out_data, size_t *out_size,
+                           bool *out_is_files);
+    LnvResult (*make_files)(LnvPlatform *p, LnvDragPayload_ *pl);
+    LnvResult (*files_result)(const LnvDragPayload_ *pl);
+    void (*end)(LnvPlatform *p, struct LnvClipOffer_ *o);
+} LnvDragOfferOps_;
+
+struct LnvDragPayload_ {
     LnvDragAction allowed_actions;
     char *text_utf8;
     size_t text_bytes;                 /* allocation size incl. NUL (0 when NULL) */
@@ -33,10 +52,12 @@ typedef struct LnvDragPayload_ {
     int32_t preview_hotspot_y_dip;
     const struct LnvClipConv_ *conv;   /* Windows: how HTML and files are written (clip_formats.h) */
     struct LnvClipOffer_ *offer;       /* clipboard_offer.h; NULL: everything is in the fields above */
-    void (*end_offer)(LnvPlatform *p, struct LnvClipOffer_ *o);   /* so that only programs with offers contain what is behind it */
+    const LnvDragOfferOps_ *offer_ops; /* so that only programs with offers contain what is behind it */
+    LnvDragOfferCacheEntry_ *offer_cache;
+    uint32_t offer_cache_count;
     void *session;
     const struct LnvCocoaDragNew_ *cocoa_new;   /* macOS: what only a drag with an offer or a session needs (offer_cocoa.h); else NULL */
-} LnvDragPayload_;
+};
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
 typedef struct LnvTrayMirrorNode_ {
@@ -544,6 +565,11 @@ void lnv_platform_drag_settle_(const LnvDragPayload_ *pl, LnvDragOutEventData *i
 /* The same where "moved" always means that the source deletes the original. */
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
+/* Linux X11/Wayland finish: checks offer->files_result, runs drag_settle, preserves drop metadata. */
+void lnv_platform_drag_finish_ex_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
+                                  LnvResult result, bool accepted,
+                                  bool dropped, bool outside, float x, float y,
+                                  bool own_moves);
 void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drag_on_destroy_(LnvPlatform *p);
 bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev);
@@ -722,7 +748,8 @@ LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);   /* never AUTO */
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);   /* LnvPlatformBackendIface::frame_drawn, where there is one */
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 bool lnv_platform_in_drag_(const LnvPlatform *p);       /* lnv_platform_start_drag waits for the end, and the system for everything that we do in there */
-bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);   /* macOS: see lnv_win32_window_covered_ */
+uint64_t lnv_platform_active_drag_id_(const LnvPlatform *p);
+bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);   /* macOS & Linux: see lnv_win32_window_covered_ */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -954,6 +981,10 @@ void *lnv_x11_drag_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_x11_drag_destroy_(LnvPlatform *p, void *state);
 void lnv_x11_drag_pump_(LnvPlatform *p, void *state);
 bool lnv_x11_drag_supported_(const void *state);
+/* Not in the table of the backend: only programs that drag something out contain it (backend_sdl3.c). */
+LnvResult lnv_sdl_linux_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                    LnvDragPayload_ *payload, bool *out_is_sync);
+bool lnv_x11_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 LnvResult lnv_x11_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                               LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_x11_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);

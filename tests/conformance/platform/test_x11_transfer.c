@@ -136,6 +136,9 @@ typedef struct TX11Api {
                              unsigned int bw, int depth, unsigned int cls, void *visual,
                              unsigned long valuemask, void *attrs);
     int (*destroy_window)(void *dpy, TX11Xid w);
+    int (*map_window)(void *dpy, TX11Xid w);
+    int (*unmap_window)(void *dpy, TX11Xid w);
+    int (*raise_window)(void *dpy, TX11Xid w);
     int (*select_input)(void *dpy, TX11Xid w, long mask);
     TX11Atom (*intern_atom)(void *dpy, const char *name, int only_if_exists);
     char *(*get_atom_name)(void *dpy, TX11Atom atom);
@@ -179,6 +182,9 @@ static bool tx11_load_(TX11Api *a)
            tx11_sym_(lib, "XRootWindow", &a->root_window) &&
            tx11_sym_(lib, "XCreateWindow", &a->create_window) &&
            tx11_sym_(lib, "XDestroyWindow", &a->destroy_window) &&
+           tx11_sym_(lib, "XMapWindow", &a->map_window) &&
+           tx11_sym_(lib, "XUnmapWindow", &a->unmap_window) &&
+           tx11_sym_(lib, "XRaiseWindow", &a->raise_window) &&
            tx11_sym_(lib, "XSelectInput", &a->select_input) &&
            tx11_sym_(lib, "XInternAtom", &a->intern_atom) &&
            tx11_sym_(lib, "XGetAtomName", &a->get_atom_name) &&
@@ -3022,6 +3028,376 @@ static void test_x11_clip_timestamp_server_time(void)
     tx11_destroy_platform_(&tr, ctx, p);
 }
 
+/* ---- Test 18: Outgoing X11 drag with LnvDragDesc.offer & .session (RFC-0040 §6.2) ----------- */
+typedef struct TX11DragOfferState {
+    uint32_t provide_count;
+    uint32_t make_files_count;
+    uint32_t release_count;
+    bool oom_once;
+    LnvResult make_files_rc;
+    LnvPlatform *p;
+    bool checked_reentry;
+    bool reentry_blocked;
+} TX11DragOfferState;
+
+static LnvResult tx11_drag_offer_provide_(void *user, const char *type, LnvStrBuf *out)
+{
+    TX11DragOfferState *st = (TX11DragOfferState *)user;
+    st->provide_count++;
+    if (st->p != NULL && !st->checked_reentry) {
+        LnvDragDesc dd = lnv_drag_desc_default();
+        uint64_t id = 0ull;
+        dd.text_utf8 = "reenter";
+        st->checked_reentry = true;
+        st->reentry_blocked = (lnv_platform_start_drag(st->p, st->p->windows, &dd, &id) == LNV_ERR_PRECONDITION) &&
+                              (lnv_platform_clipboard_set_text(st->p, "reenter") == LNV_ERR_PRECONDITION);
+    }
+    if (strcmp(type, "text/plain") == 0) {
+        return lnv_strbuf_append(out, lnv_str_from_cstr("lazy-plain"));
+    }
+    if (strcmp(type, "text/html") == 0) {
+        return lnv_strbuf_append(out, lnv_str_from_cstr("<b>lazy</b>"));
+    }
+    if (strcmp(type, "text/uri-list") == 0) {
+        return lnv_strbuf_append(out, lnv_str_from_cstr("file:///tmp/lnv-drag-lazy.txt\r\n"));
+    }
+    if (strcmp(type, "application/x-oom") == 0) {
+        if (st->oom_once) {
+            st->oom_once = false;
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        return lnv_strbuf_append(out, lnv_str_from_cstr("ok-after-oom"));
+    }
+    return LNV_ERR_IO;
+}
+
+static LnvResult tx11_drag_offer_make_files_(void *user)
+{
+    TX11DragOfferState *st = (TX11DragOfferState *)user;
+    st->make_files_count++;
+    return st->make_files_rc;
+}
+
+static void tx11_drag_offer_release_(void *user)
+{
+    TX11DragOfferState *st = (TX11DragOfferState *)user;
+    st->release_count++;
+}
+
+static bool tx11_peer_request_xdnd_(const TX11Api *api, void *peer_dpy, TX11Xid peer_win,
+                                    LnvPlatform *p, TX11Atom a_sel, TX11Atom target,
+                                    uint8_t **out_bytes, size_t *out_len)
+{
+    TX11Atom a_prop = api->intern_atom(peer_dpy, "LNV_TEST_XDND_OUT", 0);
+    int64_t deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    *out_bytes = NULL;
+    *out_len = 0u;
+    api->delete_property(peer_dpy, peer_win, a_prop);
+    api->convert_selection(peer_dpy, a_sel, target, a_prop, peer_win, T_X11_CURRENT_TIME_);
+    api->flush(peer_dpy);
+    while (lnv_time_now_ns() < deadline) {
+        tx11_pump_platform_(p, 10);
+        while (api->pending(peer_dpy) > 0) {
+            TX11Event ev;
+            api->next_event(peer_dpy, &ev);
+            if (ev.type == T_X11_SELECTION_NOTIFY_ && ev.xselection.requestor == peer_win &&
+                ev.xselection.selection == a_sel && ev.xselection.target == target) {
+                if (ev.xselection.property == 0ul) return false;
+                {
+                    TX11Atom at = 0ul;
+                    int af = 0;
+                    unsigned long nitems = 0ul, after = 0ul;
+                    unsigned char *raw = NULL;
+                    if (api->get_window_property(peer_dpy, peer_win, ev.xselection.property, 0L,
+                                                 1048576L, 1, 0ul, &at, &af, &nitems, &after, &raw) == 0) {
+                        size_t sz = (af == 8) ? (size_t)nitems : 0u;
+                        if (sz > 0u && raw != NULL) {
+                            uint8_t *copy = (uint8_t *)malloc(sz + 1u);
+                            if (copy != NULL) {
+                                memcpy(copy, raw, sz);
+                                copy[sz] = 0u;
+                                *out_bytes = copy;
+                                *out_len = sz;
+                            }
+                        }
+                        if (raw != NULL) api->xfree(raw);
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        lnv_sleep_ns(2LL * LNV_NS_PER_MS);
+    }
+    return false;
+}
+
+static bool tx11_wait_drag_complete_(LnvPlatform *p, uint64_t drag_id, LnvDragOutEventData *out)
+{
+    int64_t deadline = lnv_time_now_ns() + 2500LL * LNV_NS_PER_MS;
+    LnvEvent ev;
+    memset(out, 0, sizeof(*out));
+    while (lnv_time_now_ns() < deadline) {
+        if (lnv_platform_wait_event(p, 20LL * LNV_NS_PER_MS, &ev) &&
+            ev.type == LNV_EVENT_DRAG_OUT_COMPLETE && ev.u.drag_out.drag_id == drag_id) {
+            *out = ev.u.drag_out;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_x11_drag_out_offer_and_session(void)
+{
+    static const char *const k_all_types[5] = {
+        "text/plain", "text/html", "text/uri-list", "application/x-oom", "application/x-err"
+    };
+    static const char *const k_text_types[1] = {"text/plain"};
+    static const char *const k_file_types[1] = {"text/uri-list"};
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TX11Api api;
+    TX11XdndAtoms a;
+    void *peer_dpy = NULL, *xstate = NULL;
+    TX11Xid root = 0ul, peer_win = 0ul, child = 0ul;
+    int rx = 0, ry = 0, prx = 0, pry = 0;
+    TX11DragOfferState ost;
+    LnvDataOffer off;
+    LnvDragDesc dd;
+    LnvDragOutEventData end;
+    uint64_t did = 0ull;
+    uint8_t *got = NULL;
+    size_t got_len = 0u;
+    TX11Atom a_html, a_oom, a_err;
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_load_(&api));
+    wd.title = "x11-drag-offer";
+    wd.width = 220;
+    wd.height = 160;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_window_set_position(w, 20, 40));
+    tx11_pump_platform_(p, 60);
+
+    peer_dpy = api.open_display(NULL);
+    LNV_REQUIRE(peer_dpy != NULL);
+    tx11_xdnd_atoms_init_(&api, peer_dpy, &a);
+    a_html = api.intern_atom(peer_dpy, "text/html", 0);
+    a_oom = api.intern_atom(peer_dpy, "application/x-oom", 0);
+    a_err = api.intern_atom(peer_dpy, "application/x-err", 0);
+    root = api.root_window(peer_dpy, api.default_screen(peer_dpy));
+
+    /* Create a visible XdndAware peer window to the right of our window. */
+    peer_win = api.create_window(peer_dpy, root, 340, 40, 180u, 140u, 0u, 0, 1u /* InputOutput */,
+                                 NULL, 0ul, NULL);
+    LNV_REQUIRE(peer_win != 0ul);
+    {
+        long ver = 5L;
+        api.change_property(peer_dpy, peer_win, a.aware, T_X11_XA_ATOM_, 32, T_X11_PROP_REPLACE_,
+                            (const unsigned char *)&ver, 1);
+    }
+    api.select_input(peer_dpy, peer_win, T_X11_PROP_CHANGE_MASK_);
+    api.map_window(peer_dpy, peer_win);
+    api.sync(peer_dpy, 0);
+    LNV_REQUIRE(api.translate_coords(peer_dpy, (TX11Xid)w->surface.window_id, root, 60, 60, &rx, &ry, &child) != 0);
+    LNV_REQUIRE(api.translate_coords(peer_dpy, peer_win, root, 40, 40, &prx, &pry, &child) != 0);
+
+    xstate = lnv_sdl_drag_state_for_test_(p);
+    LNV_REQUIRE(xstate != NULL);
+    lnv_x11_drag_set_no_grab_for_test_(xstate, true);
+
+    /* 1. Lazy offer + immediate precedence + caching + OOM retry + error stickiness + hover peek (no make_files). */
+    memset(&ost, 0, sizeof(ost));
+    ost.oom_once = true;
+    ost.make_files_rc = LNV_OK;
+    ost.p = p;
+    off = lnv_data_offer_default();
+    off.types = k_all_types;
+    off.type_count = 5u;
+    off.provide = tx11_drag_offer_provide_;
+    off.make_files = tx11_drag_offer_make_files_;
+    off.release = tx11_drag_offer_release_;
+    off.user = &ost;
+
+    dd = lnv_drag_desc_default();
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.text_utf8 = "eager-wins";
+    dd.offer = &off;
+    LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK && did != 0ull);
+    LNV_CHECK_EQ_U64(ost.provide_count, 0u);
+    LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+    LNV_CHECK_EQ_U64(ost.release_count, 0u);
+
+    /* Immediate text_utf8 takes precedence over offer's text/plain. */
+    LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a.utf8, &got, &got_len));
+    LNV_CHECK(got != NULL && got_len == 10u && memcmp(got, "eager-wins", 10u) == 0);
+    free(got); got = NULL;
+    LNV_CHECK_EQ_U64(ost.provide_count, 0u);
+
+    /* text/html requested twice -> provide called ONCE (cached), re-entrancy blocked inside provide. */
+    LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a_html, &got, &got_len));
+    LNV_CHECK(got != NULL && got_len == 11u && memcmp(got, "<b>lazy</b>", 11u) == 0);
+    free(got); got = NULL;
+    LNV_CHECK(ost.checked_reentry && ost.reentry_blocked);
+    LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a_html, &got, &got_len));
+    LNV_CHECK(got != NULL && got_len == 11u && memcmp(got, "<b>lazy</b>", 11u) == 0);
+    free(got); got = NULL;
+    LNV_CHECK_EQ_U64(ost.provide_count, 1u);
+
+    /* Non-OOM failure sticks for the rest of the drag. */
+    LNV_CHECK(!tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a_err, &got, &got_len));
+    LNV_CHECK(!tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a_err, &got, &got_len));
+    LNV_CHECK_EQ_U64(ost.provide_count, 2u);
+
+    /* OOM retries on the next request. */
+    LNV_CHECK(!tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a_oom, &got, &got_len));
+    LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a_oom, &got, &got_len));
+    LNV_CHECK(got != NULL && got_len == 12u && memcmp(got, "ok-after-oom", 12u) == 0);
+    free(got); got = NULL;
+    LNV_CHECK_EQ_U64(ost.provide_count, 4u);
+
+    /* Hover peek of text/uri-list does NOT call make_files; cancel does NOT call make_files. */
+    LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a.uri_list, &got, &got_len));
+    LNV_CHECK(got != NULL && strstr((const char *)got, "lnv-drag-lazy.txt") != NULL);
+    free(got); got = NULL;
+    LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+    LNV_CHECK_OK(lnv_platform_cancel_drag(p, did));
+    LNV_REQUIRE(tx11_wait_drag_complete_(p, did, &end));
+    LNV_CHECK(!end.accepted && !end.dropped && !end.outside && !end.remove_source && end.result == LNV_OK);
+    LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+    LNV_CHECK_EQ_U64(ost.release_count, 1u);
+
+    /* 2. External MOVE on text offer -> remove_source == true, dropped == true, outside == true. */
+    memset(&ost, 0, sizeof(ost));
+    off = lnv_data_offer_default();
+    off.types = k_text_types;
+    off.type_count = 1u;
+    off.provide = tx11_drag_offer_provide_;
+    off.release = tx11_drag_offer_release_;
+    off.user = &ost;
+    dd = lnv_drag_desc_default();
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    dd.offer = &off;
+    LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK);
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, prx, pry, 2000ul);
+    {
+        long ml[5];
+        TX11Xid owner_win = (TX11Xid)lnv_sdl_x11_drag_owner_win_(p);
+        LNV_REQUIRE(tx11_wait_xdnd_cm_(&api, peer_dpy, p, a.position, 1500, ml));
+        tx11_send_cm_(&api, peer_dpy, owner_win, a.status, 32,
+                      (long)peer_win, 1L, 0L, 0L, (long)a.act_move);
+        tx11_pump_platform_(p, 30);
+        lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 2050ul);
+        LNV_REQUIRE(tx11_wait_xdnd_cm_(&api, peer_dpy, p, a.drop, 1500, ml));
+        LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a.utf8, &got, &got_len));
+        LNV_CHECK(got != NULL && got_len == 10u && memcmp(got, "lazy-plain", 10u) == 0);
+        free(got); got = NULL;
+        tx11_send_cm_(&api, peer_dpy, owner_win, a.finished, 32,
+                      (long)peer_win, 1L, (long)a.act_move, 0L, 0L);
+    }
+    LNV_REQUIRE(tx11_wait_drag_complete_(p, did, &end));
+    LNV_CHECK(end.accepted && end.action == LNV_DRAG_ACTION_MOVE && end.remove_source);
+    LNV_CHECK(end.dropped && end.outside && end.result == LNV_OK);
+    LNV_CHECK_EQ_U64(ost.provide_count, 1u);
+    LNV_CHECK_EQ_U64(ost.release_count, 1u);
+
+    /* 3. External MOVE on file offer: hover-peek then drop runs make_files ONCE before XdndDrop,
+     * and remove_source == false for files; make_files error turns drop into LNV_ERR_IO. */
+    {
+        int sub;
+        for (sub = 0; sub < 2; ++sub) {
+            long ml[5];
+            TX11Xid owner_win;
+            memset(&ost, 0, sizeof(ost));
+            ost.make_files_rc = (sub == 0) ? LNV_OK : LNV_ERR_IO;
+            off = lnv_data_offer_default();
+            off.types = k_file_types;
+            off.type_count = 1u;
+            off.provide = tx11_drag_offer_provide_;
+            off.make_files = tx11_drag_offer_make_files_;
+            off.release = tx11_drag_offer_release_;
+            off.user = &ost;
+            dd = lnv_drag_desc_default();
+            dd.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+            dd.offer = &off;
+            LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK);
+            owner_win = (TX11Xid)lnv_sdl_x11_drag_owner_win_(p);
+            lnv_x11_drag_dispatch_motion_for_test_(xstate, prx, pry, 3000ul);
+            LNV_REQUIRE(tx11_wait_xdnd_cm_(&api, peer_dpy, p, a.position, 1500, ml));
+            tx11_send_cm_(&api, peer_dpy, owner_win, a.status, 32,
+                          (long)peer_win, 1L, 0L, 0L, (long)a.act_move);
+            /* Peek text/uri-list while hovering: make_files must NOT run yet. */
+            LNV_CHECK(tx11_peer_request_xdnd_(&api, peer_dpy, peer_win, p, a.selection, a.uri_list, &got, &got_len));
+            free(got); got = NULL;
+            LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+            /* Release: triggers make_files before XdndDrop. */
+            lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 3050ul);
+            if (sub == 0) {
+                LNV_REQUIRE(tx11_wait_xdnd_cm_(&api, peer_dpy, p, a.drop, 1500, ml));
+                LNV_CHECK_EQ_U64(ost.make_files_count, 1u);
+                tx11_send_cm_(&api, peer_dpy, owner_win, a.finished, 32,
+                              (long)peer_win, 1L, (long)a.act_move, 0L, 0L);
+                LNV_REQUIRE(tx11_wait_drag_complete_(p, did, &end));
+                LNV_CHECK(end.accepted && end.action == LNV_DRAG_ACTION_MOVE && !end.remove_source);
+                LNV_CHECK(end.dropped && end.outside && end.result == LNV_OK);
+            } else {
+                LNV_REQUIRE(tx11_wait_drag_complete_(p, did, &end));
+                LNV_CHECK(!end.accepted && !end.remove_source && end.result == LNV_ERR_IO);
+                LNV_CHECK_EQ_U64(ost.make_files_count, 1u);
+            }
+            LNV_CHECK_EQ_U64(ost.release_count, 1u);
+        }
+    }
+
+    /* 4. Own-window session via desc.session directly: skips provide & make_files, outside == false,
+     * allows own MOVE even when wire allowed_actions is COPY only. */
+    {
+        TX11DropCap cap;
+        int session_tok = 99;
+        memset(&cap, 0, sizeof(cap));
+        cap.reply_action = LNV_DRAG_ACTION_MOVE;
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, tx11_drop_cb_, &cap));
+        memset(&ost, 0, sizeof(ost));
+        ost.make_files_rc = LNV_OK;
+        off = lnv_data_offer_default();
+        off.types = k_file_types;
+        off.type_count = 1u;
+        off.provide = tx11_drag_offer_provide_;
+        off.make_files = tx11_drag_offer_make_files_;
+        off.release = tx11_drag_offer_release_;
+        off.user = &ost;
+        dd = lnv_drag_desc_default();
+        dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+        dd.offer = &off;
+        dd.session = &session_tok;
+        LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK);
+        lnv_x11_drag_dispatch_motion_for_test_(xstate, rx, ry, 4000ul);
+        tx11_pump_platform_(p, 60);
+        LNV_CHECK(cap.over_count > 0u && cap.last_session == (void *)&session_tok);
+        lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 4050ul);
+        LNV_REQUIRE(tx11_wait_drag_complete_(p, did, &end));
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK(cap.last_session == (void *)&session_tok);
+        LNV_CHECK(end.accepted && end.action == LNV_DRAG_ACTION_COPY && !end.remove_source);
+        LNV_CHECK(end.dropped && !end.outside && end.result == LNV_OK);
+        LNV_CHECK_EQ_U64(ost.provide_count, 0u);
+        LNV_CHECK_EQ_U64(ost.make_files_count, 0u);
+        LNV_CHECK_EQ_U64(ost.release_count, 1u);
+        tx11_drop_cap_reset_(&cap);
+        LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    }
+
+    lnv_x11_drag_set_no_grab_for_test_(xstate, false);
+    api.unmap_window(peer_dpy, peer_win);
+    api.destroy_window(peer_dpy, peer_win);
+    api.close_display(peer_dpy);
+    lnv_platform_window_destroy(w);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
 LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.clip_basic_and_lazy", test_x11_clip_basic_and_lazy},
     {"conformance.platform.x11_transfer.clip_incr_and_ki2062", test_x11_clip_incr_and_ki2062},
@@ -3040,6 +3416,7 @@ LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.own_drag_moved", test_x11_own_drag_moved},
     {"conformance.platform.x11_transfer.idle_window_wakeup", test_x11_idle_window_wakeup},
     {"conformance.platform.x11_transfer.clip_timestamp_server_time", test_x11_clip_timestamp_server_time},
+    {"conformance.platform.x11_transfer.drag_out_offer_and_session", test_x11_drag_out_offer_and_session},
 };
 LNV_TEST_SUITE_COUNT(x11_transfer);
 

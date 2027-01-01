@@ -3955,8 +3955,8 @@ static void lnv_sdl_cocoa_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
     lnv_cocoa_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
 }
 #elif defined(__linux__) && !defined(__ANDROID__)
-static LnvResult lnv_sdl_linux_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
-                                                LnvDragPayload_ *payload, bool *out_is_sync)
+LnvResult lnv_sdl_linux_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                    LnvDragPayload_ *payload, bool *out_is_sync)
 {
     const char *drv = SDL_GetCurrentVideoDriver();
     if (drv != NULL && strcmp(drv, "x11") == 0) {
@@ -4211,7 +4211,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_cocoa_cancel_drag_wrap_,
     lnv_sdl_cocoa_cleanup_drag_wrap_,
 #elif defined(__linux__) && !defined(__ANDROID__)
-    lnv_sdl_linux_start_drag_wrap_,
+    NULL,   /* start_drag: lnv_platform_start_drag calls lnv_sdl_linux_start_drag_ itself */
     lnv_sdl_linux_cancel_drag_wrap_,
     lnv_sdl_linux_cleanup_drag_wrap_,
 #else

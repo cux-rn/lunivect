@@ -1264,7 +1264,7 @@ struct LnvDragDesc {
     const LnvPlatformIcon *preview_icon;  /* default NULL; optional drag preview (<= 256x256) */
     int32_t preview_hotspot_x_dip;        /* default 0 */
     int32_t preview_hotspot_y_dip;        /* default 0 */
-    /* So far only on Windows and macOS, elsewhere a drag with one of these is LNV_ERR_NOT_IMPLEMENTED. */
+    /* Supported on Windows, macOS, and Linux (X11/Wayland); elsewhere a drag with one of these is LNV_ERR_NOT_IMPLEMENTED. */
     const LnvDataOffer *offer;            /* default NULL; more types, whose content is made when a program asks for it */
     void *session;                        /* default NULL; comes back in LnvDropInput.session when the drag is over a window
                                            * of this platform */
@@ -1304,6 +1304,10 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  * On macOS a drag without `offer` and `session` goes on after the function has returned. With one of them it is as on Windows: the function
  * returns when the drag has ended, and what is said here about the time in between holds there, too.
  *
+ * On Linux (X11 and Wayland) the drag is always asynchronous: the function returns once the drag begins, own windows keep rendering frames,
+ * and `offer->provide`, `offer->make_files`, and `offer->release` run on the platform thread while events are pumped, ending with
+ * LNV_EVENT_DRAG_OUT_COMPLETE. On Wayland `LnvDragOutEventData.x` and `y` are NaN.
+ *
  * There can only be one drag at a time on a desktop. While another program drags something, Windows refuses at once: this returns
  * LNV_ERR_BUSY then, there is no LNV_EVENT_DRAG_OUT_COMPLETE, and the pointer still belongs to the window.
  *
@@ -1322,8 +1326,9 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  * returns, and "Performed DropEffect". One that has moved them by itself, as Explorer does, reports only LNV_DRAG_ACTION_MOVE. Without
  * files the first way is enough if the program does not use the second one at all and has read something of the content after the
  * button was released: WordPad and others move text like that. On macOS it is true if the other program has taken the content to move it;
- * with files it is never true, because whoever moves files there moves them by itself. After a drag that nobody has taken,
- * LnvDragOutEventData.dropped tells on both whether the button was released or the drag was cancelled.
+ * On Linux `remove_source` is true when an external target finishes with LNV_DRAG_ACTION_MOVE and no files (`file_paths_utf8` or
+ * "text/uri-list") were offered. After a drag that nobody has taken, LnvDragOutEventData.dropped tells on Windows, macOS, and Linux
+ * whether the button was released or the drag was cancelled.
  * @thread platform-thread
  * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
  *            LNV_OK, else leaves it to the caller. Borrows `desc->session` until LNV_EVENT_DRAG_OUT_COMPLETE.
@@ -1331,7 +1336,7 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED,
  *         (on Windows also with `offer` or `session` for a finger or a pen: the system follows the mouse),
- *         LNV_ERR_NOT_IMPLEMENTED (`offer` or `session` on another system than Windows and macOS, or with the host backend),
+ *         LNV_ERR_NOT_IMPLEMENTED (`offer` or `session` on a platform without external drag support, or with the host backend),
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
