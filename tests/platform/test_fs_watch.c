@@ -54,7 +54,10 @@
 #  include <unistd.h>
 #endif
 #if defined(LNV_PLATFORM_LINUX)
+#  include <sched.h>
+#  include <sys/mount.h>
 #  include <sys/syscall.h>
+#  include <sys/wait.h>
 #endif
 #if defined(LNV_PLATFORM_MACOS)
 #  include <spawn.h>
@@ -2881,6 +2884,14 @@ static void test_linux_exchange(void)
         "mk a; w a/1; mk b; w b/2; start; hold; swap a b; swap a b; sync; w a/n; w b/m; sync",
         /* Really there and back. */
         "mk a; w a/1; w f; start; hold; mv a b; mv b a; mv f g; mv g f; sync; w a/n; sync",
+        /* KI-390 #1: RENAME_EXCHANGE with a path outside the root first (IN_MOVED_TO then unpaired IN_MOVED_FROM). */
+        "mk out:b; w out:b/2; mk a; w a/1; start; hold; swap out:b a; sync; w a/n; sync",
+        "mk out:b; w out:b/2; mk a; w a/1; start; swap out:b a; sync; w a/n; sync",
+        "w out:b; w a; start; hold; swap out:b a; sync; w a; sync",
+        "mk out:b; w out:b/2; w a; start; hold; swap out:b a; sync; w a/n; sync",
+        "w out:b; mk a; w a/1; start; hold; swap out:b a; sync; w a; sync",
+        /* KI-390 #2: an unrelated rename in the same root interleaved with an exchange. */
+        "mk a; w a/1; mk b; w b/2; w c; start; hold; swap a b; mv c d; sync; w a/n; w b/m; sync",
     };
     static const char *const listing = "start; stop; mk a; stopped; mk b; w a/1; w b/2; swap a b; go; sync; w a/n; w b/m; sync";
     int types;
@@ -3011,6 +3022,134 @@ static void test_linux_handles_returned(void)
     LNV_CHECK(tfsw_handles_are_(before));
     LNV_CHECK(tfsw_alive_(&e, 0));
     tfsw_close_(&e);
+}
+
+/* KI-371 #1 and #2: renaming an ancestor emits ROOT_GONE; deleting the root while held open by an fd emits
+ * ROOT_GONE immediately; sibling changes in the parent do not false-fire. */
+static void test_linux_ancestor_and_open_root(void)
+{
+    TfswEnv_ e;
+    char outer[TFSW_PATH_], outer2[TFSW_PATH_], inner[TFSW_PATH_], nested[TFSW_PATH_], sib[TFSW_PATH_], sib2[TFSW_PATH_];
+    LnvFsWatchId id = 0u;
+    int dir_fd;
+
+    /* 1. Ancestor renamed/moved (and recreated at old path with new inode) -> ROOT_GONE; sibling rename does not fire. */
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_REQUIRE(tfsw_join_(outer, sizeof(outer), e.r[0].out, "anc_outer") && tfsw_mkdir_(outer));
+    LNV_REQUIRE(tfsw_join_(outer2, sizeof(outer2), e.r[0].out, "anc_outer_moved"));
+    LNV_REQUIRE(tfsw_join_(inner, sizeof(inner), outer, "inner") && tfsw_mkdir_(inner));
+    LNV_REQUIRE(tfsw_join_(nested, sizeof(nested), inner, "watched") && tfsw_mkdir_(nested));
+    LNV_REQUIRE(tfsw_join_(sib, sizeof(sib), inner, "sibling") && tfsw_write_(sib, "x"));
+    LNV_REQUIRE(tfsw_join_(sib2, sizeof(sib2), inner, "sibling2"));
+    LNV_REQUIRE(lnv_fs_watch_add(e.w, nested, LNV_FS_WATCH_RECURSIVE, &id) == LNV_OK);
+    e.r[0].id = id;
+    /* Touching/removing a sibling in the immediate parent must NOT emit ROOT_GONE. */
+    LNV_CHECK(tfsw_rename_(sib, sib2));
+    LNV_CHECK(tfsw_remove_(sib2));
+    {
+        char fpath[TFSW_PATH_];
+        LNV_REQUIRE(tfsw_join_(fpath, sizeof(fpath), nested, "alive") && tfsw_write_(fpath, "1"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C alive"));
+        LNV_CHECK_EQ_INT(e.r[0].app.gone, 0);
+    }
+    /* Renaming the grandparent triggers ROOT_GONE even if a new directory is recreated at the old path. */
+    LNV_CHECK(tfsw_rename_(outer, outer2));
+    LNV_CHECK(tfsw_mkdir_(outer) && tfsw_mkdir_(inner) && tfsw_mkdir_(nested));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
+    LNV_CHECK_EQ_INT(e.r[0].app.gone, 1);
+    lnv_fs_watch_remove(e.w, id);
+    tfsw_close_(&e);
+
+    /* 2. Deleting the root while another fd keeps it open -> immediate ROOT_GONE before close(dir_fd). */
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    dir_fd = open(e.r[0].root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    LNV_REQUIRE(dir_fd >= 0);
+    LNV_CHECK(rmdir(e.r[0].root) == 0);
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
+    LNV_CHECK_EQ_INT(e.r[0].app.gone, 1);
+    close(dir_fd);
+    tfsw_close_(&e);
+}
+
+/* KI-371 #3: mounting a volume onto a subdirectory inside a watched root via an unprivileged user+mount namespace
+ * triggers /proc/self/mountinfo POLLPRI and reports the mounted volume's contents and subsequent changes. */
+static void test_linux_mount_inside_root(void)
+{
+    pid_t pid;
+    int status = 0;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) {
+        printf("  SKIP platform.fswatch.linux_mount_inside_root: fork failed (%d)\n", errno);
+        return;
+    }
+    if (pid == 0) {
+        uid_t uid = geteuid();
+        gid_t gid = getegid();
+        char map[64];
+        int fd;
+        TfswEnv_ e;
+        char mnt[TFSW_PATH_], f1[TFSW_PATH_], f2[TFSW_PATH_];
+
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) {
+            printf("  SKIP platform.fswatch.linux_mount_inside_root: unshare(CLONE_NEWUSER|CLONE_NEWNS) unavailable (%d: %s)\n",
+                   errno, strerror(errno));
+            fflush(stdout);
+            _exit(77);
+        }
+        fd = open("/proc/self/setgroups", O_WRONLY);
+        if (fd >= 0) { (void)write(fd, "deny", 4u); close(fd); }
+        fd = open("/proc/self/uid_map", O_WRONLY);
+        if (fd < 0) _exit(77);
+        snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)uid);
+        if (write(fd, map, strlen(map)) < 0) { close(fd); _exit(77); }
+        close(fd);
+        fd = open("/proc/self/gid_map", O_WRONLY);
+        if (fd < 0) _exit(77);
+        snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)gid);
+        if (write(fd, map, strlen(map)) < 0) { close(fd); _exit(77); }
+        close(fd);
+
+        if (!tfsw_open_(&e, 0u, 1)) _exit(2);
+        if (!tfsw_do_(&e, &e.r[0], "mk", "mnt", "") ||
+            !tfsw_do_(&e, &e.r[0], "w", "mnt/under", "old") ||
+            !tfsw_start_(&e, 0) ||
+            !tfsw_join_(mnt, sizeof(mnt), e.r[0].root, "mnt")) {
+            tfsw_close_(&e);
+            _exit(3);
+        }
+        if (mount("tmpfs", mnt, "tmpfs", 0u, "size=1m") != 0) {
+            printf("  SKIP platform.fswatch.linux_mount_inside_root: mount(tmpfs) unavailable (%d: %s)\n",
+                   errno, strerror(errno));
+            fflush(stdout);
+            tfsw_close_(&e);
+            _exit(77);
+        }
+        if (!tfsw_join_(f1, sizeof(f1), mnt, "in_vol") || !tfsw_write_(f1, "hello") ||
+            !tfsw_wait_for_(&e, 0, "C mnt/in_vol")) {
+            (void)umount2(mnt, MNT_DETACH);
+            tfsw_close_(&e);
+            _exit(4);
+        }
+        if (!tfsw_join_(f2, sizeof(f2), mnt, "later") || !tfsw_write_(f2, "world") ||
+            !tfsw_wait_for_(&e, 0, "C mnt/later")) {
+            (void)umount2(mnt, MNT_DETACH);
+            tfsw_close_(&e);
+            _exit(5);
+        }
+        (void)umount2(mnt, MNT_DETACH);
+        if (!tfsw_wait_for_(&e, 0, "C mnt/under")) {
+            tfsw_close_(&e);
+            _exit(6);
+        }
+        tfsw_close_(&e);
+        _exit(0);
+    }
+    LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+    LNV_REQUIRE(WIFEXITED(status));
+    if (WEXITSTATUS(status) == 77) return;
+    LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
 }
 
 /* Deeper than any recursion with a fixed limit, and up to the longest path. */
@@ -3867,6 +4006,8 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.linux_permissions", test_linux_permissions},
     {"platform.fswatch.linux_broken_directory", test_linux_broken_directory},
     {"platform.fswatch.linux_rebuilding_takes_long", test_linux_rebuilding_takes_long},
+    {"platform.fswatch.linux_ancestor_and_open_root", test_linux_ancestor_and_open_root},
+    {"platform.fswatch.linux_mount_inside_root", test_linux_mount_inside_root},
 #endif
 #if defined(_WIN32)
     {"platform.fswatch.win32_lost_events", test_win32_lost_events},

@@ -43,13 +43,15 @@
  *   - Windows: that the watched folder itself was renamed or moved is only noticed when something changes inside it.
  *     While a folder is watched, the folders above it cannot be renamed. The hidden attribute only counts for the
  *     entry that has it, not for what is below; names that start with a dot hide everything below on all systems.
- *   - Linux: every directory needs one inotify watch, every root one inotify instance (fs.inotify.max_user_watches
- *     and max_user_instances). If the watches run out while watching, OVERFLOW is reported and what is new in the
- *     directories without a watch is not. Changes on network file systems made by other computers are not reported.
- *   - Linux says nothing in three cases, so the list does not fit any more until the root is removed and added again
- *     (KI-371): a folder above the root is renamed (there is no ROOT_GONE); the root is deleted while a program has it
- *     open, a terminal for example (ROOT_GONE comes when that program closes it); a volume is mounted on a directory
- *     in the root while it is watched.
+ *   - Linux: every directory needs one inotify watch (plus best-effort watches on ancestor directories so renaming an
+ *     ancestor or deleting the root while held open reports ROOT_GONE), and every root needs one inotify instance
+ *     (fs.inotify.max_user_watches and max_user_instances). If the watches run out while watching, OVERFLOW is
+ *     reported and what is new in the directories without a watch is not; if an ancestor watch cannot be added
+ *     (permissions or watch limit), add() still succeeds without ancestor detection. Changes on network file systems
+ *     made by other computers are not reported.
+ *   - Linux monitors /proc/self/mountinfo (POLLPRI) when readable so mounting a volume onto a watched subdirectory
+ *     re-lists and watches the mounted volume; if /proc/self/mountinfo is unavailable, new mounts inside the root are
+ *     not reported until re-added.
  *   - Names that are not valid UTF-8 (Windows: not valid UTF-16), and paths longer than 4096 bytes, are not
  *     reported. This is logged once per watcher.
  *
