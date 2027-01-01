@@ -35,6 +35,7 @@ LNV_DECLARE_SUITE(ui_edge_fade)
 LNV_DECLARE_SUITE(ui_drag)
 LNV_DECLARE_SUITE(ui_reorder)
 LNV_DECLARE_SUITE(ui_reorder_tabs)
+LNV_DECLARE_SUITE(ui_dock)
 LNV_DECLARE_SUITE(ui_doc_tabs)
 LNV_DECLARE_SUITE(ui_reorder_tree)
 LNV_DECLARE_SUITE(ui_drag_text)
@@ -103,6 +104,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_drag),
     LNV_SUITE_REF(ui_reorder),
     LNV_SUITE_REF(ui_reorder_tabs),
+    LNV_SUITE_REF(ui_dock),
     LNV_SUITE_REF(ui_doc_tabs),
     LNV_SUITE_REF(ui_reorder_tree),
     LNV_SUITE_REF(ui_drag_text),

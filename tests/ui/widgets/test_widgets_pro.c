@@ -6400,9 +6400,16 @@ static void test_pro_dock_space_floating_lifecycle_and_rollback(void)
         LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
         LNV_CHECK(hm.ime_calls > 0 && hm.last_ime_vp == hm.last_vp && hm.last_ime_enabled);
 
-        /* Cannot dock another panel using a floating panel as anchor. */
-        LNV_CHECK_EQ_INT(lnv_dock_space_dock_panel(f.ui, dock, "editor", "inspector", LNV_DOCK_DROP_LEFT, 0.5f),
-                         LNV_ERR_INVALID_ARGUMENT);
+        /* Another panel goes to one that floats, into its window; one that may not float does not. */
+        LNV_CHECK_EQ_INT(lnv_dock_space_dock_panel(f.ui, dock, "pinned", "inspector", LNV_DOCK_DROP_LEFT, 0.5f), LNV_ERR_PRECONDITION);
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "editor", "inspector", LNV_DOCK_DROP_LEFT, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "editor", &is_fl));
+        LNV_CHECK(is_fl && hm.live_windows == 1);
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "editor", "pinned", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "pinned", "editor", LNV_DOCK_DROP_RIGHT, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "pinned", "editor", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
 
         /* Ctrl+Tab in LINEAR mode cycles across docked panels AND floating panels. */
         LNV_CHECK_OK(lnv_node_set_enum(f.ui, dock, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_LINEAR));
@@ -6777,7 +6784,7 @@ static void test_pro_dock_space_floating_load_layout_roundtrip_and_rollback(void
         LNV_CHECK_EQ_INT(hm.live_windows, 2);
     }
 
-    /* 4. Geometry range validation + multi-panel floating entry rejection + non-floatable precondition:
+    /* 4. Geometry range validation + non-floatable precondition, alone and beside one that may float:
      *    all must fail cleanly with atomic rollback (live_windows stays 2, layout byte-identical). */
     {
         static const struct {
@@ -6788,7 +6795,7 @@ static void test_pro_dock_space_floating_load_layout_roundtrip_and_rollback(void
             {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":-40000,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
             {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":20000,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
             {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":20000,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
-            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\",\"log\"]}}]}", LNV_ERR_UNSUPPORTED},
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\",\"pinned\"]}}]}", LNV_ERR_PRECONDITION},
             {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"pinned\"]}}]}", LNV_ERR_PRECONDITION},
         };
         size_t bi;
@@ -9008,7 +9015,7 @@ static void test_pro_dock_space_prC_detach_viewport_root_rejected(void)
     LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "editor", lnv_rect(20.0f, 20.0f, 320.0f, 220.0f)));
     LNV_CHECK_EQ_INT(hm.live_windows, 1);
 
-    LNV_CHECK_EQ_INT(lnv_node_detach(f.ui, p1), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_node_detach(f.ui, lnv_node_parent(f.ui, p1)), LNV_ERR_PRECONDITION);
 
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;

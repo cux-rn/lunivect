@@ -1405,6 +1405,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_overlays.c
         ui/widgets/test_video_view.c
         ui/widgets/test_widgets_pro.c
+        ui/widgets/test_dock.c
         ui/widgets/test_widgets_tiles.c
         ui/widgets/test_widgets_date.c
         ui/widgets/test_widgets_color.c
@@ -1522,6 +1523,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)
     set_tests_properties(ui.motion PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
+    add_test(NAME ui.dock COMMAND lnv_ui_tests ui.dock.)
+    set_tests_properties(ui.dock PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)
     add_test(NAME ui.doc_tabs COMMAND lnv_ui_tests ui.doc_tabs.)

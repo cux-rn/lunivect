@@ -1582,6 +1582,11 @@ LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
 LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
+/* `child` goes from its parent to another one that is attached as well, as the last child there. No callback runs, nothing fails, and
+ * whoever has the focus or the pointer in it keeps it: for a control that shows the same content in another window of its own. The
+ * caller has asked lnv_uitree_may_rehang_ before (`secondary`: the parent is, or will be, in a window other than the main one). */
+void lnv_uitree_rehang_(LnvUi *ui, LnvNode child, LnvNode parent);
+LnvResult lnv_uitree_may_rehang_(const LnvUi *ui, LnvNode child, LnvNode parent, bool secondary);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
 
 /* Secondary viewports (RFC-0023 §2.7.1; internal creation/destruction paired with DockSpace/tests) */
@@ -2156,7 +2161,9 @@ void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 /* Runs the choices of the native menu that wait in the event queue, but not Copy, Paste and the like: of a window whose queue does not
  * move on, because it is hidden or minimized or there is no graphics device. */
+LNV_EXTERN_C_BEGIN
 void lnv_ui_run_choices_for_app_(LnvUi *ui);
+LNV_EXTERN_C_END
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
