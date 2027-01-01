@@ -29,6 +29,11 @@
 #include "voice.h"
 #include "system.h"
 #include "typing.h"
+#if !defined(LNV_PLATFORM_IOS) && !defined(LNV_PLATFORM_ANDROID)
+#define DT_COMPUTER 1            /* it has the page for a computer, for a Mac or with --desk */
+#include "desk_program.h"
+#include "device_desk.h"
+#endif
 #include "report.h"
 
 #include <stdio.h>
@@ -38,7 +43,7 @@
 #if defined(LNV_PLATFORM_ANDROID)
 #include <android/log.h>
 #endif
-#if defined(LNV_PLATFORM_IOS) || defined(LNV_PLATFORM_ANDROID)
+#if defined(LNV_PLATFORM_IOS) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_MACOS)
 #define DT_OWN_FOLDER 1          /* dt_device_documents belongs to this program; elsewhere it is where it was started */
 #endif
 
@@ -86,6 +91,8 @@ typedef struct Dt {
     uint32_t touch_lags;
 
     bool self_test, hold;
+    bool computer;                /* the pages for one: desk.h */
+    bool stays;                   /* after the self-test somebody goes on by hand */
     uint32_t only;                /* 1 + the page of k_only that --page names; 0: all */
     const char *bench;           /* --bench; NULL: the pages */
     DtDevice device;
@@ -245,6 +252,9 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
         dt.back_ns = 0;
     }
     if (real) dt_touch_seen(info->frame_number, shown);
+#if defined(DT_COMPUTER)
+    if (dt.computer) dt_desk_program_shown(shown, real ? dt_taken(info->frame_number) : 0);
+#endif
     dt_pages_frame(&dt.pages, shown, real, real && dt.pages.page == DT_PAGE_DRAW ? dt_taken(info->frame_number) : 0);
     dt_color_shown(&dt.pages, info->frame_number, info->t_submit_end_ns, shown);
     dt_sound_shown(&dt.pages, info->frame_number, shown);
@@ -346,6 +356,14 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     LNV_UNUSED(user);
     LNV_UNUSED(app);
     if (!dt.pages_made) return false;
+#if defined(DT_COMPUTER)
+    if (dt.computer) {
+        dt_desk_program_event(ev);
+        /* The other windows belong to this one. */
+        if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED && ev->window_id == lnv_window_id(dt.win)) lnv_app_quit(app);
+        if (ev->window_id != 0u && ev->window_id != lnv_window_id(dt.win)) return false;
+    }
+#endif
     dt_sound_event(&dt.pages, ev);
     switch (ev->type) {
     case LNV_EVENT_WILL_ENTER_BACKGROUND:
@@ -413,17 +431,20 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 /* For the film, which wants a picture with each frame. The layout covers all of the window. */
 static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
 {
-    const bool sounds = dt.pages_made && dt_sound_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
-    const bool shines = dt.pages_made && dt_color_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
+    const bool main_one = fr->window == dt.win, ours = dt.pages_made && main_one;
+    const bool sounds = ours && dt_sound_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
+    const bool shines = ours && dt_color_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
     LnvRender2DTarget rt;
     LnvCanvas *canvas = NULL;
     const uint32_t at = (uint32_t)(fr->frame_number % LNV_ARRAY_COUNT(dt.drawn));
     LNV_UNUSED(user);
-    dt.drawn[at].frame = fr->frame_number;
-    /* Of real fingers only, and if this frame is because of them: where nothing can be seen of a touch, none is drawn. */
-    dt.drawn[at].touched_ns = !dt.self_test && fr->present_time_ns - dt.heard_ns < 50 * LNV_NS_PER_MS ? dt.touched_ns : 0;
-    dt.touched_ns = 0;
-    if (dt.pages_made && dt.pages.page == DT_PAGE_COLOR) dt_tell_colors();
+    if (main_one) {
+        dt.drawn[at].frame = fr->frame_number;
+        /* Of real fingers only, and if this frame is because of them: where nothing can be seen of a touch, none is drawn. */
+        dt.drawn[at].touched_ns = !dt.self_test && fr->present_time_ns - dt.heard_ns < 50 * LNV_NS_PER_MS ? dt.touched_ns : 0;
+        dt.touched_ns = 0;
+    }
+    if (ours && dt.pages.page == DT_PAGE_COLOR) dt_tell_colors();
     memset(&rt, 0, sizeof(rt));
     rt.size = (uint32_t)sizeof(rt);
     rt.texture = fr->target;
@@ -672,7 +693,79 @@ static const struct {
     uint32_t first, after;
 } k_only[] = {{"draw", 3u, 8u},    {"touch", 8u, 16u},  {"typing", 16u, 18u}, {"system", 18u, 20u},
               {"sound", 20u, 22u}, {"color", 22u, 24u}, {"voice", 24u, 26u},  {"life", 26u, 38u}};
-#define DT_STEPS_OVER 40u
+#define DT_STEPS_OVER 100u
+
+/* A computer has not all of the pages, and one of its own. The first step is not in the list: every step is followed by the next that is. */
+#define DT_STEP_DESK 40u
+static const uint8_t k_computer_step[] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 40u, 41u, 20u, 21u, 22u, 23u, 42u, 43u, 44u, 45u, 46u, 38u, 39u, DT_STEPS_OVER};
+static uint32_t dt_step_after(uint32_t step)
+{
+    uint32_t i;
+    if (!dt.computer) return step + 1u;
+    if (step == 0u) return k_computer_step[0];
+    for (i = 0u; i + 1u < LNV_ARRAY_COUNT(k_computer_step); ++i) if (k_computer_step[i] == step) return k_computer_step[i + 1u];
+    return DT_STEPS_OVER;
+}
+
+/* The page for a computer. False: it is through. */
+static bool dt_desk_on(void)
+{
+#if defined(DT_COMPUTER)
+    static DtSystemStep now;
+    static uint32_t step, waited;
+    now = dt_desk_program_step(step, waited, dt_expect);
+    waited = now.stay ? waited + now.wait_ms : 0u;
+    if (!now.stay) step += 1u;
+    dt.wait_ms = now.wait_ms != 0u ? now.wait_ms : 1u;
+    return !now.done;
+#else
+    return false;
+#endif
+}
+
+/* The file that says which build has looked at itself on this computer: opened again, it does not do so again. */
+#define DT_CHECKED_NAME "checked"
+static bool dt_checked(bool now)
+{
+    LnvStrBuf path;
+    void *text = NULL;
+    size_t len = 0u;
+    bool yes = false;
+    lnv_strbuf_init(&path, lnv_default_allocator());
+    if (dt.device.build[0] != '\0' && lnv_strbuf_appendf(&path, "%s/" DT_CHECKED_NAME, lnv_strbuf_cstr(&dt.folder)) == LNV_OK) {
+        if (now) yes = lnv_fs_write_all(lnv_strbuf_cstr(&path), dt.device.build, strlen(dt.device.build), 0u) == LNV_OK;
+        else if (lnv_fs_read_all(lnv_native_file_system(), lnv_strbuf_cstr(&path), lnv_default_allocator(), 4096u, &text, &len) == LNV_OK) {
+            yes = len == strlen(dt.device.build) && memcmp(text, dt.device.build, len) == 0;
+            lnv_free(lnv_default_allocator(), text, len + 1u, 1u);
+        }
+    }
+    lnv_strbuf_destroy(&path);
+    return yes;
+}
+
+static void dt_hide(void *user, const char *name)
+{
+    LNV_UNUSED(user);
+    dt_report_hide(name);
+}
+
+static void dt_title(const char *title) { (void)lnv_platform_window_set_title(lnv_window_platform(dt.win), title); }
+
+/* It has looked at itself, and now it is somebody's turn. */
+static void dt_by_hand(void)
+{
+#if defined(DT_COMPUTER)
+    char text[160];
+    (void)snprintf(text, sizeof(text), dt.problems == 0u ? "自检做完了，0 处不对。现在请你来。" : "自检做完了，%u 处不对，已经记下。现在请你来。", dt.problems);
+    dt_desk_head(&dt.pages, text);
+    dt_title("Lunivect Test");
+    dt.self_test = false;
+    (void)dt_checked(true);
+    dt_sound_hush_over(&dt.pages);
+    (void)lnv_platform_set_keep_awake(lnv_app_platform(dt.app), LNV_KEEP_AWAKE_OFF);
+    dt_pages_open(&dt.pages, DT_PAGE_DESK);
+#endif
+}
 
 /* KI-297: Arabic in Latin letters is written from left to right. "-": back to that of the system. */
 static const struct {
@@ -856,19 +949,27 @@ static bool dt_next_step(void)
         dt.wait_ms = 500u;
         break;
     case 39u: stays = !dt_shot("result"); break;
+    case DT_STEP_DESK: dt_pages_open(&dt.pages, DT_PAGE_TYPE); dt.wait_ms = 500u; break;
+    case DT_STEP_DESK + 1u: stays = !dt_shot("typing"); break;
+    case DT_STEP_DESK + 2u: dt_pages_open(&dt.pages, DT_PAGE_VOICE); dt.wait_ms = 500u; break;
+    case DT_STEP_DESK + 3u: stays = !dt_shot("voice"); break;
+    case DT_STEP_DESK + 4u: dt_pages_open(&dt.pages, DT_PAGE_DESK); dt.wait_ms = 500u; break;
+    case DT_STEP_DESK + 5u: stays = !dt_shot("desk"); break;
+    case DT_STEP_DESK + 6u: stays = dt_desk_on(); break;
     default: {
         char text[48];
         dt_expect(!dt.dark, "程序在前面时，屏幕用上了画的东西");
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';
         dt_report_line(&dt.report, "自检结束：%u 处不对", dt.problems);
         dt_say("done", text);
-        lnv_app_quit(dt.app);
+        if (dt.stays) dt_by_hand();
+        else lnv_app_quit(dt.app);
         return false;
     }
     }
     if (!stays) {
         dt.step = dt.only != 0u && dt.step == 0u                              ? k_only[dt.only - 1u].first
-                : dt.only != 0u && dt.step + 1u == k_only[dt.only - 1u].after ? DT_STEPS_OVER : dt.step + 1u;
+                : dt.only != 0u && dt.step + 1u == k_only[dt.only - 1u].after ? DT_STEPS_OVER : dt_step_after(dt.step);
         dt.waited_ms = 0u;
     }
     /* Nobody touches it for minutes, and a phone that locks itself stays where it is. The page for the system lets it do so: every time. */
@@ -942,6 +1043,12 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
         by_file = dt_report_asked(lnv_strbuf_cstr(&dt.folder));
         if (by_file) dt.self_test = true;
 #endif
+#if defined(DT_COMPUTER)
+        dt.computer = dt.computer || dt_desk_is_one();
+        dt_desk_names(dt_hide, NULL);
+        /* Opened as any other program is: it looks at itself first, and then somebody goes on. */
+        if (dt.computer && !dt.self_test && dt.bench == NULL && !dt_checked(false)) dt.self_test = dt.stays = true;
+#endif
         (void)dt_report_open(&dt.report, lnv_default_allocator(), lnv_strbuf_cstr(&dt.folder));
         dt_device_catch_crashes(lnv_strbuf_cstr(&dt.report.path));
     }
@@ -964,6 +1071,13 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
         wd.min_width = 320;
         wd.min_height = 320;
         wd.ui = true;
+        if (dt.computer) {
+            wd.width = 860;
+            wd.height = 700;
+            wd.min_width = 560;
+            wd.min_height = 420;
+            if (dt.stays) wd.title = "Lunivect Test：先自己检查，约一分钟，请先别动鼠标键盘";
+        }
         r = lnv_window_create(dt.app, &wd, &dt.win);
         dt.window_ns = lnv_time_now_ns();
     }
@@ -1022,6 +1136,12 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt_report_line(&dt.report, "构建 %s", dt.device.build);
     dt.pages.simulated = dt.device.simulated;
     dt_pages_set_device(&dt.pages, &dt.device, caps.device_name, dt.report.broke_off);
+#if defined(DT_COMPUTER)
+    if (dt.computer) {
+        r = dt_desk_program_begin(dt.app, dt.win, &dt.pages, lnv_strbuf_cstr(&dt.folder));
+        if (r == LNV_OK && !dt.self_test) dt_pages_open(&dt.pages, DT_PAGE_DESK);
+    }
+#endif
     dt_first_size();
     if (dt.self_test) {
         dt_report_line(&dt.report, "自检开始：%s，%s", by_file ? "有一个文件叫 self-test" : "启动参数", dt.hold ? "每页等着拍照" : "不等任何人");
@@ -1044,6 +1164,9 @@ static void dt_end(void *user, LnvApp *app)
         lnv_thread_join(dt.thread);
         lnv_semaphore_destroy(&dt.stepped);
     }
+#if defined(DT_COMPUTER)
+    if (dt.computer) dt_desk_program_end();
+#endif
     if (dt.bench == NULL) dt_pages_destroy(&dt.pages);
     lnv_window_destroy(dt.win);
     if (dt.bench != NULL && !dt_measure_end()) dt.problems += 1u;
@@ -1070,6 +1193,9 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--self-test") == 0) dt.self_test = true;
         if (strcmp(argv[i], "--hold") == 0) dt.hold = true;
+#if defined(DT_COMPUTER)
+        if (strcmp(argv[i], "--desk") == 0) dt.computer = true;
+#endif
         if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) dt.bench = argv[++i];
         if (strcmp(argv[i], "--page") == 0 && i + 1 < argc) {
             uint32_t k;

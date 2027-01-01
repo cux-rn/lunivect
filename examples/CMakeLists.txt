@@ -239,7 +239,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         DEPENDS "${_device_test}/device-test.lnvl" "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
         VERBATIM)
     add_library(lunivect_device_test STATIC device-test/pages.c device-test/typing.c device-test/system.c device-test/sound.c
-        device-test/color.c device-test/film.c device-test/voice.c device-test/report.c "${_device_inc}")
+        device-test/color.c device-test/film.c device-test/voice.c device-test/desk.c device-test/report.c "${_device_inc}")
     target_include_directories(lunivect_device_test PUBLIC device-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen")
     target_link_libraries(lunivect_device_test PUBLIC Lunivect::Layout Lunivect::Platform Lunivect::Audio Lunivect::Media)
     if(WIN32)
@@ -262,12 +262,20 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         add_executable(device-test ${_device_program})
         target_link_libraries(device-test PRIVATE lunivect_device_test lunivect_frame_bench Lunivect::App)
         if(IOS)
-            target_sources(device-test PRIVATE device-test/device_ios.m device-test/film_ios.m device-test/plain_ios.m)
-            set_source_files_properties(device-test/device_ios.m device-test/film_ios.m device-test/plain_ios.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
+            target_sources(device-test PRIVATE device-test/device_ios.m device-test/device_apple.m device-test/film_apple.m device-test/plain_ios.m)
+            set_source_files_properties(device-test/device_ios.m device-test/device_apple.m device-test/film_apple.m device-test/plain_ios.m
+                PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
             target_link_libraries(device-test PRIVATE "-framework UIKit" "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics"
                 "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
         else()
-            target_sources(device-test PRIVATE device-test/device_other.c)
+            target_sources(device-test PRIVATE device-test/desk_program.c device-test/device_other.c)
+        endif()
+        if(APPLE AND NOT IOS)
+            # tools/macos/package_app.py makes the application for somebody with a Mac of it.
+            target_sources(device-test PRIVATE device-test/device_macos.m device-test/device_apple.m device-test/film_apple.m)
+            set_source_files_properties(device-test/device_macos.m device-test/device_apple.m device-test/film_apple.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
+            target_link_libraries(device-test PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics"
+                "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox" "-framework MediaPlayer")
         endif()
         lnv_apply_defaults(device-test)
     endif()

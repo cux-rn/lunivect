@@ -9,6 +9,7 @@
 #include "golden.h"
 #include "lnv_test.h"
 #include "color.h"
+#include "desk.h"
 #include "system.h"
 #include "typing.h"
 #include "report.h"
@@ -18,6 +19,7 @@
 #include "a11y_tree.h"
 
 #include "lunivect/core/files.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/render2d_text.h"
 
 #include <math.h>
@@ -800,6 +802,402 @@ static void test_pictures(void)
 }
 #endif
 
+/* ==== On a computer =========================================================================== */
+
+typedef struct DeskHost {
+    DtDeskHost host;
+    LnvDataOffer offer;
+    uint32_t act[DT_DESK_ACT_COUNT], answers, started;
+    LnvResult says;
+    char file[600];
+} DeskHost;
+
+static LnvResult desk_act(void *user, uint32_t what)
+{
+    DeskHost *h = (DeskHost *)user;
+    h->act[what] += 1u;
+    return h->says;
+}
+
+static void desk_answer(void *user) { ((DeskHost *)user)->answers += 1u; }
+
+static LnvResult desk_start(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed, void *session, uint64_t *out_drag_id)
+{
+    DeskHost *h = (DeskHost *)user;
+    LNV_UNUSED(viewport);
+    LNV_UNUSED(session);
+    LNV_CHECK_EQ_U64(allowed, LNV_DRAG_ACTION_COPY);
+    h->offer = *offer;
+    h->started += 1u;
+    *out_drag_id = h->started;
+    return LNV_OK;
+}
+
+static void desk_begin(Fix *f, DeskHost *h, bool draws)
+{
+    LnvUiDragHost drag = lnv_ui_drag_host_default();
+    fix_begin(f, draws);
+    memset(h, 0, sizeof(*h));
+    (void)snprintf(h->file, sizeof(h->file), "%s", files_in(&f->folder, "out.txt"));
+    h->host.user = h;
+    h->host.act = desk_act;
+    h->host.answer = desk_answer;
+    h->host.file = h->file;
+    drag.user = h;
+    drag.start = desk_start;
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(f->ui, &drag));
+    dt_desk_set(&f->pages, &h->host);
+    fix_size(f, 860.0f, 700.0f, 1.0f, lnv_thickness_all(0.0f));
+}
+
+static void desk_end(Fix *f, DeskHost *h)
+{
+    if (h->offer.release != NULL) h->offer.release(h->offer.user);
+    fix_end(f);
+}
+
+/* The button is brought into view first: the page is long. */
+static void click(Fix *f, const char *name)
+{
+    const LnvNode n = find(f, name);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(f->ui, n, false));
+    fix_frame(f);
+    fix_frame(f);
+    tap(f, name);
+    fix_frame(f);
+}
+
+static const char *desk_says(Fix *f, uint32_t what)
+{
+    char name[16];
+    fix_frame(f);
+    (void)snprintf(name, sizeof(name), "desk%u", what);
+    return lnv_node_get_string(f->ui, find(f, name), LNV_PROP_TEXT, NULL);
+}
+
+/* What is collapsed keeps the place that it had. */
+static bool node_shown(const Fix *f, LnvNode n)
+{
+    LnvValue v;
+    for (; n.id != 0u; n = lnv_node_parent(f->ui, n)) {
+        if (lnv_node_get(f->ui, n, LNV_PROP_VISIBILITY, &v) != LNV_OK || v.u.bits != LNV_PROP_VISIBILITY_VISIBLE) return false;
+    }
+    return true;
+}
+
+static bool is_shown(const Fix *f, const char *name) { return node_shown(f, find(f, name)); }
+
+/* All that can be read on the page that is open. */
+static void page_text(const Fix *f, LnvNode n, LnvStrBuf *out)
+{
+    LnvNode child;
+    const LnvWidgetClassId is = lnv_node_widget(f->ui, n);
+    if (!node_shown(f, n)) return;
+    if (is == LNV_WIDGET_TEXT || is == LNV_WIDGET_BUTTON) LNV_CHECK_OK(lnv_strbuf_appendf(out, "%s\n", lnv_node_get_string(f->ui, n, LNV_PROP_TEXT, NULL)));
+    for (child = lnv_node_first_child(f->ui, n); child.id != 0u; child = lnv_node_next_sibling(f->ui, child)) page_text(f, child, out);
+}
+
+/* A computer has other pages, and none says what to do with a phone. */
+static void test_desk_pages(void)
+{
+    static const uint32_t here[] = {DT_PAGE_DEVICE, DT_PAGE_DRAW, DT_PAGE_TYPE, DT_PAGE_SOUND, DT_PAGE_COLOR, DT_PAGE_VOICE, DT_PAGE_DESK, DT_PAGE_RESULT};
+    static const char *const not_here[] = {"手机", "刘海", "锁屏上", "横条", "来电", "弹出键盘", "“文件”App", "长按", "手指", "数字键盘", "点两下", "画一个 Z"};
+    static const float sizes[][2] = {{860.0f, 700.0f}, {560.0f, 420.0f}, {1920.0f, 1080.0f}};
+    Fix f;
+    DeskHost h;
+    uint32_t i, k, s;
+    LnvStrBuf text;
+    desk_begin(&f, &h, false);
+    fix_frame(&f);
+    lnv_strbuf_init(&text, lnv_default_allocator());
+    for (i = 0u; i <= DT_PAGE_DESK; ++i) {
+        char tab[8];
+        const bool gone = i == DT_PAGE_TOUCH || i == DT_PAGE_SYSTEM || i == DT_PAGE_LIFE;
+        (void)snprintf(tab, sizeof(tab), "tab%u", i);
+        if (is_shown(&f, tab) == gone) lnv_test_failf(__FILE__, __LINE__, "%s is %s", tab, gone ? "there" : "gone");
+    }
+    for (s = 0u; s < LNV_ARRAY_COUNT(sizes); ++s) {
+        fix_size(&f, sizes[s][0], sizes[s][1], 1.0f, lnv_thickness_all(0.0f));
+        for (i = 0u; i < LNV_ARRAY_COUNT(here); ++i) {
+            char tab[8], count[16];
+            LnvSemanticInfo info = lnv_semantic_info_init();
+            const char *shown;
+            LnvRect bar;
+            (void)snprintf(tab, sizeof(tab), "tab%u", here[i]);
+            tap(&f, tab);
+            fix_frame(&f);
+            LNV_CHECK_EQ_U64(f.pages.page, here[i]);
+            LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(find(&f, tab)), &info));
+            LNV_CHECK((info.base.states & LNV_SEM_STATE_SELECTED) != 0u);
+            (void)snprintf(count, sizeof(count), "%u / 8", i + 1u);
+            lnv_strbuf_clear(&text);
+            page_text(&f, lnv_ui_root(f.ui), &text);
+            shown = lnv_strbuf_cstr(&text);
+            if (strstr(shown, count) == NULL) lnv_test_failf(__FILE__, __LINE__, "%s does not say %s", tab, count);
+            for (k = 0u; k < LNV_ARRAY_COUNT(not_here); ++k) {
+                if (strstr(shown, not_here[k]) != NULL) lnv_test_failf(__FILE__, __LINE__, "%s says %s", tab, not_here[k]);
+            }
+            bar = lnv_node_window_bounds(f.ui, find(&f, "bar"));
+            LNV_CHECK_NEAR(bar.y + bar.h, sizes[s][1], 0.5);
+        }
+    }
+    lnv_strbuf_destroy(&text);
+    dt_pages_open(&f.pages, DT_PAGE_ALL);
+    LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_RESULT);
+    desk_end(&f, &h);
+}
+
+#if defined(LNV_DEVICE_TEST_DRAWS)
+/* To be looked at: the pages of a computer, and all of the long one. */
+static void test_desk_pictures(void)
+{
+    static const uint32_t here[] = {DT_PAGE_DEVICE, DT_PAGE_DRAW, DT_PAGE_TYPE, DT_PAGE_SOUND, DT_PAGE_COLOR, DT_PAGE_VOICE, DT_PAGE_DESK, DT_PAGE_RESULT, DT_PAGE_FULL};
+    Fix f;
+    DeskHost h;
+    uint32_t i;
+    char name[32];
+    desk_begin(&f, &h, true);
+    dt_color_set(&f.pages, f.dev, NULL, NULL);
+    dt_pages_say(&f.pages, "desk.ask", "第 1 次，共 2 次。屏幕角上那块系统的小字里，最上面几行有一个词：“Direct”或者“Composited”。是哪一个？");
+    dt_desk_head(&f.pages, "自检做完了，0 处不对。现在请你来。");
+    dt_desk_done(&f.pages, DT_DESK_MENU, DT_DESK_FIRST);
+    dt_desk_done(&f.pages, DT_DESK_DROP, DT_DESK_FIRST);
+    dt_desk_say(&f.pages, DT_DESK_DROP, "收到 %u 个，其中文件夹 %u 个，打不开的 0 个", 2u, 0u);
+    for (i = 0u; i < LNV_ARRAY_COUNT(here); ++i) {
+        dt_pages_open(&f.pages, here[i]);
+        (void)snprintf(name, sizeof(name), "desk-%u", here[i] + 1u);
+        picture(&f, name);
+    }
+    fix_size(&f, 860.0f, 3000.0f, 1.0f, lnv_thickness_all(0.0f));
+    dt_pages_open(&f.pages, DT_PAGE_DESK);
+    picture(&f, "desk-all");
+    desk_end(&f, &h);
+}
+#endif
+
+/* A phone has none of it. */
+static void test_desk_not_on_a_phone(void)
+{
+    Fix f;
+    fix_begin(&f, false);
+    fix_frame(&f);
+    LNV_CHECK(!is_shown(&f, "tab10"));
+    LNV_CHECK(is_shown(&f, "tab2") && is_shown(&f, "tab4") && is_shown(&f, "tab8"));
+    dt_pages_open(&f.pages, DT_PAGE_DESK);
+    LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DEVICE);
+    dt_desk_look(&f.pages);
+    fix_end(&f);
+}
+
+static void desk_drop(Fix *f, LnvDropPhase phase, const char *const *files, uint32_t count)
+{
+    static const char *const types[] = {"text/uri-list"};
+    const LnvRect b = lnv_node_window_bounds(f->ui, find(f, "deskDrop"));
+    LnvDropInput in = lnv_drop_input_default();
+    LnvDropReply reply;
+    in.phase = phase;
+    in.position = lnv_vec2(b.x + b.w * 0.5f, b.y + b.h * 0.5f);
+    in.allowed = in.proposed = LNV_DRAG_ACTION_COPY;
+    in.types = types;
+    in.type_count = 1u;
+    if (phase == LNV_DROP_PHASE_DROP) {
+        in.type = types[0];
+        in.data = (const uint8_t *)"";
+        in.files = files;
+        in.file_count = count;
+    }
+    LNV_CHECK_OK(lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    fix_frame(f);
+}
+
+static void mouse(Fix *f, LnvEventType type, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = f->now;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? 0u : LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = type == LNV_EVENT_POINTER_UP ? 0u : 1u << (LNV_BUTTON_LEFT - 1u);
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    fix_frame(f);
+}
+
+static void test_desk_steps(void)
+{
+    Fix f;
+    DeskHost h;
+    LnvDragOutEventData end;
+    LnvStrBuf list;
+    LnvRect b;
+    const char *files[2];
+    char secret[600];
+    char *text;
+    size_t len;
+    uint32_t i;
+    desk_begin(&f, &h, false);
+    dt_pages_open(&f.pages, DT_PAGE_DESK);
+    fix_frame(&f);
+    for (i = 0u; i < DT_DESK_COUNT; ++i) LNV_CHECK(strstr(desk_says(&f, i), "○") != NULL);
+
+    /* Three things make the first one right, in any order; "wrong" takes the word of somebody back, not what happened. */
+    dt_desk_done(&f.pages, DT_DESK_MENU, DT_DESK_FIRST);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "还差：用键盘按了") != NULL);
+    click(&f, "good0");
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "还差：用键盘按了") != NULL);
+    dt_desk_done(&f.pages, DT_DESK_MENU, DT_DESK_SECOND);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "✓  1. ") != NULL);
+    click(&f, "bad0");
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "✗  1. ") != NULL);
+    click(&f, "good0");
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "✓  1. ") != NULL);
+    dt_desk_forget(&f.pages, DT_DESK_MENU);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "○") != NULL);
+    /* What has no second half takes none. */
+    dt_desk_done(&f.pages, DT_DESK_DROP, DT_DESK_SECOND | DT_DESK_SEEN);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_DROP), "○") != NULL);
+
+    /* The buttons, and one that cannot. */
+    click(&f, "act0");
+    click(&f, "act1");
+    click(&f, "act2");
+    h.says = LNV_ERR_UNSUPPORTED;
+    click(&f, "act3");
+    for (i = 0u; i < DT_DESK_ACT_COUNT; ++i) LNV_CHECK_EQ_U64(h.act[i], 1u);
+    click(&f, "go3");
+    LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_TYPE);
+
+    /* Typed, played and heard on other pages: it is known when this one is opened again. */
+    f.pages.typed[DT_FIELD_CHINESE] = f.pages.typed[DT_FIELD_ENGLISH] = f.pages.typed[DT_FIELD_EMOJI] = true;
+    f.pages.sound.done[DT_SOUND_BUTTONS] = true;
+    for (i = 0u; i < DT_VOICE_COUNT; ++i) f.pages.voice.done[i] = true;
+    dt_pages_open(&f.pages, DT_PAGE_DESK);
+    fix_frame(&f);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_TYPE), "还差") != NULL);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_PLAY), "✓") != NULL);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_HEAR), "✓") != NULL);
+
+    /* Files come: how many, never which. One that is gone does not count. */
+    LNV_CHECK_OK(lnv_node_scroll_into_view(f.ui, find(&f, "deskDrop"), false));
+    fix_frame(&f);
+    fix_frame(&f);
+    (void)snprintf(secret, sizeof(secret), "%s", files_in(&f.folder, "secret-plan.txt"));
+    LNV_REQUIRE(files_write(secret, "x", 1u));
+    files[0] = secret;
+    files[1] = "C:/not/there";
+    desk_drop(&f, LNV_DROP_PHASE_OVER, NULL, 0u);
+    desk_drop(&f, LNV_DROP_PHASE_DROP, files, 2u);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_DROP), "○") != NULL);
+    files[1] = f.folder.path;
+    desk_drop(&f, LNV_DROP_PHASE_OVER, NULL, 0u);
+    desk_drop(&f, LNV_DROP_PHASE_DROP, files, 2u);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_DROP), "✓") != NULL);
+
+    /* A file goes: made when it is let go, and not before. */
+    LNV_CHECK_OK(lnv_node_scroll_into_view(f.ui, find(&f, "deskDrag"), false));
+    fix_frame(&f);
+    fix_frame(&f);
+    b = lnv_node_window_bounds(f.ui, find(&f, "deskDrag"));
+    mouse(&f, LNV_EVENT_POINTER_DOWN, b.x + 10.0f, b.y + 10.0f);
+    mouse(&f, LNV_EVENT_POINTER_MOVE, b.x + 40.0f, b.y + 10.0f);
+    mouse(&f, LNV_EVENT_POINTER_MOVE, -60.0f, 100.0f);
+    fix_frame(&f);
+    LNV_REQUIRE(h.started == 1u);
+    LNV_REQUIRE(h.offer.type_count == 1u && h.offer.make_files != NULL);
+    lnv_strbuf_init(&list, lnv_default_allocator());
+    LNV_CHECK_OK(h.offer.provide(h.offer.user, h.offer.types[0], &list));
+    LNV_CHECK(strncmp(lnv_strbuf_cstr(&list), "file://", 7u) == 0 && strstr(lnv_strbuf_cstr(&list), "out.txt") != NULL);
+    LNV_CHECK(strchr(lnv_strbuf_cstr(&list), ' ') == NULL && strchr(lnv_strbuf_cstr(&list), '\\') == NULL);
+    lnv_strbuf_destroy(&list);
+    LNV_CHECK(!files_exists(h.file));
+    LNV_CHECK_OK(h.offer.make_files(h.offer.user));
+    LNV_CHECK(files_exists(h.file));
+    memset(&end, 0, sizeof(end));
+    end.drag_id = 1u;
+    end.accepted = end.dropped = end.outside = true;
+    end.action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(f.ui, &end));
+    fix_frame(&f);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_DRAG), "还差") != NULL);      /* it can also be seen there */
+
+    /* The tab that is dragged: what the DockSpace says of it is enough. */
+    LNV_CHECK_EQ_U64(f.pages.desk.got[DT_DESK_DOCK], 0u);
+
+    /* Two answers, each once. */
+    dt_pages_open(&f.pages, DT_PAGE_FULL);
+    fix_frame(&f);
+    fix_frame(&f);
+    LNV_CHECK(dt_pages_moves(&f.pages));
+    LNV_CHECK(!is_shown(&f, "bar"));                            /* the answers are the way back */
+    tap(&f, "full1");
+    LNV_CHECK_EQ_U64(h.answers, 1u);
+    tap(&f, "full0");
+    LNV_CHECK_EQ_U64(h.answers, 2u);
+    tap(&f, "full2");
+    LNV_CHECK_EQ_U64(h.answers, 2u);
+    dt_pages_open(&f.pages, DT_PAGE_DESK);
+    fix_frame(&f);
+    LNV_CHECK(strstr(desk_says(&f, DT_DESK_FULL), "✓") != NULL);
+
+    text = read_text(lnv_strbuf_cstr(&f.report.path), &len);
+    LNV_REQUIRE(text != NULL);
+    LNV_CHECK(strstr(text, "能拖文件进来时：Composited；关掉以后：Direct") != NULL);
+    LNV_CHECK(strstr(text, "收到 2 个，其中文件夹 1 个，打不开的 0 个") != NULL);
+    LNV_CHECK(strstr(text, "全屏：做不了：LNV_ERR_UNSUPPORTED") != NULL);
+    LNV_CHECK(strstr(text, "secret") == NULL);
+    desk_end(&f, &h);
+}
+
+/* The report goes to other people. */
+static void check_same(const char *is, const char *want)
+{
+    if (strcmp(is, want) != 0) lnv_test_failf(__FILE__, __LINE__, "\"%s\", not \"%s\"", is, want);
+}
+
+static void test_clean(void)
+{
+    char line[256];
+    FilesFolder folder;
+    DtReport r;
+    const char *text;
+    size_t len;
+    static const char *const same[] = {"macOS 26.7.3 Apple M4", "3 个，其中 1 个 /", "https://example.org/home", "", "bo"};
+    uint32_t i;
+    dt_report_hide(NULL);
+    dt_report_hide("");
+    dt_report_hide("D:\\Homes\\bo bby");
+    dt_report_hide("mac");
+    dt_report_hide("张三");
+    dt_report_hide("Bobby's Mac mini");
+    for (i = 0u; i < LNV_ARRAY_COUNT(same); ++i) {
+        (void)snprintf(line, sizeof(line), "%s", same[i]);
+        dt_report_clean(line);
+        check_same(line, same[i]);
+    }
+    (void)snprintf(line, sizeof(line), "%s", "mac: bobby's mac MINI, Mac, macmini，张三的文件");
+    dt_report_clean(line);
+    check_same(line, "***: ***, ***, macmini，***的文件");
+    /* In the report, too, and also where the line is cut. */
+    LNV_REQUIRE(files_folder_begin(&folder, "device_test"));
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), folder.path) == LNV_OK);
+    memset(line, 'x', 240u);
+    (void)snprintf(line + 240u, sizeof(line) - 240u, " ");
+    dt_report_line(&r, "%s%.155s Bobby's Mac mini", line, line);
+    text = read_text(lnv_strbuf_cstr(&r.path), &len);
+    LNV_CHECK(strstr(text, "xxx ***") != NULL && strstr(text, "Bob") == NULL);
+    dt_report_close(&r);
+    files_folder_end(&folder);
+    (void)snprintf(line, sizeof(line), "%s", "cannot open /Users/someone else/a b.txt: no");
+    dt_report_clean(line);
+    check_same(line, "cannot open ***");
+    (void)snprintf(line, sizeof(line), "%s", "d:\\homes\\bo bby\\x and /Volumes/USB/1");
+    dt_report_clean(line);
+    check_same(line, "***\\x and ***");
+}
+
 /* ==== The page for the system ================================================================= */
 
 typedef struct HostClip {
@@ -1578,6 +1976,10 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.sound", test_sound},
     {"device_test.hushed", test_hushed},
     {"device_test.system", test_system},
+    {"device_test.desk_pages", test_desk_pages},
+    {"device_test.desk_not_on_a_phone", test_desk_not_on_a_phone},
+    {"device_test.desk_steps", test_desk_steps},
+    {"device_test.clean", test_clean},
     {"device_test.kept", test_kept},
     {"device_test.asked", test_asked},
     {"device_test.long", test_long},
@@ -1590,6 +1992,7 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.typing", test_typing},
 #if defined(LNV_DEVICE_TEST_DRAWS)
     {"device_test.pictures", test_pictures},
+    {"device_test.desk_pictures", test_desk_pictures},
 #endif
 };
 LNV_TEST_SUITE_COUNT(device_test);

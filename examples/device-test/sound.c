@@ -109,13 +109,21 @@ static const char *const k_done[DT_SOUND_DONE_COUNT] = {
     "1. 放着音乐锁屏 10 秒再打开：音乐没有停", "2. 锁屏上有名字和按钮：按暂停，再按播放", "3. 拔掉耳机或关掉蓝牙耳机：音乐自己停（没有耳机就跳过）",
     "4. 来电话或闹钟响时停，过后自己接着放（可以跳过）"};
 
+/* A computer goes on playing behind a locked screen, and nobody calls. "": not there. */
+static const char *const k_done_computer[DT_SOUND_DONE_COUNT] = {
+    "", "1. 按键盘上的播放键，或者耳机上的：音乐停。再按：又放。菜单栏右边的控制中心里也有它的名字和按钮", "2. 拔掉耳机或关掉蓝牙耳机：音乐停（没有耳机就跳过）", ""};
+
+static const char *sound_what(const DtPages *p, uint32_t what) { return p->computer ? k_done_computer[what] : k_done[what]; }
+
 static void sound_done(DtPages *p, uint32_t what, bool done)
 {
     char path[16], text[192];
-    if (done && !p->sound.done[what]) dt_report_line(p->report, "声音：做到：%s", k_done[what]);
+    const char *says = sound_what(p, what);
+    if (done && !p->sound.done[what]) dt_report_line(p->report, "声音：做到：%s", says);
     p->sound.done[what] = done;
     (void)snprintf(path, sizeof(path), "snd.s%u", (unsigned)what);
-    (void)snprintf(text, sizeof(text), "%s %s", done ? "✓" : "○", k_done[what]);
+    (void)snprintf(text, sizeof(text), "%s %s", done ? "✓" : "○", says);
+    if (says[0] == '\0') text[0] = '\0';
     dt_pages_say(p, path, text);
 }
 
@@ -208,6 +216,12 @@ static void sound_volume(DtPages *p)
 void dt_sound_hush(DtPages *p)
 {
     p->sound.hushed = true;
+    sound_volume(p);
+}
+
+void dt_sound_hush_over(DtPages *p)
+{
+    p->sound.hushed = false;
     sound_volume(p);
 }
 
@@ -563,6 +577,12 @@ void dt_sound_begin(DtPages *p)
     dt_pages_say(p, "snd.said", "");
     for (i = 0u; i < DT_SOUND_DONE_COUNT; ++i) sound_done(p, i, false);
     sound_buttons(p);
+}
+
+void dt_sound_computer(DtPages *p)
+{
+    uint32_t i;
+    for (i = 0u; i < DT_SOUND_DONE_COUNT; ++i) sound_done(p, i, p->sound.done[i]);
 }
 
 void dt_sound_set(DtPages *p, LnvPlatform *platform, LnvPlatformWindow *window, LnvGpuDevice *gpu, const char *film,
