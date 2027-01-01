@@ -1,0 +1,91 @@
+bench-vector --ms 450 on windows-11-arm (Cobalt 100, 4 cores), Release, commit 27a64f326
+https://github.com/cux-rn/lunivect/actions/runs/53178243749 - the lines of the step as they are in its log
+
+==== msvc, round 1
+matrices use neon
+matrix x matrix        13.36 ns, scalar    25.31 ns, 1.89 times
+matrix x vector         3.91 ns, scalar     6.46 ns, 1.65 times
+resample 44.1 to 48    82.48 us for 512 frames of stereo
+resample 96 to 48      16.16 us for 512 frames of stereo
+mix 8 streams          11.94 us for 512 frames of stereo
+premultiply           397.15 us for 512 x 512
+decode photo.jpg                   9.537 ms
+decode photo.png                  16.972 ms
+decode gallery_color_100.png       1.139 ms
+==== msvc-scalar, round 1
+matrices use scalar
+matrix x matrix        27.60 ns, scalar    25.34 ns, 0.92 times
+matrix x vector         6.35 ns, scalar     6.46 ns, 1.02 times
+resample 44.1 to 48   256.26 us for 512 frames of stereo
+resample 96 to 48     100.14 us for 512 frames of stereo
+mix 8 streams          11.95 us for 512 frames of stereo
+premultiply           396.23 us for 512 x 512
+decode photo.jpg                   9.484 ms
+decode photo.png                  16.756 ms
+decode gallery_color_100.png       1.157 ms
+==== clang, round 1
+matrices use neon
+matrix x matrix         6.90 ns, scalar     6.31 ns, 0.91 times
+matrix x vector         2.63 ns, scalar     2.50 ns, 0.95 times
+resample 44.1 to 48    89.68 us for 512 frames of stereo
+resample 96 to 48      14.46 us for 512 frames of stereo
+mix 8 streams           9.71 us for 512 frames of stereo
+premultiply           403.94 us for 512 x 512
+decode photo.jpg                   6.911 ms
+decode photo.png                  16.077 ms
+decode gallery_color_100.png       1.050 ms
+==== clang-gnuc, round 1
+matrices use neon
+matrix x matrix         6.92 ns, scalar     6.31 ns, 0.91 times
+matrix x vector         2.63 ns, scalar     2.49 ns, 0.94 times
+resample 44.1 to 48    89.66 us for 512 frames of stereo
+resample 96 to 48      14.17 us for 512 frames of stereo
+mix 8 streams           9.74 us for 512 frames of stereo
+premultiply           405.95 us for 512 x 512
+decode photo.jpg                   6.886 ms
+decode photo.png                  15.047 ms
+decode gallery_color_100.png       0.776 ms
+==== msvc, round 2
+matrices use neon
+matrix x matrix        13.17 ns, scalar    25.35 ns, 1.92 times
+matrix x vector         4.03 ns, scalar     6.50 ns, 1.61 times
+resample 44.1 to 48    82.98 us for 512 frames of stereo
+resample 96 to 48      18.57 us for 512 frames of stereo
+mix 8 streams          12.10 us for 512 frames of stereo
+premultiply           399.24 us for 512 x 512
+decode photo.jpg                   9.532 ms
+decode photo.png                  16.832 ms
+decode gallery_color_100.png       1.155 ms
+==== msvc-scalar, round 2
+matrices use scalar
+matrix x matrix        27.62 ns, scalar    25.35 ns, 0.92 times
+matrix x vector         6.40 ns, scalar     6.47 ns, 1.01 times
+resample 44.1 to 48   256.25 us for 512 frames of stereo
+resample 96 to 48     100.37 us for 512 frames of stereo
+mix 8 streams          12.00 us for 512 frames of stereo
+premultiply           399.60 us for 512 x 512
+decode photo.jpg                   9.605 ms
+decode photo.png                  16.978 ms
+decode gallery_color_100.png       1.160 ms
+==== clang, round 2
+matrices use neon
+matrix x matrix         7.02 ns, scalar     6.68 ns, 0.95 times
+matrix x vector         2.67 ns, scalar     2.58 ns, 0.96 times
+resample 44.1 to 48    90.30 us for 512 frames of stereo
+resample 96 to 48      14.22 us for 512 frames of stereo
+mix 8 streams           9.96 us for 512 frames of stereo
+premultiply           414.46 us for 512 x 512
+decode photo.jpg                   7.462 ms
+decode photo.png                  16.187 ms
+decode gallery_color_100.png       1.084 ms
+==== clang-gnuc, round 2
+matrices use neon
+matrix x matrix         7.03 ns, scalar     6.63 ns, 0.94 times
+matrix x vector         2.67 ns, scalar     2.55 ns, 0.96 times
+resample 44.1 to 48    89.70 us for 512 frames of stereo
+resample 96 to 48      14.14 us for 512 frames of stereo
+mix 8 streams           9.74 us for 512 frames of stereo
+premultiply           419.37 us for 512 x 512
+decode photo.jpg                   6.865 ms
+decode photo.png                  15.056 ms
+decode gallery_color_100.png       0.776 ms

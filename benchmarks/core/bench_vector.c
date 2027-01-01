@@ -9,6 +9,7 @@
 #include "lunivect/audio.h"
 #include "lunivect/core.h"
 #include "lunivect/image.h"
+#include "lunivect/image_provider.h"
 #include "math_internal.h"
 
 #include <stdio.h>
@@ -104,6 +105,42 @@ static void decode(Work *w)
     if (lnv_image_decode(w->ctx, w->file, w->file_size, &d, &im) == LNV_OK) lnv_image_free(&im);
 }
 
+/* What the image provider takes to decode a picture and make it `side` large; 0: as large as it is. In milliseconds, the median of 9; < 0: no. */
+static double provider_ms(LnvContext *ctx, LnvFileSystem *here, const char *name, uint32_t side)
+{
+    double t[9];
+    uint32_t i;
+    for (i = 0u; i < 9u; ++i) {
+        LnvImageProviderDesc pd = lnv_image_provider_desc_default();
+        LnvImageSchemeDesc sd = lnv_image_scheme_desc_default();
+        LnvImageRequestDesc rd = lnv_image_request_desc_default();
+        LnvImageProviderStats st = lnv_image_provider_stats_init();
+        LnvImageReadyView v = lnv_image_ready_view_init();
+        LnvImageProvider *p = NULL;
+        LnvImageReqId id = 0u;
+        char uri[300];
+        bool ok;
+        pd.worker_count = 1u;
+        sd.scheme = "file";
+        sd.fetch = lnv_image_fetch_file;
+        sd.user = here;
+        (void)snprintf(uri, sizeof(uri), "file:///%s", name);
+        rd.uri = uri;
+        rd.target_width = side;
+        rd.target_height = side;
+        ok = lnv_image_provider_create(ctx, &pd, &p) == LNV_OK && lnv_image_provider_register_scheme(p, &sd) == LNV_OK &&
+             lnv_image_provider_request(p, &rd, &id, NULL) == LNV_OK;
+        while (ok && !lnv_image_provider_poll_ready(p, &v)) lnv_sleep_ns(LNV_NS_PER_MS);
+        ok = ok && v.status == LNV_IMAGE_STATUS_READY && lnv_image_provider_get_stats(p, &st) == LNV_OK;
+        if (ok) lnv_image_provider_release(p, id);
+        lnv_image_provider_destroy(p);
+        if (!ok) return -1.0;
+        t[i] = (double)st.total_decode_ns / 1e6;
+    }
+    qsort(t, 9u, sizeof(t[0]), by_size);
+    return t[4];
+}
+
 static bool setup(Work *w)
 {
     LnvContextDesc cd = lnv_context_desc_default();
@@ -184,6 +221,9 @@ int main(int argc, char **argv)
         w.file_size = size;
         printf("decode %-24s %8.3f ms\n", name != NULL ? name + 1 : argv[i], median_ns(decode, &w, ms) / 1e6);
         lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+        a = provider_ms(w.ctx, here, argv[i], 0u);
+        b = provider_ms(w.ctx, here, argv[i], 256u);
+        printf("the same, in the provider   %8.3f ms, and made 256 large %8.3f ms\n", a, b);
     }
     return w.sink != w.sink ? 1 : 0;
 }

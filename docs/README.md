@@ -26,6 +26,7 @@
 | 20 | 第三方依赖及许可证矩阵 | [architecture/14-dependencies.md](architecture/14-dependencies.md) |
 | 21 | 性能预算 | [performance/01-budget.md](performance/01-budget.md) |
 | 22 | 性能基准测试规范 | [performance/02-benchmark-spec.md](performance/02-benchmark-spec.md) |
+| 22a | 向量指令 | [performance/03-vector-instructions.md](performance/03-vector-instructions.md) |
 | 23 | 安全威胁模型 | [security/01-threat-model.md](security/01-threat-model.md) · [../SECURITY.md](../SECURITY.md) |
 | 24 | 跨平台策略 | [architecture/11-cross-platform.md](architecture/11-cross-platform.md) |
 | 25 | 构建、测试与发布方案 | [architecture/12-build-test-release.md](architecture/12-build-test-release.md) |
