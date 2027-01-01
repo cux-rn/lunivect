@@ -2577,6 +2577,359 @@ static void test_x11_own_drag_moved(void)
     tx11_destroy_platform_(&tr, ctx, p);
 }
 
+/* ---- Test 16: KI-1326 idle wait_event(-1) wakes promptly on XDND OVER/LEAVE/DROP & lazy INCR ---- */
+typedef struct TX11Watchdog {
+    LnvPlatform *p;
+    LnvAtomicU32 stop;
+    LnvAtomicU32 fired;
+    int64_t deadline_ns;
+} TX11Watchdog;
+
+static void tx11_watchdog_fn_(void *arg)
+{
+    TX11Watchdog *wd = (TX11Watchdog *)arg;
+    while (lnv_atomic_load_u32(&wd->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= wd->deadline_ns) {
+            lnv_atomic_store_u32(&wd->fired, 1u, LNV_ORDER_RELEASE);
+            lnv_platform_wake(wd->p);
+            return;
+        }
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+}
+
+typedef struct TX11IdlePeer {
+    TX11Api api;
+    LnvPlatform *p;
+    TX11Xid target_win;
+    int rx, ry;
+    int mode; /* 0 = enter+pos then leave; 1 = enter+pos+drop+serve; 2 = read lazy INCR clipboard */
+    LnvAtomicU32 step;
+    LnvAtomicU32 done;
+    bool ok;
+    uint8_t *got_data;
+    size_t got_len;
+} TX11IdlePeer;
+
+static void tx11_idle_peer_fn_(void *arg)
+{
+    TX11IdlePeer *ip = (TX11IdlePeer *)arg;
+    void *dpy = ip->api.open_display(NULL);
+    TX11XdndAtoms a;
+    TX11Xid root, pwin;
+    if (dpy == NULL) {
+        lnv_atomic_store_u32(&ip->done, 1u, LNV_ORDER_RELEASE);
+        return;
+    }
+    tx11_xdnd_atoms_init_(&ip->api, dpy, &a);
+    root = ip->api.root_window(dpy, ip->api.default_screen(dpy));
+    pwin = ip->api.create_window(dpy, root, -40, -40, 1u, 1u, 0u, 0, T_X11_INPUT_ONLY_, NULL, 0ul, NULL);
+    ip->api.select_input(dpy, pwin, T_X11_PROP_CHANGE_MASK_);
+    ip->api.sync(dpy, 0);
+
+    /* Wait briefly so the platform thread is parked inside lnv_platform_wait_event(-1). */
+    lnv_sleep_ns(60 * LNV_NS_PER_MS);
+
+    if (ip->mode == 0) {
+        tx11_send_cm_(&ip->api, dpy, ip->target_win, a.enter, 32,
+                      (long)pwin, (long)(5ul << 24), (long)a.utf8, 0L, 0L);
+        tx11_send_cm_(&ip->api, dpy, ip->target_win, a.position, 32,
+                      (long)pwin, 0L,
+                      (long)(((uint32_t)(uint16_t)ip->rx << 16) | (uint32_t)(uint16_t)ip->ry),
+                      0L, (long)a.act_copy);
+        {
+            int64_t end = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
+            while (lnv_atomic_load_u32(&ip->step, LNV_ORDER_ACQUIRE) < 1u && lnv_time_now_ns() < end) {
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+        }
+        lnv_sleep_ns(40 * LNV_NS_PER_MS);
+        tx11_send_cm_(&ip->api, dpy, ip->target_win, a.leave, 32, (long)pwin, 0L, 0L, 0L, 0L);
+        ip->ok = true;
+    } else if (ip->mode == 1) {
+        static const char payload[] = "idle-x11-drop";
+        int64_t end = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
+        bool got_status = false, got_finished = false;
+        ip->api.set_selection_owner(dpy, a.sel, pwin, T_X11_CURRENT_TIME_);
+        ip->api.sync(dpy, 0);
+        tx11_send_cm_(&ip->api, dpy, ip->target_win, a.enter, 32,
+                      (long)pwin, (long)(5ul << 24), (long)a.utf8, 0L, 0L);
+        tx11_send_cm_(&ip->api, dpy, ip->target_win, a.position, 32,
+                      (long)pwin, 0L,
+                      (long)(((uint32_t)(uint16_t)ip->rx << 16) | (uint32_t)(uint16_t)ip->ry),
+                      0L, (long)a.act_copy);
+        while (!got_finished && lnv_time_now_ns() < end) {
+            struct pollfd pfd;
+            while (ip->api.pending(dpy) > 0) {
+                TX11Event ev;
+                ip->api.next_event(dpy, &ev);
+                if (ev.type == T_X11_CLIENT_MESSAGE_ && ev.xclient.message_type == a.status && !got_status) {
+                    got_status = true;
+                    tx11_send_cm_(&ip->api, dpy, ip->target_win, a.drop, 32, (long)pwin, 0L, 0L, 0L, 0L);
+                } else if (ev.type == T_X11_SELECTION_REQUEST_) {
+                    TX11Event rep;
+                    TX11Atom prop = ev.xselectionrequest.property != 0ul ? ev.xselectionrequest.property : ev.xselectionrequest.target;
+                    ip->api.change_property(dpy, ev.xselectionrequest.requestor, prop,
+                                            ev.xselectionrequest.target, 8, T_X11_PROP_REPLACE_,
+                                            (const unsigned char *)payload, (int)(sizeof(payload) - 1u));
+                    memset(&rep, 0, sizeof(rep));
+                    rep.xselection.type = T_X11_SELECTION_NOTIFY_;
+                    rep.xselection.display = dpy;
+                    rep.xselection.requestor = ev.xselectionrequest.requestor;
+                    rep.xselection.selection = ev.xselectionrequest.selection;
+                    rep.xselection.target = ev.xselectionrequest.target;
+                    rep.xselection.property = prop;
+                    rep.xselection.time = ev.xselectionrequest.time;
+                    ip->api.send_event(dpy, ev.xselectionrequest.requestor, 0, T_X11_NO_EVENT_MASK_, &rep);
+                    ip->api.flush(dpy);
+                } else if (ev.type == T_X11_CLIENT_MESSAGE_ && ev.xclient.message_type == a.finished) {
+                    got_finished = (ev.xclient.data.l[1] & 1L) != 0L;
+                }
+            }
+            if (got_finished) break;
+            pfd.fd = ip->api.connection_number(dpy);
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            (void)poll(&pfd, 1, 10);
+        }
+        ip->ok = got_finished;
+    } else if (ip->mode == 2) {
+        TX11Atom a_clip = ip->api.intern_atom(dpy, "CLIPBOARD", 0);
+        TX11Atom a_incr = ip->api.intern_atom(dpy, "INCR", 0);
+        TX11Atom a_prop = ip->api.intern_atom(dpy, "LNV_IDLE_PROP", 0);
+        TX11Atom a_bin = ip->api.intern_atom(dpy, "application/x-bin", 0);
+        int64_t end = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
+        bool in_incr = false, done_read = false;
+        size_t cap_sz = 0u;
+        ip->api.delete_property(dpy, pwin, a_prop);
+        ip->api.convert_selection(dpy, a_clip, a_bin, a_prop, pwin, T_X11_CURRENT_TIME_);
+        ip->api.flush(dpy);
+        while (!done_read && lnv_time_now_ns() < end) {
+            struct pollfd pfd;
+            while (ip->api.pending(dpy) > 0) {
+                TX11Event ev;
+                ip->api.next_event(dpy, &ev);
+                if (ev.type == T_X11_SELECTION_NOTIFY_ && ev.xselection.property == a_prop) {
+                    TX11Atom at = 0ul; int af = 0; unsigned long ni = 0ul, ba = 0ul;
+                    unsigned char *raw = NULL;
+                    if (ip->api.get_window_property(dpy, pwin, a_prop, 0L, 1048576L, 1, 0ul,
+                                                    &at, &af, &ni, &ba, &raw) == 0) {
+                        if (at == a_incr) {
+                            in_incr = true;
+                        } else {
+                            if (ni > 0ul && raw != NULL) {
+                                ip->got_data = (uint8_t *)malloc(ni);
+                                if (ip->got_data != NULL) { memcpy(ip->got_data, raw, ni); ip->got_len = ni; }
+                            }
+                            done_read = true;
+                        }
+                        if (raw != NULL) ip->api.xfree(raw);
+                    }
+                    ip->api.flush(dpy);
+                } else if (ev.type == T_X11_PROPERTY_NOTIFY_ && in_incr &&
+                           ev.xproperty.window == pwin && ev.xproperty.atom == a_prop &&
+                           ev.xproperty.state == T_X11_PROP_NEW_VALUE_) {
+                    TX11Atom at = 0ul; int af = 0; unsigned long ni = 0ul, ba = 0ul;
+                    unsigned char *raw = NULL;
+                    if (ip->api.get_window_property(dpy, pwin, a_prop, 0L, 1048576L, 1, 0ul,
+                                                    &at, &af, &ni, &ba, &raw) == 0) {
+                        if (at != 0ul && ni == 0ul) {
+                            done_read = true;
+                        } else if (ni > 0ul && raw != NULL) {
+                            if (ip->got_len + ni > cap_sz) {
+                                size_t nc = (cap_sz == 0u ? 65536u : cap_sz * 2u);
+                                while (nc < ip->got_len + ni) nc *= 2u;
+                                {
+                                    uint8_t *nb = (uint8_t *)realloc(ip->got_data, nc);
+                                    if (nb != NULL) { ip->got_data = nb; cap_sz = nc; }
+                                }
+                            }
+                            if (ip->got_data != NULL && ip->got_len + ni <= cap_sz) {
+                                memcpy(ip->got_data + ip->got_len, raw, ni);
+                                ip->got_len += ni;
+                            }
+                        }
+                        if (raw != NULL) ip->api.xfree(raw);
+                    }
+                    ip->api.flush(dpy);
+                }
+            }
+            if (done_read) break;
+            pfd.fd = ip->api.connection_number(dpy);
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            (void)poll(&pfd, 1, 10);
+        }
+        ip->ok = done_read;
+    }
+
+    ip->api.destroy_window(dpy, pwin);
+    ip->api.close_display(dpy);
+    lnv_atomic_store_u32(&ip->done, 1u, LNV_ORDER_RELEASE);
+    if (ip->mode == 2 && ip->p != NULL) lnv_platform_wake(ip->p);
+}
+
+static void test_x11_idle_window_wakeup(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TX11Api api;
+    TX11DropCap cap;
+    void *dpy;
+    TX11Xid root, target_win, child = 0ul;
+    int rx = 0, ry = 0;
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_load_(&api));
+    wd.title = "x11-idle-wake";
+    wd.width = 240;
+    wd.height = 180;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    target_win = (TX11Xid)w->surface.window_id;
+    tx11_pump_platform_(p, 60);
+
+    dpy = api.open_display(NULL);
+    LNV_REQUIRE(dpy != NULL);
+    root = api.root_window(dpy, api.default_screen(dpy));
+    LNV_REQUIRE(api.translate_coords(dpy, target_win, root, 40, 40, &rx, &ry, &child) != 0);
+    api.close_display(dpy);
+
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, tx11_drop_cb_, &cap));
+    tx11_pump_platform_(p, 40);
+
+    /* A. Parked in wait_event(-1): wakes in <1.5s on OVER and again on LEAVE. */
+    {
+        TX11Watchdog dog;
+        TX11IdlePeer peer;
+        LnvThread *td = NULL, *tp = NULL;
+        LnvEvent ev;
+        int64_t t0;
+        memset(&dog, 0, sizeof(dog));
+        memset(&peer, 0, sizeof(peer));
+        dog.p = p;
+        dog.deadline_ns = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+        peer.api = api; peer.p = p; peer.target_win = target_win; peer.rx = rx; peer.ry = ry; peer.mode = 0;
+        LNV_REQUIRE(lnv_thread_create(NULL, tx11_watchdog_fn_, &dog, "x11-dog", &td) == LNV_OK);
+        LNV_REQUIRE(lnv_thread_create(NULL, tx11_idle_peer_fn_, &peer, "x11-idle0", &tp) == LNV_OK);
+
+        t0 = lnv_time_now_ns();
+        while (cap.over_count == 0u && lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE) == 0u) {
+            (void)lnv_platform_wait_event(p, -1, &ev);
+        }
+        LNV_CHECK_EQ_U64(cap.over_count, 1u);
+        LNV_CHECK(lnv_time_now_ns() - t0 < 1500LL * LNV_NS_PER_MS);
+        lnv_atomic_store_u32(&peer.step, 1u, LNV_ORDER_RELEASE);
+
+        t0 = lnv_time_now_ns();
+        while (cap.leave_count == 0u && lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE) == 0u) {
+            (void)lnv_platform_wait_event(p, -1, &ev);
+        }
+        LNV_CHECK_EQ_U64(cap.leave_count, 1u);
+        LNV_CHECK(lnv_time_now_ns() - t0 < 1500LL * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE), 0u);
+
+        lnv_atomic_store_u32(&dog.stop, 1u, LNV_ORDER_RELEASE);
+        lnv_thread_join(tp);
+        lnv_thread_join(td);
+        LNV_CHECK(peer.ok);
+    }
+
+    /* B. Parked in wait_event(-1): full DROP + fetch completes in <1.5s. */
+    {
+        TX11Watchdog dog;
+        TX11IdlePeer peer;
+        LnvThread *td = NULL, *tp = NULL;
+        LnvEvent ev;
+        int64_t t0;
+        tx11_drop_cap_reset_(&cap);
+        memset(&dog, 0, sizeof(dog));
+        memset(&peer, 0, sizeof(peer));
+        dog.p = p;
+        dog.deadline_ns = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+        peer.api = api; peer.p = p; peer.target_win = target_win; peer.rx = rx; peer.ry = ry; peer.mode = 1;
+        LNV_REQUIRE(lnv_thread_create(NULL, tx11_watchdog_fn_, &dog, "x11-dog", &td) == LNV_OK);
+        LNV_REQUIRE(lnv_thread_create(NULL, tx11_idle_peer_fn_, &peer, "x11-idle1", &tp) == LNV_OK);
+
+        t0 = lnv_time_now_ns();
+        while (cap.drop_count == 0u && lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE) == 0u) {
+            (void)lnv_platform_wait_event(p, -1, &ev);
+        }
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_len == 13u && cap.drop_data != NULL && memcmp(cap.drop_data, "idle-x11-drop", 13u) == 0);
+        LNV_CHECK(lnv_time_now_ns() - t0 < 1500LL * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE), 0u);
+
+        lnv_atomic_store_u32(&dog.stop, 1u, LNV_ORDER_RELEASE);
+        lnv_thread_join(tp);
+        lnv_thread_join(td);
+        LNV_CHECK(peer.ok);
+    }
+
+    /* C. Parked in wait_event(-1): lazy clipboard offer + 320 KiB INCR send completes in <2s. */
+    {
+        static const char *const k_types[1] = {"application/x-bin"};
+        const size_t big_len = 320u * 1024u;
+        uint8_t *big = (uint8_t *)malloc(big_len);
+        TX11OfferState ost;
+        LnvClipboardOffer off = lnv_clipboard_offer_default();
+        TX11Watchdog dog;
+        TX11IdlePeer peer;
+        LnvThread *td = NULL, *tp = NULL;
+        LnvEvent ev;
+        size_t i;
+        int64_t t0;
+        LNV_REQUIRE(big != NULL);
+        for (i = 0u; i < big_len; ++i) big[i] = (uint8_t)((i * 29u + 7u) & 0xFFu);
+        memset(&ost, 0, sizeof(ost));
+        ost.big_payload = big;
+        ost.big_len = big_len;
+        off.types = k_types;
+        off.type_count = 1u;
+        off.provide = tx11_offer_provide_;
+        off.release = tx11_offer_release_;
+        off.user = &ost;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &off));
+        tx11_pump_platform_(p, 20);
+
+        memset(&dog, 0, sizeof(dog));
+        memset(&peer, 0, sizeof(peer));
+        dog.p = p;
+        dog.deadline_ns = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+        peer.api = api; peer.p = p; peer.mode = 2;
+        LNV_REQUIRE(lnv_thread_create(NULL, tx11_watchdog_fn_, &dog, "x11-dog", &td) == LNV_OK);
+        LNV_REQUIRE(lnv_thread_create(NULL, tx11_idle_peer_fn_, &peer, "x11-idle2", &tp) == LNV_OK);
+
+        t0 = lnv_time_now_ns();
+        while (lnv_atomic_load_u32(&peer.done, LNV_ORDER_ACQUIRE) == 0u &&
+               lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE) == 0u) {
+            (void)lnv_platform_wait_event(p, -1, &ev);
+        }
+        lnv_atomic_store_u32(&dog.stop, 1u, LNV_ORDER_RELEASE);
+        lnv_thread_join(tp);
+        lnv_thread_join(td);
+        LNV_CHECK(peer.ok);
+        LNV_CHECK_EQ_U64(ost.provide_calls, 1u);
+        LNV_CHECK_EQ_U64(peer.got_len, big_len);
+        LNV_CHECK(peer.got_data != NULL && peer.got_len == big_len && memcmp(peer.got_data, big, big_len) == 0);
+        LNV_CHECK(lnv_time_now_ns() - t0 < 2000LL * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&dog.fired, LNV_ORDER_ACQUIRE), 0u);
+        free(peer.got_data);
+        free(big);
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    }
+
+    tx11_drop_cap_reset_(&cap);
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    lnv_platform_window_destroy(w);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
 LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.clip_basic_and_lazy", test_x11_clip_basic_and_lazy},
     {"conformance.platform.x11_transfer.clip_incr_and_ki2062", test_x11_clip_incr_and_ki2062},
@@ -2593,6 +2946,7 @@ LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.drop_move_only_files", test_x11_drop_move_only_files},
     {"conformance.platform.x11_transfer.drop_foreign_answers", test_x11_drop_foreign_answers},
     {"conformance.platform.x11_transfer.own_drag_moved", test_x11_own_drag_moved},
+    {"conformance.platform.x11_transfer.idle_window_wakeup", test_x11_idle_window_wakeup},
 };
 LNV_TEST_SUITE_COUNT(x11_transfer);
 

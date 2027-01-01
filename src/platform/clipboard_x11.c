@@ -225,6 +225,8 @@ static bool lnv_x11_clip_serve_one_(LnvX11Clip_ *c, const LnvX11CSelReqEvent_ *r
         if (c->hooks.has_offer != NULL && c->hooks.has_offer(c->p) && c->hooks.provide_atom != NULL) {
             if (!c->p->in_provide) {
                 ok = c->hooks.provide_atom(c->p, target, &bytes, &len, &cap, &out_type, &need_free);
+                /* Wake idle main loop after lazy provide callback (KI-1326). */
+                if (c->p->be != NULL && c->p->be->wake != NULL) c->p->be->wake(c->p);
             }
         } else if (c->owns_eager) {
             const LnvX11ClipItem_ *it = lnv_x11_clip_find_eager_by_atom_(c, target);
@@ -245,6 +247,7 @@ static bool lnv_x11_clip_serve_one_(LnvX11Clip_ *c, const LnvX11CSelReqEvent_ *r
             bool started = lnv_x11c_incr_start_(c->p->allocator, &c->incr_out, c->api, c->dpy, c->a_incr, req, prop,
                                                 out_type, bytes, len, c->max_chunk, lnv_time_now_ns(), send_notify);
             if (need_free && bytes != NULL) lnv_free(c->p->allocator, bytes, cap, 1u);
+            if (started && c->p->be != NULL && c->p->be->wake != NULL) c->p->be->wake(c->p);
             if (!started && send_notify) lnv_x11_clip_send_notify_(c, req, 0ul);
             return started;
         }
@@ -400,7 +403,10 @@ static bool lnv_x11_clip_hook_(void *user, const void *xevent)
         /* It may have waited in the queue since before the last thing we copied, and anybody may send one. */
         if (lnv_x11_clip_we_own_(c)) return false;
         lnv_x11_clip_free_eager_(c);
-        if (c->hooks.on_clear != NULL) c->hooks.on_clear(c->p);
+        if (c->hooks.on_clear != NULL) {
+            c->hooks.on_clear(c->p);
+            if (c->p->be != NULL && c->p->be->wake != NULL) c->p->be->wake(c->p);
+        }
         return false;
     }
 
