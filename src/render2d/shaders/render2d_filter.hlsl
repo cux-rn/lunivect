@@ -47,6 +47,35 @@ float4 sample0(float2 uv)
     return tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5) + f_at.xy, 0.0) * (cov.x * cov.y);
 }
 
+// Continues the image past `edge` = (lo.x, lo.y, hi.x, hi.y) with tile = (mode, half_x, half_y, 0) (KI-306).
+// mode: 1 = clamp, 2 = mirror, 3 = repeat.
+float4 sample0_tile(float2 uv, float4 edge, float4 tile)
+{
+    float4 res;
+    float2 lo = edge.xy, hi = edge.zw, size = hi - lo, ht = tile.yz;
+    float2 t = (uv - lo) / size;
+    if (tile.x > 2.5)
+    {
+        float2 u = lo + frac(t) * size;
+        float2 c = clamp(u, lo + ht, hi - ht);
+        float2 ov = (u - c) / (2.0 * ht);
+        float2 af = abs(ov);
+        res = tex0.SampleLevel(smp_linear, c + f_at.xy, 0.0);
+        if (af.x + af.y > 0.0)
+        {
+            float2 opp = lerp(lo + ht, hi - ht, step(ov, float2(0.0, 0.0)));
+            float2 p2 = float2(af.x > 0.0 ? opp.x : c.x, af.y > 0.0 ? opp.y : c.y);
+            res = lerp(res, tex0.SampleLevel(smp_linear, p2 + f_at.xy, 0.0), max(af.x, af.y));
+        }
+    }
+    else
+    {
+        if (tile.x > 1.5) t = 1.0 - abs(1.0 - 2.0 * frac(t * 0.5));
+        res = tex0.SampleLevel(smp_linear, clamp(lo + t * size, lo + ht, hi - ht) + f_at.xy, 0.0);
+    }
+    return res;
+}
+
 // Like sample0, but repeats border texels on sides flagged in clamp_lr_tb = (left, right, top, bottom) (KI-304).
 float4 sample0_clamp(float2 uv, float4 clamp_lr_tb)
 {
@@ -76,37 +105,61 @@ float2 uv1_of(float2 px) { return (floor(px) + 0.5) * f_uv1.xy + f_uv1.zw; }
 float4 pick(float4 c, float alpha_only) { return alpha_only > 0.5 ? c.aaaa : c; }
 
 // Copy, 2x / 4x box reduction, or enlargement. f_p[0] = (tap dx, tap dy, 4 taps?, alpha only)
+// f_p[7] = edge (min uv, max uv), f_p[8] = (tile mode, half texel x, y, 0)
 float4 ps_filter_sample(FilterVSOut i) : SV_Target0
 {
     float2 uv = uv0_of(i.px);
     float2 d = f_p[0].xy;
-    float4 c;
-    if (f_p[0].z > 0.5)
+    uint count = f_p[0].z > 0.5 ? 4u : 1u;
+    float4 c = float4(0.0, 0.0, 0.0, 0.0);
+    [loop]
+    for (uint k = 0u; k < count; ++k)
     {
-        c = (sample0(uv + float2(-d.x, -d.y)) + sample0(uv + float2(d.x, -d.y)) +
-             sample0(uv + float2(-d.x, d.y)) + sample0(uv + float2(d.x, d.y))) * 0.25;
+        float2 p = uv + (count > 1u ? float2((k & 1u) != 0u ? d.x : -d.x, (k & 2u) != 0u ? d.y : -d.y) : float2(0.0, 0.0));
+        c += f_p[8].x < 0.5 ? sample0(p) : sample0_tile(p, f_p[7], f_p[8]);
     }
-    else
-    {
-        c = sample0(uv);
-    }
-    return pick(c, f_p[0].w);
+    return pick(c / float(count), f_p[0].w);
 }
 
 // One direction of a Gaussian. f_p[0] = (step x, step y, pairs, alpha only), f_p[1].x = centre weight,
 // f_p[2..5] = (offset, weight) of up to 8 bilinear tap pairs, two per row.
+// f_p[7] = edge (min uv, max uv), f_p[8] = (tile mode, half texel x, y, 0)
 float4 ps_filter_blur(FilterVSOut i) : SV_Target0
 {
     float2 uv = uv0_of(i.px);
-    float4 c = sample0(uv) * f_p[1].x;
     uint pairs = uint(f_p[0].z + 0.5);
-    [loop]
-    for (uint k = 0u; k < pairs; ++k)
+    float4 c;
+    if (f_p[8].x < 0.5)
     {
-        float4 row = f_p[2u + (k >> 1u)];
-        float2 ow = (k & 1u) == 0u ? row.xy : row.zw;
-        float2 d = f_p[0].xy * ow.x;
-        c += (sample0(uv + d) + sample0(uv - d)) * ow.y;
+        c = sample0(uv) * f_p[1].x;
+        [loop]
+        for (uint k = 0u; k < pairs; ++k)
+        {
+            float4 row = f_p[2u + (k >> 1u)];
+            float2 ow = (k & 1u) == 0u ? row.xy : row.zw;
+            float2 d = f_p[0].xy * ow.x;
+            c += (sample0(uv + d) + sample0(uv - d)) * ow.y;
+        }
+    }
+    else
+    {
+        uint total = 1u + pairs * 2u;
+        c = float4(0.0, 0.0, 0.0, 0.0);
+        [loop]
+        for (uint idx = 0u; idx < total; ++idx)
+        {
+            float2 o = float2(0.0, 0.0);
+            float w = f_p[1].x;
+            if (idx > 0u)
+            {
+                uint k = (idx - 1u) >> 1u;
+                float4 row = f_p[2u + (k >> 1u)];
+                float2 ow = (k & 1u) == 0u ? row.xy : row.zw;
+                o = f_p[0].xy * ow.x * ((idx & 1u) != 0u ? 1.0 : -1.0);
+                w = ow.y;
+            }
+            c += sample0_tile(uv + o, f_p[7], f_p[8]) * w;
+        }
     }
     return pick(c, f_p[0].w);
 }

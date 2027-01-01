@@ -1655,15 +1655,22 @@ static void r2d_clear_color(const LnvCanvas *c, float out[4])
     out[3] = ca;
 }
 
-/* The part of `scissor` that a pass showing `from` + (0, 0) .. (width, height) sees, in its pixels. */
-static bool r2d_replay_scissor(const LnvR2dPass_ *replay, const LnvR2dPass_ *from, const uint32_t scissor[4], uint32_t out[4])
+/* The part of `scissor` that a pass showing `from` sees under `seg`, in its pixels. */
+static bool r2d_replay_scissor(const LnvR2dPass_ *replay, const LnvR2dPass_ *from, const uint32_t scissor[4],
+                               const LnvR2dReplaySeg_ *seg, uint32_t out[4])
 {
-    int64_t x0 = (int64_t)scissor[0] + from->origin_x - replay->origin_x, x1 = x0 + scissor[2];
-    int64_t y0 = (int64_t)scissor[1] + from->origin_y - replay->origin_y, y1 = y0 + scissor[3];
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > (int64_t)replay->width) x1 = replay->width;
-    if (y1 > (int64_t)replay->height) y1 = replay->height;
+    int64_t sx = seg != NULL ? (int64_t)seg->shift_x : 0;
+    int64_t sy = seg != NULL ? (int64_t)seg->shift_y : 0;
+    int64_t c0 = (seg != NULL && seg->has_clip) ? (int64_t)seg->clip[0] : 0;
+    int64_t c1 = (seg != NULL && seg->has_clip) ? (int64_t)seg->clip[1] : 0;
+    int64_t c2 = (seg != NULL && seg->has_clip) ? (int64_t)seg->clip[0] + (int64_t)seg->clip[2] : (int64_t)replay->width;
+    int64_t c3 = (seg != NULL && seg->has_clip) ? (int64_t)seg->clip[1] + (int64_t)seg->clip[3] : (int64_t)replay->height;
+    int64_t x0 = (int64_t)scissor[0] + from->origin_x - sx - replay->origin_x, x1 = x0 + scissor[2];
+    int64_t y0 = (int64_t)scissor[1] + from->origin_y - sy - replay->origin_y, y1 = y0 + scissor[3];
+    if (x0 < c0) x0 = c0;
+    if (y0 < c1) y0 = c1;
+    if (x1 > c2) x1 = c2;
+    if (y1 > c3) y1 = c3;
     if (x1 <= x0 || y1 <= y0) return false;
     out[0] = (uint32_t)x0;
     out[1] = (uint32_t)y0;
@@ -1672,11 +1679,17 @@ static bool r2d_replay_scissor(const LnvR2dPass_ *replay, const LnvR2dPass_ *fro
     return true;
 }
 
-/* Whether `it`, recorded for pass `from`, may show in `replay`. Conservative: compares its bounding box. */
-static bool r2d_replay_sees(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay)
+/* Whether `it`, recorded for pass `from`, may show in `replay` under `seg`. Conservative: compares its bounding box. */
+static bool r2d_replay_sees(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay,
+                            const LnvR2dReplaySeg_ *seg)
 {
     const float *m = it->inst.xform_m, *t = it->inst.xform_t_size;
-    float dx = (float)(from->origin_x - replay->origin_x), dy = (float)(from->origin_y - replay->origin_y);
+    float dx = (float)(from->origin_x - (seg != NULL ? seg->shift_x : 0) - replay->origin_x);
+    float dy = (float)(from->origin_y - (seg != NULL ? seg->shift_y : 0) - replay->origin_y);
+    float c0 = (seg != NULL && seg->has_clip) ? (float)seg->clip[0] : 0.0f;
+    float c1 = (seg != NULL && seg->has_clip) ? (float)seg->clip[1] : 0.0f;
+    float c2 = (seg != NULL && seg->has_clip) ? (float)(seg->clip[0] + seg->clip[2]) : (float)replay->width;
+    float c3 = (seg != NULL && seg->has_clip) ? (float)(seg->clip[1] + seg->clip[3]) : (float)replay->height;
     float x0, y0, x1, y1, cx = 0.0f, cy = 0.0f, hx, hy;
     LnvR2dYuvInst_ yuv;
     if (it->draw_kind == LNV_R2D_DRAW_PATH || it->draw_kind == LNV_R2D_DRAW_RUN) {
@@ -1730,13 +1743,14 @@ static bool r2d_replay_sees(const LnvRender2D *r, LnvR2dDrawItem_ *it, const Lnv
         y1 = cy + y1;
     }
     /* Written so that NaN counts as visible; one pixel for rounding. */
-    return !(x1 + dx < -1.0f || y1 + dy < -1.0f || x0 + dx > (float)replay->width + 1.0f || y0 + dy > (float)replay->height + 1.0f);
+    return !(x1 + dx < c0 - 1.0f || y1 + dy < c1 - 1.0f || x0 + dx > c2 + 1.0f || y0 + dy > c3 + 1.0f);
 }
 
-bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay)
+bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay,
+                           const LnvR2dReplaySeg_ *seg)
 {
     uint32_t unused[4];
-    return r2d_replay_scissor(replay, from, it->scissor, unused) && r2d_replay_sees(r, it, from, replay);
+    return r2d_replay_scissor(replay, from, it->scissor, seg, unused) && r2d_replay_sees(r, it, from, replay, seg);
 }
 
 /* What fits into one lnv_gpu_frame_alloc is limited. Not what fits into a frame: 128 MiB of instances and of vertices in a part. */
@@ -1765,7 +1779,7 @@ static LnvResult r2d_alloc_parts(LnvRender2D *r, uint32_t total, uint32_t part, 
 
 /* Draw items [first, end), recorded for pass `from`, into the open render pass `into`: the same one, or a replay. */
 static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, const LnvR2dPass_ *from,
-                           const LnvR2dPass_ *into, const LnvGpuTransient *fp)
+                           const LnvR2dPass_ *into, const LnvR2dReplaySeg_ *seg, const LnvGpuTransient *fp)
 {
     int pfi = lnv_r2d_target_format_index_(into->format);
     LnvRender2D *r = x->r;
@@ -1786,7 +1800,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
     i = first;
     while (i < end) {
         LnvR2dDrawItem_ *head = &x->items[i];
-        if (head->draw_kind == LNV_R2D_DRAW_NOTHING || (from != into && !r2d_replay_sees(r, head, from, into))) {
+        if (head->draw_kind == LNV_R2D_DRAW_NOTHING || (from != into && !r2d_replay_sees(r, head, from, into, seg))) {
             ++i;
             continue;
         }
@@ -1821,7 +1835,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
                 ++j;
             }
             next = j;
-            while (from != into && j > i + 1u && !r2d_replay_sees(r, &x->items[j - 1u], from, into)) {
+            while (from != into && j > i + 1u && !r2d_replay_sees(r, &x->items[j - 1u], from, into, seg)) {
                 --j;
                 if (head->draw_kind == LNV_R2D_DRAW_PATH) batch_path_verts -= x->items[j].path_vtx_count;
             }
@@ -1829,7 +1843,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
 
         if (from == into) {
             memcpy(scissor, head->scissor, sizeof(scissor));
-        } else if (!r2d_replay_scissor(into, from, head->scissor, scissor)) {
+        } else if (!r2d_replay_scissor(into, from, head->scissor, seg, scissor)) {
             i = next;
             continue;
         }
@@ -2227,6 +2241,12 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             pass_item_off[pidx] = running;
             running += r->passes[pidx].item_count;
         }
+        for (i = 1u; i < r->pass_count; ++i) {
+            if (r->passes[i].active && r->passes[i].replay_only) {
+                pass_item_off[i] = running;
+                running += r->passes[i].item_count;
+            }
+        }
         exec_count = running;
         if (exec_count > 0u) {
             sorted = (LnvR2dDrawItem_ *)lnv_arena_alloc(&r->frame_arena, (size_t)exec_count * sizeof(LnvR2dDrawItem_),
@@ -2335,8 +2355,10 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
         }
         for (i = 0u; p->replay != NULL && i < p->replay->count; ++i) {
-            const LnvR2dPass_ *from = &r->passes[p->replay->segs[i].pass];
-            res = r2d_frame_params(r, p, p->origin_x - from->origin_x, p->origin_y - from->origin_y,
+            const LnvR2dReplaySeg_ *seg = &p->replay->segs[i];
+            const LnvR2dPass_ *from = &r->passes[seg->pass];
+            res = r2d_frame_params(r, p, p->origin_x - from->origin_x + seg->shift_x,
+                                   p->origin_y - from->origin_y + seg->shift_y,
                                    &p->replay->segs[i].fp, &stats.upload_bytes);
             if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
         }
@@ -2433,13 +2455,14 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
                 stats.texture_binds++;
             }
             for (i = 0u; p->replay != NULL && i < p->replay->count; ++i) {
-                uint32_t from = p->replay->segs[i].pass;
-                r2d_draw_items(&exec, pass_item_off[from], pass_item_off[from] + p->replay->segs[i].item_count,
-                               &r->passes[from], p, &p->replay->segs[i].fp);
+                const LnvR2dReplaySeg_ *seg = &p->replay->segs[i];
+                uint32_t from = seg->pass;
+                r2d_draw_items(&exec, pass_item_off[from], pass_item_off[from] + seg->item_count,
+                               &r->passes[from], p, seg, &seg->fp);
             }
 #endif
             if (p->item_count > 0u) {
-                r2d_draw_items(&exec, pass_item_off[pidx], pass_item_off[pidx] + p->item_count, p, p, &fp_trs[pidx]);
+                r2d_draw_items(&exec, pass_item_off[pidx], pass_item_off[pidx] + p->item_count, p, p, NULL, &fp_trs[pidx]);
             }
         }
         lnv_gpu_cmd_end_render_pass(use_cmd);
