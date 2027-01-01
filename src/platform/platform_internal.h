@@ -613,6 +613,8 @@ LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id
                                              size_t sun_path_cap, char *out_path, size_t out_cap);
 bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap);
 void lnv_si_set_destroy_delay_for_test_(uint32_t delay_ms);
+void lnv_si_set_assembly_timeout_for_test_(uint32_t timeout_ms);
+void lnv_si_ingest_for_test_(LnvSingleInstance *inst, LnvSiMsg_ *msg);
 typedef LnvResult (*LnvSiTestSendFn_)(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns);
 LnvResult lnv_si_forward_batched_for_test_(LnvContext *ctx, const LnvAllocator *a, uint32_t sender_pid,
                                            int argc, const char *const *argv,
