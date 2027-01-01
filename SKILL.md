@@ -1186,7 +1186,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `ext_svg` | `lunivect/ext/svg.h` | 3 | 4 |
 | `ext_viewport3d` | `lunivect/ext/viewport3d.h` | 9 | 3 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
-| `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 111 | 104 |
+| `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 113 | 105 |
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 32 | 29 |
 | `inspect` | `lunivect/inspect.h` | 1 | 2 |
 | `layout` | `lunivect/layout.h` | 22 | 12 |
