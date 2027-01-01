@@ -1,6 +1,6 @@
 /*
  * Lunivect App - tests: controls that are dragged from one window of a program to another one, and out of all of them, with the mouse of a Mac
- * (RFC-0040 section 6.2). A panel of a DockSpace becomes a window where it is let go, and goes back when it is dropped there.
+ * (RFC-0040 section 6.2); and the tab of a DockSpace, which becomes a window where it is let go and goes back from there (RFC-0023 section 2.7).
  * SPDX-License-Identifier: MIT
  *
  * They move the mouse, so they only run with LNV_TEST_MOUSE=1: on a machine without a person.
@@ -13,6 +13,7 @@
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,8 +31,7 @@ typedef struct AmFx {
     LnvNode card, dock, box[2];
     char log[512];
     LnvVec2 let_go;
-    uint32_t overs, frames;
-    bool floats;                         /* what the program does when the card is let go outside */
+    uint32_t overs, frames, layouts;
 } AmFx;
 
 static void am_note(AmFx *f, const char *what)
@@ -65,11 +65,8 @@ static void am_on_drop(LnvUi *ui, LnvUiEvent *ev, void *user)
     AmFx *f = (AmFx *)user;
     const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
     char text[96];
-    bool floating = false;
     (void)snprintf(text, sizeof(text), "drop%d(%s %s)", ui == f->ui[1] ? 1 : 0, a->type, am_action(a->action));
     am_note(f, text);
-    LNV_CHECK_OK(lnv_dock_space_is_floating(f->ui[0], f->dock, "cards", &floating));
-    if (ui == f->ui[0] && floating) LNV_CHECK_OK(lnv_dock_space_dock_panel(ui, f->dock, "cards", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
 }
 
 static void am_on_finish(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -80,9 +77,14 @@ static void am_on_finish(LnvUi *ui, LnvUiEvent *ev, void *user)
     f->let_go = a->position;
     (void)snprintf(text, sizeof(text), "finish(%s%s%s)", am_action(a->action), a->cancelled ? " cancelled" : "", a->outside ? " outside" : "");
     am_note(f, text);
-    if (f->floats && a->outside && !a->cancelled) {
-        LNV_CHECK_OK(lnv_dock_space_float_panel(ui, f->dock, "cards", lnv_rect(a->position.x, a->position.y, 120.0f, 90.0f)));
-    }
+    LNV_UNUSED(ui);
+}
+
+static void am_on_layout(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((AmFx *)user)->layouts += 1u;
 }
 
 static uint32_t am_frames(const AmFx *f)
@@ -103,7 +105,7 @@ static void am_run(AmFx *f, int ms)
     }
 }
 
-static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
+static void am_hand(AmFx *f, double x0, double y0, double x1, double y1)
 {
     MacPath path = {0};
     pthread_t hand;
@@ -114,7 +116,7 @@ static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
     path.y1 = y1;
     path.hold_ms = 200;
     f->log[0] = '\0';
-    f->overs = 0u;
+    f->overs = f->layouts = 0u;
     before = am_frames(f);
     f->let_go.x = f->let_go.y = -1.0f;
     LNV_CHECK(pthread_create(&hand, NULL, mac_hand, &path) == 0);
@@ -122,6 +124,11 @@ static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
     (void)pthread_join(hand, NULL);
     f->frames = am_frames(f) - before;
     am_run(f, 900);
+}
+
+static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
+{
+    am_hand(f, x0, y0, x1, y1);
     if (strstr(f->log, "finish") == NULL) {
         mac_say_who("the drag has not ended; from", x0, y0);
         mac_say_who("to", x1, y1);
@@ -210,6 +217,7 @@ static bool am_open(AmFx *f)
             LNV_CHECK_OK(lnv_node_set_length(f->ui[0], f->dock, LNV_PROP_WIDTH, lnv_length_dp(130.0f)));
             LNV_CHECK_OK(lnv_node_set_length(f->ui[0], f->dock, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
             LNV_CHECK_OK(lnv_node_append(f->ui[0], row, f->dock));
+            LNV_CHECK_OK(lnv_node_on(f->ui[0], f->dock, LNV_UI_EVENT_LAYOUT_CHANGE, 0u, am_on_layout, f, NULL));
             pd.panel_id = "cards";
             pd.content = f->card;
             LNV_CHECK_OK(lnv_dock_space_add_panel(f->ui[0], f->dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
@@ -241,13 +249,16 @@ static void test_macos_drag(void)
         LNV_CHECK(strcmp(f.log, "start drop1(app/card move) finish(move)") == 0);
         LNV_CHECK(f.overs > 0u && f.frames > 20u);
 
-        f.floats = true;
         am_drag(&f, 240, 480, 300, 250);                      /* to where no window is */
         printf("  outside: %s at %.0f %.0f, %u frames\n", f.log, (double)f.let_go.x, (double)f.let_go.y, f.frames);
         LNV_CHECK(strcmp(f.log, "start finish(none outside)") == 0);
         LNV_CHECK(f.let_go.x > 98.0f && f.let_go.x < 102.0f && f.let_go.y > 318.0f && f.let_go.y < 322.0f);      /* 300 - 200, and 570 - 250 */
+
+        /* The tab, which is 130 wide and as high as 542..570: a window, with the pointer at the same place of the tab. */
+        am_hand(&f, 230, 558, 300, 250);
         LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui[0], f.dock, "cards", &floating));
-        LNV_CHECK(floating);
+        printf("  the tab outside: %s, onLayoutChange %u times; \"%s\"\n", floating ? "floats" : "does not float", f.layouts, f.log);
+        LNV_CHECK(floating && f.layouts == 1u && f.log[0] == '\0');
         for (w = lnv_app_platform(f.app)->windows; w != NULL; w = w->next) {
             if (w != lnv_window_platform(f.w[0]) && w != lnv_window_platform(f.w[1])) out = am_ns(w);
         }
@@ -255,7 +266,7 @@ static void test_macos_drag(void)
         if (out != nil) {
             const NSRect c = [out convertRectToScreen:out.contentView.frame];
             printf("  the new window: %.0f %.0f, %.0f x %.0f\n", c.origin.x, c.origin.y, c.size.width, c.size.height);
-            [out orderFrontRegardless];
+            LNV_CHECK(fabs(c.origin.x - 270) < 2 && fabs(NSMaxY(c) - 262) < 2 && c.size.width == 130 && c.size.height == 150);
             if (mac_may_look()) {
                 img = mac_look(c);
                 px = mac_pixel(img, 0.3, 0.5);
@@ -263,16 +274,13 @@ static void test_macos_drag(void)
                 LNV_CHECK(px.r > 180 && px.g > 80 && px.g < 120 && px.b < 80);
                 CGImageRelease(img);
             }
-            am_click(&f, NSMaxX(c) - 5, c.origin.y + 5);
-            am_drag(&f, c.origin.x + 30, c.origin.y + c.size.height / 2, 360, 480);
-            printf("  back: %s; over %u\n", f.log, f.overs);
-            LNV_CHECK(strcmp(f.log, "start drop0(app/card move) finish(move)") == 0);
+            am_hand(&f, c.origin.x + 30, NSMaxY(c) - 12, 265, 480);      /* and back: nothing else is in the first window */
             LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui[0], f.dock, "cards", &floating));
-            LNV_CHECK(!floating);
+            printf("  the tab back: %s, onLayoutChange %u times\n", floating ? "floats" : "does not float", f.layouts);
+            LNV_CHECK(!floating && f.layouts == 1u);
         }
 
         /* The window that the card comes from is quit in the middle of it: nothing waits for the mouse. */
-        f.floats = false;
         am_click(&f, 370, 440);
         {
             MacPath path = {0};
