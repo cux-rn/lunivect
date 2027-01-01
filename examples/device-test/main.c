@@ -1144,7 +1144,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
 #endif
     dt_first_size();
     if (dt.self_test) {
-        dt_report_line(&dt.report, "自检开始：%s，%s", by_file ? "有一个文件叫 self-test" : "启动参数", dt.hold ? "每页等着拍照" : "不等任何人");
+        dt_report_line(&dt.report, "自检开始：%s，%s", by_file ? "有一个文件叫 self-test" : dt.stays ? "双击打开" : "启动参数", dt.hold ? "每页等着拍照" : "不等任何人");
         dt.wait_ms = 100u;
         r = lnv_semaphore_init(&dt.stepped, 0u);
         if (r == LNV_OK) r = lnv_thread_create(lnv_default_allocator(), dt_step_thread, NULL, "self-test", &dt.thread);

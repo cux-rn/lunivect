@@ -271,7 +271,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
             target_sources(device-test PRIVATE device-test/desk_program.c device-test/device_other.c)
         endif()
         if(APPLE AND NOT IOS)
-            # tools/macos/package_app.py makes the application for somebody with a Mac of it.
+            # tools/macos/package_mac.py makes the application for somebody with a Mac of it.
             target_sources(device-test PRIVATE device-test/device_macos.m device-test/device_apple.m device-test/film_apple.m)
             set_source_files_properties(device-test/device_macos.m device-test/device_apple.m device-test/film_apple.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
             target_link_libraries(device-test PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics"
