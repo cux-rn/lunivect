@@ -1018,8 +1018,9 @@ void lnv_r2d_kept_mesh_(const LnvR2dKeep_ *k, LnvR2dTessMesh_ *out_mesh);   /* f
  * row LNV_R2D_WAVE_TOP(width). `width`: of the stroke, 1 to LNV_R2D_WAVE_WIDTH_MOST pixels. NULL: there is no room for it now. */
 #define LNV_R2D_WAVE_W 256
 #define LNV_R2D_WAVE_FRACTIONS 32
-#define LNV_R2D_WAVE_WIDTH_MOST 16.0f
+#define LNV_R2D_WAVE_WIDTH_MOST 16
 #define LNV_R2D_WAVE_TOP(width) ((int32_t)ceilf(1.5f * (width)))
+#define LNV_R2D_WAVE_HIGH_MOST (3 * LNV_R2D_WAVE_WIDTH_MOST + 1) /* 2 * LNV_R2D_WAVE_TOP(the widest) + 1 */
 const LnvR2dKeptShape_ *lnv_r2d_kept_wave_(LnvRender2D *r, float width, int32_t part, uint32_t at, uint32_t down);
 /* LnvCanvas::waves */
 bool lnv_r2d_wave_strips_(LnvCanvas *canvas, const LnvRect *r, double line_left, float width, const LnvPaint *paint);
