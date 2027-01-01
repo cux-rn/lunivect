@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Fixed: on Windows the modules of Media Foundation stay loaded until the program ends. `mfreadwrite.dll` was unloaded with the last decoder, while a thread of the system could still be in it (KI-1256).
 - Fixed: a program crashed, or its memory was overwritten, when a screen reader set the value of a widget of the application that says it is a list of tabs (KI-2308).
 - Fixed, iOS: a file that another program opens with this one, and an address of its own, come as `LNV_EVENT_OPEN_FILES`, also when that is what starts the program (KI-2289).
 - Fixed: memory that one large picture needed on its way to the GPU is given back after a second of drawing; until now a program kept 64 to 128 MB for a 4K photograph until it ended (KI-2307).

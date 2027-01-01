@@ -109,8 +109,8 @@ static bool win_mf_open_(WinMfRuntime_ *rt)
     HRESULT hr;
     memset(rt, 0, sizeof(*rt));
 
-    rt->h_mfplat = LoadLibraryExW(L"mfplat.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    rt->h_mfreadwrite = LoadLibraryExW(L"mfreadwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    rt->h_mfplat = (HMODULE)lnv_media_mf_module_(L"mfplat.dll");
+    rt->h_mfreadwrite = (HMODULE)lnv_media_mf_module_(L"mfreadwrite.dll");
     if (rt->h_mfplat == NULL || rt->h_mfreadwrite == NULL) {
         goto fail;
     }
