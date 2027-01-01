@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Fixed, iOS: a file that another program opens with this one, and an address of its own, come as `LNV_EVENT_OPEN_FILES`, also when that is what starts the program (KI-2289).
 - Fixed: memory that one large picture needed on its way to the GPU is given back after a second of drawing; until now a program kept 64 to 128 MB for a 4K photograph until it ended (KI-2307).
 - Windows on ARM64 (`T7-WIN-01`, experimental; it has run on GitHub's Windows 11 on ARM, a virtual machine, never on a real computer): the same sources with MSVC and clang-cl, the package with the static and the shared libraries, and `lib/pkgconfig/lunivect.pc` for the shared one. Direct3D 11 and 12 with the software renderer; Vulkan is built and has not run there, for lack of a driver.
 - Resampling between 44.1 and 48 kHz is three times as fast on every ARM processor; until now only x64 had vector instructions for it.
