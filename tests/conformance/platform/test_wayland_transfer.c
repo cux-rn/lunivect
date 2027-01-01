@@ -360,6 +360,11 @@ typedef struct TWlSrvSurf {
     uint32_t committed_alpha_mult;
     bool pending_alpha_dirty;
     uint32_t alpha_committed_calls;
+    /* wp_viewporter & wp_fractional_scale_v1 (T5-REF-13) */
+    struct wl_resource *viewport_res;
+    struct wl_resource *frac_scale_res;
+    int32_t viewport_dst_w;
+    int32_t viewport_dst_h;
 } TWlSrvSurf;
 
 typedef struct TWlSrvRegion {
@@ -393,7 +398,9 @@ typedef enum TWlSrvCmdKind {
     TWL_CMD_RESIZE_CONFIGURE,
     TWL_CMD_DRAG_SEND_MIME,
     TWL_CMD_DRAG_ACTION_AND_DROP,
-    TWL_CMD_DRAG_OWN_ENTER
+    TWL_CMD_DRAG_OWN_ENTER,
+    TWL_CMD_FRACTIONAL_SCALE,
+    TWL_CMD_POINTER_MOTION
 } TWlSrvCmdKind;
 
 typedef struct TWlSrvCmd {
@@ -481,6 +488,10 @@ typedef struct TWlSrv {
     uint32_t alpha_get_surface_calls;
     uint32_t alpha_set_mult_calls;
     uint32_t last_alpha_mult;
+    /* wp_viewporter + wp_fractional_scale_manager_v1 diagnostics (T5-REF-13) */
+    bool advertise_fractional_scale;
+    uint32_t frac_get_calls;
+    uint32_t viewport_get_calls;
 
     /* Pending command from test thread */
     TWlSrvCmd cmd;
@@ -1566,6 +1577,157 @@ static void twl_srv_bind_alpha_(struct wl_client *c, void *data, uint32_t ver, u
     if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_alpha_mgr_impl_, s, NULL);
 }
 
+/* ---- wp_viewporter & wp_fractional_scale_manager_v1 server implementation (T5-REF-13) -------- */
+
+static const TWlInterface twl_viewport_iface_;
+static const TWlInterface *twl_viewporter_get_types_[2] = {&twl_viewport_iface_, NULL}; /* [1] = wl_surface */
+
+static const TWlMessage twl_viewporter_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"get_viewport", "no", twl_viewporter_get_types_},
+};
+static const TWlInterface twl_viewporter_iface_ = {
+    "wp_viewporter", 1, 2, twl_viewporter_reqs_, 0, NULL
+};
+
+static const TWlMessage twl_viewport_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"set_source", "ffff", twl_null_types_},
+    {"set_destination", "ii", twl_null_types_},
+};
+static const TWlInterface twl_viewport_iface_ = {
+    "wp_viewport", 1, 3, twl_viewport_reqs_, 0, NULL
+};
+
+static void twl_srv_vp_set_source_(struct wl_client *c, struct wl_resource *r,
+                                   twl_fixed_t x, twl_fixed_t y, twl_fixed_t w, twl_fixed_t h)
+{
+    (void)c; (void)r; (void)x; (void)y; (void)w; (void)h;
+}
+
+static void twl_srv_vp_set_dest_(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *surf_res = (struct wl_resource *)s->api.resource_get_user_data(r);
+    TWlSrvSurf *sf = twl_srv_find_surf_(s, surf_res);
+    (void)c;
+    if (sf != NULL) {
+        sf->viewport_dst_w = w;
+        sf->viewport_dst_h = h;
+    }
+}
+
+static void twl_srv_vp_destroy_cb_(struct wl_resource *r)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *surf_res = (struct wl_resource *)s->api.resource_get_user_data(r);
+    TWlSrvSurf *sf = twl_srv_find_surf_(s, surf_res);
+    if (sf != NULL && sf->viewport_res == r) sf->viewport_res = NULL;
+}
+
+typedef struct TWlSrvVpImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*set_source)(struct wl_client *, struct wl_resource *, twl_fixed_t, twl_fixed_t, twl_fixed_t, twl_fixed_t);
+    void (*set_destination)(struct wl_client *, struct wl_resource *, int32_t, int32_t);
+} TWlSrvVpImpl;
+static const TWlSrvVpImpl twl_srv_vp_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_vp_set_source_, twl_srv_vp_set_dest_
+};
+
+static void twl_srv_viewporter_get_(struct wl_client *c, struct wl_resource *r,
+                                    uint32_t id, struct wl_resource *surface)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *vr = s->api.resource_create(c, &twl_viewport_iface_, 1, id);
+    TWlSrvSurf *sf = twl_srv_find_surf_(s, surface);
+    (void)r;
+    s->viewport_get_calls++;
+    if (vr != NULL) {
+        s->api.resource_set_implementation(vr, &twl_srv_vp_impl_, surface, twl_srv_vp_destroy_cb_);
+        if (sf != NULL) sf->viewport_res = vr;
+    }
+}
+
+typedef struct TWlSrvViewporterImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*get_viewport)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+} TWlSrvViewporterImpl;
+static const TWlSrvViewporterImpl twl_srv_viewporter_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_viewporter_get_
+};
+
+static void twl_srv_bind_viewporter_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, &twl_viewporter_iface_, 1, id);
+    (void)ver;
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_viewporter_impl_, s, NULL);
+}
+
+static const TWlInterface twl_frac_scale_iface_;
+static const TWlInterface *twl_frac_mgr_get_types_[2] = {&twl_frac_scale_iface_, NULL}; /* [1] = wl_surface */
+
+static const TWlMessage twl_frac_mgr_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"get_fractional_scale", "no", twl_frac_mgr_get_types_},
+};
+static const TWlInterface twl_frac_mgr_iface_ = {
+    "wp_fractional_scale_manager_v1", 1, 2, twl_frac_mgr_reqs_, 0, NULL
+};
+
+static const TWlMessage twl_frac_scale_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+};
+static const TWlMessage twl_frac_scale_evs_[] = {
+    {"preferred_scale", "u", twl_null_types_},
+};
+static const TWlInterface twl_frac_scale_iface_ = {
+    "wp_fractional_scale_v1", 1, 1, twl_frac_scale_reqs_, 1, twl_frac_scale_evs_
+};
+
+static void twl_srv_frac_destroy_cb_(struct wl_resource *r)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *surf_res = (struct wl_resource *)s->api.resource_get_user_data(r);
+    TWlSrvSurf *sf = twl_srv_find_surf_(s, surf_res);
+    if (sf != NULL && sf->frac_scale_res == r) sf->frac_scale_res = NULL;
+}
+
+typedef struct TWlSrvFracImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+} TWlSrvFracImpl;
+static const TWlSrvFracImpl twl_srv_frac_impl_ = {twl_srv_noop_destroy_};
+
+static void twl_srv_frac_mgr_get_(struct wl_client *c, struct wl_resource *r,
+                                  uint32_t id, struct wl_resource *surface)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *fr = s->api.resource_create(c, &twl_frac_scale_iface_, 1, id);
+    TWlSrvSurf *sf = twl_srv_find_surf_(s, surface);
+    (void)r;
+    s->frac_get_calls++;
+    if (fr != NULL) {
+        s->api.resource_set_implementation(fr, &twl_srv_frac_impl_, surface, twl_srv_frac_destroy_cb_);
+        if (sf != NULL) sf->frac_scale_res = fr;
+    }
+}
+
+typedef struct TWlSrvFracMgrImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*get_fractional_scale)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+} TWlSrvFracMgrImpl;
+static const TWlSrvFracMgrImpl twl_srv_frac_mgr_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_frac_mgr_get_
+};
+
+static void twl_srv_bind_frac_mgr_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, &twl_frac_mgr_iface_, 1, id);
+    (void)ver;
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_frac_mgr_impl_, s, NULL);
+}
+
 /* ---- Server thread & synchronous test-command dispatcher ------------------------------------- */
 
 static struct wl_resource *twl_srv_first_toplevel_surf_(const TWlSrv *s)
@@ -1850,6 +2012,34 @@ static void twl_srv_run_cmd_(TWlSrv *s, const TWlSrvCmd *cmd)
                 }
             }
         }
+    } else if (cmd->kind == TWL_CMD_FRACTIONAL_SCALE) {
+        for (i = 0u; i < s->surf_count; ++i) {
+            if (s->surfs[i].frac_scale_res != NULL) {
+                s->api.resource_post_event(s->surfs[i].frac_scale_res, 0u /* preferred_scale */, cmd->action);
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_POINTER_MOTION) {
+        /* x, y passed in 24.8 fixed-point units directly so fractional DIP coordinates can be tested. */
+        struct wl_resource *surf = twl_srv_first_toplevel_surf_(s);
+        if (surf != NULL) {
+            struct wl_client *cli = s->api.resource_get_client(surf);
+            uint32_t ser = s->api.display_next_serial(s->dpy);
+            for (i = 0u; i < s->ptr_count; ++i) {
+                if (s->ptrs[i] != NULL && s->api.resource_get_client(s->ptrs[i]) == cli) {
+                    if (s->ptr_entered_surf != surf) {
+                        if (s->ptr_entered_surf != NULL) {
+                            s->api.resource_post_event(s->ptrs[i], 1u /* leave */, ser, s->ptr_entered_surf);
+                        }
+                        s->api.resource_post_event(s->ptrs[i], 0u /* enter */, ser, surf,
+                                                   (twl_fixed_t)cmd->x, (twl_fixed_t)cmd->y);
+                    }
+                    s->api.resource_post_event(s->ptrs[i], 2u /* motion */, 200u + cmd->action,
+                                               (twl_fixed_t)cmd->x, (twl_fixed_t)cmd->y);
+                    s->api.resource_post_event(s->ptrs[i], 5u /* frame */);
+                }
+            }
+            s->ptr_entered_surf = surf;
+        }
     }
     s->api.display_flush_clients(s->dpy);
 }
@@ -1900,13 +2090,15 @@ static void twl_srv_exec_(TWlSrv *s, TWlSrvCmd cmd)
     pthread_mutex_unlock(&s->mu);
 }
 
-static bool twl_srv_start_opts_(TWlSrv *s, bool no_seat, bool advertise_activation, bool advertise_alpha_modifier)
+static bool twl_srv_start_full_(TWlSrv *s, bool no_seat, bool advertise_activation,
+                                bool advertise_alpha_modifier, bool advertise_fractional_scale)
 {
     static uint32_t seq = 0u;
     memset(s, 0, sizeof(*s));
     s->no_seat = no_seat;
     s->advertise_activation = advertise_activation;
     s->advertise_alpha_modifier = advertise_alpha_modifier;
+    s->advertise_fractional_scale = advertise_fractional_scale;
     s->wake_pipe[0] = s->wake_pipe[1] = -1;
     s->probe_send_read_fd = -1;
     s->drag_send_read_fd = -1;
@@ -1915,6 +2107,8 @@ static bool twl_srv_start_opts_(TWlSrv *s, bool no_seat, bool advertise_activati
     twl_xdg_tok_serial_types_[1] = s->api.seat_iface;
     twl_xdg_tok_surf_types_[0] = s->api.surface_iface;
     twl_alpha_get_surf_types_[1] = s->api.surface_iface;
+    twl_viewporter_get_types_[1] = s->api.surface_iface;
+    twl_frac_mgr_get_types_[1] = s->api.surface_iface;
     snprintf(s->runtime_dir, sizeof(s->runtime_dir), "/tmp/lnv-wl-test-%d-%u", (int)getpid(), ++seq);
     (void)mkdir(s->runtime_dir, 0700);
     setenv("XDG_RUNTIME_DIR", s->runtime_dir, 1);
@@ -1935,6 +2129,10 @@ static bool twl_srv_start_opts_(TWlSrv *s, bool no_seat, bool advertise_activati
     if (!no_seat) (void)s->api.global_create(s->dpy, s->api.seat_iface, 5, s, twl_srv_bind_seat_);
     if (advertise_activation) (void)s->api.global_create(s->dpy, &twl_xdg_act_iface_, 1, s, twl_srv_bind_act_);
     if (advertise_alpha_modifier) (void)s->api.global_create(s->dpy, &twl_alpha_mgr_iface_, 1, s, twl_srv_bind_alpha_);
+    if (advertise_fractional_scale) {
+        (void)s->api.global_create(s->dpy, &twl_viewporter_iface_, 1, s, twl_srv_bind_viewporter_);
+        (void)s->api.global_create(s->dpy, &twl_frac_mgr_iface_, 1, s, twl_srv_bind_frac_mgr_);
+    }
 
     pthread_mutex_init(&s->mu, NULL);
     pthread_cond_init(&s->cv, NULL);
@@ -1945,6 +2143,11 @@ static bool twl_srv_start_opts_(TWlSrv *s, bool no_seat, bool advertise_activati
         return false;
     }
     return true;
+}
+
+static bool twl_srv_start_opts_(TWlSrv *s, bool no_seat, bool advertise_activation, bool advertise_alpha_modifier)
+{
+    return twl_srv_start_full_(s, no_seat, advertise_activation, advertise_alpha_modifier, false);
 }
 
 static bool twl_srv_start_ex_(TWlSrv *s, bool no_seat, bool advertise_activation)
@@ -5418,6 +5621,167 @@ static void test_wayland_display_color(void)
     twl_srv_stop_(&srv);
 }
 
+/* ---- Wayland wp_fractional_scale_v1 audit (T5-REF-13): 1.25x & 1.5x sizes and pointer coords ---- */
+static void test_wayland_fractional_scale(void)
+{
+    TWlSrv srv;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    LnvEvent ev;
+    int32_t dw = 0, dh = 0, pw = 0, ph = 0;
+    float sc;
+    bool got_scale, got_motion;
+    float ev_scale = 0.0f, mx = -1.0f, my = -1.0f;
+    int i;
+
+    if (!twl_srv_start_full_(&srv, false, false, false, true)) {
+        printf("  SKIP: libwayland-server.so.0 unavailable\n");
+        return;
+    }
+    twl_env_set_(&sv, &srv);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.title = "wl-frac";
+    wd.width = 320;
+    wd.height = 200;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 40u);
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK(srv.viewport_get_calls >= 1u);
+    LNV_CHECK(srv.frac_get_calls >= 1u);
+    pthread_mutex_unlock(&srv.mu);
+
+    /* 1. 1.25x (150/120) on even 320x200 window -> 320x200 DIP, 400x250 px, exact pointer DIP coords. */
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FRACTIONAL_SCALE;
+    cmd.action = 150u;
+    twl_srv_exec_(&srv, cmd);
+
+    got_scale = false;
+    for (i = 0; i < 30 && !got_scale; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_WINDOW_SCALE_CHANGED) {
+                got_scale = true;
+                ev_scale = ev.u.window.scale;
+            }
+        }
+        if (!got_scale) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_scale);
+    LNV_CHECK(fabsf(ev_scale - 1.25f) < 0.01f);
+    sc = lnv_platform_window_content_scale(w);
+    LNV_CHECK(fabsf(sc - 1.25f) < 0.01f);
+    lnv_platform_window_size(w, &dw, &dh);
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK_EQ_INT(dw, 320);
+    LNV_CHECK_EQ_INT(dh, 200);
+    LNV_CHECK_EQ_INT(pw, 400);
+    LNV_CHECK_EQ_INT(ph, 250);
+
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_POINTER_MOTION;
+    cmd.x = 120 * 256 + 128; /* 120.5 DIP */
+    cmd.y = 80 * 256 + 64;   /* 80.25 DIP */
+    cmd.action = 1u;
+    twl_srv_exec_(&srv, cmd);
+
+    got_motion = false;
+    for (i = 0; i < 30 && !got_motion; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_POINTER_MOVE) {
+                got_motion = true;
+                mx = ev.u.pointer.x;
+                my = ev.u.pointer.y;
+            }
+        }
+        if (!got_motion) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_motion);
+    LNV_CHECK(fabsf(mx - 120.5f) < 0.05f);
+    LNV_CHECK(fabsf(my - 80.25f) < 0.05f);
+
+    /* 2. 1.5x (180/120) on even 320x200 window -> 320x200 DIP, 480x300 px, exact pointer DIP coords. */
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FRACTIONAL_SCALE;
+    cmd.action = 180u;
+    twl_srv_exec_(&srv, cmd);
+
+    got_scale = false;
+    for (i = 0; i < 30 && !got_scale; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_WINDOW_SCALE_CHANGED) {
+                got_scale = true;
+                ev_scale = ev.u.window.scale;
+            }
+        }
+        if (!got_scale) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_scale);
+    LNV_CHECK(fabsf(ev_scale - 1.5f) < 0.01f);
+    sc = lnv_platform_window_content_scale(w);
+    LNV_CHECK(fabsf(sc - 1.5f) < 0.01f);
+    lnv_platform_window_size(w, &dw, &dh);
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK_EQ_INT(dw, 320);
+    LNV_CHECK_EQ_INT(dh, 200);
+    LNV_CHECK_EQ_INT(pw, 480);
+    LNV_CHECK_EQ_INT(ph, 300);
+
+    /* 3. Odd logical size (101x99) at 1.5x -> pixel size 152x149; pointer DIP coords must NOT drift
+     *    from pixel-rounding error in pixel_w / logical_w (152/101 != 1.5). */
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_RESIZE_CONFIGURE;
+    cmd.x = 101;
+    cmd.y = 99;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 50u);
+    lnv_platform_window_size(w, &dw, &dh);
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK_EQ_INT(dw, 101);
+    LNV_CHECK_EQ_INT(dh, 99);
+    LNV_CHECK(pw >= 151 && pw <= 152);
+    LNV_CHECK(ph >= 148 && ph <= 149);
+
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_POINTER_MOTION;
+    cmd.x = 90 * 256; /* 90.0 DIP */
+    cmd.y = 50 * 256; /* 50.0 DIP */
+    cmd.action = 2u;
+    twl_srv_exec_(&srv, cmd);
+
+    got_motion = false;
+    for (i = 0; i < 30 && !got_motion; ++i) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_POINTER_MOVE) {
+                got_motion = true;
+                mx = ev.u.pointer.x;
+                my = ev.u.pointer.y;
+            }
+        }
+        if (!got_motion) lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_motion);
+    LNV_CHECK(fabsf(mx - 90.0f) < 0.05f);
+    LNV_CHECK(fabsf(my - 50.0f) < 0.05f);
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
 LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
     {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
@@ -5434,6 +5798,7 @@ LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.overlay_windows", test_wayland_overlay_windows},
     {"conformance.platform.wayland_transfer.drag_out_offer_and_session", test_wayland_drag_out_offer_and_session},
     {"conformance.platform.wayland_transfer.display_color", test_wayland_display_color},
+    {"conformance.platform.wayland_transfer.fractional_scale", test_wayland_fractional_scale},
 };
 LNV_TEST_SUITE_COUNT(wayland_transfer);
 

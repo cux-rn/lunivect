@@ -174,7 +174,15 @@ static LnvResult lnv_sdl_fail_(const LnvPlatform *p, LnvResult r, const char *wh
 /* Window coordinates per DIP. */
 static float lnv_sdl_coords_per_dip_(SDL_Window *win)
 {
-    float scale = SDL_GetWindowDisplayScale(win), density = SDL_GetWindowPixelDensity(win);
+    float scale, density;
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* On Wayland with SDL_WINDOW_HIGH_PIXEL_DENSITY, SDL window and pointer coordinates are 1:1
+     * surface-local DIP; computing scale / (pixel_w / window_w) drifts on odd widths under
+     * fractional scaling (e.g. 101 DIP * 1.5 -> 152 px => 1.5 / (152/101) != 1.0). */
+    if (lnv_wl_is_wayland_driver_()) return 1.0f;
+#endif
+    scale = SDL_GetWindowDisplayScale(win);
+    density = SDL_GetWindowPixelDensity(win);
     if (!(scale > 0.0f)) scale = 1.0f;
     if (!(density > 0.0f)) density = 1.0f;
     return scale / density;
