@@ -5,6 +5,13 @@
  *
  * Single-inclusion header with zero Wayland/SDL header dependencies (safe in C17, C++17 unity,
  * and single-file amalgamated builds).
+ *
+ * Threading & queue ownership:
+ *   - Platform thread ONLY (default queue NULL, plus sel_queue for set_selection roundtrips and
+ *     hover_queue while a drag is hovering): registry, seat, pointer, keyboard, touch,
+ *     wl_data_device, wl_data_offer, clipboard wl_data_source, clipboard send jobs, incoming DnD.
+ *   - Background drag worker thread ONLY (private drag_queue): outgoing drag wl_data_source and
+ *     its outgoing drag send jobs. Nothing else lives on the worker thread.
  */
 #ifndef LUNIVECT_PLATFORM_WAYLAND_INTERNAL_H
 #define LUNIVECT_PLATFORM_WAYLAND_INTERNAL_H
@@ -92,10 +99,12 @@ typedef struct LnvWlApi_ {
     struct wl_event_queue *(*display_create_queue)(struct wl_display *dpy);
     void (*event_queue_destroy)(struct wl_event_queue *q);
     int (*display_roundtrip_queue)(struct wl_display *dpy, struct wl_event_queue *q);
+    int (*display_dispatch_pending)(struct wl_display *dpy);
     int (*display_dispatch_queue_pending)(struct wl_display *dpy, struct wl_event_queue *q);
     int (*display_flush)(struct wl_display *dpy);
     int (*display_get_fd)(struct wl_display *dpy);
     int (*display_get_error)(struct wl_display *dpy);
+    int (*display_prepare_read)(struct wl_display *dpy);
     int (*display_prepare_read_queue)(struct wl_display *dpy, struct wl_event_queue *q);
     int (*display_read_events)(struct wl_display *dpy);
     void (*display_cancel_read)(struct wl_display *dpy);
@@ -130,7 +139,7 @@ typedef struct LnvWlApi_ {
 
 typedef struct LnvWlDragState_ LnvWlDragState_;
 
-/* Ref-counted wl_data_offer wrapper shared by clipboard and incoming DnD. */
+/* Platform-thread-only ref-counted wl_data_offer wrapper shared by clipboard and incoming DnD. */
 typedef struct LnvWlOffer_ {
     struct wl_data_offer *proxy;
     LnvWlDragState_ *st;
@@ -145,15 +154,15 @@ typedef struct LnvWlOffer_ {
     struct LnvWlOffer_ *next;
 } LnvWlOffer_;
 
-/* Optional drop-in listener hooks registered only when lnv_platform_set_drop_handler is active. */
+/* Optional drop-in listener hooks registered only when lnv_platform_set_drop_handler is active.
+ * Always invoked on the platform thread from lnv_wayland_drag_pump_ (never inside Wayland listeners). */
 typedef struct LnvWlDropHooks_ {
     void *user;
     void (*on_enter)(void *user, uint32_t serial, struct wl_surface *surface,
-                     lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, LnvWlOffer_ *offer);
-    void (*on_motion)(void *user, uint32_t time, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y);
-    void (*on_leave)(void *user);
-    void (*on_drop)(void *user);
-    void (*on_action)(void *user, LnvWlOffer_ *offer, uint32_t dnd_action);
+                     lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, LnvWlOffer_ *offer, uint32_t session_gen);
+    void (*on_motion)(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y);
+    void (*on_leave)(void *user, bool during_drop);
+    void (*on_drop)(void *user, int early_fd, const char *early_wire_mime, bool saw_leave_after_drop);
 } LnvWlDropHooks_;
 
 /* Optional lazy-offer hooks registered only when clipboard_offer_wayland.c is linked/used. */
@@ -170,29 +179,34 @@ void *lnv_sdl_wayland_drag_state_(const LnvPlatform *p);
 
 const LnvWlApi_ *lnv_wl_core_api_(const LnvWlDragState_ *st);
 struct wl_display *lnv_wl_core_display_(const LnvWlDragState_ *st);
-struct wl_event_queue *lnv_wl_core_queue_(const LnvWlDragState_ *st);
+struct wl_event_queue *lnv_wl_core_sel_queue_(const LnvWlDragState_ *st);
 struct wl_data_device_manager *lnv_wl_core_ddm_(const LnvWlDragState_ *st, uint32_t *out_ver);
 struct wl_data_device *lnv_wl_core_ensure_dd_(LnvWlDragState_ *st);
 bool lnv_wl_core_has_seat_and_ddm_(const LnvWlDragState_ *st);
 bool lnv_wl_core_has_focus_serial_(const LnvWlDragState_ *st, uint32_t *out_serial);
-bool lnv_wl_core_worker_running_(const LnvWlDragState_ *st);
 bool lnv_wl_core_is_own_drag_active_(const LnvWlDragState_ *st);
 LnvKeyMods lnv_wl_core_mods_(const LnvWlDragState_ *st);
 LnvWlOffer_ *lnv_wl_core_sel_offer_(const LnvWlDragState_ *st);
-void lnv_wl_core_set_sel_notify_(LnvWlDragState_ *st, void (*fn)(void *user, LnvWlOffer_ *offer), void *user);
 void lnv_wl_core_set_drop_hooks_(LnvWlDragState_ *st, const LnvWlDropHooks_ *hooks);
 void lnv_wl_core_set_keep_dd_(LnvWlDragState_ *st, uint32_t bit, bool on);
-void lnv_wl_core_dispatch_nb_(LnvWlDragState_ *st);
-bool lnv_wl_core_roundtrip_(LnvWlDragState_ *st);
+void lnv_wl_core_dispatch_default_nb_(LnvWlDragState_ *st);
+bool lnv_wl_core_roundtrip_sel_(LnvWlDragState_ *st, struct wl_proxy *move_to_default);
 int lnv_wl_core_add_listener_(const LnvWlApi_ *api, struct wl_proxy *proxy, const void *listener, void *data);
 void lnv_wl_core_destroy_proxy_(const LnvWlApi_ *api, void *proxy, uint32_t destroy_opcode, uint32_t min_ver);
-void lnv_wl_core_enqueue_send_(LnvWlDragState_ *st, int fd, uint8_t *malloc_bytes, size_t len);
+void lnv_wl_core_push_wake_(const LnvWlDragState_ *st);
+void lnv_wl_core_enqueue_clip_send_(LnvWlDragState_ *st, int fd, uint8_t *malloc_bytes, size_t len);
+bool lnv_wl_core_has_clip_sends_(const LnvWlDragState_ *st);
 void lnv_wl_core_offer_ref_(LnvWlOffer_ *o);
 void lnv_wl_core_offer_unref_(LnvWlOffer_ *o);
 void lnv_wl_core_offer_destroy_proxy_(LnvWlOffer_ *o);
 struct wl_data_source *lnv_wl_core_create_source_(LnvWlDragState_ *st);
 void lnv_wl_core_adjust_pending_(LnvWlDragState_ *st, int32_t delta);
 bool lnv_wl_core_make_recv_pipe_(int fds[2]);
+void lnv_wl_core_dnd_set_accept_(LnvWlDragState_ *st, LnvWlOffer_ *offer, uint32_t serial,
+                                 const char *wire_mime, uint32_t wl_acts, uint32_t wl_pref,
+                                 bool own_session);
+void lnv_wl_core_dnd_leave_hover_(LnvWlDragState_ *st, uint32_t session_gen);
+void lnv_wl_core_dnd_finish_offer_(LnvWlDragState_ *st, LnvWlOffer_ *offer, bool accepted);
 LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w, const char *activation_token);
 
 #define LNV_WL_KEEP_DD_CLIP_ (1u << 0)

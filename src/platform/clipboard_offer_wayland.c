@@ -121,7 +121,9 @@ LnvResult lnv_wl_clip_offer_put_(LnvPlatform *p, struct LnvClipOffer_ *o, const 
 {
     LnvResult r = lnv_wl_clip_install_offer_(p, &lnv_wlco_hooks_, o->canon, o->offer.type_count, fn);
     if (r != LNV_OK) return r;
+    /* Install p->clip_offer BEFORE pumping sends that arrived during set_selection's roundtrip. */
     p->clip_offer = o;
+    lnv_wl_clip_pump_(p);
     return LNV_OK;
 }
 
@@ -183,7 +185,7 @@ LnvResult lnv_wl_clip_aside_start_(LnvPlatform *p, struct LnvClipReads_ *reads, 
     }
     lnv_wl_core_set_keep_dd_(st, LNV_WL_KEEP_DD_CLIP_, true);
     (void)lnv_wl_core_ensure_dd_(st);
-    lnv_wl_core_dispatch_nb_(st);
+    lnv_wl_core_dispatch_default_nb_(st);
 
     if (lnv_wl_clip_we_own_(p)) {
         LnvUnixTypeList_ list;

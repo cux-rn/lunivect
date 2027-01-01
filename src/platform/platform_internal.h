@@ -960,6 +960,10 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state);
 void lnv_wayland_drag_pump_(LnvPlatform *p, void *state);
 bool lnv_wayland_drag_supported_(const void *state);
 bool lnv_wayland_drag_has_pending_work_(const void *state);
+bool lnv_wayland_is_hovering_(const void *state);
+void lnv_wayland_hover_pump_(LnvPlatform *p, void *state, int32_t wait_ms);
+void lnv_wayland_wake_pipe_(void *state);
+void lnv_wayland_drain_wake_pipe_(void *state);
 LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                   LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_wayland_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);

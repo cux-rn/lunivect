@@ -93,6 +93,7 @@ typedef struct LnvSdl_ {
     void *sys_prefs_state;
 #if defined(__linux__) && !defined(__ANDROID__)
     void *dbus_state;                  /* shared LnvLinuxDBus_ for system_prefs + MPRIS2 */
+    bool is_wayland;
 #endif
     void *drag_state;                  /* Cocoa / X11 / Wayland outgoing drag state */
     void *app_menu_state;
@@ -575,6 +576,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
 #endif
     ev.timestamp_ns = lnv_sdl_time_(p, e->common.timestamp);
     if (e->type == s->wake_type) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (s->is_wayland) lnv_wayland_drain_wake_pipe_(s->drag_state);
+#endif
         p->woken = true;
         return;
     }
@@ -1099,6 +1103,17 @@ static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
                 }
             }
             if (short_wait && (ms < 0 || ms > 20)) ms = 20;
+#if defined(__linux__) && !defined(__ANDROID__)
+            if (lnv_sdl_(p)->is_wayland && lnv_wayland_is_hovering_(lnv_sdl_(p)->drag_state)) {
+                int32_t hms = (ms < 0 || ms > 20) ? 20 : ms;
+                lnv_wayland_hover_pump_(p, lnv_sdl_(p)->drag_state, hms);
+                while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+                lnv_sdl_pump_drag_and_prefs_(p);
+                if (!lnv_platform_queue_empty_(p) || p->woken) break;
+                if (has_deadline && lnv_time_now_ns() >= deadline) break;
+                continue;
+            }
+#endif
             if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
             while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
             lnv_sdl_pump_drag_and_prefs_(p);
@@ -1108,6 +1123,11 @@ static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
         }
         return;
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (lnv_sdl_(p)->is_wayland && lnv_wayland_is_hovering_(lnv_sdl_(p)->drag_state)) {
+        lnv_wayland_hover_pump_(p, lnv_sdl_(p)->drag_state, 0);
+    }
+#endif
     while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
     lnv_sdl_pump_drag_and_prefs_(p);
 }
@@ -1121,6 +1141,8 @@ static void lnv_sdl_wake(LnvPlatform *p)
     (void)SDL_PushEvent(&e);   /* thread-safe */
 #if defined(_WIN32)
     if (s->wake_event != NULL) (void)SetEvent(s->wake_event);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (s->is_wayland) lnv_wayland_wake_pipe_(s->drag_state);
 #endif
 }
 
@@ -3954,6 +3976,7 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
             if (drv != NULL && strcmp(drv, "x11") == 0) {
                 s->drag_state = lnv_x11_drag_init_(p, first);
             } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+                s->is_wayland = true;
                 s->drag_state = lnv_wayland_drag_init_(p, first);
             }
         }

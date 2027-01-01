@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: MIT
  *
  * Linked ONLY when lnv_platform_set_drop_handler() is called (zero-linked from hello-ui).
- * Reuses drag_out_wayland.c's shared wl_data_device & offer tracking, disables SDL's legacy
- * DROP events while installed, re-answers wl_data_offer.accept + set_actions AFTER SDL on
- * every enter/motion, enforces COPY-only for external files, reads drop pipes non-blockingly,
- * and strictly prevents post-finish or unaccepted-finish protocol errors.
+ * Consumes drag_out_wayland.c's unified platform-thread hover-queue engine (where wl_data_offer.receive
+ * is already sent and flushed in wl_data_device.drop BEFORE SDL destroys its offer), translates
+ * events to LnvDropInput/LnvDropReply, uses the compositor's final negotiated dnd_action as DROP
+ * proposed, and reports LNV_ERR_IO if a cancelled source yields 0 bytes.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #  define _GNU_SOURCE 1
@@ -37,6 +37,7 @@ typedef struct LnvWlDropIn_ {
     bool hooks_installed;
 
     LnvWlDropPhase_ phase;
+    uint32_t session_gen;
     uint32_t enter_serial;
     uint64_t target_wid;
     LnvVec2 last_pos;
@@ -46,9 +47,11 @@ typedef struct LnvWlDropIn_ {
     bool is_own_drag;
     LnvDragAction last_allowed;
     LnvDragAction last_proposed;
+    LnvDragAction drop_proposed;    /* compositor's final dnd_action snapshotted at DROP */
     LnvDragAction accepted_action;
     uint32_t accepted_type;
     bool accepted;
+    bool saw_leave_after_drop;
 
     int fetch_fd;
     uint32_t fetch_type_idx;
@@ -87,15 +90,6 @@ static LnvPlatformWindow *lnv_wli_find_window_by_id_(LnvPlatform *p, uint64_t wi
     return NULL;
 }
 
-static void lnv_wli_set_sdl_drops_(bool on)
-{
-    SDL_SetEventEnabled(SDL_EVENT_DROP_BEGIN, on);
-    SDL_SetEventEnabled(SDL_EVENT_DROP_FILE, on);
-    SDL_SetEventEnabled(SDL_EVENT_DROP_TEXT, on);
-    SDL_SetEventEnabled(SDL_EVENT_DROP_POSITION, on);
-    SDL_SetEventEnabled(SDL_EVENT_DROP_COMPLETE, on);
-}
-
 static void *lnv_wli_own_session_(const LnvPlatform *p, const LnvWlDropIn_ *d)
 {
     if (p == NULL || d == NULL || !d->is_own_drag || p->active_drag_payload == NULL) return NULL;
@@ -120,10 +114,12 @@ static void lnv_wli_reset_(LnvWlDropIn_ *d, bool destroy_offer_proxy)
     d->has_files = false;
     d->is_own_drag = false;
     d->accepted = false;
+    d->saw_leave_after_drop = false;
     d->accepted_action = LNV_DRAG_ACTION_NONE;
     d->accepted_type = 0u;
     d->last_allowed = LNV_DRAG_ACTION_NONE;
     d->last_proposed = LNV_DRAG_ACTION_NONE;
+    d->drop_proposed = LNV_DRAG_ACTION_NONE;
     lnv_unix_types_init_(&d->dnd_types);
 }
 
@@ -137,7 +133,7 @@ static LnvDropReply lnv_wli_tell_(LnvPlatform *p, const LnvDropInput *in)
     lnv_platform_call_out_(p, true);
     d->fn(d->user, in, &reply);
     lnv_platform_call_back_(p, true);
-    p->be->wake(p);
+    p->woken = true;
     return reply;
 }
 
@@ -187,10 +183,9 @@ static void lnv_wli_compute_actions_(const LnvWlDropIn_ *d, LnvDragAction *out_a
     *out_proposed = proposed;
 }
 
-static void lnv_wli_send_reply_(LnvWlDropIn_ *d, LnvDragAction allowed, LnvDropReply reply, bool *out_own_moves)
+static void lnv_wli_send_reply_(LnvPlatform *p, LnvWlDropIn_ *d, LnvDragAction allowed,
+                                LnvDropReply reply, bool *out_own_moves)
 {
-    const LnvWlApi_ *api = lnv_wl_core_api_(d->st);
-    LnvWlOffer_ *o = d->offer;
     bool ok = false;
     uint32_t wl_acts = LNV_WL_DND_ACTION_NONE_;
     uint32_t wl_pref = LNV_WL_DND_ACTION_NONE_;
@@ -228,14 +223,8 @@ static void lnv_wli_send_reply_(LnvWlDropIn_ *d, LnvDragAction allowed, LnvDropR
         accept_mime = d->dnd_types.items[reply.type].wire_name;
     }
 
-    if (o != NULL && o->proxy != NULL && !o->finished && api != NULL) {
-        api->proxy_marshal((struct wl_proxy *)o->proxy, LNV_WL_DATA_OFFER_ACCEPT_, d->enter_serial, accept_mime);
-        o->accepted_valid = (accept_mime != NULL);
-        if (api->proxy_get_version((struct wl_proxy *)o->proxy) >= 3u) {
-            api->proxy_marshal((struct wl_proxy *)o->proxy, LNV_WL_DATA_OFFER_SET_ACTIONS_, wl_acts, wl_pref);
-        }
-        (void)api->display_flush(lnv_wl_core_display_(d->st));
-    }
+    lnv_wl_core_dnd_set_accept_(d->st, d->offer, d->enter_serial, accept_mime, wl_acts, wl_pref,
+                                lnv_wli_own_session_(p, d) != NULL);
 }
 
 static void lnv_wli_emit_leave_(LnvPlatform *p)
@@ -246,24 +235,6 @@ static void lnv_wli_emit_leave_(LnvPlatform *p)
     if (lnv_wli_find_window_by_id_(p, d->target_wid) == NULL) return; /* no LEAVE for closed window */
     in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_LEAVE, d->last_allowed, d->last_proposed);
     (void)lnv_wli_tell_(p, &in);
-}
-
-static void lnv_wli_send_finish_if_valid_(LnvWlDropIn_ *d, bool accepted)
-{
-    const LnvWlApi_ *api = lnv_wl_core_api_(d->st);
-    LnvWlOffer_ *o = d->offer;
-    if (o == NULL || o->proxy == NULL || o->finished || api == NULL) return;
-    if (accepted && o->accepted_valid &&
-        api->proxy_get_version((struct wl_proxy *)o->proxy) >= 3u) {
-        /* Wayland v3: calling finish when negotiated action is NONE is a fatal protocol error. */
-        if (!o->has_source_actions || o->dnd_action != LNV_WL_DND_ACTION_NONE_) {
-            api->proxy_marshal((struct wl_proxy *)o->proxy, LNV_WL_DATA_OFFER_FINISH_);
-            o->finished = true;
-            (void)api->display_flush(lnv_wl_core_display_(d->st));
-        }
-    }
-    /* Immediately destroy proxy after finish/decline so late compositor events can never use it. */
-    lnv_wl_core_offer_destroy_proxy_(o);
 }
 
 static void lnv_wli_finish_fetch_(LnvPlatform *p, LnvResult res)
@@ -293,12 +264,13 @@ static void lnv_wli_finish_fetch_(LnvPlatform *p, LnvResult res)
     w = lnv_wli_find_window_by_id_(p, d->target_wid);
     if (w == NULL || d->fetch_type_idx >= d->dnd_types.count) {
         if (raw != NULL) lnv_free(p->allocator, raw, raw_cap, 1u);
-        lnv_wli_send_finish_if_valid_(d, false);
+        lnv_wl_core_dnd_finish_offer_(d->st, d->offer, false);
         lnv_wli_reset_(d, true);
         return;
     }
 
-    in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_DROP, d->last_allowed, d->accepted_action);
+    /* DROP proposed uses the compositor's final negotiated dnd_action, not app's last reply. */
+    in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_DROP, d->last_allowed, d->drop_proposed);
     in.type = d->dnd_types.names[d->fetch_type_idx];
     in.result = res;
 
@@ -339,7 +311,7 @@ static void lnv_wli_finish_fetch_(LnvPlatform *p, LnvResult res)
     accepted_fin = (in.result == LNV_OK && reply.action != LNV_DRAG_ACTION_NONE &&
                     ((reply.action & d->last_allowed) != 0u ||
                      (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE)));
-    lnv_wli_send_finish_if_valid_(d, accepted_fin);
+    lnv_wl_core_dnd_finish_offer_(d->st, d->offer, accepted_fin);
     lnv_wli_reset_(d, true);
 }
 
@@ -359,7 +331,7 @@ static void lnv_wli_ask_over_(LnvPlatform *p)
         d->dnd_types.count == 0u || allowed == LNV_DRAG_ACTION_NONE) {
         reply.action = LNV_DRAG_ACTION_NONE;
         reply.type = 0u;
-        lnv_wli_send_reply_(d, allowed, reply, &own_moves);
+        lnv_wli_send_reply_(p, d, allowed, reply, &own_moves);
         return;
     }
     in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_OVER, allowed, proposed);
@@ -370,14 +342,14 @@ static void lnv_wli_ask_over_(LnvPlatform *p)
         reply.action = LNV_DRAG_ACTION_NONE;
         reply.type = 0u;
     }
-    lnv_wli_send_reply_(d, allowed, reply, &own_moves);
+    lnv_wli_send_reply_(p, d, allowed, reply, &own_moves);
     p->own_drag_moves = own_moves;
 }
 
-/* ==== Hooks invoked from drag_out_wayland.c (always on platform thread) ====================== */
+/* ==== Hooks invoked from drag_out_wayland.c (always on platform thread, outside SDL) ========= */
 
 static void lnv_wli_on_enter_(void *user, uint32_t serial, struct wl_surface *surface,
-                              lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, LnvWlOffer_ *offer)
+                              lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, LnvWlOffer_ *offer, uint32_t session_gen)
 {
     LnvPlatform *p = (LnvPlatform *)user;
     LnvWlDropIn_ *d = lnv_wli_get_(p);
@@ -387,14 +359,8 @@ static void lnv_wli_on_enter_(void *user, uint32_t serial, struct wl_surface *su
     if (d == NULL) return;
     /* Reject overlapping drags while fetching an active drop. */
     if (d->phase == LNV_WLI_FETCHING_) {
-        if (offer != NULL && offer->proxy != NULL) {
-            const LnvWlApi_ *api = lnv_wl_core_api_(d->st);
-            api->proxy_marshal((struct wl_proxy *)offer->proxy, LNV_WL_DATA_OFFER_ACCEPT_, serial, NULL);
-            if (api->proxy_get_version((struct wl_proxy *)offer->proxy) >= 3u) {
-                api->proxy_marshal((struct wl_proxy *)offer->proxy, LNV_WL_DATA_OFFER_SET_ACTIONS_, 0u, 0u);
-            }
-            (void)api->display_flush(lnv_wl_core_display_(d->st));
-        }
+        lnv_wl_core_dnd_set_accept_(d->st, offer, serial, NULL, 0u, 0u, false);
+        lnv_wl_core_dnd_leave_hover_(d->st, session_gen);
         return;
     }
     if (d->phase == LNV_WLI_OVER_) {
@@ -405,9 +371,13 @@ static void lnv_wli_on_enter_(void *user, uint32_t serial, struct wl_surface *su
     }
 
     w = lnv_wli_find_window_by_surface_(p, surface);
-    if (w == NULL || offer == NULL) return;
+    if (w == NULL || offer == NULL) {
+        lnv_wl_core_dnd_leave_hover_(d->st, session_gen);
+        return;
+    }
 
     d->phase = LNV_WLI_OVER_;
+    d->session_gen = session_gen;
     d->enter_serial = serial;
     d->target_wid = w->id;
     d->last_pos.x = (float)((double)x / 256.0);
@@ -425,78 +395,96 @@ static void lnv_wli_on_enter_(void *user, uint32_t serial, struct wl_surface *su
     lnv_wli_ask_over_(p);
 }
 
-static void lnv_wli_on_motion_(void *user, uint32_t time, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y)
+static void lnv_wli_on_motion_(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y)
 {
     LnvPlatform *p = (LnvPlatform *)user;
     LnvWlDropIn_ *d = lnv_wli_get_(p);
-    LNV_UNUSED(time);
     if (d == NULL || d->phase != LNV_WLI_OVER_) return;
     d->last_pos.x = (float)((double)x / 256.0);
     d->last_pos.y = (float)((double)y / 256.0);
     lnv_wli_ask_over_(p);
 }
 
-static void lnv_wli_on_leave_(void *user)
+static void lnv_wli_on_leave_(void *user, bool during_drop)
 {
     LnvPlatform *p = (LnvPlatform *)user;
     LnvWlDropIn_ *d = lnv_wli_get_(p);
     if (d == NULL) return;
-    /* Ignore spurious leave after drop while FETCHING (RFC-0040 PR #7 Req 5). */
-    if (d->phase != LNV_WLI_OVER_) return;
-    lnv_wli_emit_leave_(p);
-    d = lnv_wli_get_(p);
-    if (d != NULL) lnv_wli_reset_(d, true);
+    if (d->phase == LNV_WLI_FETCHING_) {
+        /* Record post-drop leave (source cancelled or GNOME) without cancelling non-empty reads. */
+        d->saw_leave_after_drop = true;
+        return;
+    }
+    if (during_drop || d->phase != LNV_WLI_OVER_) return;
+    {
+        uint32_t gen = d->session_gen;
+        lnv_wli_emit_leave_(p);
+        d = lnv_wli_get_(p);
+        if (d != NULL) {
+            lnv_wl_core_dnd_leave_hover_(d->st, gen);
+            lnv_wli_reset_(d, true);
+        }
+    }
 }
 
-static void lnv_wli_on_action_(void *user, LnvWlOffer_ *offer, uint32_t dnd_action)
-{
-    LnvPlatform *p = (LnvPlatform *)user;
-    LnvWlDropIn_ *d = lnv_wli_get_(p);
-    LNV_UNUSED(dnd_action);
-    if (d == NULL || d->phase != LNV_WLI_OVER_ || d->offer != offer) return;
-    /* Do not re-enter if compositor action event only reflects our own set_actions response. */
-}
-
-static void lnv_wli_on_drop_(void *user)
+static void lnv_wli_on_drop_(void *user, int early_fd, const char *early_wire_mime, bool saw_leave_after_drop)
 {
     LnvPlatform *p = (LnvPlatform *)user;
     LnvWlDropIn_ *d = lnv_wli_get_(p);
     LnvPlatformWindow *w;
+    LnvDragAction allowed = LNV_DRAG_ACTION_NONE, proposed = LNV_DRAG_ACTION_NONE;
+    uint32_t gen;
 
-    if (d == NULL || d->phase != LNV_WLI_OVER_) return;
+    if (d == NULL || d->phase != LNV_WLI_OVER_) {
+        if (early_fd >= 0) (void)close(early_fd);
+        return;
+    }
+    gen = d->session_gen;
+    lnv_wl_core_dnd_leave_hover_(d->st, gen);
+
     w = lnv_wli_find_window_by_id_(p, d->target_wid);
     if (w == NULL || !d->accepted || d->accepted_type >= d->dnd_types.count ||
         d->offer == NULL || d->offer->proxy == NULL || d->offer->finished) {
+        if (early_fd >= 0) (void)close(early_fd);
         if (w != NULL) lnv_wli_emit_leave_(p);
         d = lnv_wli_get_(p);
         if (d != NULL) {
-            lnv_wli_send_finish_if_valid_(d, false);
+            lnv_wl_core_dnd_finish_offer_(d->st, d->offer, false);
             lnv_wli_reset_(d, true);
         }
         return;
     }
 
+    /* Snapshot compositor's final negotiated dnd_action as proposed for both final OVER & DROP. */
+    lnv_wli_compute_actions_(d, &allowed, &proposed);
+    d->last_allowed = allowed;
+    d->drop_proposed = proposed;
+
     /* Final OVER check right before DROP (RFC-0040 §6.1). */
     {
-        LnvDropInput in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_OVER, d->last_allowed, d->accepted_action);
+        LnvDropInput in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_OVER, allowed, proposed);
         LnvDropReply reply = lnv_wli_tell_(p, &in);
         bool ok = false;
         d = lnv_wli_get_(p);
-        if (d == NULL || d->phase != LNV_WLI_OVER_) return;
+        if (d == NULL || d->phase != LNV_WLI_OVER_) {
+            if (early_fd >= 0) (void)close(early_fd);
+            return;
+        }
         w = lnv_wli_find_window_by_id_(p, d->target_wid);
         if (w != NULL && reply.action != LNV_DRAG_ACTION_NONE && reply.type < d->dnd_types.count &&
-            ((reply.action & d->last_allowed) != 0u || (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE))) {
+            ((reply.action & allowed) != 0u || (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE))) {
             ok = true;
             d->accepted_action = reply.action;
             d->accepted_type = reply.type;
             p->own_drag_moves = (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE &&
-                                 (d->last_allowed & LNV_DRAG_ACTION_MOVE) == 0u);
+                                 (allowed & LNV_DRAG_ACTION_MOVE) == 0u);
         }
         if (!ok) {
+            if (early_fd >= 0) (void)close(early_fd);
             if (w != NULL) lnv_wli_emit_leave_(p);
             d = lnv_wli_get_(p);
             if (d != NULL) {
-                lnv_wli_send_finish_if_valid_(d, false);
+                lnv_wl_core_dnd_finish_offer_(d->st, d->offer, false);
                 lnv_wli_reset_(d, true);
             }
             return;
@@ -505,39 +493,45 @@ static void lnv_wli_on_drop_(void *user)
 
     /* Own drag between our windows: deliver DROP directly via session without pipe transfer. */
     if (d->is_own_drag && lnv_wli_own_session_(p, d) != NULL) {
-        LnvDropInput din = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_DROP, d->last_allowed, d->accepted_action);
+        LnvDropInput din = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_DROP, d->last_allowed, d->drop_proposed);
         LnvDropReply dreply;
         bool fin_ok;
+        if (early_fd >= 0) (void)close(early_fd);
         din.type = d->dnd_types.names[d->accepted_type];
         din.result = LNV_OK;
         dreply = lnv_wli_tell_(p, &din);
         d = lnv_wli_get_(p);
         if (d == NULL) return;
         fin_ok = (dreply.action != LNV_DRAG_ACTION_NONE);
-        lnv_wli_send_finish_if_valid_(d, fin_ok);
+        lnv_wl_core_dnd_finish_offer_(d->st, d->offer, fin_ok);
         lnv_wli_reset_(d, true);
         return;
     }
 
-    /* External drop: start non-blocking pipe receive. */
+    /* External drop: reuse the pipe already started in wl_data_device.drop when the MIME matches. */
     {
-        const LnvWlApi_ *api = lnv_wl_core_api_(d->st);
-        int fds[2];
-        if (!lnv_wl_core_make_recv_pipe_(fds)) {
-            d->phase = LNV_WLI_FETCHING_;
-            d->fetch_type_idx = d->accepted_type;
-            lnv_wli_finish_fetch_(p, LNV_ERR_IO);
-            return;
-        }
+        const char *want_wire = d->dnd_types.items[d->accepted_type].wire_name;
         d->phase = LNV_WLI_FETCHING_;
-        d->fetch_fd = fds[0];
         d->fetch_type_idx = d->accepted_type;
+        d->saw_leave_after_drop = saw_leave_after_drop;
         lnv_unix_recv_init_(&d->recv, p->allocator, lnv_time_now_ns(),
                             LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
-        api->proxy_marshal((struct wl_proxy *)d->offer->proxy, LNV_WL_DATA_OFFER_RECEIVE_,
-                           d->dnd_types.items[d->accepted_type].wire_name, fds[1]);
-        (void)api->display_flush(lnv_wl_core_display_(d->st));
-        (void)close(fds[1]);
+        if (early_fd >= 0 && early_wire_mime != NULL && strcmp(early_wire_mime, want_wire) == 0) {
+            d->fetch_fd = early_fd;
+        } else {
+            const LnvWlApi_ *api = lnv_wl_core_api_(d->st);
+            int fds[2];
+            if (early_fd >= 0) (void)close(early_fd);
+            if (!lnv_wl_core_make_recv_pipe_(fds)) {
+                lnv_wli_finish_fetch_(p, LNV_ERR_IO);
+                return;
+            }
+            d->fetch_fd = fds[0];
+            api->proxy_marshal((struct wl_proxy *)d->offer->proxy, LNV_WL_DATA_OFFER_RECEIVE_,
+                               want_wire, fds[1]);
+            (void)api->display_flush(lnv_wl_core_display_(d->st));
+            (void)close(fds[1]);
+        }
     }
 }
 
@@ -548,7 +542,8 @@ static void lnv_wli_pump_(LnvPlatform *p)
     LnvWlDropIn_ *d = lnv_wli_get_(p);
     if (d == NULL) return;
     if (d->phase == LNV_WLI_OVER_ && lnv_wli_find_window_by_id_(p, d->target_wid) == NULL) {
-        lnv_wli_send_finish_if_valid_(d, false);
+        lnv_wl_core_dnd_leave_hover_(d->st, d->session_gen);
+        lnv_wl_core_dnd_finish_offer_(d->st, d->offer, false);
         lnv_wli_reset_(d, true);
         return;
     }
@@ -568,7 +563,10 @@ static void lnv_wli_pump_(LnvPlatform *p)
                 continue;
             }
             if (n == 0) {
-                lnv_wli_finish_fetch_(p, LNV_OK);
+                bool source_gone = d->saw_leave_after_drop ||
+                                   (d->offer != NULL && d->offer->has_source_actions &&
+                                    d->offer->dnd_action == LNV_WL_DND_ACTION_NONE_);
+                lnv_wli_finish_fetch_(p, (d->recv.len == 0u && source_gone) ? LNV_ERR_IO : LNV_OK);
                 return;
             }
             if (errno == EINTR) continue;
@@ -595,11 +593,11 @@ static void lnv_wli_end_(LnvPlatform *p)
     LnvWlDropIn_ *d = lnv_wli_get_(p);
     if (d == NULL) return;
     if (d->st != NULL) {
+        if (d->phase == LNV_WLI_OVER_) lnv_wl_core_dnd_leave_hover_(d->st, d->session_gen);
         if (d->hooks_installed) lnv_wl_core_set_drop_hooks_(d->st, NULL);
         lnv_wl_core_set_keep_dd_(d->st, LNV_WL_KEEP_DD_DROP_, false);
     }
     lnv_wli_reset_(d, true);
-    lnv_wli_set_sdl_drops_(true);
     p->drop_in = NULL;
     p->drop_in_pump = NULL;
     p->drop_in_end = NULL;
@@ -646,7 +644,6 @@ LnvResult lnv_wl_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, con
     hooks.on_motion = lnv_wli_on_motion_;
     hooks.on_leave = lnv_wli_on_leave_;
     hooks.on_drop = lnv_wli_on_drop_;
-    hooks.on_action = lnv_wli_on_action_;
     lnv_wl_core_set_drop_hooks_(st, &hooks);
     d->hooks_installed = true;
 
@@ -654,8 +651,6 @@ LnvResult lnv_wl_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, con
     p->drop_in_pump = lnv_wli_pump_;
     p->drop_in_end = lnv_wli_end_;
     p->drop_in_busy = lnv_wli_busy_;
-    lnv_wli_set_sdl_drops_(false);
-    (void)lnv_wl_core_roundtrip_(st);
     return LNV_OK;
 }
 

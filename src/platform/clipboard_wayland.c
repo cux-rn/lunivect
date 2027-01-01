@@ -2,9 +2,10 @@
  * Lunivect Platform - Linux Wayland native CLIPBOARD bypassing SDL3 (RFC-0040 §7, PR #7).
  * SPDX-License-Identifier: MIT
  *
- * Uses drag_out_wayland.c's shared private wl_event_queue, wl_data_device, and SIGPIPE-safe
- * O_NONBLOCK pipe writer (LnvWlSendJob_), plus transfer_unix.c's type list and receive buffer.
- * Tracks real input serials + focus and never pretends success when unfocused or cancelled.
+ * Runs entirely on the platform thread using the display's default queue (NULL) plus a dedicated
+ * platform-thread-only sel_queue for set_selection acceptance roundtrips (never pausing the
+ * outgoing-drag worker thread). Listeners on the default queue only record state and push the
+ * SDL wake event; application callbacks (provide / release) always run in lnv_wl_clip_pump_.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #  define _GNU_SOURCE 1
@@ -45,8 +46,6 @@ typedef struct LnvWlClipLazySend_ {
 struct LnvWlClip_ {
     LnvPlatform *p;
     LnvWlDragState_ *st;
-    LnvMutex mu;
-    bool has_mu;
 
     struct wl_data_source *source;
     LnvWlClipSrcTag_ *source_tag;
@@ -54,6 +53,7 @@ struct LnvWlClip_ {
     uint64_t source_gen;
     bool owns_eager;
     bool owns_offer;
+    bool offer_release_pending;
 
     LnvWlClipItem_ *items;
     uint32_t item_count;
@@ -72,7 +72,7 @@ typedef struct LnvWlClipDsListener_ {
     void (*action)(void *data, struct wl_data_source *src, uint32_t dnd_action);
 } LnvWlClipDsListener_;
 
-static void lnv_wl_clip_free_eager_locked_(LnvWlClip_ *c)
+static void lnv_wl_clip_free_eager_(LnvWlClip_ *c)
 {
     uint32_t i;
     if (c->items != NULL) {
@@ -89,19 +89,51 @@ static void lnv_wl_clip_free_eager_locked_(LnvWlClip_ *c)
     c->owns_eager = false;
 }
 
-static void lnv_wl_clip_free_lazy_sends_(LnvWlClip_ *c)
+static void lnv_wl_clip_free_lazy_sends_(LnvWlClip_ *c, uint64_t only_gen)
 {
-    LnvWlClipLazySend_ *list;
-    lnv_mutex_lock(&c->mu);
-    list = c->lazy_head;
-    c->lazy_head = NULL;
-    c->lazy_tail = NULL;
-    lnv_mutex_unlock(&c->mu);
-    while (list != NULL) {
-        LnvWlClipLazySend_ *cur = list;
-        list = cur->next;
-        if (cur->fd >= 0) (void)close(cur->fd);
-        free(cur);
+    LnvWlClipLazySend_ **pp = &c->lazy_head;
+    LnvWlClipLazySend_ *tail = NULL;
+    while (*pp != NULL) {
+        LnvWlClipLazySend_ *cur = *pp;
+        if (only_gen == 0ull || cur->gen == only_gen) {
+            *pp = cur->next;
+            if (cur->fd >= 0) (void)close(cur->fd);
+            free(cur);
+        } else {
+            tail = cur;
+            pp = &cur->next;
+        }
+    }
+    c->lazy_tail = tail;
+}
+
+static void lnv_wl_clip_queue_lazy_(LnvWlClip_ *c, const char *mime, int fd, uint64_t gen)
+{
+    size_t mlen = strlen(mime);
+    LnvWlClipLazySend_ *node = (mlen <= LNV_CLIPBOARD_MAX_MIME_LEN)
+                                   ? (LnvWlClipLazySend_ *)calloc(1u, sizeof(LnvWlClipLazySend_))
+                                   : NULL;
+    if (node == NULL) {
+        (void)close(fd);
+        return;
+    }
+    memcpy(node->mime, mime, mlen + 1u);
+    node->fd = fd;
+    node->gen = gen;
+    if (c->lazy_tail != NULL) c->lazy_tail->next = node;
+    else c->lazy_head = node;
+    c->lazy_tail = node;
+    lnv_wl_core_push_wake_(c->st);
+}
+
+static void lnv_wl_clip_release_old_offer_(LnvWlClip_ *c)
+{
+    bool had = c->owns_offer || c->offer_release_pending ||
+               (c->offer_hooks.has_offer != NULL && c->offer_hooks.has_offer(c->p));
+    c->owns_offer = false;
+    c->offer_release_pending = false;
+    if (had && c->offer_hooks.on_clear != NULL) {
+        c->offer_hooks.on_clear(c->p);
     }
 }
 
@@ -142,7 +174,7 @@ static const LnvWlClipItem_ *lnv_wl_clip_find_eager_(const LnvWlClip_ *c, const 
     return NULL;
 }
 
-/* ---- wl_data_source listener for clipboard -------------------------------------------------- */
+/* ---- wl_data_source listener for clipboard (runs on default queue / sel_queue) -------------- */
 
 static void lnv_wl_clip_ds_target_(void *d, struct wl_data_source *s, const char *m)
 { LNV_UNUSED(d); LNV_UNUSED(s); LNV_UNUSED(m); }
@@ -162,84 +194,36 @@ static void lnv_wl_clip_ds_send_(void *data, struct wl_data_source *src, const c
     }
     c = tag->clip;
     if (tag->gen != c->source_gen) {
-        /* If a peer requests data during set_selection's roundtrip before source_gen commits,
-         * queue it so it is fulfilled immediately once set_selection succeeds (or closed on failure). */
+        /* Peer requested data during set_selection's roundtrip before source_gen committed. */
         if (c->pending_tag == tag) {
-            LnvWlClipLazySend_ *node = (LnvWlClipLazySend_ *)calloc(1u, sizeof(LnvWlClipLazySend_));
-            size_t mlen = strlen(mime);
-            if (node != NULL && mlen <= LNV_CLIPBOARD_MAX_MIME_LEN) {
-                memcpy(node->mime, mime, mlen + 1u);
-                node->fd = (int)fd;
-                node->gen = tag->gen;
-                lnv_mutex_lock(&c->mu);
-                if (c->lazy_tail != NULL) c->lazy_tail->next = node;
-                else c->lazy_head = node;
-                c->lazy_tail = node;
-                lnv_mutex_unlock(&c->mu);
-                return;
-            }
-            free(node);
+            lnv_wl_clip_queue_lazy_(c, mime, (int)fd, tag->gen);
+            return;
         }
         (void)close((int)fd);
         return;
     }
     if (tag->is_offer) {
-        /* RFC-0040 §9: provide() MUST run on the platform thread; defer if worker thread is active. */
-        if (lnv_wl_core_worker_running_(c->st)) {
-            LnvWlClipLazySend_ *node = (LnvWlClipLazySend_ *)calloc(1u, sizeof(LnvWlClipLazySend_));
-            size_t mlen = strlen(mime);
-            if (node != NULL && mlen <= LNV_CLIPBOARD_MAX_MIME_LEN) {
-                memcpy(node->mime, mime, mlen + 1u);
-                node->fd = (int)fd;
-                node->gen = tag->gen;
-                lnv_mutex_lock(&c->mu);
-                if (c->lazy_tail != NULL) c->lazy_tail->next = node;
-                else c->lazy_head = node;
-                c->lazy_tail = node;
-                lnv_mutex_unlock(&c->mu);
-                return;
-            }
-            free(node);
-            (void)close((int)fd);
-            return;
-        }
-        {
-            uint8_t *bytes = NULL;
-            size_t len = 0u;
-            if (c->offer_hooks.provide_mime != NULL &&
-                c->offer_hooks.provide_mime(c->p, mime, &bytes, &len)) {
-                lnv_wl_core_enqueue_send_(c->st, (int)fd, bytes, len);
-                return;
-            }
-        }
-        (void)close((int)fd);
+        /* Never call app provide() inside SDL's Wayland dispatch: defer to lnv_wl_clip_pump_. */
+        lnv_wl_clip_queue_lazy_(c, mime, (int)fd, tag->gen);
         return;
     }
-    {
-        uint8_t *copy = NULL;
-        size_t len = 0u;
-        bool found = false;
-        lnv_mutex_lock(&c->mu);
-        if (tag->gen == c->source_gen && c->owns_eager) {
-            const LnvWlClipItem_ *it = lnv_wl_clip_find_eager_(c, mime);
-            if (it != NULL) {
-                found = true;
-                len = it->size;
-                if (len > 0u) {
-                    copy = (uint8_t *)malloc(len);
-                    if (copy != NULL) memcpy(copy, it->data, len);
-                    else found = false;
+    if (c->owns_eager) {
+        const LnvWlClipItem_ *it = lnv_wl_clip_find_eager_(c, mime);
+        if (it != NULL) {
+            uint8_t *copy = NULL;
+            if (it->size > 0u) {
+                copy = (uint8_t *)malloc(it->size);
+                if (copy == NULL) {
+                    (void)close((int)fd);
+                    return;
                 }
+                memcpy(copy, it->data, it->size);
             }
-        }
-        lnv_mutex_unlock(&c->mu);
-        if (found) {
-            lnv_wl_core_enqueue_send_(c->st, (int)fd, copy, len);
-        } else {
-            free(copy);
-            (void)close((int)fd);
+            lnv_wl_core_enqueue_clip_send_(c->st, (int)fd, copy, it->size);
+            return;
         }
     }
+    (void)close((int)fd);
 }
 
 static void lnv_wl_clip_ds_cancelled_(void *data, struct wl_data_source *src)
@@ -252,14 +236,12 @@ static void lnv_wl_clip_ds_cancelled_(void *data, struct wl_data_source *src)
     c = tag->clip;
     /* Ignore stale cancelled notifications from an older selection replaced by clear()/set(). */
     if (tag->gen != c->source_gen) return;
-    lnv_mutex_lock(&c->mu);
-    lnv_wl_clip_free_eager_locked_(c);
-    lnv_mutex_unlock(&c->mu);
+    lnv_wl_clip_free_eager_(c);
     if (c->owns_offer) {
+        /* Never call app release() inside SDL's Wayland dispatch: defer to lnv_wl_clip_pump_. */
         c->owns_offer = false;
-        if (!lnv_wl_core_worker_running_(c->st) && c->offer_hooks.on_clear != NULL) {
-            c->offer_hooks.on_clear(c->p);
-        }
+        c->offer_release_pending = true;
+        lnv_wl_core_push_wake_(c->st);
     }
 }
 
@@ -282,16 +264,10 @@ static LnvWlClip_ *lnv_wl_clip_ensure_(LnvPlatform *p)
     memset(c, 0, sizeof(*c));
     c->p = p;
     c->st = st;
-    if (lnv_mutex_init(&c->mu) != LNV_OK) {
-        lnv_free(p->allocator, c, sizeof(LnvWlClip_), LNV_ALIGNOF(LnvWlClip_));
-        return NULL;
-    }
-    c->has_mu = true;
     p->wl_clip = c;
     if (lnv_wl_core_has_seat_and_ddm_(st)) {
         lnv_wl_core_set_keep_dd_(st, LNV_WL_KEEP_DD_CLIP_, true);
         (void)lnv_wl_core_ensure_dd_(st);
-        (void)lnv_wl_core_roundtrip_(st);
     }
     return c;
 }
@@ -307,13 +283,14 @@ static void lnv_wl_clip_advertise_mime_(const LnvWlApi_ *api, struct wl_data_sou
     }
 }
 
-/* Creates a wl_data_source, calls set_selection with a real focus serial, and roundtrips to verify
- * the compositor did not immediately reject the serial with wl_data_source.cancelled. */
+/* Creates a wl_data_source on sel_queue, calls set_selection with a real focus serial, roundtrips
+ * sel_queue (without stopping the outgoing-drag worker), then moves the source to the default queue. */
 static LnvResult lnv_wl_clip_set_selection_core_(LnvWlClip_ *c, const char *const *mimes, uint32_t mime_count,
                                                  bool is_offer, const char *fn,
                                                  struct wl_data_source **out_ds, LnvWlClipSrcTag_ **out_tag)
 {
     const LnvWlApi_ *api = lnv_wl_core_api_(c->st);
+    struct wl_event_queue *sel_q = lnv_wl_core_sel_queue_(c->st);
     struct wl_data_device *dd;
     struct wl_data_source *ds;
     LnvWlClipSrcTag_ *tag;
@@ -321,7 +298,7 @@ static LnvResult lnv_wl_clip_set_selection_core_(LnvWlClip_ *c, const char *cons
 
     *out_ds = NULL;
     *out_tag = NULL;
-    if (!lnv_wl_core_has_seat_and_ddm_(c->st)) {
+    if (!lnv_wl_core_has_seat_and_ddm_(c->st) || sel_q == NULL) {
         return lnv_platform_fail_(c->p, LNV_ERR_UNSUPPORTED, "%s: Wayland compositor lacks wl_seat or wl_data_device_manager", fn);
     }
     lnv_wl_core_set_keep_dd_(c->st, LNV_WL_KEEP_DD_CLIP_, true);
@@ -329,7 +306,7 @@ static LnvResult lnv_wl_clip_set_selection_core_(LnvWlClip_ *c, const char *cons
     if (dd == NULL) {
         return lnv_platform_fail_(c->p, LNV_ERR_IO, "%s: wl_data_device unavailable", fn);
     }
-    lnv_wl_core_dispatch_nb_(c->st);
+    lnv_wl_core_dispatch_default_nb_(c->st);
     if (!lnv_wl_core_has_focus_serial_(c->st, &serial)) {
         return lnv_platform_fail_(c->p, LNV_ERR_PRECONDITION,
                                   "%s: Wayland requires focus and a recent input serial to set the clipboard", fn);
@@ -347,6 +324,7 @@ static LnvResult lnv_wl_clip_set_selection_core_(LnvWlClip_ *c, const char *cons
     tag->clip = c;
     tag->gen = c->source_gen + 1u; /* distinct from current source_gen until committed */
     tag->is_offer = is_offer;
+    api->proxy_set_queue((struct wl_proxy *)ds, sel_q);
     (void)lnv_wl_core_add_listener_(api, (struct wl_proxy *)ds, &lnv_wl_clip_ds_listener_, tag);
 
     for (i = 0u; i < mime_count; ++i) {
@@ -354,14 +332,16 @@ static LnvResult lnv_wl_clip_set_selection_core_(LnvWlClip_ *c, const char *cons
     }
     api->proxy_marshal((struct wl_proxy *)dd, LNV_WL_DATA_DEVICE_SET_SELECTION_, ds, serial);
     c->pending_tag = tag;
-    if (!lnv_wl_core_roundtrip_(c->st)) {
+    if (!lnv_wl_core_roundtrip_sel_(c->st, (struct wl_proxy *)ds)) {
         c->pending_tag = NULL;
+        lnv_wl_clip_free_lazy_sends_(c, tag->gen);
         lnv_wl_core_destroy_proxy_(api, ds, LNV_WL_DATA_SOURCE_DESTROY_, 1u);
         free(tag);
         return lnv_platform_fail_(c->p, LNV_ERR_IO, "%s: Wayland display disconnected", fn);
     }
     c->pending_tag = NULL;
     if (tag->cancelled) {
+        lnv_wl_clip_free_lazy_sends_(c, tag->gen);
         lnv_wl_core_destroy_proxy_(api, ds, LNV_WL_DATA_SOURCE_DESTROY_, 1u);
         free(tag);
         return lnv_platform_fail_(c->p, LNV_ERR_PRECONDITION,
@@ -511,6 +491,8 @@ LnvResult lnv_wl_clip_read_own_(LnvPlatform *p, const char *canon,
     return LNV_ERR_NOT_FOUND;
 }
 
+/* Caller (lnv_wl_clip_offer_put_) MUST set p->clip_offer = new_offer BEFORE calling lnv_wl_clip_pump_
+ * so any send() queued during set_selection's roundtrip sees the new offer. */
 LnvResult lnv_wl_clip_install_offer_(LnvPlatform *p, const LnvWlClipOfferHooks_ *hooks,
                                      const char *const *mimes, uint32_t mime_count, const char *fn)
 {
@@ -522,17 +504,14 @@ LnvResult lnv_wl_clip_install_offer_(LnvPlatform *p, const LnvWlClipOfferHooks_ 
     r = lnv_wl_clip_set_selection_core_(c, mimes, mime_count, true, fn, &ds, &tag);
     if (r != LNV_OK) return r;
 
-    lnv_mutex_lock(&c->mu);
-    lnv_wl_clip_free_eager_locked_(c);
-    lnv_mutex_unlock(&c->mu);
-    if (c->owns_offer && c->offer_hooks.on_clear != NULL) c->offer_hooks.on_clear(p);
+    lnv_wl_clip_free_eager_(c);
+    lnv_wl_clip_release_old_offer_(c);
     lnv_wl_clip_destroy_source_(c);
     c->source = ds;
     c->source_tag = tag;
     c->source_gen = tag->gen;
     if (hooks != NULL) c->offer_hooks = *hooks;
     c->owns_offer = true;
-    lnv_wl_clip_pump_(p);
     return LNV_OK;
 }
 
@@ -578,16 +557,11 @@ LnvResult lnv_wl_clip_set_data_(LnvPlatform *p, const LnvClipboardItem *items, u
     r = lnv_wl_clip_set_selection_core_(c, mimes, count, false, fn, &ds, &tag);
     if (r != LNV_OK) goto fail_items;
 
-    lnv_mutex_lock(&c->mu);
-    lnv_wl_clip_free_eager_locked_(c);
+    lnv_wl_clip_free_eager_(c);
     c->items = next_items;
     c->item_count = count;
     c->owns_eager = true;
-    lnv_mutex_unlock(&c->mu);
-    if (c->owns_offer) {
-        c->owns_offer = false;
-        if (c->offer_hooks.on_clear != NULL) c->offer_hooks.on_clear(p);
-    }
+    lnv_wl_clip_release_old_offer_(c);
     lnv_wl_clip_destroy_source_(c);
     c->source = ds;
     c->source_tag = tag;
@@ -622,7 +596,7 @@ LnvResult lnv_wl_clip_get_text_(LnvPlatform *p, LnvStrBuf *out)
     LnvResult r;
 
     if (c == NULL || !lnv_wl_core_has_seat_and_ddm_(c->st)) return LNV_OK;
-    lnv_wl_core_dispatch_nb_(c->st);
+    lnv_wl_core_dispatch_default_nb_(c->st);
 
     if (lnv_wl_clip_we_own_(p)) {
         r = lnv_wl_clip_read_own_(p, "text/plain", &raw, &raw_len, &raw_cap);
@@ -676,7 +650,7 @@ LnvResult lnv_wl_clip_get_data_(LnvPlatform *p, const char *mime_type, uint8_t *
     if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_clipboard_get_data: invalid MIME");
     }
-    lnv_wl_core_dispatch_nb_(c->st);
+    lnv_wl_core_dispatch_default_nb_(c->st);
 
     if (lnv_wl_clip_we_own_(p)) {
         r = lnv_wl_clip_read_own_(p, canon, &raw, &raw_len, &raw_cap);
@@ -740,7 +714,7 @@ bool lnv_wl_clip_has_format_(LnvPlatform *p, const char *mime_type)
         !lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
         return false;
     }
-    lnv_wl_core_dispatch_nb_(c->st);
+    lnv_wl_core_dispatch_default_nb_(c->st);
     if (lnv_wl_clip_we_own_(p)) {
         return lnv_wl_clip_list_own_(p, &own_list) == LNV_OK && lnv_unix_types_find_(&own_list, canon) != NULL;
     }
@@ -760,7 +734,7 @@ LnvResult lnv_wl_clip_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated
 
     *out_count = 0u;
     if (c == NULL || !lnv_wl_core_has_seat_and_ddm_(c->st)) return LNV_OK;
-    lnv_wl_core_dispatch_nb_(c->st);
+    lnv_wl_core_dispatch_default_nb_(c->st);
     if (lnv_wl_clip_we_own_(p)) {
         if (lnv_wl_clip_list_own_(p, &own_list) == LNV_OK) src = &own_list;
     } else {
@@ -785,13 +759,8 @@ LnvResult lnv_wl_clip_clear_(LnvPlatform *p)
     uint32_t serial = 0u;
     if (c == NULL || !lnv_wl_core_has_seat_and_ddm_(c->st)) return LNV_OK;
 
-    lnv_mutex_lock(&c->mu);
-    lnv_wl_clip_free_eager_locked_(c);
-    lnv_mutex_unlock(&c->mu);
-    if (c->owns_offer) {
-        c->owns_offer = false;
-        if (c->offer_hooks.on_clear != NULL) c->offer_hooks.on_clear(p);
-    }
+    lnv_wl_clip_free_eager_(c);
+    lnv_wl_clip_release_old_offer_(c);
     lnv_wl_clip_destroy_source_(c);
     api = lnv_wl_core_api_(c->st);
     dd = lnv_wl_core_ensure_dd_(c->st);
@@ -807,16 +776,13 @@ void lnv_wl_clip_pump_(LnvPlatform *p)
     LnvWlClip_ *c = (p != NULL) ? (LnvWlClip_ *)p->wl_clip : NULL;
     LnvWlClipLazySend_ *list = NULL;
     if (c == NULL) return;
-    /* If offer was cancelled while worker ran, release it cleanly on the platform thread. */
-    if (!c->owns_offer && c->offer_hooks.has_offer != NULL && c->offer_hooks.has_offer(p) &&
-        c->offer_hooks.on_clear != NULL) {
-        c->offer_hooks.on_clear(p);
+    if (!c->owns_offer && (c->offer_release_pending ||
+                           (c->offer_hooks.has_offer != NULL && c->offer_hooks.has_offer(p)))) {
+        lnv_wl_clip_release_old_offer_(c);
     }
-    lnv_mutex_lock(&c->mu);
     list = c->lazy_head;
     c->lazy_head = NULL;
     c->lazy_tail = NULL;
-    lnv_mutex_unlock(&c->mu);
     while (list != NULL) {
         LnvWlClipLazySend_ *cur = list;
         list = cur->next;
@@ -825,32 +791,25 @@ void lnv_wl_clip_pump_(LnvPlatform *p)
                 uint8_t *bytes = NULL;
                 size_t len = 0u;
                 if (c->offer_hooks.provide_mime(p, cur->mime, &bytes, &len)) {
-                    lnv_wl_core_enqueue_send_(c->st, cur->fd, bytes, len);
+                    lnv_wl_core_enqueue_clip_send_(c->st, cur->fd, bytes, len);
                     cur->fd = -1;
                 }
             } else if (c->owns_eager) {
-                uint8_t *copy = NULL;
-                size_t len = 0u;
-                bool found = false;
-                lnv_mutex_lock(&c->mu);
-                {
-                    const LnvWlClipItem_ *it = lnv_wl_clip_find_eager_(c, cur->mime);
-                    if (it != NULL) {
-                        found = true;
-                        len = it->size;
-                        if (len > 0u) {
-                            copy = (uint8_t *)malloc(len);
-                            if (copy != NULL) memcpy(copy, it->data, len);
-                            else found = false;
-                        }
+                const LnvWlClipItem_ *it = lnv_wl_clip_find_eager_(c, cur->mime);
+                if (it != NULL) {
+                    uint8_t *copy = NULL;
+                    bool ok = true;
+                    if (it->size > 0u) {
+                        copy = (uint8_t *)malloc(it->size);
+                        if (copy != NULL) memcpy(copy, it->data, it->size);
+                        else ok = false;
                     }
-                }
-                lnv_mutex_unlock(&c->mu);
-                if (found) {
-                    lnv_wl_core_enqueue_send_(c->st, cur->fd, copy, len);
-                    cur->fd = -1;
-                } else {
-                    free(copy);
+                    if (ok) {
+                        lnv_wl_core_enqueue_clip_send_(c->st, cur->fd, copy, it->size);
+                        cur->fd = -1;
+                    } else {
+                        free(copy);
+                    }
                 }
             }
         }
@@ -863,24 +822,19 @@ bool lnv_wl_clip_has_pending_(const LnvPlatform *p)
 {
     const LnvWlClip_ *c = (p != NULL) ? (const LnvWlClip_ *)p->wl_clip : NULL;
     if (c == NULL) return false;
-    return c->lazy_head != NULL;
+    return c->lazy_head != NULL || c->offer_release_pending || lnv_wl_core_has_clip_sends_(c->st);
 }
 
 void lnv_wl_clip_destroy_(LnvPlatform *p)
 {
     LnvWlClip_ *c = (p != NULL) ? (LnvWlClip_ *)p->wl_clip : NULL;
     if (c == NULL) return;
-    lnv_wl_clip_free_lazy_sends_(c);
-    lnv_mutex_lock(&c->mu);
-    lnv_wl_clip_free_eager_locked_(c);
-    lnv_mutex_unlock(&c->mu);
+    lnv_wl_clip_free_lazy_sends_(c, 0ull);
+    lnv_wl_clip_free_eager_(c);
     c->owns_offer = false;
+    c->offer_release_pending = false;
     lnv_wl_clip_destroy_source_(c);
     if (c->st != NULL) lnv_wl_core_set_keep_dd_(c->st, LNV_WL_KEEP_DD_CLIP_, false);
-    if (c->has_mu) {
-        lnv_mutex_destroy(&c->mu);
-        c->has_mu = false;
-    }
     p->wl_clip = NULL;
     lnv_free(p->allocator, c, sizeof(LnvWlClip_), LNV_ALIGNOF(LnvWlClip_));
 }
