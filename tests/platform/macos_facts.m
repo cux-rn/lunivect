@@ -4,7 +4,7 @@
  *
  * It opens windows, moves the mouse and clicks, so it is for a machine without a person:
  *     gh workflow run macos.yml --ref <branch> -f some="lnv_macos_facts all"
- * Groups: system capture material focus drag board wait. Nothing in Lunivect depends on it; what it has answered is in
+ * Groups: system capture material title focus drag board wait. Nothing in Lunivect depends on it; what it has answered is in
  * docs/rfc/0040 section 16.2 and docs/rfc/0030 section 8.
  */
 #import <AppKit/AppKit.h>
@@ -288,6 +288,65 @@ static void facts_material(void)
     [above close];
     [below close];
     [above release];
+    [below release];
+}
+
+/* ==== title ==================================================================================== */
+
+/* A window with a title bar whose ground is a material: what becomes of the bar. */
+static void facts_title(void)
+{
+    static const char *const k_names[] = {"opaque", "clear, no material", "clear, material in the content", "clear, material reaches under the bar",
+                                          "clear, bar transparent", "clear, glass reaches under the bar"};
+    const NSRect r = NSMakeRect(200, 300, 300, 200);
+    NSWindow *below = plain(NSMakeRect(180, 280, 340, 260), NSColor.whiteColor, NSWindowStyleMaskBorderless);
+    int kind, dark;
+    below.contentView = [[[Half alloc] initWithFrame:NSMakeRect(0, 0, 340, 260)] autorelease];
+    [below orderFrontRegardless];
+    printf("== title\n");
+    for (dark = 0; dark < 2; ++dark) {
+        for (kind = 0; kind < 6; ++kind) {
+            NSWindow *w = plain(r, kind == 0 ? NSColor.windowBackgroundColor : NSColor.clearColor,
+                                NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable);
+            NSRect f, bar;
+            CGImageRef img;
+            w.title = @"Title";
+            w.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+            w.hasShadow = YES;
+            w.contentView.wantsLayer = YES;
+            f = w.contentView.bounds;
+            bar = f;
+            bar.size.height += w.frame.size.height - f.size.height;
+            if (kind == 4) w.titlebarAppearsTransparent = YES;
+            if (kind >= 2) {
+                NSView *v;
+                if (kind == 5) {
+                    v = [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:bar];
+                    [v setValue:@(0) forKey:@"cornerRadius"];
+                } else {
+                    NSVisualEffectView *e = [[NSVisualEffectView alloc] initWithFrame:kind == 2 ? f : bar];
+                    e.material = (NSVisualEffectMaterial)21;
+                    e.state = NSVisualEffectStateActive;
+                    v = e;
+                }
+                [w.contentView addSubview:v];
+                [v release];
+            }
+            [w makeKeyAndOrderFront:nil];
+            pump(0.6);
+            img = shot(NSMakeRect(180, 280, 340, 260), kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+            if (img != NULL) {
+                const double y = 1.0 - (w.frame.origin.y + w.frame.size.height - 6.0 - 280.0) / 260.0;
+                printf("  %-40s%s bar over blue %s, over white %s; content %s, %s\n", k_names[kind], dark ? " dark" : "     ", at(img, 0.35, y).UTF8String,
+                       at(img, 0.8, y).UTF8String, at(img, 0.35, 0.6).UTF8String, at(img, 0.8, 0.6).UTF8String);
+                save(img, [NSString stringWithFormat:@"title-%d%s", kind, dark ? "-dark" : ""]);
+                CGImageRelease(img);
+            }
+            [w close];
+            [w release];
+        }
+    }
+    [below close];
     [below release];
 }
 
@@ -866,6 +925,7 @@ int main(int argc, char **argv)
             if (all || strcmp(argv[i], "wait") == 0) facts_wait();
             if (all || strcmp(argv[i], "capture") == 0) facts_capture();
             if (all || strcmp(argv[i], "material") == 0) facts_material();
+            if (all || strcmp(argv[i], "title") == 0) facts_title();
             if (all || strcmp(argv[i], "board") == 0) facts_board();
             if (all || strcmp(argv[i], "focus") == 0) facts_focus();
             if (all || strcmp(argv[i], "drag") == 0) facts_drag();

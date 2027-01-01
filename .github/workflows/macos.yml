@@ -50,6 +50,11 @@ jobs:
             targets+=("${words[0]}")
           done
           cmake --build --preset macos-clang-debug --target "${targets[@]}" -- -k 0
+      - name: Let windows be seen through
+        run: |
+          # GitHub's image has "reduce transparency" on, and then every material is one colour.
+          defaults write com.apple.universalaccess reduceTransparency -bool false || sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          defaults read com.apple.universalaccess reduceTransparency || true
       - name: Run
         env:
           LNV_SOME: ${{ inputs.some }}
