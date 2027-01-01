@@ -859,14 +859,22 @@ static void lnv_wtb_set_scroll_(LnvUi *ui, LnvNode table_view, const LnvUiNode_ 
     if (next_y < 0.0) next_y = 0.0;
     if (next_y > max[1]) next_y = max[1];
     if (fabs(next_x - cur_x) <= 1e-4 && fabs(next_y - cur_y) <= 1e-4) return;
-    sa.offset = lnv_vec2((float)next_x, (float)next_y);
-    sa.delta = lnv_vec2((float)(next_x - cur_x), (float)(next_y - cur_y));
-    if (!lnv_wtb_write_scroll_prop_(ui, table_view, st, sa.offset)) return;
+    st->scroll_x_d = next_x;
+    st->scroll_y_d = next_y;
+    if (!lnv_wtb_write_scroll_prop_(ui, table_view, st, lnv_vec2((float)next_x, (float)next_y))) {
+        n = lnv_ui_get_node_(ui, table_view);
+        if (n != NULL && n->widget_state != NULL) {
+            st = (LnvUiTableViewState_ *)n->widget_state;
+            st->scroll_x_d = cur_x;
+            st->scroll_y_d = cur_y;
+        }
+        return;
+    }
     n = lnv_ui_get_node_(ui, table_view);
     if (n == NULL || n->widget_state == NULL) return;
     st = (LnvUiTableViewState_ *)n->widget_state;
-    st->scroll_x_d = next_x;
-    st->scroll_y_d = next_y;
+    sa.offset = lnv_vec2((float)st->scroll_x_d, (float)st->scroll_y_d);
+    sa.delta = lnv_vec2((float)(st->scroll_x_d - cur_x), (float)(st->scroll_y_d - cur_y));
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     (void)lnv_uiev_dispatch_ext_(ui, table_view, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, &sa);
 }

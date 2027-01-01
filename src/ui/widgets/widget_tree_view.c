@@ -177,13 +177,20 @@ static void lnv_wtv_set_scroll_y_(LnvUi *ui, LnvNode tree_view, const LnvUiNode_
     if (next_y < 0.0) next_y = 0.0;
     if (next_y > max_y) next_y = max_y;
     if (fabs(next_y - cur_y) <= 1e-4) return;
-    sa.offset = lnv_vec2(0.0f, (float)next_y);
-    sa.delta = lnv_vec2(0.0f, (float)(next_y - cur_y));
-    if (!lnv_wtv_write_scroll_prop_(ui, tree_view, st, sa.offset)) return;
+    st->scroll_y_d = next_y;
+    if (!lnv_wtv_write_scroll_prop_(ui, tree_view, st, lnv_vec2(0.0f, (float)next_y))) {
+        n = lnv_ui_get_node_(ui, tree_view);
+        if (n != NULL && n->widget_state != NULL) {
+            st = (LnvUiTreeViewState_ *)n->widget_state;
+            st->scroll_y_d = cur_y;
+        }
+        return;
+    }
     n = lnv_ui_get_node_(ui, tree_view);
     if (n == NULL || n->widget_state == NULL) return;
     st = (LnvUiTreeViewState_ *)n->widget_state;
-    st->scroll_y_d = next_y;
+    sa.offset = lnv_vec2(0.0f, (float)st->scroll_y_d);
+    sa.delta = lnv_vec2(0.0f, (float)(st->scroll_y_d - cur_y));
     lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     (void)lnv_uiev_dispatch_ext_(ui, tree_view, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, &sa);
 }
