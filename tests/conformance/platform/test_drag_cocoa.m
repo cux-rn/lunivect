@@ -47,6 +47,7 @@ typedef struct Other {
 static void other_hear(Other *o)
 {
     ssize_t n;
+    if (o->pid <= 0) return;           /* the pipe is closed */
     while (o->len + 1u < sizeof(o->said) && (n = read(o->out, o->said + o->len, sizeof(o->said) - o->len - 1u)) > 0) o->len += (size_t)n;
     o->said[o->len] = '\0';
 }
