@@ -163,7 +163,7 @@ bool dt_pages_moves(const DtPages *p) { return p->page == DT_PAGE_DRAW || p->pag
 
 const char *dt_pages_excuse(const DtDevice *d)
 {
-    if (d->simulated) return "模拟器看电脑忙不忙";
+    if (d->simulated) return "模拟器和虚拟机看电脑忙不忙";
     if (d->low_power) return "低电量模式开着";
     if (d->hot) return "设备太热";
     return NULL;
@@ -176,6 +176,8 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
     const char *verdict;
     int n;
     if (p->page != DT_PAGE_DRAW) return;
+    /* A display that says when it was does not say it of every frame on a Mac. Silent for a second: it no longer does. */
+    if (!real && p->frames_real && f->last_ns != 0 && shown_ns - f->last_ns < LNV_NS_PER_SEC) return;
     if (real != p->frames_real) {                      /* the first news from the display: what was counted before is of another kind */
         p->frames_real = real;
         dt_frames_begin(f, p->max_fps);

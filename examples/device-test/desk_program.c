@@ -282,6 +282,7 @@ static LnvResult dt_glass_windows(void)
             wd.ui = true;
             wd.material = kind[i].material;
             r = lnv_window_create(d.app, &wd, &g->window);
+            if (r == LNV_OK) r = lnv_ui_register_builtin_widgets(lnv_window_ui(g->window), LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
             if (r == LNV_OK) r = dt_glass_page(lnv_window_ui(g->window), kind[i].title, &g->has);
         } else {                                               /* closed is hidden */
             r = lnv_platform_window_show(lnv_window_platform(g->window));

@@ -476,7 +476,11 @@ static void test_use(void)
     tap(&f, "again");
     LNV_CHECK(!f.pages.frames_done && f.pages.frames.count == 0u);
     /* A display of 120 that gets 60 is wrong on a device, unless there is a reason. */
-    for (i = 0u; i < 400u; ++i) dt_pages_frame(&f.pages, 20000000000 + (int64_t)i * 16666667, true, 0);
+    /* Now and then the display does not say when it was (a Mac): that one is not counted, and nothing begins again. */
+    for (i = 0u; i < 400u; ++i) {
+        dt_pages_frame(&f.pages, 20000000000 + (int64_t)i * 16666667, true, 0);
+        if (i % 3u == 0u) dt_pages_frame(&f.pages, 20000000000 + (int64_t)i * 16666667 + 3000000, false, 0);
+    }
     LNV_CHECK(f.pages.frames_done && !f.pages.frames_full && f.pages.frames.lagged == 0u);
     {
         DtDevice d;

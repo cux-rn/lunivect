@@ -23,7 +23,8 @@ static NSWindow *dt_window(const LnvPlatformWindow *window)
     LnvNativeSurface s;
     memset(&s, 0, sizeof(s));
     if (lnv_platform_window_native_surface(window, &s) != LNV_OK || s.kind != LNV_NATIVE_SURFACE_COCOA) return nil;
-    return (NSWindow *)s.window;
+    /* The view that Metal draws into, where there is one. */
+    return [(id)s.window isKindOfClass:[NSView class]] ? ((NSView *)s.window).window : (NSWindow *)s.window;
 }
 
 static void dt_copy(char *out, size_t cap, NSString *text)
@@ -59,7 +60,7 @@ void dt_device_read(DtDevice *out)
     dt_sysctl("hw.model", kind, sizeof(kind));
     dt_sysctl("machdep.cpu.brand_string", chip, sizeof(chip));
     out->simulated = dt_is_virtual();
-    dt_copy(out->model, sizeof(out->model), [NSString stringWithFormat:@"%.24s，%.20s%s", kind, chip, out->simulated ? "（虚拟机）" : ""]);
+    dt_copy(out->model, sizeof(out->model), [NSString stringWithFormat:@"%.24s，%.20s%@", kind, chip, out->simulated ? @"（虚拟机）" : @""]);
     dt_copy(out->system, sizeof(out->system), [NSString stringWithFormat:@"macOS %ld.%ld.%ld", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion]);
     dt_copy(out->gamut, sizeof(out->gamut), [screen canRepresentDisplayGamut:NSDisplayGamutP3] ? @"P3" : @"sRGB");
     dt_copy(out->build, sizeof(out->build), [[NSBundle mainBundle] objectForInfoDictionaryKey:@"LNVCommit"]);
@@ -263,7 +264,11 @@ void dt_desk_waits(void (*tell)(void *user, const char *line), void *user)
     (void)mach_timebase_info(&tb);
     for (round = 0; round < 2; ++round) {
         id<NSObject> held = nil;
-        if (round == 1) held = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInteractive | NSActivityLatencyCritical reason:@"measure"];
+        if (round == 1) {
+            NSActivityOptions how = NSActivityUserInitiated | NSActivityLatencyCritical;
+            if (@available(macOS 13.0, *)) how |= NSActivityUserInteractive;
+            held = [[NSProcessInfo processInfo] beginActivityWithOptions:how reason:@"measure"];
+        }
         dt_wait_try(tell, user, round == 0 ? "nanosleep" : "nanosleep（说了要准）", ^{
             const struct timespec ts = {0, 1000000};
             (void)nanosleep(&ts, NULL);
