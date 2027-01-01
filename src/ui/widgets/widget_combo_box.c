@@ -20,6 +20,7 @@
 #define LNV_WCB_POPUP_PAD 2.0f
 #define LNV_WCB_POPUP_BORDER_PAD (LNV_WCB_POPUP_PAD * 2.0f + 2.0f)
 #define LNV_WCB_CHEVRON_W 20.0f
+#define LNV_WCB_RETRY_NS_ (500ll * LNV_NS_PER_MS) /* when there was no memory for the rows */
 #define LNV_WCB_RO_PREFIX_TIMEOUT_NS (800ll * LNV_NS_PER_MS)
 
 typedef struct LnvUiComboBoxState_ LnvUiComboBoxState_;
@@ -67,6 +68,7 @@ struct LnvUiComboBoxState_ {
     const LnvWcbExtra_ *extra; /* the box is a part of another control */
     LnvUiLate_ rows_late; /* the model has changed inside format_item, or while the box was drawn */
     LnvUiLate_ popup_width_late; /* the box got another width while its popup is open (KI-2123) */
+    LnvUiLate_ fill_late;        /* there was no memory for all rows, or for the text of one */
     float popup_width;    /* width last written to popup_node */
 
     int32_t selected_index;
@@ -553,8 +555,16 @@ static void lnv_wcb_notify_filter_reset_(LnvUiComboBoxState_ *st)
     }
 }
 
+/* The rows are made again when there may be memory for them; not in every update, so that an application with nothing to do sleeps. */
+static void lnv_wcb_fill_later_(LnvUi *ui, LnvUiComboBoxState_ *st)
+{
+    lnv_ui_late_at_(ui, &st->fill_late, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0, LNV_WCB_RETRY_NS_));
+}
+
 static void lnv_wcb_rebuild_filter_(LnvUi *ui, LnvUiComboBoxState_ *st)
 {
+    bool is_short = false;
+    lnv_ui_late_forget_(ui, &st->fill_late);
     if (st->filter_len == 0u) {
         st->filter_active = false;
         st->filtered_count = 0u;
@@ -575,8 +585,11 @@ static void lnv_wcb_rebuild_filter_(LnvUi *ui, LnvUiComboBoxState_ *st)
         lnv_strbuf_init(&sb, ui->alloc);
         for (i = 0u; i < scan_limit && st->filtered_count < LNV_WCB_MAX_ITEMS; ++i) {
             size_t ilen = 0u;
-            const char *it = lnv_wcb_item_text_(st, i, &sb, &ilen);
-            if (lnv_wcb_matches_filter_(st, i, it, ilen)) {
+            LnvResult r;
+            const char *it = lnv_wcb_item_text_or_(st, i, &sb, &ilen, &r);
+            if (r == LNV_ERR_OUT_OF_MEMORY) {
+                is_short = true;
+            } else if (lnv_wcb_matches_filter_(st, i, it, ilen)) {
                 if (st->filtered_count == st->filtered_cap) {
                     uint32_t nc = (st->filtered_cap > 0u) ? st->filtered_cap * 2u : 32u;
                     size_t ob = (size_t)st->filtered_cap * sizeof(uint32_t);
@@ -587,7 +600,10 @@ static void lnv_wcb_rebuild_filter_(LnvUi *ui, LnvUiComboBoxState_ *st)
                         break;
                     }
                     arr = (uint32_t *)lnv_realloc(ui->alloc, st->filtered_indices, ob, nb, LNV_ALIGNOF(uint32_t));
-                    if (arr == NULL) break;
+                    if (arr == NULL) {
+                        is_short = true;
+                        break;
+                    }
                     st->filtered_indices = arr;
                     st->filtered_cap = nc;
                 }
@@ -596,6 +612,7 @@ static void lnv_wcb_rebuild_filter_(LnvUi *ui, LnvUiComboBoxState_ *st)
         }
         lnv_strbuf_destroy(&sb);
     }
+    if (is_short) lnv_wcb_fill_later_(ui, st);
     lnv_wcb_notify_filter_reset_(st);
 }
 
@@ -1899,6 +1916,7 @@ static void lnv_wcb_delegate_bind_(LnvUi *ui, LnvNode item_node, const LnvListMo
     LnvStrBuf sb;
     size_t len = 0u;
     const char *txt;
+    LnvResult r;
     LNV_UNUSED(model);
     if (ctx == NULL || lnv_wcb_resolve_(ui, ctx->combo_node, &st, NULL) != LNV_OK) return;
     rctx = lnv_wcb_find_row_ctx_(st, item_node);
@@ -1916,9 +1934,10 @@ static void lnv_wcb_delegate_bind_(LnvUi *ui, LnvNode item_node, const LnvListMo
         return;
     }
     lnv_strbuf_init(&sb, ui->alloc);
-    txt = lnv_wcb_item_text_(st, src_idx, &sb, &len);
-    (void)lnv_node_set_string(ui, rctx->text_node, LNV_PROP_TEXT, txt != NULL ? txt : "");
+    txt = lnv_wcb_item_text_or_(st, src_idx, &sb, &len, &r);
+    if (r != LNV_ERR_OUT_OF_MEMORY) r = lnv_node_set_string(ui, rctx->text_node, LNV_PROP_TEXT, txt != NULL ? txt : "");
     lnv_strbuf_destroy(&sb);
+    if (r == LNV_ERR_OUT_OF_MEMORY) lnv_wcb_fill_later_(ui, st);
     lnv_wcb_apply_row_style_(ui, ctx->combo_node, st, rctx);
 }
 
@@ -2172,6 +2191,15 @@ static void lnv_wcb_popup_width_late_(void *user)
     lnv_wcb_sync_popup_content_(ui, node, st);
 }
 
+static void lnv_wcb_fill_late_(void *user)
+{
+    LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)user;
+    LnvUi *ui = st->ui;
+    LnvNode node = st->self_node;
+    lnv_wcb_rebuild_filter_(ui, st);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK && st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
+}
+
 /* ==== Widget Callbacks ======================================================================= */
 
 static LnvResult lnv_wcb_init_(const LnvWidgetSelf *self)
@@ -2186,6 +2214,8 @@ static LnvResult lnv_wcb_init_(const LnvWidgetSelf *self)
     st->rows_late.after_bindings = true;
     st->popup_width_late.run = lnv_wcb_popup_width_late_;
     st->popup_width_late.user = st;
+    st->fill_late.run = lnv_wcb_fill_late_;
+    st->fill_late.user = st;
     st->selected_index = -1;
     st->highlighted_index = -1;
     st->filter_model.base.vtbl = &k_wcb_filter_model_vtbl_;
@@ -2200,6 +2230,7 @@ static void lnv_wcb_fini_(const LnvWidgetSelf *self)
     if (st == NULL) return;
     lnv_ui_late_forget_(self->ui, &st->rows_late);
     lnv_ui_late_forget_(self->ui, &st->popup_width_late);
+    lnv_ui_late_forget_(self->ui, &st->fill_late);
     lnv_wcb_destroy_popup_nodes_(self->ui, st);
     lnv_wcb_destroy_tf_(self->ui, self->node, st);
     lnv_vec_destroy(&st->row_ctxs);
@@ -3021,6 +3052,7 @@ static bool lnv_wcb_leave_(const LnvWidgetSelf *self)
     if (st->model != NULL) return false; /* its text comes from there */
     lnv_ui_late_forget_(self->ui, &st->rows_late);
     lnv_ui_late_forget_(self->ui, &st->popup_width_late);
+    lnv_ui_late_forget_(self->ui, &st->fill_late);
     lnv_wcb_destroy_popup_nodes_(self->ui, st);
     return true;
 }
