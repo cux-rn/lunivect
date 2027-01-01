@@ -1037,6 +1037,32 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
                                           const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                           LnvR2dTessMesh_ *out_mesh);
 
+/* Cached single-period stroke mesh for wavy text decorations (KI-2241; src/render2d/path.c). */
+typedef struct LnvR2dWavePeriod_ LnvR2dWavePeriod_;
+typedef struct LnvR2dWaveVert_ {
+    float px, py, cov;
+} LnvR2dWaveVert_;
+typedef struct LnvR2dWaveMid_ {
+    const LnvR2dWaveVert_ *verts;
+    uint32_t period_verts;
+    uint32_t head_off;
+    uint32_t head_count;
+    float head_ox, head_oy;
+    uint32_t full_count;
+    double full_ox, full_oy;
+    double px_step_x, px_step_y;
+    uint32_t tail_count;
+    float tail_ox, tail_oy;
+} LnvR2dWaveMid_;
+LnvResult lnv_r2d_wave_period_build_(const LnvAllocator *alloc, LnvArena *scratch,
+                                     double step, float amp, float width,
+                                     const LnvMat3 *mp_lin, LnvR2dWavePeriod_ **out_wp);
+void lnv_r2d_wave_period_free_(const LnvAllocator *alloc, LnvR2dWavePeriod_ *wp);
+LnvResult lnv_r2d_wave_emit_span_(LnvArena *arena, const LnvR2dWavePeriod_ *wp,
+                                  double rx0, double rx1, double phase0, double ym,
+                                  const LnvMat3 *mp, LnvR2dTessMesh_ *out_ends,
+                                  LnvR2dWaveMid_ *out_mid);
+
 /* The straight pieces of a path, in DIP. `tol_px`: how far they may be from a curve, in physical pixels. */
 typedef struct LnvR2dFlatContour_ {
     uint32_t first, count;
@@ -1107,6 +1133,7 @@ void lnv_r2d_glyph_on_recovery_(LnvRender2D *r);
 void lnv_r2d_glyph_cache_evict_page_(LnvRender2D *r, uint32_t fmt_idx, uint8_t ev_arr, uint16_t ev_layer);
 size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r);
 uint32_t lnv_r2d_glyph_mesh_bad_count_(const LnvRender2D *r);
+void lnv_r2d_wave_cache_stats_(const LnvRender2D *r, uint64_t *out_builds, uint64_t *out_hits);
 /* One line, whole or a part, in `r`. `line_left`: where the line of text begins, from there dashes and waves are counted. `min_h`: of a
  * pixel, in DIP. */
 void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const struct LnvTextDecorationRect *dec, LnvRect r, double line_left, LnvColor8 color,

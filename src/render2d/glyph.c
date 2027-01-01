@@ -21,6 +21,16 @@ LNV_EXTERN_C_END
 #define LNV_R2D_GLYPH_MESH_BUDGET_BYTES (8u * 1024u * 1024u)
 #define LNV_R2D_GLYPH_MESH_MAX_SINGLE_BYTES (LNV_R2D_GLYPH_MESH_BUDGET_BYTES / 8u)
 #define LNV_R2D_MAX_DOTTED_DOTS 4096u
+#define LNV_R2D_WAVE_CACHE_CAP 8u
+
+typedef struct LnvR2dWaveEntry_ {
+    double step;
+    float amp;
+    float width;
+    float m[4];
+    uint64_t lru_tick;
+    LnvR2dWavePeriod_ *period;
+} LnvR2dWaveEntry_;
 
 typedef struct LnvR2dGlyphKey_ {
     uint32_t face_id;
@@ -93,6 +103,12 @@ typedef struct LnvR2dGlyphCache_ {
 
     /* Per-frame once-only warning stamp when all glyph atlas layers are genuinely full. */
     uint64_t atlas_full_warn_frame;
+
+    /* Single-period cached wave meshes for wavy text decorations (KI-2241). */
+    LnvR2dWaveEntry_ waves[LNV_R2D_WAVE_CACHE_CAP];
+    uint64_t wave_lru_tick;
+    uint64_t wave_builds;
+    uint64_t wave_hits;
 } LnvR2dGlyphCache_;
 
 /* ---- Hashing & key equality ------------------------------------------------------------------ */
@@ -221,6 +237,11 @@ void lnv_r2d_glyph_destroy_(LnvRender2D *r)
         if (gc->meshes[i].verts != NULL) {
             lnv_free(r->alloc, gc->meshes[i].verts, (size_t)gc->meshes[i].vert_cap * sizeof(LnvR2dTessVert_),
                      LNV_R2D_ALIGNOF(LnvR2dTessVert_));
+        }
+    }
+    for (i = 0u; i < LNV_R2D_WAVE_CACHE_CAP; ++i) {
+        if (gc->waves[i].period != NULL) {
+            lnv_r2d_wave_period_free_(r->alloc, gc->waves[i].period);
         }
     }
     if (gc->warned_faces != NULL) {
@@ -1138,6 +1159,188 @@ bool lnv_r2d_check_text_layout_(LnvCanvas *canvas, const LnvTextLayout *layout, 
     return true;
 }
 
+static float r2d_wave_norm_zero_(float v) { return v == 0.0f ? 0.0f : v; }
+
+static void r2d_wave_stamp_tess_(LnvR2dPathVertex_ *dst, const LnvR2dPathVertex_ *tmpl,
+                                 const LnvR2dTessVert_ *src, uint32_t count)
+{
+    uint32_t i;
+    const LnvR2dPathVertex_ t = *tmpl;
+    for (i = 0u; i < count; ++i) {
+        LnvR2dPathVertex_ *d = &dst[i];
+        *d = t;
+        d->pos[0] = src[i].px;
+        d->pos[1] = src[i].py;
+        d->paint1[2] = src[i].cov;
+    }
+}
+
+static void r2d_wave_stamp_cached_(LnvR2dPathVertex_ *dst, const LnvR2dPathVertex_ *tmpl,
+                                   const LnvR2dWaveVert_ *src, uint32_t count,
+                                   float ox, float oy)
+{
+    uint32_t i;
+    const LnvR2dPathVertex_ t = *tmpl;
+    for (i = 0u; i < count; ++i) {
+        LnvR2dPathVertex_ *d = &dst[i];
+        *d = t;
+        d->pos[0] = src[i].px + ox;
+        d->pos[1] = src[i].py + oy;
+        d->paint1[2] = src[i].cov;
+    }
+}
+
+static bool r2d_draw_wavy_cached_(LnvCanvas *canvas, double rx0, double rx1, double phase0,
+                                  double step, float t_draw, float ym, const LnvPaint *paint)
+{
+    LnvRender2D *r = canvas->r2d;
+    LnvR2dGlyphCache_ *gc;
+    LnvMat3 mp, mp_lin;
+    float km[4];
+    uint32_t i, best_slot = 0u;
+    uint64_t best_lru = UINT64_MAX;
+    LnvR2dWavePeriod_ *wp = NULL;
+    LnvArenaMark mark;
+    LnvR2dTessMesh_ ends;
+    LnvR2dWaveMid_ mid;
+    uint64_t total_v64;
+    uint32_t total_v, ends_v, first = 0u;
+    LnvResult res;
+
+    if (canvas->scissor_empty || canvas->opacity <= 0.0f) return true;
+    gc = r2d_glyph_ensure_cache(r);
+    if (gc == NULL) return false;
+
+    mp = lnv_r2d_canvas_phys_transform_(canvas);
+    km[0] = r2d_wave_norm_zero_(mp.m[0]);
+    km[1] = r2d_wave_norm_zero_(mp.m[1]);
+    km[2] = r2d_wave_norm_zero_(mp.m[3]);
+    km[3] = r2d_wave_norm_zero_(mp.m[4]);
+
+    for (i = 0u; i < LNV_R2D_WAVE_CACHE_CAP; ++i) {
+        LnvR2dWaveEntry_ *e = &gc->waves[i];
+        if (e->period != NULL && e->step == step && e->amp == t_draw && e->width == t_draw &&
+            e->m[0] == km[0] && e->m[1] == km[1] && e->m[2] == km[2] && e->m[3] == km[3]) {
+            e->lru_tick = ++gc->wave_lru_tick;
+            gc->wave_hits++;
+            wp = e->period;
+            break;
+        }
+        if (e->period == NULL) {
+            best_slot = i;
+            best_lru = 0u;
+        } else if (e->lru_tick < best_lru) {
+            best_lru = e->lru_tick;
+            best_slot = i;
+        }
+    }
+
+    if (wp == NULL) {
+        LnvR2dWaveEntry_ *slot = &gc->waves[best_slot];
+        memset(&mp_lin, 0, sizeof(mp_lin));
+        mp_lin.m[0] = km[0];
+        mp_lin.m[1] = km[1];
+        mp_lin.m[3] = km[2];
+        mp_lin.m[4] = km[3];
+        mp_lin.m[8] = 1.0f;
+        res = lnv_r2d_wave_period_build_(r->alloc, &r->frame_arena, step, t_draw, t_draw, &mp_lin, &wp);
+        if (res != LNV_OK) return false;
+        if (slot->period != NULL) lnv_r2d_wave_period_free_(r->alloc, slot->period);
+        slot->step = step;
+        slot->amp = t_draw;
+        slot->width = t_draw;
+        memcpy(slot->m, km, sizeof(km));
+        slot->lru_tick = ++gc->wave_lru_tick;
+        slot->period = wp;
+        gc->wave_builds++;
+    }
+
+    mark = lnv_arena_mark(&r->frame_arena);
+    res = lnv_r2d_wave_emit_span_(&r->frame_arena, wp, rx0, rx1, phase0, (double)ym, &mp, &ends, &mid);
+    if (res != LNV_OK) {
+        lnv_arena_rewind(&r->frame_arena, mark);
+        if (res == LNV_ERR_OUT_OF_MEMORY) {
+            lnv_r2d_canvas_fail_(canvas, res, "text decorations: out of memory");
+            return true;
+        }
+        return false;
+    }
+
+    ends_v = ends.tri_count * 3u;
+    total_v64 = (uint64_t)ends_v + (uint64_t)mid.head_count +
+                (uint64_t)mid.full_count * (uint64_t)mid.period_verts + (uint64_t)mid.tail_count;
+    if (total_v64 > (uint64_t)LNV_R2D_MAX_PATH_TRIS * 3u) {
+        lnv_arena_rewind(&r->frame_arena, mark);
+        return false;
+    }
+    total_v = (uint32_t)total_v64;
+    if (total_v > 0u) {
+        LnvR2dPathVertex_ tmpl;
+        LnvR2dPathVertex_ *dst;
+        uint32_t off = 0u, fi;
+        const uint32_t max_item_v = (1u << 18) * 3u;
+
+        res = lnv_r2d_push_path_verts_(r, NULL, total_v, &first);
+        if (res != LNV_OK) {
+            lnv_arena_rewind(&r->frame_arena, mark);
+            lnv_r2d_canvas_fail_(canvas, res, "text decorations: out of memory");
+            return true;
+        }
+
+        memset(&tmpl, 0, sizeof(tmpl));
+        lnv_r2d_paint_color_(canvas, paint, LNV_R2D_PAINT_ITSELF_, canvas->opacity, tmpl.paint0);
+        tmpl.paint1[1] = canvas->opacity;
+        tmpl.paint1[3] = (float)canvas->clip_index;
+
+        dst = r->path_verts + first;
+        if (ends_v > 0u) {
+            r2d_wave_stamp_tess_(dst, &tmpl, ends.verts, ends_v);
+            dst += ends_v;
+        }
+        if (mid.head_count > 0u) {
+            r2d_wave_stamp_cached_(dst, &tmpl, &mid.verts[mid.head_off], mid.head_count, mid.head_ox, mid.head_oy);
+            dst += mid.head_count;
+        }
+        if (mid.full_count > 0u) {
+            double cx = mid.full_ox;
+            double cy = mid.full_oy;
+            for (fi = 0u; fi < mid.full_count; ++fi) {
+                r2d_wave_stamp_cached_(dst, &tmpl, mid.verts, mid.period_verts, (float)cx, (float)cy);
+                dst += mid.period_verts;
+                cx += mid.px_step_x;
+                cy += mid.px_step_y;
+            }
+        }
+        if (mid.tail_count > 0u) {
+            r2d_wave_stamp_cached_(dst, &tmpl, mid.verts, mid.tail_count, mid.tail_ox, mid.tail_oy);
+        }
+
+        if (canvas->has_mask_clip) canvas->mask_used = true;
+        while (off < total_v && canvas->error == LNV_OK) {
+            LnvR2dDrawItem_ item;
+            uint32_t take = total_v - off;
+            if (take > max_item_v) take = max_item_v;
+            memset(&item, 0, sizeof(item));
+            item.draw_kind = LNV_R2D_DRAW_PATH;
+            item.blend = canvas->blend;
+            memcpy(item.scissor, canvas->scissor, sizeof(item.scissor));
+            item.clip_chunk = canvas->clip_chunk;
+            item.pass_idx = canvas->current_pass;
+            item.mask_tex_id = canvas->has_mask_clip ? canvas->mask_tex_id : 0u;
+            item.path_vtx_first = first + off;
+            item.path_vtx_count = take;
+            res = lnv_r2d_push_item_(r, &item);
+            if (res != LNV_OK) {
+                lnv_r2d_canvas_fail_(canvas, res, "text decorations: out of memory");
+                break;
+            }
+            off += take;
+        }
+    }
+    lnv_arena_rewind(&r->frame_arena, mark);
+    return true;
+}
+
 void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect *dec_in,
                                   LnvRect r, double line_left, LnvColor8 c8, float min_h)
 {
@@ -1183,6 +1386,11 @@ void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect
             phase0 = rx0;
         }
         on_len = is_wavy ? step : (step * (is_dashed ? 0.6 : 0.5));
+        if (is_wavy && LNV_R2D_PAINT_KIND_(&paint) == LNV_PAINT_SOLID) {
+            if (r2d_draw_wavy_cached_(canvas, rx0, rx1, phase0, step, t_draw, r.y + 0.5f * r.h, &paint)) {
+                return;
+            }
+        }
         k = (int64_t)floor((rx0 - phase0) / step);
         if (phase0 + (double)k * step + on_len <= rx0 + 1e-9) k++;
         if (is_wavy) {
@@ -1300,6 +1508,13 @@ void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *la
                                       LnvColor8 color)
 {
     lnv_r2d_draw_text_decorations_(canvas, layout, origin, color, NULL, NULL);
+}
+
+void lnv_r2d_wave_cache_stats_(const LnvRender2D *r, uint64_t *out_builds, uint64_t *out_hits)
+{
+    const LnvR2dGlyphCache_ *gc = (r != NULL) ? (const LnvR2dGlyphCache_ *)r->glyph_cache : NULL;
+    if (out_builds != NULL) *out_builds = gc != NULL ? gc->wave_builds : 0u;
+    if (out_hits != NULL) *out_hits = gc != NULL ? gc->wave_hits : 0u;
 }
 
 void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin)
