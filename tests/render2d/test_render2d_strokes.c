@@ -901,6 +901,103 @@ static void run_stroke_ellipses(LnvGpuBackend backend)
         }
         if (out > 150) lnv_test_failf(__FILE__, __LINE__, "no layer left: %d pixels outside of the ellipse", out);
     }
+    /* KI-2221: lnv_canvas_stroke_ellipse on thin ellipses must match area-sampled exact distance (<= 0.1 per pixel),
+     * and circles must match exact circle distance unchanged. */
+    {
+        static const float thin[6][3] = {
+            {150.0f, 50.0f, 10.0f},
+            {150.0f, 24.0f, 4.0f},
+            {140.0f, 12.0f, 10.0f},
+            {140.0f, 12.0f, 40.0f},
+            {30.0f, 104.0f, 20.0f},
+            {60.0f, 5.0f, 3.0f},
+        };
+        for (i = 0; i < 6; ++i) {
+            for (align = 0; align < 3; ++align) {
+                const double a = 0.5 * thin[i][0], b = 0.5 * thin[i][1], w = thin[i][2];
+                const double lo = align == LNV_STROKE_INSIDE ? -w : align == LNV_STROKE_OUTSIDE ? 0.0 : -0.5 * w;
+                const LnvRect r = lnv_rect((float)-a, (float)-b, thin[i][0], thin[i][1]);
+                if (align != LNV_STROKE_INSIDE && w > 20.0) continue;
+                for (m = 0; m < 2; ++m) {
+                    const double angle = 0.35 * m, ca = cos(angle), sa = sin(angle);
+                    SkCase k = sk_case(lnv_canvas_shape_ellipse(r), thin[i][2]);
+                    char what[96];
+                    float worst = 0.0f;
+                    int wx = 0, wy = 0;
+                    if (m == 1 && (i == 0 || i == 4)) continue; /* rotated corners leave canvas */
+                    k.old = true;
+                    k.stroke.stroke.align = (LnvStrokeAlign)align;
+                    k.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate((float)angle));
+                    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+                    sf_read(&f);
+                    for (y = 0; y < SF_H; ++y) {
+                        for (x = 0; x < SF_W; ++x) {
+                            const float got = 1.0f - (float)sf_at(&f, x, y)[0] / 255.0f;
+                            const double px0 = x + 0.5 - 80.0, py0 = y + 0.5 - 60.0;
+                            const double d0 = sk_ellipse_distance(px0 * ca + py0 * sa, py0 * ca - px0 * sa, a, b);
+                            float ref;
+                            if (d0 < lo - 2.0 || d0 > lo + w + 2.0) {
+                                ref = 0.0f;
+                            } else if (d0 > lo + 2.0 && d0 < lo + w - 2.0) {
+                                ref = 1.0f;
+                            } else {
+                                int n = 0;
+                                for (s = 0; s < 64; ++s) {
+                                    const double px = x + (s % 8 + 0.5) / 8.0 - 80.0;
+                                    const double py = y + (s / 8 + 0.5) / 8.0 - 60.0;
+                                    const double away = sk_ellipse_distance(px * ca + py * sa, py * ca - px * sa, a, b);
+                                    n += away >= lo && away <= lo + w;
+                                }
+                                ref = (float)n / 64.0f;
+                            }
+                            if (fabsf(got - ref) > worst) {
+                                worst = fabsf(got - ref);
+                                wx = x;
+                                wy = y;
+                            }
+                        }
+                    }
+                    snprintf(what, sizeof(what), "stroke_ellipse %d (%gx%g w=%g) %s %s", i, (double)thin[i][0], (double)thin[i][1], (double)thin[i][2], names[align], m ? "rot" : "upright");
+                    /* When the inner hole is <= 1 px tall and rotated, a single-sample SDF pixel can straddle the
+                     * V-shaped medial-axis pinch where d folds back without crossing the inner boundary; every other
+                     * thin ellipse case must stay within 0.1 per pixel vs 8x8 area sampling. */
+                    {
+                        const bool pinch = (m == 1 && align == LNV_STROKE_CENTER && fmin(a, b) - 0.5 * w <= 1.05);
+                        const float lim = pinch ? 0.35f : 0.1f;
+                        if (worst > lim) {
+                            lnv_test_failf(__FILE__, __LINE__, "%s: max pixel diff %.3f at (%d, %d) > %.2f", what, (double)worst, wx, wy, (double)lim);
+                        }
+                    }
+                }
+            }
+        }
+        /* Circle invariance: exact match with analytical circle stroke SDF. */
+        for (align = 0; align < 3; ++align) {
+            const double rad = 45.0, w = 10.0;
+            const double align_off = align == LNV_STROKE_INSIDE ? 0.5 * w : align == LNV_STROKE_OUTSIDE ? -0.5 * w : 0.0;
+            SkCase k = sk_case(lnv_canvas_shape_ellipse(lnv_rect(-45.0f, -45.0f, 90.0f, 90.0f)), (float)w);
+            k.old = true;
+            k.stroke.stroke.align = (LnvStrokeAlign)align;
+            k.transform = lnv_mat3_translate(80.0f, 60.0f);
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+            sf_read(&f);
+            for (y = 0; y < SF_H; ++y) {
+                for (x = 0; x < SF_W; ++x) {
+                    const double d = hypot(x + 0.5 - 80.0, y + 0.5 - 60.0) - rad;
+                    const double ds = fabs(d + align_off) - 0.5 * w;
+                    double want_cov = 0.5 - ds;
+                    int want;
+                    if (want_cov < 0.0) want_cov = 0.0;
+                    if (want_cov > 1.0) want_cov = 1.0;
+                    want = (int)floor((1.0 - want_cov) * 255.0 + 0.5);
+                    if (abs((int)sf_at(&f, x, y)[0] - want) > 1) {
+                        lnv_test_failf(__FILE__, __LINE__, "circle %s at (%d, %d): got %d want %d", names[align], x, y, (int)sf_at(&f, x, y)[0], want);
+                        break;
+                    }
+                }
+            }
+        }
+    }
     sf_destroy(&f);
     free(cov);
     free(seen);
@@ -1302,6 +1399,197 @@ static void run_stroke_triangles(LnvGpuBackend backend)
         for (y = 0; y < SF_H; ++y) for (x = 0; x < SF_W; ++x) twice += sf_at(&f, x, y)[0] < 120u;
         LNV_CHECK_EQ_INT(twice, 0);
     }
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    {
+        /* KI-2235: under extreme anisotropic scaling, the AA fringe of triangulated strokes
+         * must stay within ~1 px of the un-antialiased geometric outline (never shoot out tens/thousands of px). */
+        LnvArena arena;
+        uint32_t seed = 0x2235u;
+        int trial, shown = 0;
+        lnv_arena_init(&arena, lnv_default_allocator(), 65536u, 0u);
+        for (trial = 0; trial < 200; ++trial) {
+            static const LnvPathVerb v5[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+            LnvVec2 pts[5];
+            LnvPathData pd;
+            LnvStroke st;
+            LnvMat3 xf;
+            LnvR2dTessMesh_ sharp, smooth;
+            float sx, sy, ang, over;
+            int j;
+            for (j = 0; j < 5; ++j) {
+                seed = seed * 1664525u + 1013904223u;
+                pts[j].x = (float)((int)(seed >> 20) % 41 - 20) * 0.25f;
+                seed = seed * 1664525u + 1013904223u;
+                pts[j].y = (float)((int)(seed >> 20) % 41 - 20) * 0.25f;
+            }
+            seed = seed * 1664525u + 1013904223u;
+            sx = (seed & 1u) ? 80.0f : 0.8f;
+            sy = (seed & 1u) ? 0.8f : 80.0f;
+            seed = seed * 1664525u + 1013904223u;
+            ang = (float)((seed >> 16) & 1023u) * (6.2831853f / 1024.0f);
+            xf = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f),
+                              lnv_mat3_mul(lnv_mat3_scale(sx, sy), lnv_mat3_rotate(ang)));
+            memset(&pd, 0, sizeof(pd));
+            pd.verbs = v5;
+            pd.verb_count = 5u;
+            pd.points = pts;
+            pd.point_count = 5u;
+            memset(&st, 0, sizeof(st));
+            st.width = (trial % 4 == 0) ? 0.3f : (trial % 4 == 1) ? 1.5f : (trial % 4 == 2) ? 4.0f : 8.0f;
+            st.join = (LnvStrokeJoin)(trial % 3);
+            st.cap = (LnvStrokeCap)((trial / 3) % 3);
+            st.miter_limit = (trial % 5 == 0) ? 2.0f : 4.0f;
+            lnv_arena_reset(&arena);
+            LNV_REQUIRE(lnv_r2d_path_tessellate_stroke_(&arena, &pd, &st, &xf, false, &sharp) == LNV_OK);
+            LNV_REQUIRE(lnv_r2d_path_tessellate_stroke_(&arena, &pd, &st, &xf, true, &smooth) == LNV_OK);
+            if (sharp.tri_count == 0u || smooth.tri_count == 0u) continue;
+            over = fmaxf(fmaxf(sharp.min_px - smooth.min_px, smooth.max_px - sharp.max_px),
+                         fmaxf(sharp.min_py - smooth.min_py, smooth.max_py - sharp.max_py));
+            {
+                float limit = fmaxf(4.5f, 1.5f * st.miter_limit);
+                if (over > limit) {
+                    if (shown < 10) {
+                        lnv_test_failf(__FILE__, __LINE__, "KI-2235 trial %d (join=%d cap=%d w=%.1f): AA fringe sticks out %.2f px > %.2f",
+                                       trial, (int)st.join, (int)st.cap, (double)st.width, (double)over, (double)limit);
+                    }
+                    shown++;
+                }
+            }
+        }
+        lnv_arena_destroy(&arena);
+    }
+    /* KI-2235: uniform-scale triangulation must produce the exact same vertices as pre-KI-2235 across
+     * scales 1, 1.25, 2, rotation 0.4, joins MITER/BEVEL/ROUND, caps BUTT/SQUARE/ROUND, angles 15..150 deg. */
+    {
+        static const struct {
+            uint32_t tris;
+            double sx, sy, sc, wx, wy;
+        } pre2235[60] = {
+            { 16u, 2982.071888, 2646.748348, 30.000000, 76333.765659, 66599.562836}, /* s=1.00 deg=15 cfg=0 */
+            { 20u, 3746.893723, 3311.350800, 39.000000, 111095.942760, 101135.471123}, /* s=1.00 deg=15 cfg=1 */
+            { 49u, 8870.083511, 8025.047497, 102.000000, 623744.723961, 592299.785606}, /* s=1.00 deg=15 cfg=2 */
+            { 11u, 2105.759163, 1832.022900, 6.000000, 35935.872646, 31528.668869}, /* s=1.00 deg=15 cfg=3 */
+            { 16u, 2981.867790, 2764.093029, 30.000000, 76157.601223, 69749.734989}, /* s=1.00 deg=30 cfg=0 */
+            { 21u, 4056.328957, 3645.069103, 42.000000, 125500.614365, 117864.067612}, /* s=1.00 deg=30 cfg=1 */
+            { 49u, 8948.297295, 8430.878471, 102.000000, 632229.462578, 633041.641014}, /* s=1.00 deg=30 cfg=2 */
+            { 10u, 1882.345242, 1728.523426, 5.600000, 30183.862103, 27573.542915}, /* s=1.00 deg=30 cfg=3 */
+            { 16u, 3012.041706, 2877.492130, 30.000000, 76937.337074, 72839.145443}, /* s=1.00 deg=45 cfg=0 */
+            { 21u, 4116.708527, 3775.282394, 42.000000, 127917.096382, 123368.023464}, /* s=1.00 deg=45 cfg=1 */
+            { 49u, 9074.421902, 8802.240326, 102.000000, 644934.476837, 670156.046997}, /* s=1.00 deg=45 cfg=2 */
+            { 10u, 1900.188915, 1797.116245, 5.600000, 30487.389790, 28799.524384}, /* s=1.00 deg=45 cfg=3 */
+            { 16u, 3254.889656, 3121.186260, 30.000000, 83576.357079, 79487.408504}, /* s=1.00 deg=90 cfg=0 */
+            { 21u, 4411.222908, 4037.598564, 42.000000, 140214.980991, 134570.566872}, /* s=1.00 deg=90 cfg=1 */
+            { 46u, 9155.267487, 9046.135101, 96.000000, 639670.565231, 663977.330330}, /* s=1.00 deg=90 cfg=2 */
+            { 10u, 2046.047001, 1945.119801, 5.600000, 33098.299557, 31449.952049}, /* s=1.00 deg=90 cfg=3 */
+            { 16u, 3700.652344, 3063.289051, 30.000000, 95796.329117, 77831.898472}, /* s=1.00 deg=150 cfg=0 */
+            { 21u, 4898.752312, 3964.992935, 42.000000, 160893.470562, 131644.730461}, /* s=1.00 deg=150 cfg=1 */
+            { 46u, 10597.583534, 8848.776779, 96.000000, 769763.445816, 646764.567528}, /* s=1.00 deg=150 cfg=2 */
+            { 10u, 2315.475826, 1911.648098, 5.600000, 37938.176937, 30831.329193}, /* s=1.00 deg=150 cfg=3 */
+            { 16u, 2766.761559, 2588.396435, 30.000000, 71866.784443, 65606.208858}, /* s=1.25 deg=15 cfg=0 */
+            { 20u, 3476.760452, 3237.356091, 39.000000, 102036.611450, 98919.716423}, /* s=1.25 deg=15 cfg=1 */
+            { 52u, 8874.961330, 8367.824055, 108.000000, 638404.136120, 650408.161469}, /* s=1.25 deg=15 cfg=2 */
+            { 11u, 1976.731159, 1796.438313, 7.500000, 33785.828938, 31017.964054}, /* s=1.25 deg=15 cfg=3 */
+            { 16u, 2766.473579, 2735.109688, 30.000000, 71652.275574, 69547.728695}, /* s=1.25 deg=30 cfg=0 */
+            { 21u, 3808.038136, 3611.022614, 42.000000, 116451.070904, 117086.737167}, /* s=1.25 deg=30 cfg=1 */
+            { 49u, 8242.118320, 8332.657928, 102.000000, 572378.632614, 628099.627281}, /* s=1.25 deg=30 cfg=2 */
+            { 10u, 1753.188583, 1710.559399, 7.000000, 28418.586639, 27486.761974}, /* s=1.25 deg=30 cfg=3 */
+            { 16u, 2804.167603, 2876.898331, 30.000000, 72629.839024, 73411.664726}, /* s=1.25 deg=45 cfg=0 */
+            { 21u, 3884.243675, 3774.047108, 42.000000, 119503.533710, 123977.745117}, /* s=1.25 deg=45 cfg=1 */
+            { 49u, 8400.800526, 8797.322098, 102.000000, 588365.620411, 674541.338917}, /* s=1.25 deg=45 cfg=2 */
+            { 10u, 1775.468525, 1796.205643, 7.000000, 28801.967117, 29019.705051}, /* s=1.25 deg=45 cfg=3 */
+            { 16u, 3107.726501, 3181.651299, 30.000000, 80935.666126, 81724.683887}, /* s=1.25 deg=90 cfg=0 */
+            { 21u, 4253.115520, 4102.122017, 42.000000, 134912.805557, 137987.532608}, /* s=1.25 deg=90 cfg=1 */
+            { 46u, 8683.064602, 9237.700981, 96.000000, 607681.616253, 686167.419342}, /* s=1.25 deg=90 cfg=2 */
+            { 10u, 1957.589653, 1981.005684, 7.000000, 32065.611664, 32332.469410}, /* s=1.25 deg=90 cfg=3 */
+            { 16u, 3665.069344, 3109.388405, 30.000000, 96217.748463, 79651.769791}, /* s=1.25 deg=150 cfg=0 */
+            { 21u, 4862.821480, 4011.328384, 42.000000, 160778.219341, 134323.195938}, /* s=1.25 deg=150 cfg=1 */
+            { 46u, 10486.955364, 8990.791233, 96.000000, 770385.340923, 664628.528130}, /* s=1.25 deg=150 cfg=2 */
+            { 10u, 2294.003563, 1939.212318, 7.000000, 38111.220566, 31564.056705}, /* s=1.25 deg=150 cfg=3 */
+            { 16u, 2120.830603, 2413.340683, 30.000000, 58465.841143, 62626.146732}, /* s=2.00 deg=15 cfg=0 */
+            { 21u, 2906.764521, 3195.486492, 42.000000, 83347.241550, 101684.766800}, /* s=2.00 deg=15 cfg=1 */
+            { 61u, 7807.704872, 9097.779762, 126.000000, 575791.606483, 820866.552235}, /* s=2.00 deg=15 cfg=2 */
+            { 11u, 1589.647015, 1689.684479, 12.000000, 27335.695747, 29485.848461}, /* s=2.00 deg=15 cfg=3 */
+            { 16u, 2120.290947, 2648.159603, 30.000000, 58136.298012, 68941.707680}, /* s=2.00 deg=30 cfg=0 */
+            { 21u, 3063.165618, 3508.883228, 42.000000, 89302.438489, 114754.749901}, /* s=2.00 deg=30 cfg=1 */
+            { 58u, 7234.741112, 9512.116287, 120.000000, 530692.424276, 858112.201065}, /* s=2.00 deg=30 cfg=2 */
+            { 10u, 1365.718498, 1656.667278, 11.200000, 23122.758947, 27226.418686}, /* s=2.00 deg=30 cfg=3 */
+            { 16u, 2180.545290, 2875.116959, 30.000000, 59707.344479, 75129.223801}, /* s=2.00 deg=45 cfg=0 */
+            { 21u, 3186.848635, 3770.341274, 42.000000, 94262.829802, 125806.912296}, /* s=2.00 deg=45 cfg=1 */
+            { 58u, 7529.439472, 10395.190018, 120.000000, 566746.061749, 965694.241344}, /* s=2.00 deg=45 cfg=2 */
+            { 10u, 1401.307266, 1793.473888, 11.200000, 23745.698317, 29680.248444}, /* s=2.00 deg=45 cfg=3 */
+            { 16u, 2666.237207, 3363.046425, 30.000000, 73013.598372, 88436.510239}, /* s=2.00 deg=90 cfg=0 */
+            { 21u, 3778.793013, 4295.692398, 42.000000, 119006.268400, 148238.431061}, /* s=2.00 deg=90 cfg=1 */
+            { 55u, 8718.611935, 11719.560966, 114.000000, 718578.025434, 1083818.727600}, /* s=2.00 deg=90 cfg=2 */
+            { 10u, 1692.217573, 2088.663342, 11.200000, 28967.548101, 34980.022194}, /* s=2.00 deg=90 cfg=3 */
+            { 16u, 3558.320490, 3247.686523, 30.000000, 97482.009825, 85111.385571}, /* s=2.00 deg=150 cfg=0 */
+            { 21u, 4755.028856, 4150.334599, 42.000000, 160432.462095, 142358.586983}, /* s=2.00 deg=150 cfg=1 */
+            { 52u, 11416.750011, 10725.747002, 108.000000, 996809.111853, 933604.837906}, /* s=2.00 deg=150 cfg=2 */
+            { 10u, 2229.586691, 2021.904873, 11.200000, 38630.350718, 33762.237602}, /* s=2.00 deg=150 cfg=3 */
+        };
+        static const float scales[3] = {1.0f, 1.25f, 2.0f};
+        static const float degs[5] = {15.0f, 30.0f, 45.0f, 90.0f, 150.0f};
+        static const struct { LnvStrokeJoin join; LnvStrokeCap cap; float width; float ml; } cfgs[4] = {
+            {LNV_STROKE_JOIN_MITER, LNV_STROKE_CAP_BUTT, 4.0f, 10.0f},
+            {LNV_STROKE_JOIN_BEVEL, LNV_STROKE_CAP_SQUARE, 4.0f, 4.0f},
+            {LNV_STROKE_JOIN_ROUND, LNV_STROKE_CAP_ROUND, 4.0f, 4.0f},
+            {LNV_STROKE_JOIN_MITER, LNV_STROKE_CAP_BUTT, 0.4f, 4.0f},
+        };
+        static const LnvPathVerb v3[3] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        LnvArena arena;
+        int si, ai, ci, idx = 0;
+        lnv_arena_init(&arena, lnv_default_allocator(), 65536u, 0u);
+        for (si = 0; si < 3; ++si) {
+            LnvMat3 xf = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f),
+                                      lnv_mat3_mul(lnv_mat3_scale(scales[si], scales[si]), lnv_mat3_rotate(0.4f)));
+            for (ai = 0; ai < 5; ++ai) {
+                double rad = (double)degs[ai] * (3.14159265358979323846 / 180.0);
+                LnvVec2 pts[3];
+                LnvPathData pd;
+                pts[0] = lnv_vec2(-30.0f, 0.0f);
+                pts[1] = lnv_vec2(0.0f, 0.0f);
+                pts[2] = lnv_vec2((float)(-30.0 * cos(rad)), (float)(30.0 * sin(rad)));
+                memset(&pd, 0, sizeof(pd));
+                pd.verbs = v3;
+                pd.verb_count = 3u;
+                pd.points = pts;
+                pd.point_count = 3u;
+                for (ci = 0; ci < 4; ++ci, ++idx) {
+                    LnvStroke st;
+                    LnvR2dTessMesh_ mesh;
+                    double sx = 0.0, sy = 0.0, sc = 0.0, wx = 0.0, wy = 0.0;
+                    uint32_t k, nv;
+                    memset(&st, 0, sizeof(st));
+                    st.width = cfgs[ci].width;
+                    st.join = cfgs[ci].join;
+                    st.cap = cfgs[ci].cap;
+                    st.miter_limit = cfgs[ci].ml;
+                    lnv_arena_reset(&arena);
+                    LNV_REQUIRE(lnv_r2d_path_tessellate_stroke_(&arena, &pd, &st, &xf, true, &mesh) == LNV_OK);
+                    nv = mesh.tri_count * 3u;
+                    for (k = 0u; k < nv; ++k) {
+                        double wt = (double)(k + 1u);
+                        sx += (double)mesh.verts[k].px;
+                        sy += (double)mesh.verts[k].py;
+                        sc += (double)mesh.verts[k].cov;
+                        wx += wt * (double)mesh.verts[k].px;
+                        wy += wt * (double)mesh.verts[k].py;
+                    }
+                    if (mesh.tri_count != pre2235[idx].tris ||
+                        fabs(sx - pre2235[idx].sx) > 1e-3 || fabs(sy - pre2235[idx].sy) > 1e-3 ||
+                        fabs(sc - pre2235[idx].sc) > 1e-3 || fabs(wx - pre2235[idx].wx) > 1e-1 ||
+                        fabs(wy - pre2235[idx].wy) > 1e-1) {
+                        lnv_test_failf(__FILE__, __LINE__,
+                                       "KI-2235 uniform s=%.2f deg=%.0f cfg=%d: tris %u vs %u, dsx=%.4f dsy=%.4f",
+                                       (double)scales[si], (double)degs[ai], ci,
+                                       (unsigned)mesh.tri_count, (unsigned)pre2235[idx].tris,
+                                       sx - pre2235[idx].sx, sy - pre2235[idx].sy);
+                    }
+                }
+            }
+        }
+        lnv_arena_destroy(&arena);
+    }
+#endif
     sf_destroy(&f);
     free(p);
 }
@@ -2422,6 +2710,71 @@ static void run_stroke_back(LnvGpuBackend backend)
         snprintf(what, sizeof(what), "back %d: (%g, %g) (%g, %g)", i, (double)pts[1].x, (double)pts[1].y, (double)pts[2].x, (double)pts[2].y);
         for (n = 0; n <= 40; ++n) at[n] = lnv_vec2(pts[1].x * (float)n / 40.0f, pts[1].y * (float)n / 40.0f);
         if (hypotf(pts[1].x, pts[1].y) > 20.0f) sk_expect_line(&f, &k, at, 41, 1, 1.0, what);
+        /* KI-2236 (1): lnv_canvas_stroke_shape must also leave no missing pixels on 180-degree foldbacks. */
+        k.old = false;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+        sf_read(&f);
+        snprintf(what, sizeof(what), "shape back %d: (%g, %g) (%g, %g)", i, (double)pts[1].x, (double)pts[1].y, (double)pts[2].x, (double)pts[2].y);
+        if (hypotf(pts[1].x, pts[1].y) > 20.0f) sk_expect_line(&f, &k, at, 41, 1, 1.0, what);
+    }
+    /* KI-2236 (2): round cap center/seam pixel must never be dropped (T-junction between r2d_stroke_fan and r2d_stroke_body). */
+    {
+        static const struct { LnvVec2 p0, p1, p2; float w; int cx, cy; } cap_cases[] = {
+            {{40.091599f, 45.254486f}, {48.731186f, 49.938507f}, {46.348099f, 54.334076f}, 11.165951f, 40, 44},
+            {{54.457474f, 53.618988f}, {51.278336f, 46.328186f}, {55.861557f, 44.329681f}, 11.793137f, 55, 43},
+            {{46.567001f, 50.561157f}, {50.887604f, 45.928772f}, {54.544052f, 49.339111f}, 11.014090f, 46, 50},
+            {{54.460159f, 49.324219f}, {60.402100f, 46.445953f}, {62.581818f, 50.945816f},  6.229963f, 63, 50},
+        };
+        static const LnvPathVerb v3[3] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        size_t ci;
+        for (ci = 0u; ci < sizeof(cap_cases) / sizeof(cap_cases[0]); ++ci) {
+            const LnvVec2 pts3[3] = {cap_cases[ci].p0, cap_cases[ci].p1, cap_cases[ci].p2};
+            LnvPathData pd;
+            SkCase k;
+            memset(&pd, 0, sizeof(pd));
+            pd.verbs = v3;
+            pd.verb_count = 3u;
+            pd.points = pts3;
+            pd.point_count = 3u;
+            k = sk_case(lnv_canvas_shape_path(&pd), cap_cases[ci].w);
+            k.old = true;
+            k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
+            k.stroke.stroke.join = ci < 2u ? LNV_STROKE_JOIN_BEVEL : LNV_STROKE_JOIN_ROUND;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+            sf_read(&f);
+            if (sf_at(&f, cap_cases[ci].cx, cap_cases[ci].cy)[0] > 5u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2236 round cap seam missing (case %u at %d,%d): r=%u",
+                               (unsigned)ci, cap_cases[ci].cx, cap_cases[ci].cy,
+                               (unsigned)sf_at(&f, cap_cases[ci].cx, cap_cases[ci].cy)[0]);
+            }
+        }
+    }
+    /* KI-2236 (3): M x y Z with ROUND cap must draw a dot in both lnv_canvas_stroke_path (pieces + triangles) and lnv_canvas_stroke_shape. */
+    {
+        static const LnvPathVerb mz[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE};
+        static const LnvVec2 pt[1] = {{80.5f, 60.5f}};
+        /* Second subpath with a BEVEL corner forces r2d_stroke_pieces to fall back to r2d_tessellate_stroke (path.c). */
+        static const LnvPathVerb mz_tri[5] = {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE, LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        static const LnvVec2 pt_tri[4] = {{80.5f, 60.5f}, {10.0f, 10.0f}, {20.0f, 10.0f}, {20.0f, 20.0f}};
+        int mode;
+        for (mode = 0; mode < 3; ++mode) {
+            LnvPathData pd;
+            SkCase k;
+            memset(&pd, 0, sizeof(pd));
+            pd.verbs = mode == 1 ? mz_tri : mz;
+            pd.verb_count = mode == 1 ? 5u : 2u;
+            pd.points = mode == 1 ? pt_tri : pt;
+            pd.point_count = mode == 1 ? 4u : 1u;
+            k = sk_case(lnv_canvas_shape_path(&pd), 10.0f);
+            k.old = mode != 2;
+            k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
+            if (mode == 1) k.stroke.stroke.join = LNV_STROKE_JOIN_BEVEL;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+            sf_read(&f);
+            if (sf_at(&f, 80, 60)[0] > 5u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2236 M x y Z round cap mode %d: expected dot at (80,60), got r=%u", mode, (unsigned)sf_at(&f, 80, 60)[0]);
+            }
+        }
     }
     sf_destroy(&f);
 }

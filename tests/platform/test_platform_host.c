@@ -4587,7 +4587,7 @@ static void test_host_tray_validation_atomic_and_lifecycle(void)
     big_tip[sizeof(big_tip) - 1u] = '\0';
     td.icon = NULL;
     td.tooltip_utf8 = big_tip;
-    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_LIMIT_EXCEEDED);
     td.tooltip_utf8 = "bad\nline";
     LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
 
@@ -6761,9 +6761,15 @@ static void test_host_destroy_in_live_resize(void)
 }
 
 typedef struct B4ThreadArgs_ {
+    LnvPlatform *p;
     LnvPlatformWindow *w;
+    uint32_t wid;
     LnvResult r_surface;
     LnvResult r_size;
+    LnvResult r_cursor;
+    LnvResult r_orient;
+    LnvResult r_haptic;
+    LnvPlatformWindow *from_id;
 } B4ThreadArgs_;
 
 static void b4_worker_fn_(void *user)
@@ -6773,6 +6779,11 @@ static void b4_worker_fn_(void *user)
     memset(&ns, 0, sizeof(ns));
     a->r_surface = lnv_platform_window_native_surface(a->w, &ns);
     a->r_size = lnv_platform_window_set_size(a->w, 0, 0);
+    a->r_cursor = lnv_platform_window_set_cursor(a->w, (LnvSystemCursor)LNV_CURSOR_COUNT);
+    a->r_orient = lnv_platform_window_set_preferred_orientation(
+        a->w, (LnvScreenOrientation)(LNV_ORIENTATION_SENSOR_LANDSCAPE + 1));
+    a->r_haptic = lnv_platform_window_trigger_haptic(a->w, (LnvHapticKind)(LNV_HAPTIC_ERROR + 1));
+    a->from_id = lnv_platform_window_from_id(a->p, a->wid);
 }
 
 static LnvResult b4_destroy_reinit_locales_(void *user, LnvStrBuf *out, uint32_t *out_count)
@@ -6832,11 +6843,27 @@ static void test_host_b4_platform_fixes(void)
         w = host_window(&f, 100, 100, 1.0f);
         LNV_REQUIRE(w != NULL);
         memset(&args, 0, sizeof(args));
+        args.p = f.p;
         args.w = w;
+        args.wid = lnv_platform_window_id(w);
+        LNV_REQUIRE(lnv_platform_window_from_id(f.p, args.wid) == w);
         LNV_REQUIRE(lnv_thread_create(NULL, b4_worker_fn_, &args, "b4-thr", &t) == LNV_OK);
         lnv_thread_join(t);
         LNV_CHECK_EQ_INT(args.r_surface, LNV_ERR_WRONG_THREAD);
         LNV_CHECK_EQ_INT(args.r_size, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(args.r_cursor, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(args.r_orient, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(args.r_haptic, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK(args.from_id == NULL);
+
+        /* KI-1047: native_lost liveness check runs before argument range validation. */
+        w->native_lost = true;
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_cursor(w, (LnvSystemCursor)LNV_CURSOR_COUNT), LNV_ERR_IO);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_preferred_orientation(
+                             w, (LnvScreenOrientation)(LNV_ORIENTATION_SENSOR_LANDSCAPE + 1)),
+                         LNV_ERR_IO);
+        LNV_CHECK_EQ_INT(lnv_platform_window_trigger_haptic(w, (LnvHapticKind)(LNV_HAPTIC_ERROR + 1)), LNV_ERR_IO);
+        w->native_lost = false;
 
         memset(ibuf, 0, sizeof(ibuf));
         ins->size = (uint32_t)sizeof(ibuf);

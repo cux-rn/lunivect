@@ -270,6 +270,9 @@ static void lnv_rt_reset_stream_dsps_(const LnvAudioGraphSnapshot_ *snap, uint64
             snap->streams[si]->rt_follow_in.len_ns = 0.0;
             snap->streams[si]->rt_follow_out.len_ns = 0.0;
             snap->streams[si]->rt_follow_over = false;
+            snap->streams[si]->rt_follow_dry_frames = 0.0;
+            snap->streams[si]->rt_follow_seam_set = false;
+            snap->streams[si]->rt_follow_stopping = false;
             for (di = 0u; di < snap->stream_dsp_counts[si]; di++) {
                 LnvAudioDspRt_ *dsp = snap->stream_dsps[si][di];
                 if (dsp == NULL) continue;
@@ -394,8 +397,16 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_follow_overlap_ns = cmd.i64_arg;
                 s->rt_follow_curve = cmd.u32_arg;
                 s->rt_follow_hold = false;
+                s->rt_follow_dry_frames = 0.0;
+                s->rt_follow_seam_set = false;
+                s->rt_follow_stopping = false;
                 s->rt_follow_seq++;
-                if (prev != NULL) prev->rt_follow_next = s->handle_id;
+                if (prev != NULL) {
+                    prev->rt_follow_next = s->handle_id;
+                    prev->rt_follow_dry_frames = 0.0;
+                    prev->rt_follow_seam_set = false;
+                    prev->rt_follow_stopping = false;
+                }
             }
             break;
         }
@@ -872,10 +883,10 @@ static void lnv_rt_follow_fade_(LnvAudioFollowFade_ *fade, bool out, float *pcm,
 }
 
 /* In how many frames `need` device frames of content have come out of the DSPs, which hold `held` back. */
-static uint32_t lnv_rt_frames_until_(const LnvAudioStreamRt_ *s, uint64_t need, double held, float tempo)
+static uint32_t lnv_rt_frames_until_(const LnvAudioStreamRt_ *s, uint64_t need, double held, float tempo, double dry)
 {
     double at = ((double)(int64_t)(need - s->rt_dev_frames) - s->stretch_in_accum) / (double)tempo + held
-              - s->rt_tail_frames;
+              - s->rt_tail_frames - dry;
     at = ceil(at - 1e-6);
     return at <= 0.0 ? 0u : at < 4e9 ? (uint32_t)at : UINT32_MAX;
 }
@@ -893,7 +904,39 @@ static uint32_t lnv_rt_follow_at_(const LnvAudioStreamRt_ *s, uint64_t frame, ui
     if (frame > ((uint64_t)1u << 40)) return UINT32_MAX;
     /* The first device frame that is not before it. */
     *out_need = (frame * device_rate + s->source_spec.sample_rate - 1u) / s->source_spec.sample_rate;
-    return lnv_rt_frames_until_(s, *out_need, held, tempo);
+    return lnv_rt_frames_until_(s, *out_need, held, tempo, s->rt_follow_dry_frames);
+}
+
+/* Shift a stream-output seam frame by the difference in downstream bus DSP latency between `prev` and `next`
+ * so both streams meet at the exact same frame on the master bus (KI-2005). */
+static uint32_t lnv_rt_bus_shift_at_(const LnvAudioGraphSnapshot_ *snap, uint32_t prev_bus,
+                                     const LnvAudioStreamRt_ *next, uint32_t raw_at)
+{
+    uint32_t next_bus;
+    uint32_t prev_lat;
+    uint32_t next_lat;
+    int64_t shifted;
+    if (raw_at == UINT32_MAX) return UINT32_MAX;
+    next_bus = lnv_atomic_load_u32(&next->bus_index, LNV_ORDER_RELAXED);
+    if (prev_bus == next_bus) return raw_at;
+    prev_lat = lnv_rt_bus_chain_latency_frames_(snap, prev_bus);
+    next_lat = lnv_rt_bus_chain_latency_frames_(snap, next_bus);
+    shifted = (int64_t)raw_at + (int64_t)prev_lat - (int64_t)next_lat;
+    if (shifted <= 0) return 0u;
+    return shifted < (int64_t)UINT32_MAX ? (uint32_t)shifted : UINT32_MAX;
+}
+
+static uint32_t lnv_rt_seam_rel_at_(const LnvAudioGraphSnapshot_ *snap, uint32_t prev_bus,
+                                    const LnvAudioStreamRt_ *next, uint64_t seam_dev,
+                                    uint64_t device_frame_start)
+{
+    uint32_t next_bus = lnv_atomic_load_u32(&next->bus_index, LNV_ORDER_RELAXED);
+    int64_t bus_diff = (prev_bus == next_bus) ? 0
+                     : (int64_t)lnv_rt_bus_chain_latency_frames_(snap, prev_bus)
+                     - (int64_t)lnv_rt_bus_chain_latency_frames_(snap, next_bus);
+    int64_t rel = (int64_t)seam_dev - (int64_t)device_frame_start + bus_diff;
+    if (rel <= 0) return 0u;
+    return rel < (int64_t)UINT32_MAX ? (uint32_t)rel : UINT32_MAX;
 }
 
 /* ==== One Block of One Stream ================================================================ */
@@ -958,7 +1001,7 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         } else if (at != UINT32_MAX) {
             /* What its DSPs hold back goes in before, and they give out silence for as long. It can be ahead of that: the
              * stream before ran dry, or the tempo changed. */
-            uint32_t lead = lnv_rt_frames_until_(s, 0u, held_frames, tempo);
+            uint32_t lead = lnv_rt_frames_until_(s, 0u, held_frames, tempo, 0.0);
             begin = at > lead ? at - lead : 0u;
             /* A seam between two blocks belongs to the first: once the stream before has ended, this one has begun. */
             if (at <= chunk_frames) {
@@ -989,7 +1032,9 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         if (next == NULL) s->rt_follow_next = 0u;
         else next->rt_follow_at = UINT32_MAX;
         if (next != NULL && s->rt_state == LNV_AUDIO_STREAM_ENDED) {
-            next->rt_follow_at = 0u;
+            next->rt_follow_at = s->rt_follow_seam_set
+                               ? lnv_rt_seam_rel_at_(snap, sb, next, s->rt_follow_seam_dev, device_frame_start)
+                               : 0u;
             s->rt_follow_over = true;
         }
     }
@@ -999,7 +1044,9 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
          * one holds back more than this one lasts. It never begins here: `at` > the block, and this one comes first. */
         if (next != NULL && idle > 0u) {
             next_at = lnv_rt_follow_at_(s, next->rt_follow_frame, dev_rate, held_frames, tempo, &need);
-            if (next_at < UINT32_MAX - idle) next->rt_follow_at = idle + next_at;
+            if (next_at < UINT32_MAX - idle) {
+                next->rt_follow_at = lnv_rt_bus_shift_at_(snap, sb, next, idle + next_at);
+            }
         }
         goto done;
     }
@@ -1011,14 +1058,16 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
 
     fading = s->rt_follow_out.len_ns > 0.0;
     if (fading) fade_end = lnv_rt_overlap_frames_(s->rt_follow_out.len_ns - s->rt_follow_out.pos_ns, dev_rate);
-    if (next != NULL) {
-        next_at = lnv_rt_follow_at_(s, next->rt_follow_frame, dev_rate, held_frames, tempo, &need);
+    if (next != NULL || s->rt_follow_stopping) {
+        uint64_t target_frame = next != NULL ? next->rt_follow_frame : s->rt_follow_stop_frame;
+        int64_t target_overlap = next != NULL ? next->rt_follow_overlap_ns : s->rt_follow_stop_overlap_ns;
+        next_at = lnv_rt_follow_at_(s, target_frame, dev_rate, held_frames, tempo, &need);
         if (next_at >= fade_end) {
             next_at = fade_end; /* it ends before it comes to that frame */
             need = 0u;
         }
         if (next_at <= frames && !fading) {
-            fade_end = next_at + lnv_rt_overlap_frames_((double)next->rt_follow_overlap_ns, dev_rate);
+            fade_end = next_at + lnv_rt_overlap_frames_((double)target_overlap, dev_rate);
         }
     }
     if (fade_end < frames) frames = fade_end;
@@ -1144,13 +1193,35 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
     /* Stretch latency on the source-content timeline is inputLatency + outputLatency * tempo, the same thing. */
     extra_dsp_lat_ns = (held_frames * (double)rate * 1e9) / (double)dev_rate;
 
-    if (next != NULL) {
-        /* If that is in a later block, its DSPs may have to start now all the same. */
-        next->rt_follow_at = next_at == UINT32_MAX ? UINT32_MAX : begin + next_at;
+    if (next != NULL || s->rt_follow_stopping) {
+        int64_t target_overlap = next != NULL ? next->rt_follow_overlap_ns : s->rt_follow_stop_overlap_ns;
+        LnvAudioFadeCurve target_curve = next != NULL ? next->rt_follow_curve : s->rt_follow_stop_curve;
+        if (next != NULL) {
+            if (s->rt_follow_seam_set) {
+                next->rt_follow_at = lnv_rt_seam_rel_at_(snap, sb, next, s->rt_follow_seam_dev, device_frame_start);
+            } else if (next_at == UINT32_MAX) {
+                next->rt_follow_at = UINT32_MAX;
+            } else {
+                /* If that is in a later block, its DSPs or slower bus may have to start now all the same. */
+                next->rt_follow_at = lnv_rt_bus_shift_at_(snap, sb, next, begin + next_at);
+                if (next->rt_follow_at <= chunk_frames && next_at > full) {
+                    /* Follower starts early on a slower bus and unfollows on this block; remember prev's cutoff. */
+                    s->rt_follow_stopping = true;
+                    s->rt_follow_stop_frame = next->rt_follow_frame;
+                    s->rt_follow_stop_overlap_ns = next->rt_follow_overlap_ns;
+                    s->rt_follow_stop_curve = next->rt_follow_curve;
+                }
+            }
+        }
         if (next_at <= full && !fading) {
+            if (!s->rt_follow_seam_set) {
+                s->rt_follow_seam_dev = device_frame_start + (uint64_t)begin + (uint64_t)next_at;
+                s->rt_follow_seam_set = true;
+            }
+            s->rt_follow_stopping = false;
             s->rt_follow_out.pos_ns = 0.0;
-            s->rt_follow_out.len_ns = (double)next->rt_follow_overlap_ns;
-            s->rt_follow_out.curve = next->rt_follow_curve;
+            s->rt_follow_out.len_ns = (double)target_overlap;
+            s->rt_follow_out.curve = target_curve;
             fade_from = next_at;
         }
     }
@@ -1189,9 +1260,8 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         if (s->rt_dsps_empty && content_frames > 0u) {
             s->rt_dsps_empty = false;
             if (s->rt_fade_in < 1.0f) {
-                double wait = held_frames + ((double)s->resampler_latency_frames * (double)dev_rate)
-                                          / (double)s->source_spec.sample_rate;
-                s->rt_fade_in = -(float)wait / ramp_frames;
+                /* Resampler uses skip_zeros so output is already aligned; only wait for stream DSP latency (KI-2004). */
+                s->rt_fade_in = -(float)held_frames / ramp_frames;
             }
         }
         for (f = 0u; f < frames; f++) {
@@ -1221,15 +1291,12 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         s->rt_gain_current = g_cur;
     }
 
-    /* Subtract resampler + stream DSP + downstream bus DSP latency from audible content_ns. */
+    /* Subtract stream DSP + downstream bus DSP latency from audible content_ns (resampler skip_zeros is already aligned, KI-2004). */
     {
         double total_lat_ns = extra_dsp_lat_ns;
         /* The silence after the end moves the clock on as if it were content. */
         double tail_ns = (s->rt_tail_frames * 1e9 * (double)rate) / (double)dev_rate;
         uint32_t bus_lat_frames = lnv_rt_bus_chain_latency_frames_(snap, sb);
-        if (s->resampler_latency_frames > 0u) {
-            total_lat_ns += ((double)s->resampler_latency_frames * 1e9) / (double)s->source_spec.sample_rate;
-        }
         if (bus_lat_frames > 0u) {
             total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)rate) / (double)dev_rate;
         }
@@ -1238,6 +1305,11 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
             s->rt_tail_frames += silent_frames;
             if (s->rt_tail_frames >= held_frames) lnv_rt_end_stream_(output, s);
         } else if (silent_frames > 0.0) {
+            /* Underrun silence pushed into stream DSPs after the seam frame moves that seam closer to output (KI-2005). */
+            if (held_frames > 0.0 && !fading && (next != NULL || s->rt_follow_stopping)
+                && need != UINT64_MAX && s->rt_dev_frames >= need) {
+                s->rt_follow_dry_frames += silent_frames;
+            }
             lnv_rt_count_underrun_(output, s);
         }
         if (ended) {
@@ -1252,7 +1324,14 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
                 s->rt_follow_over = true;
                 memset(last_frame, 0, sizeof(last_frame)); /* a stop has nothing left to fade out */
             }
-            if (next != NULL && next->rt_follow_at > chunk_frames) next->rt_follow_at = chunk_frames;
+            if (!s->rt_follow_seam_set) {
+                s->rt_follow_seam_dev = device_frame_start + (uint64_t)(next_at <= full ? begin + next_at : chunk_frames);
+                s->rt_follow_seam_set = true;
+            }
+            if (next != NULL) {
+                uint32_t end_at = lnv_rt_seam_rel_at_(snap, sb, next, s->rt_follow_seam_dev, device_frame_start);
+                if (next->rt_follow_at > end_at) next->rt_follow_at = end_at;
+            }
         }
         heard_ns = start_content_ns + tail_ns - total_lat_ns;
         heard_rate = reached_eos ? rate : eff_rate;

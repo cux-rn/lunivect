@@ -327,6 +327,15 @@ typedef struct LnvAudioStreamRt_ {
     /* 512-entry lock-free clock history ring (RT single-writer, owner reader). */
     LnvAtomicU64        hist_write_seq;
     LnvAudioClockEntry_ hist[LNV_AUDIO_CLOCK_HIST_CAP];
+
+    /* KI-2005: follow seam tracking across post-seam underruns and mismatched bus DSP latencies. */
+    double              rt_follow_dry_frames;      /* underrun silence fed to stream DSPs after seam frame */
+    uint64_t            rt_follow_seam_dev;        /* device frame when seam exited stream DSPs */
+    bool                rt_follow_seam_set;        /* true once rt_follow_seam_dev is recorded */
+    bool                rt_follow_stopping;        /* prev still stops/fades after follower started early on a slower bus */
+    uint64_t            rt_follow_stop_frame;
+    int64_t             rt_follow_stop_overlap_ns;
+    LnvAudioFadeCurve   rt_follow_stop_curve;
 } LnvAudioStreamRt_;
 
 typedef struct LnvAudioBusRt_ {

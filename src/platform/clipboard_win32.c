@@ -120,6 +120,19 @@ LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn)
 
 /* ==== Exact lengths ================================================================================================ */
 
+static bool lnv_win32_clip_ieq_(const uint8_t *a, const char *b, size_t len)
+{
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        unsigned char ca = a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
 /* Query the private sidecar ("Lunivect.ClipboardLengths.v1") while clipboard is open. */
 static bool lnv_win32_clip_sidecar_lookup_(const char *canon, size_t canon_len,
                                            uint64_t *out_exact_size, uint16_t *out_flags)
@@ -156,7 +169,7 @@ static bool lnv_win32_clip_sidecar_lookup_(const char *canon, size_t canon_len,
         exact_sz = lnv_win32_clip_rd_u64_(buf + off + 4u);
         off += 12u;
         if (lnv_add_overflow_size(off, (size_t)mlen, &next_off) || next_off > mem_sz) break;
-        if ((size_t)mlen == canon_len && memcmp(buf + off, canon, canon_len) == 0) {
+        if ((size_t)mlen == canon_len && lnv_win32_clip_ieq_(buf + off, canon, canon_len)) {
             if (out_exact_size != NULL) *out_exact_size = exact_sz;
             if (out_flags != NULL) *out_flags = flags;
             GlobalUnlock(hMem);

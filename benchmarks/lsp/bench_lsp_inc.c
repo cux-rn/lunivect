@@ -8,9 +8,29 @@
 #include "lnvl_lsp_server.h"
 #include "lunivect/core/time.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static bool bench_addf_(char *buf, size_t cap, size_t *pos, const char *fmt, ...) LNV_PRINTF_FORMAT(4, 5);
+static bool bench_addf_(char *buf, size_t cap, size_t *pos, const char *fmt, ...)
+{
+    const size_t at = *pos;
+    const size_t room = at < cap ? cap - at : 0u;
+    va_list args;
+    int n;
+    if (buf == NULL || room == 0u) return false;
+    va_start(args, fmt);
+    n = vsnprintf(buf + at, room, fmt, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= room) {
+        buf[at] = '\0';
+        return false;
+    }
+    *pos = at + (size_t)n;
+    return true;
+}
 
 static char *generate_lnvl_doc_(uint32_t target_lines, size_t *out_len, uint32_t *out_edit_line)
 {
@@ -23,11 +43,14 @@ static char *generate_lnvl_doc_(uint32_t target_lines, size_t *out_len, uint32_t
     uint32_t chosen_line = 5u;
     if (buf == NULL) return NULL;
 
-    pos += (size_t)snprintf(buf + pos, cap - pos,
-                            "--! lnvl 1\n"
-                            "{ Column;\n"
-                            "    id = \"lspBenchRoot\";\n"
-                            "    gap = 4;\n");
+    if (!bench_addf_(buf, cap, &pos,
+                     "--! lnvl 1\n"
+                     "{ Column;\n"
+                     "    id = \"lspBenchRoot\";\n"
+                     "    gap = 4;\n")) {
+        free(buf);
+        return NULL;
+    }
     line = 4u;
 
     while (line + 8u < target_lines) {
@@ -35,25 +58,33 @@ static char *generate_lnvl_doc_(uint32_t target_lines, size_t *out_len, uint32_t
             /* Line index (0-based) of `        gap = 8;\n` inside this Row block. */
             chosen_line = line + 1u;
         }
-        pos += (size_t)snprintf(buf + pos, cap - pos,
-                                "    { Row;\n"
-                                "        gap = 8;\n"
-                                "        padding = { 4, 8, 4, 8 };\n"
-                                "        { Text; text = \"Track #%u\"; width = 180; };\n"
-                                "        { Text; text = bind \"fmt('{0} ms', elapsed)\"; };\n"
-                                "        { Button; text = \"Play\"; };\n"
-                                "        { Slider; min = 0; max = 100; value = 50; };\n"
-                                "    };\n",
-                                (unsigned)row_idx);
+        if (!bench_addf_(buf, cap, &pos,
+                         "    { Row;\n"
+                         "        gap = 8;\n"
+                         "        padding = { 4, 8, 4, 8 };\n"
+                         "        { Text; text = \"Track #%u\"; width = 180; };\n"
+                         "        { Text; text = bind \"fmt('{0} ms', elapsed)\"; };\n"
+                         "        { Button; text = \"Play\"; };\n"
+                         "        { Slider; min = 0; max = 100; value = 50; };\n"
+                         "    };\n",
+                         (unsigned)row_idx)) {
+            free(buf);
+            return NULL;
+        }
         row_idx++;
         line += 8u;
     }
     while (line + 1u < target_lines) {
-        pos += (size_t)snprintf(buf + pos, cap - pos,
-                                "    { Text; text = \"Pad %u\"; };\n", (unsigned)line);
+        if (!bench_addf_(buf, cap, &pos, "    { Text; text = \"Pad %u\"; };\n", (unsigned)line)) {
+            free(buf);
+            return NULL;
+        }
         line++;
     }
-    pos += (size_t)snprintf(buf + pos, cap - pos, "}\n");
+    if (!bench_addf_(buf, cap, &pos, "}\n")) {
+        free(buf);
+        return NULL;
+    }
     *out_len = pos;
     *out_edit_line = chosen_line;
     return buf;
@@ -201,6 +232,10 @@ int main(int argc, char **argv)
         int64_t t0, t1;
         LnvlLspServerStats st;
 
+        if (n < 0 || (size_t)n >= sizeof(msg)) {
+            fprintf(stderr, "bench-lsp-inc: didChange message truncated at iter %u\n", (unsigned)iter);
+            goto fail;
+        }
         lnv_strbuf_clear(&out_buf);
         t0 = lnv_time_now_ns();
         if (lnvl_lsp_server_handle_message(srv, msg, (size_t)n, &writer) != LNV_OK) {

@@ -477,14 +477,30 @@ static void lnv_wlv_ask_primary_key_(LnvUiListViewState_ *st)
     lnv_wlv_ask_key_(st, &st->primary_index, &st->primary_key, LNV_WLV_KEY_PRIMARY);
 }
 
+static LnvUiNode_ *lnv_wlv_catch_up_node_(LnvUi *ui, LnvNode list_view);
+
 /* The keyboard goes to a row. Returns where that is after the model was asked for its key: elsewhere if rows have come or gone, and
- * LNV_LIST_NO_INDEX if this one has. */
-static uint32_t lnv_wlv_focus_row_(LnvUiListViewState_ *st, uint32_t row)
+ * LNV_LIST_NO_INDEX if this one has. If item_key queued further model changes (e.g. a nested RESET), catch them up before acting on
+ * focused_index so stale pre-RESET indices are never selected (KI-2095). */
+static uint32_t lnv_wlv_focus_row_(LnvUi *ui, LnvUiNode_ **io_node, uint32_t row)
 {
+    LnvNode h = (*io_node)->self_handle;
+    LnvUiListViewState_ *st = (LnvUiListViewState_ *)(*io_node)->widget_state;
     st->focused_index = row;
     st->focus_gone = false;
     lnv_wlv_ask_key_(st, &st->focused_index, &st->focused_key, LNV_WLV_KEY_FOCUS);
-    return st->focus_gone ? LNV_LIST_NO_INDEX : st->focused_index;
+    *io_node = lnv_ui_get_node_(ui, h);
+    if (*io_node == NULL) return LNV_LIST_NO_INDEX;
+    st = (LnvUiListViewState_ *)(*io_node)->widget_state;
+    if (lnv_wlv_model_is_ahead_(st) && !st->in_sync_or_flush) {
+        *io_node = lnv_wlv_catch_up_node_(ui, h);
+        if (*io_node == NULL) return LNV_LIST_NO_INDEX;
+        st = (LnvUiListViewState_ *)(*io_node)->widget_state;
+    }
+    if (st->focus_gone || lnv_wlv_model_is_ahead_(st) || (st->late_keys & LNV_WLV_KEY_FOCUS) != 0u) {
+        return LNV_LIST_NO_INDEX;
+    }
+    return st->focused_index;
 }
 
 /* The row of the keyboard becomes the primary one. */
@@ -2616,8 +2632,10 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 bool shift = (event->input->u.pointer.mods & LNV_MOD_SHIFT) != 0u;
                 bool ctrl = (event->input->u.pointer.mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) != 0u;
                 (void)lnv_uiev_can_reorder_(ui, n); /* tells the application if it has forgotten something */
-                row = lnv_wlv_focus_row_(st, row);
+                row = lnv_wlv_focus_row_(ui, &n, row);
                 event->handled = true;
+                if (n == NULL) return true;
+                st = (LnvUiListViewState_ *)n->widget_state;
                 if (row >= st->cached_count) return true; /* it has gone */
                 if (mode == 2u && !shift && !ctrl && event->input->u.pointer.pointer_type != LNV_POINTER_TOUCH &&
                     lnv_wlv_sel_contains_(st, row) && lnv_wlv_sel_count_(st) > 1u) {
@@ -2744,8 +2762,10 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
 
         if (moved) {
-            next = lnv_wlv_focus_row_(st, next);
+            next = lnv_wlv_focus_row_(ui, &n, next);
             event->handled = true;
+            if (n == NULL) return true;
+            st = (LnvUiListViewState_ *)n->widget_state;
             if (next >= st->cached_count) return true; /* it has gone */
             st->single_on_release = false;
             if (mode == 1u) {
@@ -2932,7 +2952,7 @@ bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_no
 LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
                                                const LnvValue *arg)
 {
-    const LnvUiNode_ *ln;
+    LnvUiNode_ *ln;
     LnvUiListViewState_ *st;
     uint32_t row_idx = LNV_LIST_NO_INDEX;
     uint32_t sel_mode;
@@ -2979,7 +2999,9 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
             if (r != LNV_OK) return r;
             st->primary_index = row_idx;
             lnv_wlv_ask_primary_key_(st);
-            (void)lnv_wlv_focus_row_(st, st->primary_index);
+            (void)lnv_wlv_focus_row_(ui, &ln, st->primary_index);
+            if (ln == NULL) return LNV_ERR_STALE_HANDLE;
+            st = (LnvUiListViewState_ *)ln->widget_state;
             lnv_wlv_sel_snapshot_keys_(st);
             lnv_wlv_emit_selection_change_(ui, st);
         }

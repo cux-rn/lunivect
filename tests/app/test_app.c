@@ -1447,6 +1447,118 @@ static void fx_destroy_tracked_(AppFx *f, LnvTrackingAllocator *tr)
     lnv_tracking_allocator_destroy(tr);
 }
 
+static LnvWindow *mk_ui_window_(AppFx *f, WinState *ws, LnvFrameMode mode);
+
+/* A value that never gets its memory. */
+typedef struct OomModel_ {
+    LnvModel base;
+    bool fails;
+    LnvModelChangedFn changed;
+    void *changed_user;
+} OomModel_;
+
+static LnvResult oom_model_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    LNV_UNUSED(path);
+    if (((const OomModel_ *)m)->fails) return LNV_ERR_OUT_OF_MEMORY;
+    *out = lnv_value_string("back", 4u);
+    return LNV_OK;
+}
+
+static LnvResult oom_model_set_(LnvModel *m, const char *path, const LnvValue *value)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(value);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static LnvResult oom_model_subscribe_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(path);
+    ((OomModel_ *)m)->changed = fn;
+    ((OomModel_ *)m)->changed_user = user;
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void oom_model_unsubscribe_(LnvModel *m, uint64_t token)
+{
+    LNV_UNUSED(token);
+    ((OomModel_ *)m)->changed = NULL;
+}
+
+/* KI-398: one text without memory stopped the whole window. What there is is drawn, and the update is tried again later. */
+static void test_update_oom_still_draws(void)
+{
+    static const LnvModelVtbl vtbl = {(uint32_t)sizeof(LnvModelVtbl), oom_model_get_, oom_model_set_, oom_model_subscribe_,
+                                      oom_model_unsubscribe_};
+    LnvTrackingAllocator tr;
+    AppFx f;
+    WinState s;
+    LnvWindow *w;
+    LnvUi *ui;
+    LnvNode text = {0u};
+    LnvBindingDesc b;
+    OomModel_ m;
+    int64_t until;
+    uint32_t before;
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.update_oom_still_draws")) return;
+    memset(&s, 0, sizeof(s));
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &vtbl;
+    w = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    LNV_REQUIRE(w != NULL);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &text) == LNV_OK && lnv_node_append(ui, lnv_ui_root(ui), text) == LNV_OK);
+    b = lnv_binding_desc_default();
+    b.model = &m.base;
+    b.path = "k";
+    b.mode = LNV_BINDING_ONE_WAY;
+    LNV_REQUIRE(lnv_node_bind(ui, text, LNV_PROP_TEXT, &b, NULL) == LNV_OK);
+    wd_step_("settle");
+    settle(&f, &s);
+    LNV_CHECK(s.frames > 0u && strcmp(lnv_node_get_string(ui, text, LNV_PROP_TEXT, NULL), "back") == 0);
+
+    /* It fails: a frame at once all the same, and one for each new attempt, not one after the other. */
+    wd_step_("fails");
+    m.fails = true;
+    before = s.frames;
+    LNV_REQUIRE(m.changed != NULL);
+    m.changed(m.changed_user, "k");
+    until = lnv_time_now_ns() + 900 * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < until) {
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    printf("  %u frames in 900 ms of failures\n", (unsigned)(s.frames - before));
+    LNV_CHECK(s.frames - before >= 2u && s.frames - before <= 5u);
+
+    /* A frame that somebody asks for does not wait for the next attempt either. */
+    wd_step_("asked for");
+    before = s.frames;
+    lnv_window_request_frame(w);
+    poll_n(&f, 2);
+    LNV_CHECK(s.frames > before);
+
+    wd_step_("recovers");
+    m.fails = false;
+    until = lnv_time_now_ns() + 3000 * LNV_NS_PER_MS;
+    while (lnv_ui_needs_frame(ui, NULL) && lnv_time_now_ns() < until) {
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    settle(&f, &s);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+    before = s.frames;
+    poll_n(&f, 5);
+    LNV_CHECK_EQ_INT(s.frames, before);
+    wd_step_("fx_destroy");
+    lnv_window_destroy(w);
+    fx_destroy_tracked_(&f, &tr);
+}
+
 /* lnv_app_set_theme(NULL) that fails must leave the app as it was: still holding the user theme. */
 static void test_set_theme_oom(void)
 {
@@ -7056,6 +7168,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.ui_idle_deadline_and_wake", test_ui_idle_deadline_and_wake},
     {"conformance.app.ui_frame_overlay", test_ui_frame_overlay},
     {"conformance.app.set_theme_oom", test_set_theme_oom},
+    {"conformance.app.update_oom_still_draws", test_update_oom_still_draws},
     {"conformance.app.window_create_oom", test_window_create_oom},
     {"conformance.app.dock_space_floating_window_lifecycle", test_dock_space_floating_window_lifecycle},
     {"conformance.app.dock_space_floating_direct_ui_callback_destroy_owner", test_dock_space_floating_direct_ui_callback_destroy_owner},

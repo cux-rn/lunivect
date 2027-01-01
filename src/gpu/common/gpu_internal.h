@@ -248,7 +248,7 @@ struct LnvGpuDevice {
     uint32_t frames_in_flight;
     uint64_t ring_size;
 
-    bool lost;
+    LnvAtomicU32 lost;            /* only by lnv_gpu_lost_ and lnv_gpu_set_lost_: any thread may ask, the owner sets it */
     bool released;                /* lost, and every native object has been released (RFC-0001) */
     bool pipeline_made;           /* or tried: too late for lnv_gpu_device_pipeline_cache_load */
     uint8_t origin;               /* LNV_GPU_ORIGIN_* */
@@ -280,6 +280,9 @@ struct LnvGpuDevice {
 };
 
 /* ---- Shared helpers (device.c) ----------------------------------------------------------------- */
+/* LnvGpuDevice::lost. */
+bool lnv_gpu_lost_(const LnvGpuDevice *dev);
+void lnv_gpu_set_lost_(LnvGpuDevice *dev, bool lost);
 LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_gpu_failv_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);
 /* Call right before a backend function that can fail: clears the error slot so a message the

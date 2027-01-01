@@ -3322,6 +3322,188 @@ static void test_settings_version_probe_exponents_and_malformed(void)
     st_rm_dir_(dir);
 }
 
+/* [KI-2147] Two instances saving within milliseconds: detect disk change before writeback and re-merge,
+ * including when a corrupt file was replaced by a valid one before .corrupt rename, with bounded retries. */
+static LnvSettings *st_peer_;
+static const char *st_peer_path_;
+static int st_peer_mode_; /* 1: once on call 1, 2: every call */
+
+static void st_peer_intervenes_(int call)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    if (st_peer_mode_ == 1 && call != 1) return;
+    if (st_peer_mode_ == 2) {
+        LNV_CHECK_OK(lnv_settings_set_i64(st_peer_, U, "peer", (int64_t)call));
+    }
+    LNV_CHECK_OK(lnv_settings_save_file(st_peer_, U, st_peer_path_));
+}
+
+static void test_settings_concurrent_save_remerge(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    FilesFolder f;
+    char path[FILES_PATH_MAX];
+
+    LNV_REQUIRE(files_folder_begin(&f, "ki2147"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    (void)snprintf(path, sizeof(path), "%s/s.json", f.path);
+    st_peer_path_ = path;
+
+    /* 1. Existing valid file: A and B both loaded base=0; B saves b=2 while A is about to write a=1. */
+    {
+        LnvSettings *a = NULL, *b = NULL, *v = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int64_t vb = -1, va = -1, vbase = -1;
+        LNV_REQUIRE(lnv_settings_create(ctx, NULL, &v) == LNV_OK);
+        LNV_CHECK_OK(lnv_settings_set_i64(v, U, "base", 0));
+        LNV_CHECK_OK(lnv_settings_save_file(v, U, path));
+
+        LNV_REQUIRE(faulty_settings_create(ctx, NULL, &a) == LNV_OK && lnv_settings_create(ctx, NULL, &b) == LNV_OK);
+        LNV_CHECK_OK(faulty_settings_load_file(a, U, path, &rep));
+        LNV_CHECK_OK(lnv_settings_load_file(b, U, path, &rep));
+        LNV_CHECK_OK(faulty_settings_set_i64(a, U, "a", 1));
+        LNV_CHECK_OK(lnv_settings_set_i64(b, U, "b", 2));
+
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        st_peer_ = b;
+        st_peer_mode_ = 1;
+        settings_faults.after_save_begin = st_peer_intervenes_;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK_EQ_INT(settings_faults.save_begins, 2);
+        LNV_CHECK_EQ_INT(files_count(f.path), 1);
+
+        LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
+        LNV_CHECK(lnv_settings_get_i64(v, "base", &vbase) == LNV_OK && vbase == 0);
+        LNV_CHECK(lnv_settings_get_i64(v, "a", &va) == LNV_OK && va == 1);
+        LNV_CHECK(lnv_settings_get_i64(v, "b", &vb) == LNV_OK && vb == 2);
+
+        faulty_settings_destroy(a);
+        lnv_settings_destroy(b);
+        lnv_settings_destroy(v);
+        LNV_CHECK(files_remove(path));
+    }
+
+    /* 2. Corrupt file fixed by B between A's read and A's .corrupt rename: must NOT move B's good file to .corrupt. */
+    {
+        LnvSettings *a = NULL, *b = NULL, *v = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int64_t va = -1, vb = -1;
+        LNV_CHECK(files_write(path, "{broken", 7u));
+        LNV_REQUIRE(faulty_settings_create(ctx, NULL, &a) == LNV_OK && lnv_settings_create(ctx, NULL, &b) == LNV_OK &&
+                    lnv_settings_create(ctx, NULL, &v) == LNV_OK);
+        LNV_CHECK_OK(faulty_settings_set_i64(a, U, "a", 11));
+        LNV_CHECK_OK(lnv_settings_set_i64(b, U, "b", 22));
+
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        st_peer_ = b;
+        st_peer_mode_ = 1;
+        settings_faults.after_save_begin = st_peer_intervenes_;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK_EQ_INT(settings_faults.save_begins, 2);
+        /* Only s.json and B's single .corrupt backup of "{broken" (not a second backup of B's valid file). */
+        LNV_CHECK_EQ_INT(settings_faults.moves, 0);
+        LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
+        LNV_CHECK(!rep.corrupt);
+        LNV_CHECK(lnv_settings_get_i64(v, "a", &va) == LNV_OK && va == 11);
+        LNV_CHECK(lnv_settings_get_i64(v, "b", &vb) == LNV_OK && vb == 22);
+
+        faulty_settings_destroy(a);
+        lnv_settings_destroy(b);
+        lnv_settings_destroy(v);
+    }
+
+    /* Clean folder for cases 3 and 4. */
+    files_folder_end(&f);
+    LNV_REQUIRE(files_folder_begin(&f, "ki2147b"));
+    (void)snprintf(path, sizeof(path), "%s/s.json", f.path);
+    st_peer_path_ = path;
+
+    /* 3. Oversized (>1 MiB) corrupt file replaced by B before .corrupt rename: A re-merges, no .corrupt by A. */
+    {
+        const size_t big_len = (size_t)LNV_SETTINGS_MAX_JSON_BYTES + 64u;
+        char *big = (char *)malloc(big_len);
+        LnvSettings *a = NULL, *b = NULL, *v = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int64_t va = -1, vb = -1;
+        LNV_REQUIRE(big != NULL);
+        memset(big, 'x', big_len);
+        LNV_CHECK(files_write(path, big, big_len));
+        free(big);
+
+        LNV_REQUIRE(faulty_settings_create(ctx, NULL, &a) == LNV_OK && lnv_settings_create(ctx, NULL, &b) == LNV_OK &&
+                    lnv_settings_create(ctx, NULL, &v) == LNV_OK);
+        LNV_CHECK_OK(faulty_settings_set_i64(a, U, "a", 31));
+        LNV_CHECK_OK(lnv_settings_set_i64(b, U, "b", 32));
+
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        st_peer_ = b;
+        st_peer_mode_ = 1;
+        settings_faults.after_save_begin = st_peer_intervenes_;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK_EQ_INT(settings_faults.save_begins, 2);
+        LNV_CHECK_EQ_INT(settings_faults.moves, 0);
+        LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
+        LNV_CHECK(lnv_settings_get_i64(v, "a", &va) == LNV_OK && va == 31);
+        LNV_CHECK(lnv_settings_get_i64(v, "b", &vb) == LNV_OK && vb == 32);
+
+        faulty_settings_destroy(a);
+        lnv_settings_destroy(b);
+        lnv_settings_destroy(v);
+    }
+
+    /* 4. Persistent concurrent writer hits retry cap, returns LNV_ERR_IO, leaves no temp files and keeps peer's file. */
+    files_folder_end(&f);
+    LNV_REQUIRE(files_folder_begin(&f, "ki2147c"));
+    (void)snprintf(path, sizeof(path), "%s/s.json", f.path);
+    st_peer_path_ = path;
+    {
+        LnvSettings *a = NULL, *b = NULL, *v = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int64_t vp = -1;
+        LNV_REQUIRE(faulty_settings_create(ctx, NULL, &a) == LNV_OK && lnv_settings_create(ctx, NULL, &b) == LNV_OK &&
+                    lnv_settings_create(ctx, NULL, &v) == LNV_OK);
+        LNV_CHECK_OK(lnv_settings_set_i64(b, U, "peer", 0));
+        LNV_CHECK_OK(lnv_settings_save_file(b, U, path));
+        LNV_CHECK_OK(faulty_settings_load_file(a, U, path, &rep));
+        LNV_CHECK_OK(faulty_settings_set_i64(a, U, "a", 99));
+
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        st_peer_ = b;
+        st_peer_mode_ = 2;
+        settings_faults.after_save_begin = st_peer_intervenes_;
+        LNV_CHECK_EQ_INT(faulty_settings_save_file(a, U, path), LNV_ERR_IO);
+        LNV_CHECK(settings_faults.save_begins > 1 && settings_faults.save_begins <= 8);
+        LNV_CHECK_EQ_INT(files_count(f.path), 1);
+        LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
+        LNV_CHECK(lnv_settings_get_i64(v, "peer", &vp) == LNV_OK && vp == (int64_t)settings_faults.save_begins);
+
+        /* 5. A volume on which a file has another number each time: that alone is no change, but one by somebody else still is. */
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        settings_faults.new_numbers = true;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK(settings_faults.save_begins == 1 && settings_faults.numbers >= 3u);
+        LNV_CHECK_OK(faulty_settings_set_i64(a, U, "a", 100));
+        LNV_CHECK_OK(lnv_settings_set_i64(b, U, "peer", 77));
+        st_peer_mode_ = 1;
+        settings_faults.save_begins = 0;
+        settings_faults.after_save_begin = st_peer_intervenes_;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK_EQ_INT(settings_faults.save_begins, 2);
+        LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
+        LNV_CHECK(lnv_settings_get_i64(v, "peer", &vp) == LNV_OK && vp == 77);
+        LNV_CHECK(lnv_settings_get_i64(v, "a", &vp) == LNV_OK && vp == 100);
+
+        faulty_settings_destroy(a);
+        lnv_settings_destroy(b);
+        lnv_settings_destroy(v);
+    }
+
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -3342,6 +3524,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.set_string_array_preconditions", test_settings_set_string_array_preconditions},
     {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
     {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
+    {"settings.concurrent_save_remerge", test_settings_concurrent_save_remerge},
 #if defined(_WIN32)
     {"settings.read_while_replaced", test_settings_read_while_replaced},
     {"settings.no_streams", test_settings_no_streams},

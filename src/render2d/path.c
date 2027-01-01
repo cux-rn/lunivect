@@ -38,6 +38,7 @@ typedef struct R2dPtBuf_ {
     R2dPt_ *data;
     uint32_t count;
     uint32_t cap;
+    uint32_t curve_extra; /* interior vertices added by curve flattening (n > 1) */
     double tol_px;       /* of curves */
     bool no_memory;      /* why a push failed: otherwise there are too many */
 } R2dPtBuf_;
@@ -60,6 +61,9 @@ typedef struct R2dTriBuf_ {
     bool overflowed;
     double folded;            /* square pixels of triangles that have folded over */
     bool cover, thin;         /* if they do, the shape can be drawn by coverage, and should be (KI-2248) */
+    double inv[4];            /* linear part of phys -> DIP for moved AA vertices (KI-2192) */
+    double tx, ty;
+    bool has_inv;
 } R2dTriBuf_;
 
 typedef struct R2dContour_ {
@@ -196,6 +200,17 @@ static LnvR2dTessVert_ r2d_make_vert(double px, double py, double dx, double dy,
     return v;
 }
 
+/* Compute DIP paint coordinates from the actual physical vertex position when AA offsets moved it (KI-2192). */
+static LnvR2dTessVert_ r2d_fill_vert(const R2dTriBuf_ *tb, double px, double py, double fallback_dx, double fallback_dy, float cov)
+{
+    if (tb->has_inv) {
+        double lx = px - tb->tx;
+        double ly = py - tb->ty;
+        return r2d_make_vert(px, py, tb->inv[0] * lx + tb->inv[2] * ly, tb->inv[1] * lx + tb->inv[3] * ly, cov);
+    }
+    return r2d_make_vert(px, py, fallback_dx, fallback_dy, cov);
+}
+
 /* ---- Geometric predicates (double precision, y-down screen coordinates) ---------------------- */
 
 static double r2d_cross2(double ax, double ay, double bx, double by, double cx, double cy)
@@ -250,6 +265,7 @@ static bool r2d_flatten_quad(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt_
     if (isfinite(n_f) && n_f > 1.0) {
         n = n_f >= (double)R2D_MAX_CURVE_SEGS ? R2D_MAX_CURVE_SEGS : (uint32_t)n_f;
     }
+    if (n > 1u) pb->curve_extra += n - 1u;
     for (k = 1u; k <= n; ++k) {
         double t = (double)k / (double)n;
         double u = 1.0 - t;
@@ -278,6 +294,7 @@ static bool r2d_flatten_cubic(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt
     if (isfinite(n_f) && n_f > 1.0) {
         n = n_f >= (double)R2D_MAX_CURVE_SEGS ? R2D_MAX_CURVE_SEGS : (uint32_t)n_f;
     }
+    if (n > 1u) pb->curve_extra += n - 1u;
     for (k = 1u; k <= n; ++k) {
         double t = (double)k / (double)n;
         double u = 1.0 - t;
@@ -412,32 +429,175 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
     return res != LNV_OK && (pb->no_memory || sb->no_memory) ? LNV_ERR_OUT_OF_MEMORY : res;
 }
 
-LnvResult lnv_r2d_path_flatten_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
-                                LnvR2dFlatPath_ *out)
+static bool r2d_path_has_curves(const LnvPathData *path)
+{
+    uint32_t i;
+    for (i = 0u; i < path->verb_count; ++i) {
+        if (path->verbs[i] == LNV_PATH_QUAD_TO || path->verbs[i] == LNV_PATH_CUBIC_TO) return true;
+    }
+    return false;
+}
+
+/* KI-2233: O(N) in-place corridor simplification in physical pixels over runs of sub-pixel edges (<= 1 px).
+ * Normal paths with all edges > 1 px are left untouched. Every dropped vertex is guaranteed to lie within
+ * `tol_px` (0.04 px, well under 0.1 px) of its replacement segment, and direction reversals are preserved. */
+#define R2D_MERGE_TOL_PX 0.04
+
+static void r2d_simplify_subpaths(R2dPtBuf_ *pb, R2dSubBuf_ *sb, double tol_px)
+{
+    double tol2 = tol_px * tol_px;
+    uint32_t si;
+    for (si = 0u; si < sb->count; ++si) {
+        R2dSubpath_ *sp = &sb->data[si];
+        R2dPt_ *pts = pb->data + sp->first;
+        uint32_t n = sp->count, out = 1u, k = 1u;
+        R2dPt_ anchor;
+        bool has_cone = false;
+        double lox = 0.0, loy = 0.0, hix = 0.0, hiy = 0.0, rdx = 0.0, rdy = 0.0, max_proj = 0.0;
+        if (n <= 4u) continue;
+        {
+            bool has_subpx = false;
+            uint32_t e, edges = sp->closed ? n : n - 1u;
+            for (e = 0u; e < edges; ++e) {
+                const R2dPt_ *a = &pts[e], *b = &pts[e + 1u == n ? 0u : e + 1u];
+                double dx = b->px - a->px, dy = b->py - a->py;
+                if (dx * dx + dy * dy <= 1.0) { has_subpx = true; break; }
+            }
+            if (!has_subpx) continue;
+        }
+        anchor = pts[0];
+        while (k < n) {
+            double sdx = pts[k].px - pts[k - 1u].px;
+            double sdy = pts[k].py - pts[k - 1u].py;
+            double vx = pts[k].px - anchor.px;
+            double vy = pts[k].py - anchor.py;
+            double d2 = vx * vx + vy * vy;
+            if (sdx * sdx + sdy * sdy > 1.0) {
+                if (!r2d_pts_equal(pts[out - 1u], pts[k - 1u], 1e-12)) {
+                    pts[out++] = pts[k - 1u];
+                }
+                anchor = pts[k];
+                pts[out++] = anchor;
+                has_cone = false;
+                ++k;
+                continue;
+            }
+            if (!has_cone) {
+                if (d2 <= tol2) {
+                    ++k;
+                    continue;
+                }
+                {
+                    double d = sqrt(d2), ux = vx / d, uy = vy / d;
+                    double sa = tol_px / d, ca = sqrt(1.0 - sa * sa);
+                    lox = ux * ca + uy * sa;
+                    loy = uy * ca - ux * sa;
+                    hix = ux * ca - uy * sa;
+                    hiy = uy * ca + ux * sa;
+                    rdx = ux;
+                    rdy = uy;
+                    max_proj = d;
+                    has_cone = true;
+                    ++k;
+                    continue;
+                }
+            }
+            {
+                double proj = vx * rdx + vy * rdy;
+                bool keep_prev = (proj < max_proj - tol_px) ||
+                                 (lox * vy - loy * vx < 0.0) ||
+                                 (vx * hiy - vy * hix < 0.0);
+                if (!keep_prev && d2 > tol2) {
+                    double d = sqrt(d2), ux = vx / d, uy = vy / d;
+                    double sa = tol_px / d, ca = sqrt(1.0 - sa * sa);
+                    double nlx = ux * ca + uy * sa, nly = uy * ca - ux * sa;
+                    double nhx = ux * ca - uy * sa, nhy = uy * ca + ux * sa;
+                    if (lox * nly - loy * nlx > 0.0) { lox = nlx; loy = nly; }
+                    if (nhx * hiy - nhy * hix > 0.0) { hix = nhx; hiy = nhy; }
+                    if (lox * hiy - loy * hix < 0.0) keep_prev = true;
+                }
+                if (keep_prev) {
+                    anchor = pts[k - 1u];
+                    pts[out++] = anchor;
+                    has_cone = false;
+                } else {
+                    if (proj > max_proj) max_proj = proj;
+                    ++k;
+                }
+            }
+        }
+        if (sp->closed && out >= 3u) {
+            double cdx = pts[n - 1u].px - pts[0].px;
+            double cdy = pts[n - 1u].py - pts[0].py;
+            bool close_inside = (cdx * cdx + cdy * cdy <= tol2);
+            if (!close_inside && cdx * cdx + cdy * cdy <= 1.0 && has_cone) {
+                double vx = pts[0].px - anchor.px, vy = pts[0].py - anchor.py;
+                double proj = vx * rdx + vy * rdy;
+                if (proj >= max_proj - tol_px &&
+                    lox * vy - loy * vx >= 0.0 &&
+                    vx * hiy - vy * hix >= 0.0) {
+                    close_inside = true;
+                }
+            }
+            if (!close_inside && !r2d_pts_equal(pts[out - 1u], pts[n - 1u], 1e-12)) {
+                pts[out++] = pts[n - 1u];
+            }
+        } else if (out == 1u || !r2d_pts_equal(pts[out - 1u], pts[n - 1u], 1e-12)) {
+            pts[out++] = pts[n - 1u];
+        }
+        sp->count = out;
+    }
+}
+
+static LnvResult r2d_flatten_out(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
+                                 bool simplify, LnvR2dFlatPath_ *out)
 {
     R2dPtBuf_ pb;
     R2dSubBuf_ sb;
-    uint32_t i;
+    bool has_curves = r2d_path_has_curves(path);
+    uint32_t i, total_pts = 0u, dst = 0u;
     LnvResult res;
-    for (i = 0u; (res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) tol_px *= 4.0;
+    for (i = 0u; ; ++i) {
+        LnvArenaMark mark = lnv_arena_mark(arena);
+        res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
+        if (res != LNV_ERR_LIMIT_EXCEEDED || !has_curves || pb.curve_extra == 0u || i >= R2D_COARSER) break;
+        lnv_arena_rewind(arena, mark);
+        tol_px *= 4.0;
+    }
     memset(out, 0, sizeof(*out));
     if (res != LNV_OK || sb.count == 0u) return res;
-    out->points = (double (*)[2])lnv_arena_alloc(arena, (size_t)pb.count * sizeof(*out->points), LNV_R2D_ALIGNOF(double));
+    if (simplify) r2d_simplify_subpaths(&pb, &sb, R2D_MERGE_TOL_PX);
+    for (i = 0u; i < sb.count; ++i) total_pts += sb.data[i].count;
+    out->points = (double (*)[2])lnv_arena_alloc(arena, (size_t)total_pts * sizeof(*out->points), LNV_R2D_ALIGNOF(double));
     out->contours = (LnvR2dFlatContour_ *)lnv_arena_alloc(arena, (size_t)sb.count * sizeof(LnvR2dFlatContour_),
                                                           LNV_R2D_ALIGNOF(LnvR2dFlatContour_));
     if (out->points == NULL || out->contours == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    for (i = 0u; i < pb.count; ++i) {
-        out->points[i][0] = pb.data[i].dx;
-        out->points[i][1] = pb.data[i].dy;
-    }
     for (i = 0u; i < sb.count; ++i) {
-        out->contours[i].first = sb.data[i].first;
+        uint32_t j;
+        out->contours[i].first = dst;
         out->contours[i].count = sb.data[i].count;
         out->contours[i].closed = sb.data[i].closed;
+        for (j = 0u; j < sb.data[i].count; ++j) {
+            out->points[dst][0] = pb.data[sb.data[i].first + j].dx;
+            out->points[dst][1] = pb.data[sb.data[i].first + j].dy;
+            dst++;
+        }
     }
-    out->point_count = pb.count;
+    out->point_count = total_pts;
     out->contour_count = sb.count;
     return LNV_OK;
+}
+
+LnvResult lnv_r2d_path_flatten_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
+                                LnvR2dFlatPath_ *out)
+{
+    return r2d_flatten_out(arena, path, phys_from_dip, tol_px, false, out);
+}
+
+LnvResult lnv_r2d_path_flatten_simplified_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
+                                           LnvR2dFlatPath_ *out)
+{
+    return r2d_flatten_out(arena, path, phys_from_dip, tol_px, true, out);
 }
 
 /* ---- Stage 2: Contour analysis, winding & Eberly hole bridging ------------------------------- */
@@ -900,9 +1060,9 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c, 
     double by = use_inset ? b.in_py : b.py;
     double cx = use_inset ? c.in_px : c.px;
     double cy = use_inset ? c.in_py : c.py;
-    LnvR2dTessVert_ va = r2d_make_vert(ax, ay, a.dx, a.dy, 1.0f);
-    LnvR2dTessVert_ vb = r2d_make_vert(bx, by, b.dx, b.dy, 1.0f);
-    LnvR2dTessVert_ vc = r2d_make_vert(cx, cy, c.dx, c.dy, 1.0f);
+    LnvR2dTessVert_ va = r2d_fill_vert(tb, ax, ay, a.dx, a.dy, 1.0f);
+    LnvR2dTessVert_ vb = r2d_fill_vert(tb, bx, by, b.dx, b.dy, 1.0f);
+    LnvR2dTessVert_ vc = r2d_fill_vert(tb, cx, cy, c.dx, c.dy, 1.0f);
     double area;
     if (!isfinite(va.px) || !isfinite(va.py) || !isfinite(vb.px) || !isfinite(vb.py) ||
         !isfinite(vc.px) || !isfinite(vc.py)) {
@@ -1310,16 +1470,16 @@ static bool r2d_emit_aa_fringe_contour(R2dTriBuf_ *tb, const R2dPt_ *pts, uint32
             double aoy = abevel ? (a->py + 0.5 * acny) : (a->py + 0.5 * amy);
             double box = bbevel ? (b->px + 0.5 * bpnx) : (b->px + 0.5 * bmx);
             double boy = bbevel ? (b->py + 0.5 * bpny) : (b->py + 0.5 * bmy);
-            LnvR2dTessVert_ vai = r2d_make_vert(a->in_px, a->in_py, a->dx, a->dy, 1.0f);
-            LnvR2dTessVert_ vbi = r2d_make_vert(b->in_px, b->in_py, b->dx, b->dy, 1.0f);
-            LnvR2dTessVert_ vao = r2d_make_vert(aox, aoy, a->dx, a->dy, 0.0f);
-            LnvR2dTessVert_ vbo = r2d_make_vert(box, boy, b->dx, b->dy, 0.0f);
+            LnvR2dTessVert_ vai = r2d_fill_vert(tb, a->in_px, a->in_py, a->dx, a->dy, 1.0f);
+            LnvR2dTessVert_ vbi = r2d_fill_vert(tb, b->in_px, b->in_py, b->dx, b->dy, 1.0f);
+            LnvR2dTessVert_ vao = r2d_fill_vert(tb, aox, aoy, a->dx, a->dy, 0.0f);
+            LnvR2dTessVert_ vbo = r2d_fill_vert(tb, box, boy, b->dx, b->dy, 0.0f);
 
             if (!r2d_tribuf_emit(tb, vai, vbi, vbo)) return false;
             if (!r2d_tribuf_emit(tb, vai, vbo, vao)) return false;
 
             if (abevel) {
-                LnvR2dTessVert_ vpo = r2d_make_vert(a->px + 0.5 * apnx, a->py + 0.5 * apny, a->dx, a->dy, 0.0f);
+                LnvR2dTessVert_ vpo = r2d_fill_vert(tb, a->px + 0.5 * apnx, a->py + 0.5 * apny, a->dx, a->dy, 0.0f);
                 if (!r2d_tribuf_emit(tb, vai, vao, vpo)) return false;
             }
         }
@@ -1576,7 +1736,7 @@ static bool r2d_thin_contour(const R2dContour_ *c)
 
 static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
                                         const LnvMat3 *phys_from_dip, bool emit_aa_fringe, bool by_coverage, double tol_px,
-                                        LnvR2dTessMesh_ *out_mesh)
+                                        bool *out_worth_retry, LnvR2dTessMesh_ *out_mesh)
 {
     R2dPtBuf_ pb;
     R2dSubBuf_ sb;
@@ -1587,6 +1747,7 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
     LnvResult res;
 
     memset(out_mesh, 0, sizeof(*out_mesh));
+    if (out_worth_retry != NULL) *out_worth_retry = false;
     if (arena == NULL || path == NULL || phys_from_dip == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (rule != LNV_FILL_NONZERO && rule != LNV_FILL_EVEN_ODD) return LNV_ERR_INVALID_ARGUMENT;
     if (path->verb_count == 0u || path->point_count == 0u) return LNV_OK;
@@ -1599,14 +1760,41 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
 
     memset(&tb, 0, sizeof(tb));
     tb.arena = arena;
+    if (emit_aa_fringe) {
+        double det = (double)phys_from_dip->m[0] * (double)phys_from_dip->m[4] -
+                     (double)phys_from_dip->m[1] * (double)phys_from_dip->m[3];
+        if (isfinite(det) && fabs(det) > 0.0) {
+            double i0 = (double)phys_from_dip->m[4] / det;
+            double i1 = -(double)phys_from_dip->m[1] / det;
+            double i2 = -(double)phys_from_dip->m[3] / det;
+            double i3 = (double)phys_from_dip->m[0] / det;
+            if (isfinite(i0) && isfinite(i1) && isfinite(i2) && isfinite(i3)) {
+                tb.inv[0] = i0;
+                tb.inv[1] = i1;
+                tb.inv[2] = i2;
+                tb.inv[3] = i3;
+                tb.tx = (double)phys_from_dip->m[6];
+                tb.ty = (double)phys_from_dip->m[7];
+                tb.has_inv = true;
+            }
+        }
+    }
     around = by_coverage ? r2d_box_area(path, phys_from_dip) : DBL_MAX;
     tb.cover = around <= R2D_COVER_THIN;
     tb.thin = around <= R2D_COVER_ALWAYS;
     res = r2d_flatten_path(arena, path, phys_from_dip, tb.thin ? 0.4 * tol_px : tol_px, &pb, &sb);
-    if (res != LNV_OK) return res;
+    if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
+        return res;
+    }
     if (sb.count == 0u) return LNV_OK;
+    r2d_simplify_subpaths(&pb, &sb, tb.thin ? 0.01 : R2D_MERGE_TOL_PX);
     if (tb.cover && !r2d_cover_pays(&pb, &sb)) tb.cover = tb.thin = false;
-    if (tb.thin) return r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
+    if (tb.thin) {
+        res = r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
+        if (res == LNV_ERR_LIMIT_EXCEEDED && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
+        return res;
+    }
 
     contours = (R2dContour_ *)lnv_arena_alloc(arena, (size_t)sb.count * sizeof(R2dContour_),
                                               LNV_R2D_ALIGNOF(R2dContour_));
@@ -1772,20 +1960,28 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
         }
 
         if (!r2d_fill_inside(&tb, contours, i, hole_ids, hole_count, emit_aa_fringe)) {
+            if (tb.overflowed && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
             return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
         }
         if (tb.thin) {                 /* once more: some contours have been turned around, which matters here */
             res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
-            return res != LNV_OK ? res : r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
+            if (res == LNV_OK) {
+                r2d_simplify_subpaths(&pb, &sb, 0.01);
+                res = r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
+            }
+            if (res == LNV_ERR_LIMIT_EXCEEDED && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
+            return res;
         }
 
         if (emit_aa_fringe) {
             if (!r2d_emit_aa_fringe_contour(&tb, contours[i].pts, contours[i].count)) {
+                if (tb.overflowed && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
                 return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
             }
             for (h = 0u; h < hole_count; ++h) {
                 R2dContour_ *hc = &contours[hole_ids[h]];
                 if (!r2d_emit_aa_fringe_contour(&tb, hc->pts, hc->count)) {
+                    if (tb.overflowed && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
                     return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
                 }
             }
@@ -1799,9 +1995,18 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
 static LnvResult r2d_fill_mesh(LnvArena *arena, const LnvPathData *path, LnvFillRule rule, const LnvMat3 *phys_from_dip, bool emit_aa_fringe, bool by_coverage, LnvR2dTessMesh_ *out_mesh)
 {
     double tol_px = R2D_FLAT_TOL_PX;
+    bool has_curves = path != NULL && r2d_path_has_curves(path);
     uint32_t i;
     LnvResult res;
-    for (i = 0u; (res = r2d_tessellate_fill(arena, path, rule, phys_from_dip, emit_aa_fringe, by_coverage, tol_px, out_mesh)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) {
+    for (i = 0u; ; ++i) {
+        LnvArenaMark mark = lnv_arena_mark(arena);
+        bool worth_retry = false;
+        res = r2d_tessellate_fill(arena, path, rule, phys_from_dip, emit_aa_fringe, by_coverage, tol_px, &worth_retry, out_mesh);
+        if (res != LNV_ERR_LIMIT_EXCEEDED || !has_curves || !worth_retry || i >= R2D_COARSER) {
+            if (res != LNV_OK) lnv_arena_rewind(arena, mark);
+            break;
+        }
+        lnv_arena_rewind(arena, mark);
         tol_px *= 4.0;
     }
     return res;
@@ -1842,9 +2047,11 @@ typedef struct R2dSeg_ {
     double t[2], n[2];        /* unit tangent, and unit normal on the left side */
     double dt[2];             /* unit tangent in DIP */
     double len;
+    double h;                 /* outline half-width along n in physical pixels */
     double dist[2];           /* of the two lines from the middle */
     double at[2][2][2][2];    /* corners: [start, end][left, right][in, out], from the start or the end */
     float cov;                /* less than 1 if the line is thinner than a pixel */
+    bool mid_split[2];        /* true when the end meets a fan at p[end] so body splits that edge at mid (KI-2236) */
 } R2dSeg_;
 
 typedef struct R2dStroke_ {
@@ -1917,8 +2124,10 @@ static bool r2d_stroke_fringe(R2dStroke_ *k, LnvR2dTessVert_ a, LnvR2dTessVert_ 
     return r2d_stroke_tri(k, a, b, b_out) && r2d_stroke_tri(k, a, b_out, a_out);
 }
 
-/* A sector around c: angles in DIP, where it is a circle. */
-static bool r2d_stroke_fan(R2dStroke_ *k, const double c[2], double a0, double sweep, float cov)
+/* A sector around c: angles in DIP, where it is a circle. When `at_start`/`at_end` are given, use those exact
+ * inner/outer corner offsets at i == 0 and i == steps so the fan shares vertices bit-identically with the segment. */
+static bool r2d_stroke_fan(R2dStroke_ *k, const double c[2], double a0, double sweep, float cov,
+                           double (*at_start)[2], double (*at_end)[2])
 {
     static const double zero[2] = {0.0, 0.0};
     double r_px = k->hw * k->max_scale;
@@ -1931,19 +2140,27 @@ static bool r2d_stroke_fan(R2dStroke_ *k, const double c[2], double a0, double s
         if (nf > 2.0) steps = nf > 32.0 ? 32u : (uint32_t)nf;
     }
     for (i = 0u; i <= steps; ++i) {
-        double ang = a0 + sweep * ((double)i / (double)steps);
-        double b[2], along[2], n[2], h, q[2];
         LnvR2dTessVert_ in, out;
-        r2d_stroke_map(k, cos(ang) * k->hw, sin(ang) * k->hw, b);
-        r2d_stroke_map(k, -sin(ang), cos(ang), along);
-        r2d_stroke_normal(along, b, n);
-        h = fmin(r2d_dot2(b, n), k->half_px);
-        q[0] = b[0] - h * n[0];
-        q[1] = b[1] - h * n[1];
-        in = r2d_stroke_vert(k, c, q, cov);
-        q[0] += 2.0 * k->half_px * n[0];
-        q[1] += 2.0 * k->half_px * n[1];
-        out = r2d_stroke_vert(k, c, q, 0.0f);
+        if (i == 0u && at_start != NULL) {
+            in = r2d_stroke_vert(k, c, at_start[R2D_LINE_IN], cov);
+            out = r2d_stroke_vert(k, c, at_start[R2D_LINE_OUT], 0.0f);
+        } else if (i == steps && at_end != NULL) {
+            in = r2d_stroke_vert(k, c, at_end[R2D_LINE_IN], cov);
+            out = r2d_stroke_vert(k, c, at_end[R2D_LINE_OUT], 0.0f);
+        } else {
+            double ang = a0 + sweep * ((double)i / (double)steps);
+            double b[2], along[2], n[2], h, q[2];
+            r2d_stroke_map(k, cos(ang) * k->hw, sin(ang) * k->hw, b);
+            r2d_stroke_map(k, -sin(ang), cos(ang), along);
+            r2d_stroke_normal(along, b, n);
+            h = fmin(r2d_dot2(b, n), k->half_px);
+            q[0] = b[0] - h * n[0];
+            q[1] = b[1] - h * n[1];
+            in = r2d_stroke_vert(k, c, q, cov);
+            q[0] += 2.0 * k->half_px * n[0];
+            q[1] += 2.0 * k->half_px * n[1];
+            out = r2d_stroke_vert(k, c, q, 0.0f);
+        }
         if (i > 0u && (!r2d_stroke_tri(k, mid, prev_in, in) || !r2d_stroke_fringe(k, prev_in, in, out, prev_out))) return false;
         prev_in = in;
         prev_out = out;
@@ -1967,8 +2184,11 @@ static void r2d_stroke_seg(const R2dStroke_ *k, const R2dPt_ *a, const R2dPt_ *b
     r2d_stroke_normal(along, over, s->n);
     s->len = hypot(b->px - a->px, b->py - a->py);
     h = r2d_dot2(over, s->n);
+    s->h = h;
     r2d_stroke_lines(k, h, s->dist);
     s->cov = 2.0 * h < 2.0 * k->half_px ? (float)(2.0 * h) : 1.0f;
+    s->mid_split[0] = false;
+    s->mid_split[1] = false;
     for (line = 0; line < 2; ++line) {   /* cut straight across, in DIP */
         for (side = 0; side < 2; ++side) {
             double sign = side == 0 ? 1.0 : -1.0;
@@ -1980,24 +2200,137 @@ static void r2d_stroke_seg(const R2dStroke_ *k, const R2dPt_ *a, const R2dPt_ *b
     }
 }
 
-/* Moves the corners between s[0] and s[1] on one side to where their lines meet; `limited`: only if neither of the two is too short
- * for that. True if the inner lines have met. */
-static bool r2d_stroke_meet(R2dSeg_ *const s[2], int side, bool limited)
+static bool r2d_stroke_in_segs(R2dSeg_ *const s[2], const double q[2], double pad)
 {
-    double sign = side == 0 ? 1.0 : -1.0, n[2][2], q[2];
-    bool met = false;
-    int i, line;
+    double a = -r2d_dot2(q, s[0]->t), b = r2d_dot2(q, s[1]->t);
+    return a >= -pad && a < 0.95 * s[0]->len && b >= -pad && b < 0.95 * s[1]->len;
+}
+
+static double r2d_stroke_out_off_(double off, double half_px)
+{
+    if (off > 2.0 * half_px) return 2.0 * half_px;
+    if (off < 0.0) return 0.0;
+    return off;
+}
+
+/* Intersects segment edge (n0, d0, h0) with bevel/cap edge (n1, d1, h1) around geometric corner `g`.
+ * Preserves exact pre-KI-2235 intersections when both stay within `max_aa` of `g`; otherwise bounds
+ * the outer AA vertices near `g` and bridges them with one triangle (KI-2235). */
+static bool r2d_stroke_corner_(R2dStroke_ *k, const double c[2], const double g[2], float cov,
+                               const double n0[2], const double d0[2], double h0,
+                               const double n1[2], const double d1[2], double h1,
+                               const R2dSeg_ *len_seg, double max_aa,
+                               double at_in[2], double at_out[2],
+                               LnvR2dTessVert_ *out_in, LnvR2dTessVert_ *out_out)
+{
+    double q_in[2], q_out[2];
+    bool has_in = r2d_stroke_cross(n0, d0[R2D_LINE_IN], n1, d1[R2D_LINE_IN], q_in);
+    bool has_out = r2d_stroke_cross(n0, d0[R2D_LINE_OUT], n1, d1[R2D_LINE_OUT], q_out);
+    bool far_in = has_in && hypot(q_in[0] - g[0], q_in[1] - g[1]) > max_aa;
+    bool far_out = has_out && hypot(q_out[0] - g[0], q_out[1] - g[1]) > max_aa;
+
+    if (!far_in && !far_out) {
+        if (has_in && (len_seg == NULL || fabs(r2d_dot2(q_in, len_seg->t)) < 0.95 * len_seg->len + 1.0)) {
+            memcpy(at_in, q_in, sizeof(q_in));
+        }
+        if (has_out && (len_seg == NULL || fabs(r2d_dot2(q_out, len_seg->t)) < 0.95 * len_seg->len + 1.0)) {
+            memcpy(at_out, q_out, sizeof(q_out));
+        }
+        *out_in = r2d_stroke_vert(k, c, at_in, cov);
+        *out_out = r2d_stroke_vert(k, c, at_out, 0.0f);
+        return true;
+    }
+    {
+        double off0 = r2d_stroke_out_off_(d0[R2D_LINE_OUT] - h0, k->half_px);
+        double off1 = r2d_stroke_out_off_(d1[R2D_LINE_OUT] - h1, k->half_px);
+        double edge1_out[2];
+        LnvR2dTessVert_ seg_out;
+        if (has_in && !far_in && (len_seg == NULL || fabs(r2d_dot2(q_in, len_seg->t)) < 0.95 * len_seg->len + 1.0)) {
+            memcpy(at_in, q_in, sizeof(q_in));
+        } else if (far_in && len_seg == NULL) {
+            double sc = max_aa / hypot(q_in[0] - g[0], q_in[1] - g[1]);
+            at_in[0] = g[0] + (q_in[0] - g[0]) * sc;
+            at_in[1] = g[1] + (q_in[1] - g[1]) * sc;
+        }
+        if (len_seg == NULL) {
+            at_out[0] = g[0] + off0 * n0[0];
+            at_out[1] = g[1] + off0 * n0[1];
+        }
+        edge1_out[0] = g[0] + off1 * n1[0];
+        edge1_out[1] = g[1] + off1 * n1[1];
+        *out_in = r2d_stroke_vert(k, c, at_in, cov);
+        *out_out = r2d_stroke_vert(k, c, edge1_out, 0.0f);
+        seg_out = r2d_stroke_vert(k, c, at_out, 0.0f);
+        return k->half_px <= 0.0 || r2d_stroke_tri(k, *out_in, seg_out, *out_out);
+    }
+}
+
+/* Moves the corners between s[0] and s[1] on one side to where their lines meet; `limited`: only if neither of the two is too short
+ * for that. Scales the allowed outer AA corner offset by the DIP miter ratio so uniform scales match pre-KI-2235 bit-for-bit,
+ * while clamping extreme anisotropic scale overshoot (KI-2235). */
+static bool r2d_stroke_meet(R2dStroke_ *k, R2dSeg_ *const s[2], int side, bool limited, bool *out_met)
+{
+    double sign = side == 0 ? 1.0 : -1.0, n[2][2], g[2], q_in[2], q_out[2];
+    double dot = r2d_dot2(s[0]->dt, s[1]->dt);
+    double m = sqrt(2.0 / fmax(1.0 + dot, 1e-12));
+    double max_aa;
+    bool has_g, ok_in, ok_out;
+    int i;
+    if (m > fmax(k->miter_limit, 1.0)) m = fmax(k->miter_limit, 1.0);
+    max_aa = 2.8 * k->half_px * m + 1e-6;
+    *out_met = false;
     for (i = 0; i < 2; ++i) {
         n[i][0] = sign * s[i]->n[0];
         n[i][1] = sign * s[i]->n[1];
     }
-    for (line = 0; line < 2; ++line) {
-        if (!r2d_stroke_cross(n[0], s[0]->dist[line], n[1], s[1]->dist[line], q)) continue;
-        if (limited && !(-r2d_dot2(q, s[0]->t) < 0.95 * s[0]->len && r2d_dot2(q, s[1]->t) < 0.95 * s[1]->len)) continue;
-        for (i = 0; i < 2; ++i) memcpy(s[i]->at[1 - i][side][line], q, sizeof(q));
-        met = line == R2D_LINE_IN || met;
+    has_g = r2d_stroke_cross(n[0], s[0]->h, n[1], s[1]->h, g);
+    if (!has_g) return true;
+    if (limited) {
+        /* Inner side of a bend: both IN and OUT must stay between the two segments (not past the corner). */
+        ok_in = r2d_stroke_cross(n[0], s[0]->dist[R2D_LINE_IN], n[1], s[1]->dist[R2D_LINE_IN], q_in) &&
+                r2d_stroke_in_segs(s, q_in, max_aa);
+        if (!ok_in) return true;
+        for (i = 0; i < 2; ++i) memcpy(s[i]->at[1 - i][side][R2D_LINE_IN], q_in, sizeof(q_in));
+        *out_met = true;
+        if (r2d_stroke_cross(n[0], s[0]->dist[R2D_LINE_OUT], n[1], s[1]->dist[R2D_LINE_OUT], q_out) &&
+            r2d_stroke_in_segs(s, q_out, max_aa)) {
+            for (i = 0; i < 2; ++i) memcpy(s[i]->at[1 - i][side][R2D_LINE_OUT], q_out, sizeof(q_out));
+        }
+        return true;
     }
-    return met;
+    /* Outer side of a MITER join: scale-matched limit preserves uniform miters while clamping anisotropic overshoot. */
+    ok_in = r2d_stroke_cross(n[0], s[0]->dist[R2D_LINE_IN], n[1], s[1]->dist[R2D_LINE_IN], q_in) &&
+            hypot(q_in[0] - g[0], q_in[1] - g[1]) <= fmin(s[0]->len, s[1]->len) + max_aa;
+    ok_out = ok_in &&
+             r2d_stroke_cross(n[0], s[0]->dist[R2D_LINE_OUT], n[1], s[1]->dist[R2D_LINE_OUT], q_out) &&
+             hypot(q_out[0] - g[0], q_out[1] - g[1]) <= max_aa;
+    if (ok_in && ok_out) {
+        for (i = 0; i < 2; ++i) {
+            memcpy(s[i]->at[1 - i][side][R2D_LINE_IN], q_in, sizeof(q_in));
+            memcpy(s[i]->at[1 - i][side][R2D_LINE_OUT], q_out, sizeof(q_out));
+        }
+        *out_met = true;
+        return true;
+    }
+    {
+        const double *pin = ok_in ? q_in : g;
+        double pout[2][2];
+        for (i = 0; i < 2; ++i) {
+            double out_off = r2d_stroke_out_off_(s[i]->dist[R2D_LINE_OUT] - s[i]->h, k->half_px);
+            pout[i][0] = g[0] + out_off * n[i][0];
+            pout[i][1] = g[1] + out_off * n[i][1];
+            memcpy(s[i]->at[1 - i][side][R2D_LINE_IN], pin, sizeof(g));
+            memcpy(s[i]->at[1 - i][side][R2D_LINE_OUT], pout[i], sizeof(g));
+        }
+        *out_met = true;
+        if (k->half_px > 0.0) {
+            LnvR2dTessVert_ vi = r2d_stroke_vert(k, s[0]->p[1], pin, s[0]->cov);
+            LnvR2dTessVert_ v0 = r2d_stroke_vert(k, s[0]->p[1], pout[0], 0.0f);
+            LnvR2dTessVert_ v1 = r2d_stroke_vert(k, s[0]->p[1], pout[1], 0.0f);
+            if (!r2d_stroke_tri(k, vi, v0, v1)) return false;
+        }
+    }
+    return true;
 }
 
 /* Moves the corners between s0 and s1 to where their edges meet and fills what is open between them. */
@@ -2008,15 +2341,15 @@ static bool r2d_stroke_join(R2dStroke_ *k, R2dSeg_ *s0, R2dSeg_ *s1)
     const double *c = s0->p[1];
     double turn = s0->dt[0] * s1->dt[1] - s0->dt[1] * s1->dt[0]; /* > 0: bends towards the left side */
     double dot = r2d_dot2(s0->dt, s1->dt), sign = turn >= 0.0 ? -1.0 : 1.0;
-    int outer = turn >= 0.0 ? 1 : 0, inner = 1 - outer, line, i;
+    int outer = turn >= 0.0 ? 1 : 0, inner = 1 - outer, i;
     LnvR2dTessVert_ mid, v[2][2];
-    bool cut;
+    bool cut = false;
 
     if (fabs(turn) < 1e-6 && dot > 0.0) return true; /* straight continuation */
     s[0] = s0; /* its end, at[1], is here */
     s[1] = s1; /* and the start of this one, at[0] */
     /* Inside of the bend the two are cut where they meet, so that nothing is covered twice, unless one is too short for that. */
-    cut = r2d_stroke_meet(s, inner, true);
+    if (!r2d_stroke_meet(k, s, inner, true, &cut)) return false;
     mid = r2d_stroke_vert(k, c, zero, s0->cov);
     if (k->join == LNV_STROKE_JOIN_ROUND) {
         double a0 = atan2(sign * s0->dt[0], -sign * s0->dt[1]);
@@ -2028,28 +2361,35 @@ static bool r2d_stroke_join(R2dStroke_ *k, R2dSeg_ *s0, R2dSeg_ *s1)
             if (sw > 0.0) sw -= (double)LNV_R2D_TWO_PI;
             if (sw < -(double)LNV_R2D_PI - 1e-5) sw += (double)LNV_R2D_TWO_PI;
         }
-        if (!r2d_stroke_fan(k, c, a0, sw, s0->cov)) return false;
+        if (!r2d_stroke_fan(k, c, a0, sw, s0->cov, s0->at[1][outer], s1->at[0][outer])) return false;
+        if (!cut) {
+            s0->mid_split[1] = true;
+            s1->mid_split[0] = true;
+        }
     } else if (k->join == LNV_STROKE_JOIN_MITER && k->miter_limit >= 1.0 && fabs(turn) >= 1e-6 &&
                2.0 <= k->miter_limit * k->miter_limit * (1.0 + dot)) {
-        (void)r2d_stroke_meet(s, outer, false);
+        bool outer_met = false;
+        if (!r2d_stroke_meet(k, s, outer, false, &outer_met)) return false;
         if (cut) return true; /* they end in the same line, through the middle */
     } else { /* BEVEL, or beyond the miter limit: an edge between the corners of the outline */
-        double b[2][2], edge[2], n[2], dist[2], q[2];
+        double b[2][2], edge[2], n[2], dist[2], h_bev;
+        double cos_half = sqrt(fmax(0.5 * (1.0 + dot), 1e-12));
+        double max_aa = fmin(4.0, 2.8 * k->half_px / cos_half) + 1e-6;
         for (i = 0; i < 2; ++i) r2d_stroke_map(k, -sign * s[i]->dt[1] * k->hw, sign * s[i]->dt[0] * k->hw, b[i]);
         edge[0] = b[1][0] - b[0][0];
         edge[1] = b[1][1] - b[0][1];
         r2d_stroke_normal(edge, s0->t, n); /* s0 runs towards it */
-        r2d_stroke_lines(k, r2d_dot2(b[0], n), dist);
+        h_bev = r2d_dot2(b[0], n);
+        r2d_stroke_lines(k, h_bev, dist);
         for (i = 0; i < 2; ++i) {
             double side[2];
             side[0] = sign * s[i]->n[0];
             side[1] = sign * s[i]->n[1];
-            for (line = 0; line < 2; ++line) {
-                double *at = s[i]->at[1 - i][outer][line];
-                if (r2d_stroke_cross(side, s[i]->dist[line], n, dist[line], q) && fabs(r2d_dot2(q, s[i]->t)) < 0.95 * s[i]->len + 1.0) {
-                    memcpy(at, q, sizeof(q));
-                }
-                v[i][line] = r2d_stroke_vert(k, c, at, line == R2D_LINE_IN ? s[i]->cov : 0.0f);
+            if (!r2d_stroke_corner_(k, c, b[i], s[i]->cov, side, s[i]->dist, s[i]->h, n, dist, h_bev,
+                                    s[i], max_aa, s[i]->at[1 - i][outer][R2D_LINE_IN],
+                                    s[i]->at[1 - i][outer][R2D_LINE_OUT],
+                                    &v[i][R2D_LINE_IN], &v[i][R2D_LINE_OUT])) {
+                return false;
             }
         }
         if (!r2d_stroke_tri(k, mid, v[0][R2D_LINE_IN], v[1][R2D_LINE_IN]) ||
@@ -2071,12 +2411,18 @@ static bool r2d_stroke_cap(R2dStroke_ *k, R2dSeg_ *s, int end, LnvStrokeCap cap,
 {
     double sign = end == 1 ? 1.0 : -1.0;
     double dx = sign * s->dt[0], dy = sign * s->dt[1];
-    double over[2], out[2], n[2], dist[2], reach, extent;
+    double over[2], over_hw[2], out[2], n[2], dist[2], reach, extent;
+    double max_aa = 3.2 * k->half_px + 1e-6;
     LnvR2dTessVert_ v[2][2];
-    int side, line;
+    int side;
 
-    if (cap == LNV_STROKE_CAP_ROUND) return r2d_stroke_fan(k, s->p[end], atan2(dx, -dy), -(double)LNV_R2D_PI, s->cov);
+    if (cap == LNV_STROKE_CAP_ROUND) {
+        s->mid_split[end] = true;
+        return r2d_stroke_fan(k, s->p[end], atan2(dx, -dy), -(double)LNV_R2D_PI, s->cov,
+                              s->at[end][1 - end], s->at[end][end]);
+    }
     r2d_stroke_map(k, -dy, dx, over);
+    r2d_stroke_map(k, -s->dt[1] * k->hw, s->dt[0] * k->hw, over_hw);
     r2d_stroke_map(k, dx * k->hw, dy * k->hw, out);
     r2d_stroke_normal(over, out, n);
     reach = cap == LNV_STROKE_CAP_SQUARE ? r2d_dot2(out, n) : 0.0;
@@ -2085,13 +2431,16 @@ static bool r2d_stroke_cap(R2dStroke_ *k, R2dSeg_ *s, int end, LnvStrokeCap cap,
     dist[R2D_LINE_IN] = reach - fmin(k->half_px, extent);
     dist[R2D_LINE_OUT] = dist[R2D_LINE_IN] + 2.0 * k->half_px;
     for (side = 0; side < 2; ++side) {
-        double edge[2];
-        edge[0] = side == 0 ? s->n[0] : -s->n[0];
-        edge[1] = side == 0 ? s->n[1] : -s->n[1];
-        for (line = 0; line < 2; ++line) {
-            double q[2];
-            if (r2d_stroke_cross(edge, s->dist[line], n, dist[line], q)) memcpy(s->at[end][side][line], q, sizeof(q));
-            v[side][line] = r2d_stroke_vert(k, s->p[end], s->at[end][side][line], line == R2D_LINE_IN ? s->cov : 0.0f);
+        double edge[2], b_cap[2];
+        double ssign = side == 0 ? 1.0 : -1.0;
+        edge[0] = ssign * s->n[0];
+        edge[1] = ssign * s->n[1];
+        b_cap[0] = ssign * over_hw[0] + (cap == LNV_STROKE_CAP_SQUARE ? out[0] : 0.0);
+        b_cap[1] = ssign * over_hw[1] + (cap == LNV_STROKE_CAP_SQUARE ? out[1] : 0.0);
+        if (!r2d_stroke_corner_(k, s->p[end], b_cap, s->cov, edge, s->dist, s->h, n, dist, reach,
+                                NULL, max_aa, s->at[end][side][R2D_LINE_IN], s->at[end][side][R2D_LINE_OUT],
+                                &v[side][R2D_LINE_IN], &v[side][R2D_LINE_OUT])) {
+            return false;
         }
     }
     return r2d_stroke_fringe(k, v[0][R2D_LINE_IN], v[1][R2D_LINE_IN], v[1][R2D_LINE_OUT], v[0][R2D_LINE_OUT]);
@@ -2099,6 +2448,7 @@ static bool r2d_stroke_cap(R2dStroke_ *k, R2dSeg_ *s, int end, LnvStrokeCap cap,
 
 static bool r2d_stroke_body(R2dStroke_ *k, const R2dSeg_ *s)
 {
+    static const double zero[2] = {0.0, 0.0};
     LnvR2dTessVert_ v[2][2][2]; /* as `at` */
     int end, side, line;
     for (end = 0; end < 2; ++end) {
@@ -2111,11 +2461,37 @@ static bool r2d_stroke_body(R2dStroke_ *k, const R2dSeg_ *s)
     for (side = 0; side < 2; ++side) {
         if (!r2d_stroke_fringe(k, v[0][side][0], v[1][side][0], v[1][side][1], v[0][side][1])) return false;
     }
-    return r2d_stroke_tri(k, v[0][0][0], v[1][0][0], v[1][1][0]) && r2d_stroke_tri(k, v[0][0][0], v[1][1][0], v[0][1][0]);
+    /* When an end meets a round-cap or uncut round-join fan centered at p[end], split that end edge at mid so
+     * no T-junction crack can drop a pixel on the diameter (KI-2236). */
+    if (!s->mid_split[0] && !s->mid_split[1]) {
+        return r2d_stroke_tri(k, v[0][0][0], v[1][0][0], v[1][1][0]) &&
+               r2d_stroke_tri(k, v[0][0][0], v[1][1][0], v[0][1][0]);
+    }
+    if (s->mid_split[0] && s->mid_split[1]) {
+        LnvR2dTessVert_ m0 = r2d_stroke_vert(k, s->p[0], zero, s->cov);
+        LnvR2dTessVert_ m1 = r2d_stroke_vert(k, s->p[1], zero, s->cov);
+        return r2d_stroke_tri(k, m0, v[0][0][0], v[1][0][0]) &&
+               r2d_stroke_tri(k, m0, v[1][0][0], m1) &&
+               r2d_stroke_tri(k, m0, m1, v[1][1][0]) &&
+               r2d_stroke_tri(k, m0, v[1][1][0], v[0][1][0]);
+    }
+    if (s->mid_split[0]) {
+        LnvR2dTessVert_ m0 = r2d_stroke_vert(k, s->p[0], zero, s->cov);
+        return r2d_stroke_tri(k, m0, v[0][0][0], v[1][0][0]) &&
+               r2d_stroke_tri(k, m0, v[1][0][0], v[1][1][0]) &&
+               r2d_stroke_tri(k, m0, v[1][1][0], v[0][1][0]);
+    }
+    {
+        LnvR2dTessVert_ m1 = r2d_stroke_vert(k, s->p[1], zero, s->cov);
+        return r2d_stroke_tri(k, m1, v[1][1][0], v[0][1][0]) &&
+               r2d_stroke_tri(k, m1, v[0][1][0], v[0][0][0]) &&
+               r2d_stroke_tri(k, m1, v[0][0][0], v[1][0][0]);
+    }
 }
 
-/* A line of `count` segments, which it changes. */
-static bool r2d_stroke_run(R2dStroke_ *k, R2dSeg_ *segs, uint32_t count, bool closed, LnvStrokeCap cap)
+/* A line of `count` segments, which it changes. Adds how many segments had their bodies emitted to `*io_done_segs`. */
+static bool r2d_stroke_run(R2dStroke_ *k, R2dSeg_ *segs, uint32_t count, bool closed, LnvStrokeCap cap,
+                           uint32_t *io_done_segs)
 {
     uint32_t joins = closed ? count : count - 1u, i;
     for (i = 0u; i < joins; ++i) {
@@ -2130,23 +2506,28 @@ static bool r2d_stroke_run(R2dStroke_ *k, R2dSeg_ *segs, uint32_t count, bool cl
         if (!r2d_stroke_cap(k, &segs[0], 0, cap, alone) || !r2d_stroke_cap(k, &segs[count - 1u], 1, cap, alone)) return false;
     }
     for (i = 0u; i < count; ++i) {
-        if (!r2d_stroke_body(k, &segs[i])) return false;
+        if (!r2d_stroke_body(k, &segs[i])) {
+            *io_done_segs += i;
+            return false;
+        }
     }
+    *io_done_segs += count;
     return true;
 }
 
 static LnvResult r2d_tessellate_stroke(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
                                           const LnvMat3 *phys_from_dip, bool emit_aa_fringe, double tol_px,
-                                          LnvR2dTessMesh_ *out_mesh)
+                                          bool *out_worth_retry, LnvR2dTessMesh_ *out_mesh)
 {
     R2dPtBuf_ pb;
     R2dSubBuf_ sb;
     R2dStroke_ k;
     double scale_x, scale_y, det;
-    uint32_t si;
+    uint32_t si, total_edges = 0u, done_segs = 0u;
     LnvResult res;
 
     memset(out_mesh, 0, sizeof(*out_mesh));
+    if (out_worth_retry != NULL) *out_worth_retry = false;
     if (arena == NULL || path == NULL || stroke == NULL || phys_from_dip == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!isfinite(stroke->width) || stroke->width <= 0.0f) return LNV_ERR_INVALID_ARGUMENT;
     if (path->verb_count == 0u || path->point_count == 0u) return LNV_OK;
@@ -2171,7 +2552,15 @@ static LnvResult r2d_tessellate_stroke(LnvArena *arena, const LnvPathData *path,
     k.join = stroke->join;
 
     res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
-    if (res != LNV_OK) return res;
+    if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED && out_worth_retry != NULL) *out_worth_retry = (pb.curve_extra > 0u);
+        return res;
+    }
+    r2d_simplify_subpaths(&pb, &sb, R2D_MERGE_TOL_PX);
+    for (si = 0u; si < sb.count; ++si) {
+        uint32_t n = sb.data[si].count;
+        if (n > 0u) total_edges += sb.data[si].closed ? n : n - 1u;
+    }
 
     for (si = 0u; si < sb.count; ++si) {
         const R2dPt_ *pts = pb.data + sb.data[si].first;
@@ -2183,11 +2572,7 @@ static LnvResult r2d_tessellate_stroke(LnvArena *arena, const LnvPathData *path,
         if (n == 0u) continue;
         if (closed && n > 1u && r2d_pts_equal(pts[0], pts[n - 1u], 1e-8)) n--;
         edges = closed ? n : n - 1u;
-        if (edges == 0u) { /* no length: a dot with ROUND and SQUARE caps, as in SVG and Canvas */
-            if (stroke->cap == LNV_STROKE_CAP_BUTT) continue;
-            r2d_stroke_seg(&k, &pts[0], &pts[0], 1.0, 0.0, &dot);
-            seg_count = 1u;
-        } else {
+        if (edges > 0u) {
             segs = (R2dSeg_ *)lnv_arena_alloc(arena, (size_t)edges * sizeof(R2dSeg_), LNV_R2D_ALIGNOF(R2dSeg_));
             if (segs == NULL) return LNV_ERR_OUT_OF_MEMORY;
             for (i = 0u; i < edges; ++i) {
@@ -2196,8 +2581,25 @@ static LnvResult r2d_tessellate_stroke(LnvArena *arena, const LnvPathData *path,
                 if (len > 1e-6) r2d_stroke_seg(&k, a, b, dx / len, dy / len, &segs[seg_count++]);
             }
         }
-        if (seg_count > 0u) ok = r2d_stroke_run(&k, segs, seg_count, closed, stroke->cap);
-        if (!ok) return k.tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
+        if (seg_count == 0u) { /* no length (incl. M x y Z): a dot with ROUND and SQUARE caps, as in SVG and Canvas (KI-2236) */
+            if (stroke->cap == LNV_STROKE_CAP_BUTT) continue;
+            r2d_stroke_seg(&k, &pts[0], &pts[0], 1.0, 0.0, &dot);
+            segs = &dot;
+            seg_count = 1u;
+            closed = false;
+        }
+        ok = r2d_stroke_run(&k, segs, seg_count, closed, stroke->cap, &done_segs);
+        if (!ok) {
+            if (k.tb.overflowed && out_worth_retry != NULL) {
+                /* Each curve-flattened vertex contributes at most 98 fan/join + 8 body = 106 tris, while each
+                 * remaining segment still needs at least 6 tris (2 without AA). Skip coarser retry if hopeless (KI-2234). */
+                uint32_t rem = total_edges > done_segs ? total_edges - done_segs : 0u;
+                uint64_t min_rem_tris = (uint64_t)rem * (uint64_t)(emit_aa_fringe ? 6u : 2u);
+                uint64_t max_curve_save = (uint64_t)pb.curve_extra * 106ULL;
+                *out_worth_retry = (pb.curve_extra > 0u) && (min_rem_tris <= max_curve_save);
+            }
+            return k.tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
+        }
     }
 
     out_mesh->verts = k.tb.verts;
@@ -2213,11 +2615,29 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
                                           const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                           LnvR2dTessMesh_ *out_mesh)
 {
+    const LnvArenaMark base_mark = lnv_arena_mark(arena);
     double tol_px = R2D_FLAT_TOL_PX;
+    bool has_curves = path != NULL && r2d_path_has_curves(path);
     uint32_t i;
     LnvResult res;
-    for (i = 0u; (res = r2d_tessellate_stroke(arena, path, stroke, phys_from_dip, emit_aa_fringe, tol_px, out_mesh)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) {
+    for (i = 0u; ; ++i) {
+        bool worth_retry = false;
+        res = r2d_tessellate_stroke(arena, path, stroke, phys_from_dip, emit_aa_fringe, tol_px, &worth_retry, out_mesh);
+        if (res != LNV_ERR_LIMIT_EXCEEDED || !has_curves || !worth_retry || i >= R2D_COARSER) {
+            if (res != LNV_OK) lnv_arena_rewind(arena, base_mark);
+            break;
+        }
+        lnv_arena_rewind(arena, base_mark);
         tol_px *= 4.0;
+    }
+    if (res == LNV_OK && out_mesh->tri_count != 0u) {
+        const size_t bytes = (size_t)out_mesh->tri_count * 3u * sizeof(LnvR2dTessVert_);
+        LnvR2dTessVert_ *kept;
+        lnv_arena_rewind(arena, base_mark);
+        kept = (LnvR2dTessVert_ *)lnv_arena_alloc(arena, bytes, LNV_R2D_ALIGNOF(LnvR2dTessVert_));
+        if (kept == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        memmove(kept, out_mesh->verts, bytes);
+        out_mesh->verts = kept;
     }
     return res;
 }

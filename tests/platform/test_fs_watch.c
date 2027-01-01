@@ -3521,6 +3521,47 @@ static void test_win32_directory_in_use(void)
     tfsw_directory_in_use_(1700 * LNV_NS_PER_MS); /* longer than the quick tries */
 }
 
+/* [KI-391] A newly added directory held exclusively when OVERFLOW fires must keep retrying after OVERFLOW
+ * is consumed, so its contents are still reported once the exclusive lock is released. */
+static void test_win32_directory_in_use_overflow(void)
+{
+    TfswEnv_ e;
+    char path[TFSW_PATH_];
+    WCHAR w[TFSW_PATH_];
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:d", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:d/x", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_list_stop_(&e, 0u);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:d", "d"));
+    LNV_CHECK(tfsw_list_stopped_(&e));
+    if (tfsw_full_(&e.r[0], "d", path) && tfsw_wide_(path, w)) {
+        const int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        do {
+            h = CreateFileW(w, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (h == INVALID_HANDLE_VALUE) lnv_sleep_ns(LNV_NS_PER_MS);
+        } while (h == INVALID_HANDLE_VALUE && lnv_time_now_ns() < end);
+    }
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    tfsw_list_go_(&e);
+    lnv_sleep_ns(150 * LNV_NS_PER_MS); /* let the worker fail once so d has tries > 0 */
+
+    /* Trigger OVERFLOW while `d` is still locked exclusively. */
+    lnv_atomic_store_u32(&e.w->test.next_completion, (uint32_t)ERROR_NOTIFY_ENUM_DIR, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "trig", ""));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+    LNV_CHECK(e.r[0].app.overflows > 0);
+    LNV_CHECK(!tfsw_saw_(&e.r[0], "C d/x"));
+
+    /* Release the exclusive lock: d must still be retried and report d/x. */
+    CloseHandle(h);
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C d/x"));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
 static void test_win32_long_path(void)
 {
     TfswEnv_ e;
@@ -3679,6 +3720,98 @@ static void test_win32_is_link_unknown(void)
 }
 #endif
 
+/* [KI-388] A mid-listing error (FindNextFileW / readdir) must report OVERFLOW instead of looking like end-of-dir. */
+static void test_list_read_error(void)
+{
+    TfswEnv_ e;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:dir", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:dir/a", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:dir/b", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_clear_(&e.r[0]);
+
+#if defined(_WIN32)
+    lnv_atomic_store_u32(&e.w->test.fail_list_err, (uint32_t)ERROR_IO_DEVICE, LNV_ORDER_RELEASE);
+#else
+    lnv_atomic_store_u32(&e.w->test.fail_list_err, (uint32_t)EIO, LNV_ORDER_RELEASE);
+#endif
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:dir", "dir"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+    LNV_CHECK(e.r[0].app.overflows > 0);
+#if defined(LNV_PLATFORM_LINUX)
+    /* Completing a directory listing cleanly resets list_errors, so errors beyond 8 total still report OVERFLOW. */
+    {
+        int round;
+        for (round = 0; round < 9; ++round) {
+            char src[32], dst[32], ok_src[32], ok_dst[32], fpath[48];
+            int before = e.r[0].app.overflows;
+            snprintf(ok_src, sizeof(ok_src), "out:ok%d", round);
+            snprintf(ok_dst, sizeof(ok_dst), "ok%d", round);
+            snprintf(src, sizeof(src), "out:bad%d", round);
+            snprintf(dst, sizeof(dst), "bad%d", round);
+            snprintf(fpath, sizeof(fpath), "out:bad%d/x", round);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", ok_src, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", ok_src, ok_dst));
+            LNV_CHECK(tfsw_flush_(&e, 0));
+            tfsw_clear_(&e.r[0]);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", src, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", fpath, ""));
+            lnv_atomic_store_u32(&e.w->test.fail_list_err, (uint32_t)EIO, LNV_ORDER_RELEASE);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", src, dst));
+            LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+            LNV_CHECK(e.r[0].app.overflows > before);
+            LNV_CHECK(tfsw_flush_(&e, 0));
+            tfsw_clear_(&e.r[0]);
+        }
+    }
+#endif
+    tfsw_close_(&e);
+}
+
+#if defined(_WIN32)
+/* [KI-2055] Steady-state move checks use one VOLUME_NAME_NONE query without reopening the directory;
+ * only a mismatch triggers reopen+identity verification, rejecting a mangled path and reporting real moves. */
+static void test_win32_place_fast_path(void)
+{
+    TfswEnv_ e;
+    uint32_t after_steady, after_mangle;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_clear_(&e.r[0]);
+    lnv_atomic_store_u32(&e.w->test.place_verify_calls, 0u, LNV_ORDER_RELAXED);
+
+    /* 1. Steady-state events must not trigger slow reopen verification. */
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", "1"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C a"));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "b", "2"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C b"));
+    after_steady = lnv_atomic_load_u32(&e.w->test.place_verify_calls, LNV_ORDER_RELAXED);
+    LNV_CHECK_EQ_INT((int)after_steady, 0);
+
+    /* 2. A mangled VOLUME_NAME_NONE answer triggers verify, confirms the root did not move, and never emits ROOT_GONE. */
+    lnv_atomic_store_u32(&e.w->test.mangle_place_once, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "c", "3"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C c"));
+    after_mangle = lnv_atomic_load_u32(&e.w->test.place_verify_calls, LNV_ORDER_RELAXED);
+    LNV_CHECK(after_mangle >= 1u);
+    LNV_CHECK(!e.r[0].app.gone);
+
+    /* 3. An actual root rename triggers verify and still reports ROOT_GONE. */
+    {
+        char moved[TFSW_PATH_], p[TFSW_PATH_];
+        LNV_CHECK(tfsw_join_(moved, sizeof(moved), e.r[0].out, "moved") && tfsw_rename_(e.r[0].root, moved));
+        LNV_CHECK(tfsw_join_(p, sizeof(p), moved, "d") && tfsw_write_(p, "4"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
+        LNV_CHECK_EQ_INT(e.r[0].app.gone, 1);
+        LNV_CHECK(lnv_atomic_load_u32(&e.w->test.place_verify_calls, LNV_ORDER_RELAXED) > after_mangle);
+    }
+    tfsw_close_(&e);
+}
+#endif
+
 LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.queue_merging", test_queue_merging},
     {"platform.fswatch.queue_ignore_hidden", test_queue_ignore_hidden},
@@ -3717,6 +3850,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.poll_does_not_wait_for_disk", test_poll_does_not_wait_for_disk},
     {"platform.fswatch.queue_overflow", test_queue_overflow},
     {"platform.fswatch.system_overflow", test_system_overflow},
+    {"platform.fswatch.list_read_error", test_list_read_error},
     {"platform.fswatch.concurrent_destroy", test_concurrent_destroy},
     {"platform.fswatch.out_of_memory", test_out_of_memory},
 #if !defined(_WIN32)
@@ -3743,10 +3877,12 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_records_malformed", test_win32_records_malformed},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
     {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},
+    {"platform.fswatch.win32_directory_in_use_overflow", test_win32_directory_in_use_overflow},
     {"platform.fswatch.win32_long_path", test_win32_long_path},
     {"platform.fswatch.win32_old_api", test_win32_old_api},
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},
     {"platform.fswatch.win32_is_link_unknown", test_win32_is_link_unknown},
+    {"platform.fswatch.win32_place_fast_path", test_win32_place_fast_path},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_fswatch);

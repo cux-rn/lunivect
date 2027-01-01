@@ -375,6 +375,7 @@ bool lnv_r2d_kept_path_(LnvRender2D *r, const LnvPathData *path, LnvFillRule rul
     out->shape = e = lnv_r2d_kept_find_(r, &key, &before);
     if (e == NULL) return false;
     out->again = (before != 0u && before != e->frame) || r->keep_at_once;
+    if (e->state == LNV_R2D_SHAPE_FAILED) return true;
     if (e->state != LNV_R2D_SHAPE_SPRITE && e->state != LNV_R2D_SHAPE_MESH) return false;
     mem = (const unsigned char *)e->mem;
     if (memcmp(mem, h, sizeof(*h)) != 0 || memcmp(mem + sizeof(*h), path->points, (size_t)h->points * sizeof(LnvVec2)) != 0 ||
@@ -449,4 +450,12 @@ bool lnv_r2d_keep_path_(LnvRender2D *r, LnvR2dKeep_ *k, const LnvPathData *path,
     e->box[3] = mesh->max_py - (float)k->at[1];
     e->state = LNV_R2D_SHAPE_MESH;
     return r->keep_at_once;
+}
+
+void lnv_r2d_keep_failed_(LnvRender2D *r, LnvR2dKeep_ *k)
+{
+    (void)r;
+    if (k->shape != NULL && k->shape->state == LNV_R2D_SHAPE_SEEN) {
+        k->shape->state = LNV_R2D_SHAPE_FAILED;
+    }
 }

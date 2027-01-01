@@ -729,7 +729,7 @@ static void gles3_sc_bind_buffer_(Gles3Device_ *d, LnvGLenum target, LnvGLuint i
 static bool gles3_is_lost_(const Gles3Device_ *d)
 {
     if (d == NULL || d->is_lost) return true;
-    if (d->owner_dev != NULL && d->owner_dev->lost && !d->in_restore) return true;
+    if (d->owner_dev != NULL && lnv_gpu_lost_(d->owner_dev) && !d->in_restore) return true;
     return false;
 }
 

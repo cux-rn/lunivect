@@ -681,16 +681,25 @@ static int run_suite_mime_(void)
         ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
     }
 
-    /* 8. Case-insensitive custom MIME parameter-value lookup (41#10 / KI-1046). */
+    /* 8. Case-insensitive custom MIME parameter-value lookup & sidecar exact length (41#10 / KI-1046). */
     {
         static const uint8_t payload[] = "CaseOK";
-        LnvClipboardItem ci = {"application/x-lnv-case;profile=FOO", payload, 6u};
-        ISO_CHECK(lnv_platform_clipboard_set_data(p, &ci, 1u) == LNV_OK);
+        LnvClipboardItem items[2] = {
+            {"application/x-lnv-case;profile=FOO", payload, 6u},
+            {"application/x-lnv-case-empty;profile=BAR", payload, 0u},
+        };
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, items, 2u) == LNV_OK);
         ISO_CHECK(lnv_platform_clipboard_has_format(p, "application/x-lnv-case;profile=foo"));
         got = NULL;
         got_sz = 0u;
         ISO_CHECK(lnv_platform_clipboard_get_data(p, "application/x-lnv-case;profile=foo", &got, &got_sz) == LNV_OK);
-        ISO_CHECK(got != NULL && got_sz >= 6u && memcmp(got, payload, 6u) == 0);
+        ISO_CHECK(got != NULL && got_sz == 6u && memcmp(got, payload, 6u) == 0);
+        lnv_platform_clipboard_free(p, got);
+        got = NULL;
+        got_sz = 99u;
+        ISO_CHECK(lnv_platform_clipboard_has_format(p, "application/x-lnv-case-empty;profile=bar"));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "application/x-lnv-case-empty;profile=bar", &got, &got_sz) == LNV_OK);
+        ISO_CHECK(got_sz == 0u);
         lnv_platform_clipboard_free(p, got);
         got = NULL;
         ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);

@@ -42,7 +42,7 @@ void lnv_gpu_device_release_natives_(LnvGpuDevice *dev)
 {
     LnvGpuSwapchain *sc;
     size_t i;
-    dev->lost = true;
+    lnv_gpu_set_lost_(dev, true);
     if (dev->released) return;
     /* Nothing runs on a lost device any more: deferred destruction completes now. */
     dev->completed = dev->last_ended;
@@ -279,7 +279,7 @@ LnvResult lnv_gpu_device_rebuild_(LnvGpuDevice *dev, const void *import, const c
     const char *kind = "device";
     uint32_t imported;
     LnvResult r;
-    if (!dev->lost) return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: the device is not lost", fn);
+    if (!lnv_gpu_lost_(dev)) return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: the device is not lost", fn);
     if (dev->in_frame) {
         return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: frame %llu is still open; call lnv_gpu_end_frame first", fn,
                              (unsigned long long)dev->frame);
@@ -326,7 +326,7 @@ LnvResult lnv_gpu_device_rebuild_(LnvGpuDevice *dev, const void *import, const c
         return lnv_gpu_fail_(dev, r, "%s: recreating a %s on the new device failed: %s", fn, kind,
                              lnv_context_last_error(dev->ctx));
     }
-    dev->lost = false;
+    lnv_gpu_set_lost_(dev, false);
     dev->completed = dev->last_ended;
     dev->host_completed = dev->last_ended;
     dev->generation++;
