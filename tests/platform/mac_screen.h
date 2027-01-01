@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 typedef struct MacPixel { int r, g, b, a; } MacPixel;
@@ -85,12 +86,14 @@ typedef struct MacPath {
     double x0, y0, x1, y1;
     int hold_ms;                 /* over the target, before the button is released */
     bool esc;                    /* pressed then */
+    bool waits;                  /* after the first steps, until `begun`, at most five seconds: a program that has just started is slow */
+    atomic_bool begun, done;
 } MacPath;
 
 static inline void *mac_hand(void *path)
 {
-    const MacPath *m = (const MacPath *)path;
-    int i;
+    MacPath *m = (MacPath *)path;
+    int i, k;
     mac_mouse(kCGEventMouseMoved, m->x0, m->y0);
     usleep(100000);
     mac_mouse(kCGEventLeftMouseDown, m->x0, m->y0);
@@ -98,6 +101,7 @@ static inline void *mac_hand(void *path)
     for (i = 1; i <= 30; ++i) {
         mac_mouse(kCGEventLeftMouseDragged, m->x0 + (m->x1 - m->x0) * i / 30.0, m->y0 + (m->y1 - m->y0) * i / 30.0);
         usleep(12000);
+        for (k = 0; i == 5 && m->waits && !atomic_load(&m->begun) && k < 500; ++k) usleep(10000);
     }
     usleep((useconds_t)m->hold_ms * 1000u);
     for (i = 0; m->esc && i < 2; ++i) {
@@ -107,6 +111,7 @@ static inline void *mac_hand(void *path)
         usleep(i == 0 ? 50000u : 900000u);       /* the picture flies back first */
     }
     mac_mouse(kCGEventLeftMouseUp, m->x1, m->y1);
+    atomic_store(&m->done, true);
     return NULL;
 }
 

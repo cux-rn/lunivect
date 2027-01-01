@@ -44,6 +44,7 @@ static void say(NSString *s)
         [all addObject:di];
     }
     (void)[self beginDraggingSessionWithItems:all event:e source:self];
+    say(@"begun");
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c
 {

@@ -130,6 +130,7 @@ static void dfx_live(void *user, LnvPlatform *p, uint32_t window_id)
     DragFx *f = (DragFx *)user;
     const int64_t now = lnv_time_now_ns();
     (void)window_id;
+    atomic_store(&f->path.begun, true);
     f->frames += 1u;
     if (f->last_frame_ns != 0 && now - f->last_frame_ns > f->longest_ns) f->longest_ns = now - f->last_frame_ns;
     f->last_frame_ns = now;
@@ -152,6 +153,7 @@ static void dfx_run(DragFx *f, int ms)
             if (f->want_drag && e.type == LNV_EVENT_POINTER_MOVE && e.u.pointer.buttons != 0u) {
                 f->want_drag = false;
                 f->started = lnv_platform_start_drag(f->p, f->w, &f->drag, &f->drag_id);
+                atomic_store(&f->path.begun, true);
                 if (f->started != LNV_OK) printf("  %s\n", lnv_context_last_error(f->ctx));
             }
         }
@@ -233,8 +235,15 @@ static void dfx_drag(DragFx *f, double x0, double y0, double x1, double y1)
     f->path.y0 = y0;
     f->path.x1 = x1;
     f->path.y1 = y1;
+    f->path.waits = true;
+    atomic_store(&f->path.begun, false);
+    atomic_store(&f->path.done, false);
     LNV_CHECK(pthread_create(&f->hand, NULL, mac_hand, &f->path) == 0);
-    dfx_run(f, 700 + f->path.hold_ms + (f->path.esc ? 1000 : 0));
+    while (!atomic_load(&f->path.done)) {
+        dfx_run(f, 10);
+        other_hear(&f->other);
+        if (f->gives && strstr(f->other.said, "begun") != NULL) atomic_store(&f->path.begun, true);
+    }
     (void)pthread_join(f->hand, NULL);
     /* Until the source has heard of the end: that other program, or we. */
     for (i = 0; i < 300 && (f->gives ? strstr(f->other.said, "end ") == NULL : f->ends == 0u); ++i) {
