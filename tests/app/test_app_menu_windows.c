@@ -1761,7 +1761,6 @@ static void amw_close_first_(LnvUi *ui, LnvCommand cmd, void *user)
 /* KI-373, 1: a command closes its window, and nothing happens after that. */
 static void test_amw_native_after_close(void)
 {
-    g_amw_host = true;
     uint32_t with_other;
     for (with_other = 0u; with_other < 2u; ++with_other) {
         AmwFx_ f;
@@ -1773,6 +1772,7 @@ static void test_amw_native_after_close(void)
         save.then = amw_close_first_;
         save.user = &c;
         c.f = &f;
+        g_amw_host = true;             /* each time: amw_fini_ takes it back */
         if (!amw_init_(&f, true)) return;
         amw_model_(&f);
         amw_two_windows_(&f);
