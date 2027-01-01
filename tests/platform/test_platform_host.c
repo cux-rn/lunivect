@@ -8479,6 +8479,7 @@ static void test_host_event_time(void)
     LNV_CHECK_EQ_INT(lnv_platform_event_time_(1015, 530, 529, &last), 1015);     /* and never later than now */
 }
 
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
 typedef struct SiBatchSender_ {
     const char *app_id;
     char prefix;
@@ -8552,6 +8553,7 @@ static LnvResult si_v1_mock_send_(void *user, const uint8_t *wire, size_t wire_l
     lnv_si_msg_free_(m->alloc, &msg);
     return LNV_OK;
 }
+#endif
 
 /* KI-1101: batched v2 wire protocol merges multi-chunk forwards into one LNV_EVENT_OPEN_FILES,
  * keeps concurrent multi-chunk senders un-interleaved, and remains v1-compatible without drops. */

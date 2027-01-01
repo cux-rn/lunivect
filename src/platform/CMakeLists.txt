@@ -15,9 +15,9 @@ set(LNV_PLATFORM_SOURCES
     single_instance.c
     clipboard_bmp.c
     clip_formats.c
+    transfer_unix.c
     clipboard_offer.c
     drop_in.c
-    transfer_unix.c
     fs_watch.c
     folders.c
     trash.c
