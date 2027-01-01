@@ -648,7 +648,7 @@ static void test_cocoa_drag_out(void)
     {
         NSString *copy = [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop/lnv-made-1.txt"];
         NSString *got = nil;
-        int i;
+        int tries;
         (void)unlink("/tmp/lnv-made-1.txt");
         (void)unlink("/tmp/lnv-made-2.txt");
         (void)unlink(copy.fileSystemRepresentation);
@@ -657,7 +657,7 @@ static void test_cocoa_drag_out(void)
         f.drag.session = NULL;
         f.want_drag = true;
         dfx_drag(&f, 350, 420, 350, 200);
-        for (i = 0; i < 300 && got.length == 0u; ++i) {
+        for (tries = 0; tries < 300 && got.length == 0u; ++tries) {
             dfx_run(&f, 10);
             got = [NSString stringWithContentsOfFile:copy encoding:NSUTF8StringEncoding error:NULL];
         }
