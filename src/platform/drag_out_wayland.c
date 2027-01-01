@@ -890,12 +890,11 @@ void lnv_wl_core_dnd_set_accept_(LnvWlDragState_ *st, LnvWlOffer_ *offer, uint32
 {
     if (st == NULL) return;
     if (offer != NULL && offer == st->rx.offer) {
-        st->rx.accept_wire_mime[0] = '\0';
+        const size_t len = wire_mime != NULL ? strlen(wire_mime) : 0u;
         st->rx.accept_is_own_session = own_session;
-        if (wire_mime != NULL) {
-            size_t len = strlen(wire_mime);
-            if (len <= LNV_CLIPBOARD_MAX_MIME_LEN) memcpy(st->rx.accept_wire_mime, wire_mime, len + 1u);
-        }
+        /* A motion without a drop handler accepts the same again: `wire_mime` is the buffer itself then. */
+        if (wire_mime == NULL || len > LNV_CLIPBOARD_MAX_MIME_LEN) st->rx.accept_wire_mime[0] = '\0';
+        else memmove(st->rx.accept_wire_mime, wire_mime, len + 1u);
     }
     if (offer != NULL && offer->proxy != NULL && !offer->finished) {
         st->api.proxy_marshal((struct wl_proxy *)offer->proxy, LNV_WL_DATA_OFFER_ACCEPT_, serial, wire_mime);

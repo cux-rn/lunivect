@@ -2787,6 +2787,8 @@ static void test_wayland_drop_in_and_legacy(void)
         memset(&cmd, 0, sizeof(cmd));
         cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 40; cmd.y = 50; cmd.actions = 1u; cmd.action = 1u;
         twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 60;   /* hardly any drag comes without */
+        twl_srv_exec_(&srv, cmd);
         cmd.kind = TWL_CMD_DND_DROP;
         twl_srv_exec_(&srv, cmd);
         end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
