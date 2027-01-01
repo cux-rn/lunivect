@@ -6,6 +6,7 @@
 
 - CMake ≥ 3.25、Ninja
 - 编译器：Windows（MSVC 2022 或 clang-cl）、Linux（GCC 或 Clang）、macOS（AppleClang / Xcode）、Android（NDK r30，API 26+）
+- 编出来的程序面向的最低系统：Windows 10 1809、macOS 12、Android 8.0（API 26）、iOS 15（Windows 10 和 26 以前的 macOS 还没有实际试过）
 
 ## 1.2 从源码构建并运行示例
 
@@ -63,6 +64,14 @@ cmake -S my_app -B my_app/build -DCMAKE_PREFIX_PATH=/path/to/dist
    add_executable(my_app main.c)
    target_link_libraries(my_app PRIVATE Lunivect::App Lunivect::Layout)
    ```
+
+   **macOS**：SDK 里的库是给 macOS 12.0 和以后的系统编的。你的工程不写目标版本时，编出来的程序只能在和你一样新的系统上打开，所以在 `project()` 之前写上：
+
+   ```cmake
+   set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "")
+   ```
+
+   比 12.0 低的写法不支持，链接时会有警告。从源码编、或者用 `add_subdirectory` 时，Lunivect 自己的库没有写就是 12.0，你写了别的就照你的。
 
    静态目标会自动传递已安装的私有静态依赖（如 `Lunivect::Platform` 依赖私有 SDL3，`Lunivect::Text` 在 Linux 上需要 `fontconfig` 开发包）。
 

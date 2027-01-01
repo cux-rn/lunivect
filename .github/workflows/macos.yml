@@ -322,6 +322,26 @@ jobs:
         run: |
           cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON
           cmake --build --preset macos-clang-release
+      - name: The oldest macOS that it is for
+        run: |
+          oldest() { otool -l "$1" | awk '$1 == "minos" { print $2 }' | sort -u | tr '\n' ' '; }
+          expect() { got=$(oldest "$2"); echo "$1: $got"; [ "$got" = "$3 " ] || { echo "::error::$1 is for macOS $got, not $3"; exit 1; }; }
+          expect "the preset, a program" build/macos-clang-release/examples/hello-ui 12.0
+          expect "the preset, the library" "$(find build/macos-clang-release -name 'liblunivect*.dylib' -type f | head -1)" 12.0
+          # Nobody has said one; somebody has; and Lunivect as a part of a project that says none, which has its own.
+          core="-G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_TESTS=OFF"
+          cmake -S . -B "$RUNNER_TEMP/plain" $core > plain.log 2>&1 || { tail -40 plain.log; exit 1; }
+          cmake -S . -B "$RUNNER_TEMP/other" $core -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 > other.log 2>&1 || { tail -40 other.log; exit 1; }
+          MACOSX_DEPLOYMENT_TARGET=14.0 cmake -S . -B "$RUNNER_TEMP/env" $core > env.log 2>&1 || { tail -40 env.log; exit 1; }
+          mkdir "$RUNNER_TEMP/whole"
+          printf 'cmake_minimum_required(VERSION 3.25)\nproject(whole C CXX)\nadd_subdirectory("%s" lunivect)\n' "$PWD" > "$RUNNER_TEMP/whole/CMakeLists.txt"
+          cmake -S "$RUNNER_TEMP/whole" -B "$RUNNER_TEMP/part" $core > part.log 2>&1 || { tail -40 part.log; exit 1; }
+          for tree in plain other env part; do cmake --build "$RUNNER_TEMP/$tree" --target lunivect_core; done
+          library() { find "$RUNNER_TEMP/$1" -name 'liblunivect_core.a' | head -1; }
+          expect "no version said" "$(library plain)" 12.0
+          expect "another version said" "$(library other)" 13.3
+          expect "said in the environment" "$(library env)" 14.0
+          expect "a part of a project" "$(library part)" 12.0
       - name: Test
         env:
           MTL_DEBUG_LAYER: "1"
