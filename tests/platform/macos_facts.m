@@ -4,7 +4,7 @@
  *
  * It opens windows, moves the mouse and clicks, so it is for a machine without a person:
  *     gh workflow run macos.yml --ref <branch> -f some="lnv_macos_facts all"
- * Groups: system capture material title focus drag types board wait. Nothing in Lunivect depends on it; what it has answered is in
+ * Groups: system capture material title focus drag types cancel board wait. Nothing in Lunivect depends on it; what it has answered is in
  * docs/rfc/0040 section 16.2 and docs/rfc/0030 section 8.
  */
 #import <AppKit/AppKit.h>
@@ -809,8 +809,10 @@ static void facts_drag(void)
 @public
     NSArray<NSPasteboardItem *> *items;
     bool started, ended;
-    int asked_up, moved_up;
     double first_up;
+    double hold;                 /* seconds that the source takes when it first hears of the release */
+    bool refuse;                 /* and allows nothing from then on */
+    int stop;                    /* 1: an Esc of our own after a second; 2: a release of our own; 3: an Esc for this process only */
 }
 @end
 @implementation Many
@@ -826,6 +828,10 @@ static void facts_drag(void)
         [all addObject:di];
     }
     (void)[self beginDraggingSessionWithItems:all event:e source:self];
+    if (stop != 0) {
+        NSTimer *t = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(end:) userInfo:nil repeats:NO];
+        [[NSRunLoop currentRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+    }
 }
 - (void)up:(const char *)what
 {
@@ -833,7 +839,32 @@ static void facts_drag(void)
     if (first_up == 0.0) {
         first_up = now_s();
         printf("    [%.3f] the source first hears of the release in %s\n", first_up, what);
+        if (hold > 0.0) {
+            usleep((useconds_t)(hold * 1e6));
+            printf("    [%.3f] the source goes on\n", now_s());
+        }
         fflush(stdout);
+    }
+}
+- (void)end:(NSTimer *)t
+{
+    (void)t;
+    printf("    [%.3f] the program ends it (%d), buttons %lu\n", now_s(), stop, (unsigned long)NSEvent.pressedMouseButtons);
+    fflush(stdout);
+    if (stop == 1) {
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:now_s() windowNumber:self.window.windowNumber
+                                       context:nil characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53];
+        [NSApp postEvent:e atStart:YES];
+    } else if (stop == 2) {
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:NSMakePoint(10, 10) modifierFlags:0 timestamp:now_s()
+                                    windowNumber:self.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0.0f];
+        [NSApp postEvent:e atStart:YES];
+    } else {
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, 53, true), up = CGEventCreateKeyboardEvent(NULL, 53, false);
+        CGEventPostToPid(getpid(), down);
+        CGEventPostToPid(getpid(), up);
+        CFRelease(down);
+        CFRelease(up);
     }
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c
@@ -841,6 +872,7 @@ static void facts_drag(void)
     (void)s;
     (void)c;
     [self up:"sourceOperationMask"];
+    if (refuse && first_up != 0.0) return NSDragOperationNone;
     return NSDragOperationCopy | NSDragOperationMove;
 }
 - (void)draggingSession:(NSDraggingSession *)s movedToPoint:(NSPoint)p
@@ -867,7 +899,7 @@ static void facts_drag(void)
 }
 @end
 
-static void many_try(const char *name, NSArray<NSPasteboardItem *> *items, double x1)
+static void many_try(const char *name, NSArray<NSPasteboardItem *> *items, double x1, double hold, bool refuse, int stop)
 {
     NSWindow *w = plain(NSMakeRect(200, 300, 200, 200), NSColor.redColor, NSWindowStyleMaskBorderless);
     Many *s = [[[Many alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
@@ -877,6 +909,9 @@ static void many_try(const char *name, NSArray<NSPasteboardItem *> *items, doubl
     printf(" - %s\n", name);
     fflush(stdout);
     s->items = items;
+    s->hold = hold;
+    s->refuse = refuse;
+    s->stop = stop;
     w.contentView = s;
     [w orderFrontRegardless];
     pump(0.2);
@@ -932,17 +967,28 @@ static void facts_types(void)
         [a registerForDraggedTypes:@[ i == 3u ? NSPasteboardTypeString : [NSString stringWithUTF8String:names[i]] ]];
         [w[i] orderFrontRegardless];
     }
-    many_try("a type that only has a MIME name", @[ item_of(dyn) ], 790);
-    many_try("a type that nobody has declared", @[ item_of(@"org.lunivect.facts") ], 790);
-    many_try("a picture", @[ item_of(@"public.png") ], 790);
-    many_try("a file", @[ item_of(@"public.file-url") ], 790);
-    many_try("text", @[ item_of(@"public.utf8-plain-text") ], 790);
+    many_try("a type that only has a MIME name", @[ item_of(dyn) ], 790, 0.0, false, 0);
+    many_try("a type that nobody has declared", @[ item_of(@"org.lunivect.facts") ], 790, 0.0, false, 0);
+    many_try("a picture", @[ item_of(@"public.png") ], 790, 0.0, false, 0);
+    many_try("a file", @[ item_of(@"public.file-url") ], 790, 0.0, false, 0);
+    many_try("text", @[ item_of(@"public.utf8-plain-text") ], 790, 0.0, false, 0);
     for (i = 0; i < 4u; ++i) {
         [w[i] close];
         [w[i] release];
     }
     start_other();
-    many_try("two files that are only named when somebody asks, to another program", @[ file_of(@"/tmp/one.txt"), file_of(@"/tmp/two.txt") ], 800);
+    many_try("two files that are only named when somebody asks, to another program", @[ file_of(@"/tmp/one.txt"), file_of(@"/tmp/two.txt") ], 800, 0.0, false, 0);
+}
+
+static void facts_cancel(void)
+{
+    printf("== cancel\n");
+    start_other();
+    many_try("the source takes half a second when it hears of the release", @[ file_of(@"/tmp/one.txt") ], 800, 0.5, false, 0);
+    many_try("and allows nothing any more", @[ file_of(@"/tmp/one.txt") ], 800, 0.1, true, 0);
+    many_try("an Esc from our own queue", @[ file_of(@"/tmp/one.txt") ], 800, 0.0, false, 1);
+    many_try("a release from our own queue", @[ file_of(@"/tmp/one.txt") ], 800, 0.0, false, 2);
+    many_try("an Esc that the system sends to this process", @[ file_of(@"/tmp/one.txt") ], 800, 0.0, false, 3);
 }
 
 /* ==== board ==================================================================================== */
@@ -1103,6 +1149,7 @@ int main(int argc, char **argv)
             if (all || strcmp(argv[i], "focus") == 0) facts_focus();
             if (all || strcmp(argv[i], "drag") == 0) facts_drag();
             if (all || strcmp(argv[i], "types") == 0) facts_types();
+            if (all || strcmp(argv[i], "cancel") == 0) facts_cancel();
             fflush(stdout);
         }
         if (g_other > 0) (void)kill(g_other, SIGKILL);
