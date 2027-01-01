@@ -12,6 +12,7 @@ LNV_DECLARE_SUITE(app_menu_windows)
 LNV_DECLARE_SUITE(app_material)
 LNV_DECLARE_SUITE(app_color)
 LNV_DECLARE_SUITE(app_ios)
+LNV_DECLARE_SUITE(app_pipelines)
 #if defined(LNV_TEST_APP_IOS)
 LNV_DECLARE_SUITE(a11y_ios)
 #endif
@@ -27,6 +28,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(app_material),
     LNV_SUITE_REF(app_color),
     LNV_SUITE_REF(app_ios),
+    LNV_SUITE_REF(app_pipelines),
 #if defined(LNV_TEST_APP_IOS)
     LNV_SUITE_REF(a11y_ios),
 #endif

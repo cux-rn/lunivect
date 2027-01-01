@@ -1258,6 +1258,7 @@ endif()
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
         app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
+        app/test_pipelines.c "${PROJECT_SOURCE_DIR}/src/app/pipelines.c"   # in App on Android only
         unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
@@ -1294,6 +1295,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_color COMMAND lnv_app_tests color.)   # no window
     set_tests_properties(app.window_color PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.pipeline_cache COMMAND lnv_app_tests app.pipeline_cache.)   # no window, on every system
+    set_tests_properties(app.pipeline_cache PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.ios COMMAND lnv_app_tests app.ios.)   # no window, on every system
     set_tests_properties(app.ios PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
@@ -2012,6 +2015,10 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_fs_watch_queue Lunivect::Platform)
     set(LNV_FUZZ_LIB_user_dirs Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
+endif()
+if(TARGET Lunivect::GPU)
+    list(APPEND LNV_FUZZ_TARGETS pipeline_cache)   # RFC-0060
+    set(LNV_FUZZ_LIB_pipeline_cache Lunivect::GPU)
 endif()
 if(TARGET Lunivect::Render2D)
     list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes drawing) # T2-R2D-02, T6-FX-03b, T6-FX-08, T6-PAR-11

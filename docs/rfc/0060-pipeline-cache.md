@@ -1,6 +1,6 @@
 # RFC-0060：把编好的管线存成文件
 
-- 状态：Draft（2027-01-01，等架构师审；没有写代码）
+- 状态：Accepted（2027-01-01，架构师同意设计、不给开关；做完了，`gpu.h`、`src/app/pipelines.c`）
 - 任务：`T7-AND-01`（来自任务 10 的审查：“第二次起还在 30 毫秒以上，就写一份草稿”）
 - 模块：`Lunivect::Gpu`（两个函数、一个能力位），`Lunivect::App`（只在 Android 上存文件）
 - 依赖：`RFC-0033` §6（以前拆出来时留下的六点，本文逐条照顾，见 §8）、`RFC-0001`、`docs/api/01-c-api-conventions.md`
@@ -24,18 +24,25 @@ Vulkan 的管线要由驱动把着色器编成这块显卡的指令。Adreno 750
 
 ## 2. 量到的
 
-检查程序，Adreno 750，Android 16，Release，2027-01-01。“用上缓存”是临时加在 Vulkan 后端里的一小段（没有提交）：每建一条就存，下次启动读进来。
+检查程序（Release），Adreno 750，Android 16，2027-01-01，做好以后量的。没有缓存和用上缓存各开 10 次，一次一次交替；缓存都是上一个进程写、这一个进程读；电池 23.8 到 24.1 度。中位数，括号里是最小和最大。
 
-| | 现在 | 用上缓存 |
+| | 没有缓存 | 用上缓存 |
 |---|---:|---:|
-| 第一条管线，也是第一帧用到的全部（3 次、5 次） | 73.8、74.1、74.4 ms | 0.41 到 0.43 ms |
-| 整轮自检的前 8 条一共 | 179.9 ms | 2.4 ms |
+| 第一条管线，也是第一帧用到的全部 | 76.0 ms（74.9 到 91.2） | 0.4 ms（0.4 到 0.5） |
+| 第一帧显示出来，从 `main` 算起 | 209 ms（184 到 229） | 137 ms（124 到 146） |
+| 存文件（退到后台时，有新管线才存） | 13 ms（8 到 31） | 不存 |
+| 文件 | 42 846 字节 | 同一个 |
+
+**第一帧早 72 毫秒**。决定做以前用一小段临时代码量过整轮自检（每页都走一遍，15 条管线）：
+
+| | 没有缓存 | 用上缓存 |
+|---|---:|---:|
+| 前 8 条一共 | 179.9 ms | 2.4 ms |
 | 其中最慢的，第一条以外 | 39.2 ms | 0.44 ms |
 | 从文件读进来、交给驱动 | — | 0.10 ms（43 KB）、0.16 到 0.25 ms（122 KB） |
-| 文件：第一帧以后 / 整轮以后（15 条） | — | 42 782 / 122 334 字节 |
 | 取出来一次 | — | 0.02 ms |
 
-所以值得做：**第一帧早 74 毫秒**。第一条以外的也要紧：它们在用的时候才建，39 毫秒在 120 Hz 的屏幕上是漏四帧。缓存里没有的管线还是要编，第一条照旧要付驱动加载编译器的时间。
+第一条以外的也要紧：它们在用的时候才建，39 毫秒在 120 Hz 的屏幕上是漏四帧。缓存里没有的管线还是要编，第一条照旧要付驱动加载编译器的时间。
 
 `am start -W` 报的启动时间两边一样（154 到 181 ms、160 到 170 ms）：它量到系统画出窗口为止，不等我们的第一帧。
 
@@ -43,7 +50,7 @@ Vulkan 的管线要由驱动把着色器编成这块显卡的指令。Adreno 750
 
 ```c
 /* A device can give what its driver has made of the pipelines, and take it back at the next start. */
-#define LNV_GPU_FEATURE_PIPELINE_CACHE (1ULL << 13)
+#define LNV_GPU_FEAT_PIPELINE_CACHE (1ULL << 16)
 
 #define LNV_GPU_PIPELINE_CACHE_MAX (8u * 1024u * 1024u)
 
@@ -56,7 +63,7 @@ Vulkan 的管线要由驱动把着色器编成这块显卡的指令。Adreno 750
  * @thread owner thread of the device
  * @ownership Copies into `buf`.
  * @return LNV_OK; LNV_ERR_LIMIT_EXCEEDED (`cap` is too small; nothing usable is in `buf`); LNV_ERR_UNSUPPORTED (no
- *         LNV_GPU_FEATURE_PIPELINE_CACHE); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
+ *         LNV_GPU_FEAT_PIPELINE_CACHE); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
  */
 LNV_API LnvResult lnv_gpu_device_pipeline_cache_save(LnvGpuDevice *device, void *buf, size_t cap, size_t *out_len);
 
@@ -68,7 +75,7 @@ LNV_API LnvResult lnv_gpu_device_pipeline_cache_save(LnvGpuDevice *device, void 
  * @thread owner thread of the device
  * @ownership Copies `data`.
  * @return LNV_OK; LNV_ERR_INVALID_DATA (damaged, too long, or no such data); LNV_ERR_UNSUPPORTED (made by another device,
- *         driver or version of Lunivect, or no LNV_GPU_FEATURE_PIPELINE_CACHE); LNV_ERR_PRECONDITION (the device has made a
+ *         driver or version of Lunivect, or no LNV_GPU_FEAT_PIPELINE_CACHE); LNV_ERR_PRECONDITION (the device has made a
  *         pipeline already); LNV_ERR_DEVICE_LOST; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_INVALID_ARGUMENT.
  */
 LNV_API LnvResult lnv_gpu_device_pipeline_cache_load(LnvGpuDevice *device, const void *data, size_t size);
@@ -99,14 +106,14 @@ LNV_API LnvResult lnv_gpu_device_pipeline_cache_load(LnvGpuDevice *device, const
 
 读进来依次查，一条不对就停，驱动什么也看不到：
 
-1. 长度在 `64 + 32` 和 8 MiB 之间；魔数、版本。
-2. 头的 CRC；后面的长度**正好**等于 `size - 64`（用溢出检查函数算）；数据的 CRC。
+1. 长度在 `64 + 32` 和 8 MiB 之间；魔数；头的 CRC。
+2. 格式版本（不一样返回 `LNV_ERR_UNSUPPORTED`）；后面的长度**正好**等于 `size - 64`（用溢出检查函数算）；数据的 CRC。
 3. 后端、厂商、设备、驱动版本、UUID、指针长度、`LNV_VERSION` 和现在的一样。不一样返回 `LNV_ERR_UNSUPPORTED`，那是更新了系统或程序，不是坏了。
 4. 驱动自己的头（Vulkan 的 32 字节：长度、`VK_PIPELINE_CACHE_HEADER_VERSION_ONE`、厂商、设备、UUID）再对一遍。
 
 为什么要自己查：Vulkan 只管“不兼容就当空的”，**数据必须是以前 `vkGetPipelineCacheData` 给的**，写坏的文件交进去是未定义行为，不是一个错误码。
 
-CRC 用仓库里已有的 `lnvl_crc32c`，从 `src/layout/binary` 挪到 `core`（内部函数，不公开）。
+CRC 用 `core` 里已有的 `lnv_crc32c`。
 
 超过 8 MiB：给 `vkGetPipelineCacheData` 的缓冲区就是上限，它返回 `VK_INCOMPLETE`，写出来的部分仍然能用（规范：“Any data written to pData is valid and can be provided as the pInitialData”）。
 
@@ -118,7 +125,7 @@ CRC 用仓库里已有的 `lnvl_crc32c`，从 `src/layout/binary` 挪到 `core`�
 
 1. `pipelines.trying` 在不在？在，说明上次用了缓存以后没有画出第一帧：把两个文件都删掉，这次不用。
 2. 读 `pipelines.bin`，最多 8 MiB。没有就完了。
-3. 写 `pipelines.trying`（空的），再 `lnv_gpu_device_pipeline_cache_load`。返回错误就删掉两个文件，写一条 `INFO`，接着走。
+3. 写 `pipelines.trying`（空的；写不了就不用缓存，不然下次不知道出过事），再 `lnv_gpu_device_pipeline_cache_load`。返回错误就删掉两个文件，写一条 `INFO`，接着走。
 4. 第一帧交出去以后删 `pipelines.trying`。
 
 第 1 步是为了坏的缓存让驱动直接崩：最多崩一次，下次就不用它了。用户在第一帧以前自己划掉程序也会留下标记，代价只是多编一次。
@@ -128,7 +135,7 @@ CRC 用仓库里已有的 `lnvl_crc32c`，从 `src/layout/binary` 挪到 `core`�
 1. 从上次读或者存以后没有建过管线，就什么也不做。`App` 从 `lnv_gpu_device_pipeline_cache_save(device, NULL, 0, &len)` 看长度变了没有。
 2. 取出来，`lnv_fs_write_all` 写（先写旁边再换名字，写到一半断电旧的还在）。
 
-不开线程：取出来 0.02 毫秒，文件一百多 KB。
+不开线程：存一次 8 到 31 毫秒（等它真的写到盘上），只在有新管线时，那时画面已经不在了。写到一半程序就没了会留下 `pipelines.bin.tmp.*`，下次存的时候删掉。
 
 **没有开关**。程序不用知道有它；不想要的可以自己建设备。桌面和 iOS 的 `App` 里没有这段代码。
 
@@ -164,13 +171,8 @@ CRC 用仓库里已有的 `lnvl_crc32c`，从 `src/layout/binary` 挪到 `core`�
 | D3D12 的数据要一直有效 | `load` 复制（§3） |
 | Android 不会执行 `lnv_app_destroy` | 进后台时存（§5） |
 | 坏缓存可能让驱动崩 | 标记文件（§5） |
-| 用 `lnvl_crc32c`，不用 SHA-256 | §4 |
+| 用 CRC-32C，不用 SHA-256 | §4 |
 | 接口照 `(void *buf, size_t cap, size_t *out_len)` | §3 |
-
-## 9. 要定的
-
-1. 做不做、什么时候做。建议做，排在 1.0 以前：约半天，第一帧早 74 毫秒。
-2. 不给开关，同意吗？建议不给：文件坏了、换了系统、空间不够都自己处理，没有要程序决定的事。
 
 ## 出处
 

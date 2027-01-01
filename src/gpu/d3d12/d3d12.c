@@ -5150,6 +5150,7 @@ static const LnvGpuBackendInterface lnv_d12_iface_ = {
     lnv_d12_swapchain_poll_present_feedback,
     lnv_d12_surface_color_spaces,
     lnv_d12_swapchain_set_color_space,
+    NULL, NULL, NULL,   /* pipeline cache */
 };
 
 static const LnvGpuBackendInterface lnv_d12_iface_imported_ = {
@@ -5196,6 +5197,7 @@ static const LnvGpuBackendInterface lnv_d12_iface_imported_ = {
     NULL,   /* swapchain_poll_present_feedback */
     NULL,   /* surface_color_spaces */
     NULL,   /* swapchain_set_color_space */
+    NULL, NULL, NULL,   /* pipeline cache */
 };
 
 LnvResult lnv_gpu_d3d12_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

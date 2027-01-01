@@ -162,7 +162,7 @@ user sees DOCUMENTS in "Files" if the Info.plist allows it (UIFileSharingEnabled
 @param platform Needed on Android only; may be NULL elsewhere.
 @param app_id   As in LnvSingleInstanceDesc ("com.example.player"): 1 to 128 letters, digits, '.', '_' and '-', no '.' at
                 the end, and no name that Windows reserves ("con", "con.x"). CONFIG, DATA and CACHE get a folder of this
-                name; ignored for the others.
+                name (not on Android: there they belong to the application already); ignored for the others.
 @return LNV_OK, LNV_ERR_NOT_FOUND (the user has no such folder), LNV_ERR_UNSUPPORTED (this system has none),
         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (the path is not valid Unicode), LNV_ERR_LIMIT_EXCEEDED (it is
         longer than LNV_FS_MAX_PATH_BYTES), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO. Android also: LNV_ERR_WRONG_THREAD,

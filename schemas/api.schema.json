@@ -9490,6 +9490,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_device_pipeline_cache_save",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_pipeline_cache_save(LnvGpuDevice *device, void *buf, size_t cap, size_t *out_len);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_device_pipeline_cache_load",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_pipeline_cache_load(LnvGpuDevice *device, const void *data, size_t size);",
+          "stability": "stable"
+        },
+        {
           "name": "lnv_gpu_begin_frame",
           "header": "lunivect/gpu.h",
           "signature": "LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);",
@@ -10104,6 +10116,11 @@
         },
         {
           "name": "LnvGpuCmd",
+          "header": "lunivect/backend/gpu.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuPipelineCacheKey",
           "header": "lunivect/backend/gpu.h",
           "stability": "experimental"
         },
@@ -11290,6 +11307,18 @@
           "header": "lunivect/gpu.h",
           "value": "(1ULL << 15)",
           "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_FEAT_PIPELINE_CACHE",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 16)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_PIPELINE_CACHE_MAX",
+          "header": "lunivect/gpu.h",
+          "value": "(8u * 1024u * 1024u)",
+          "stability": "stable"
         },
         {
           "name": "LNV_GPU_BUFFER_VERTEX",

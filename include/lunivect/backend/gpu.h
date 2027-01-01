@@ -155,6 +155,12 @@ typedef struct LnvGpuCmd {
  * Members marked optional may be NULL. Errors: return a LnvResult; LNV_ERR_DEVICE_LOST puts the
  * device into the lost state.
  */
+/* Which driver has made a pipeline cache: another one cannot use it. */
+typedef struct LnvGpuPipelineCacheKey {
+    uint32_t vendor_id, device_id, driver_version;
+    uint8_t uuid[16];
+} LnvGpuPipelineCacheKey;
+
 typedef struct LnvGpuBackendInterface {
     uint32_t size;                 /* = sizeof(LnvGpuBackendInterface) */
     LnvGpuBackend kind;
@@ -263,6 +269,14 @@ typedef struct LnvGpuBackendInterface {
      * as before; LNV_ERR_UNSUPPORTED if the surface does not have `color_space`. Also called while the swapchain is 0 x 0. */
     LnvResult (*swapchain_set_color_space)(void *self, LnvGpuNative swapchain, LnvGpuFormat format,
                                            LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
+
+    /* Optional group (RFC-0060): what the driver has made of the pipelines. All NULL = no LNV_GPU_FEAT_PIPELINE_CACHE. */
+    void (*pipeline_cache_key)(void *self, LnvGpuPipelineCacheKey *out);
+    /* `buf` NULL: only how much there is. Otherwise at most `cap` bytes; less than everything is fine if the driver can still
+     * use it. */
+    LnvResult (*pipeline_cache_get)(void *self, void *buf, size_t cap, size_t *out_len);
+    /* Checked data of pipeline_cache_get, before the first pipeline. On failure nothing has changed. */
+    LnvResult (*pipeline_cache_set)(void *self, const void *data, size_t size);
 } LnvGpuBackendInterface;
 
 /**

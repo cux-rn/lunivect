@@ -60,6 +60,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `LnvGpuVulkanAhbPlaneImport` has `crop_x`, `crop_y`, `width` and `height`.
 - `LnvRender2DStats` has `layer_textures` and `layer_bytes` (the temporary textures behind layers and filters, and their memory) and `end_ns` (the CPU time of `lnv_render2d_end`).
 - Added `lnv_app_set_timer`: a function that is called about every so many milliseconds, whatever becomes of the windows, also in the background of a phone. For looking after a player.
+- Android with Vulkan: what the driver has made of the pipelines is kept in the cache folder of the program and used at the next start (RFC-0060). The first pipeline took 74 ms at every start on an Adreno 750, and takes less than one now. Programs with a device of their own can do the same on every system with Vulkan: `lnv_gpu_device_pipeline_cache_save`, `lnv_gpu_device_pipeline_cache_load` and `LNV_GPU_FEAT_PIPELINE_CACHE`. `LnvGpuBackendInterface` has three more functions at its end, which can be NULL.
+- macOS and iOS: going behind the end of a raw `.aac` file says where the end is (KI-2299).
 - Android: TalkBack, Switch Access and Voice Access read and use the built-in widgets (RFC-0059): names, kinds, states, lists with the rows that are not on the screen yet, typing and moving the caret, dialogs. Costs nothing while no such service is on. The class is `org.lunivect.app.LnvAccessibility`; a program without it works, and is silent. Checked by machine on two devices, not yet by somebody who listens.
 - Screen readers (`T7-A11Y-01`, RFC-0059). On every system, so for programs on Windows that exist already:
   - Added the property `accessibleHeading` (0 to 6): people who listen jump from heading to heading.

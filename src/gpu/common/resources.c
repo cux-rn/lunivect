@@ -1359,6 +1359,7 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     d.size = (uint32_t)sizeof(LnvGpuPipelineDesc);
     d.debug_name = rec->name;
     lnv_gpu_backend_begin_(device);
+    device->pipeline_made = true;
     r = device->be->pipeline_create(device->be_self, &d, vs->native, fs != NULL ? fs->native : 0, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
@@ -1477,6 +1478,7 @@ LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device, const LnvGpuComp
     lnv_gpu_copy_name_(rec->name, d.debug_name);
     d.debug_name = rec->name;
     lnv_gpu_backend_begin_(device);
+    device->pipeline_made = true;
     r = device->be->compute_pipeline_create(device->be_self, &d, cs->native, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {

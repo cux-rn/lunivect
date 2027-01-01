@@ -4242,7 +4242,8 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     gles3_swapchain_set_present_feedback_,
     gles3_swapchain_poll_present_feedback_,
     gles3_surface_color_spaces_,
-    gles3_swapchain_set_color_space_
+    gles3_swapchain_set_color_space_,
+    NULL, NULL, NULL,   /* pipeline cache */
 };
 
 LnvResult lnv_gpu_gles3_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

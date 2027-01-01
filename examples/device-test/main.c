@@ -137,6 +137,7 @@ static void dt_on_log(void *user, const LnvLogRecord *record)
     }
     if (record->level < LNV_LOG_WARN) {
         dt_on_built(record->message);
+        if (strncmp(record->message, "pipelines kept: ", 16u) == 0) dt_report_line(&dt.report, "存管线：%s", record->message + 16);
         return;
     }
     fprintf(stderr, "[%s] %s\n", record->module, record->message);
@@ -235,7 +236,7 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     if (!dt.first_shown) {
         dt.first_shown = true;
         dt_pages_set_start(&dt.pages, dt.first_given_ns - dt.main_ns, shown - dt.main_ns, (uint32_t)info->frame_number);
-        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
+        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f 毫秒；其中编着色器 %u 个 %.1f 毫秒，建管线 %u 个 %.1f 毫秒",
                        (double)(dt.app_ns - dt.main_ns) / 1e6, (double)(dt.window_ns - dt.main_ns) / 1e6, (double)(dt.pages_ns - dt.main_ns) / 1e6,
                        (unsigned)dt.built[0], dt.built_ms[0], (unsigned)dt.built[1], dt.built_ms[1]);
     }

@@ -249,6 +249,7 @@ typedef struct LnvVk_ {
     uint32_t kind_count;
     LnvVkTexture_ *last_picture;   /* the second plane is copied out of the same image as the first; NULL: that is done */
 #endif
+    VkPipelineCache made;          /* of every pipeline so far (RFC-0060); NULL: the driver did not want one */
     PFN_vkCmdBeginRendering begin_rendering;
     PFN_vkCmdEndRendering end_rendering;
     VkPhysicalDeviceProperties props;
@@ -915,6 +916,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
 #if LNV_VK_HAS_ANDROID_AHB
         lnv_vk_kinds_free_(d);
 #endif
+        if (d->made != VK_NULL_HANDLE) d->dt.vkDestroyPipelineCache(d->device, d->made, NULL);
         if (d->vma != NULL) {
             vmaDestroyAllocator(d->vma);
             d->vma = NULL;
@@ -945,6 +947,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->kind_count = 0u;
     d->last_picture = NULL;
 #endif
+    d->made = VK_NULL_HANDLE;
     d->begin_rendering = NULL;
     d->end_rendering = NULL;
     LNV_VK_ZERO(d->props);
@@ -1885,7 +1888,7 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     gi.pDynamicState = &dyn;
     gi.layout = p->layout;
     began = lnv_time_now_ns();
-    vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &gi, NULL, &p->pipeline);
+    vr = d->dt.vkCreateGraphicsPipelines(d->device, d->made, 1, &gi, NULL, &p->pipeline);
     if (vr != VK_SUCCESS) {
         lnv_vk_pipeline_free_(d, p);
         return lnv_vk_fail_(d, vr, "vkCreateGraphicsPipelines");
@@ -1960,7 +1963,7 @@ static LnvResult lnv_vk_compute_pipeline_create(void *self, const LnvGpuComputeP
     ci.stage.module = cs->module;
     ci.stage.pName = cs->entry;
     ci.layout = p->layout;
-    vr = d->dt.vkCreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &ci, NULL, &p->pipeline);
+    vr = d->dt.vkCreateComputePipelines(d->device, d->made, 1, &ci, NULL, &p->pipeline);
     if (vr != VK_SUCCESS) {
         lnv_vk_pipeline_free_(d, p);
         return lnv_vk_fail_(d, vr, "vkCreateComputePipelines");
@@ -3637,6 +3640,53 @@ static LnvResult lnv_vk_timing_read(void *self, uint64_t frame, uint64_t *out_ns
 static void lnv_vk_device_release(void *self);
 static LnvResult lnv_vk_device_recreate(void *self, const void *import, uint64_t completed);
 
+/* ==== What the driver has made of the pipelines (RFC-0060) =========================================================== */
+
+static VkPipelineCache lnv_vk_pipeline_cache_new_(const LnvVk_ *d, const void *data, size_t size, VkResult *out_vr)
+{
+    VkPipelineCacheCreateInfo ci;
+    VkPipelineCache made = VK_NULL_HANDLE;
+    LNV_VK_ZERO(ci);
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    ci.initialDataSize = size;
+    ci.pInitialData = data;
+    *out_vr = d->dt.vkCreatePipelineCache(d->device, &ci, NULL, &made);
+    return *out_vr == VK_SUCCESS ? made : VK_NULL_HANDLE;
+}
+
+static void lnv_vk_pipeline_cache_key(void *self, LnvGpuPipelineCacheKey *out)
+{
+    const LnvVk_ *d = lnv_vk_(self);
+    out->vendor_id = d->props.vendorID;
+    out->device_id = d->props.deviceID;
+    out->driver_version = d->props.driverVersion;
+    memcpy(out->uuid, d->props.pipelineCacheUUID, sizeof(out->uuid));
+}
+
+static LnvResult lnv_vk_pipeline_cache_get(void *self, void *buf, size_t cap, size_t *out_len)
+{
+    const LnvVk_ *d = lnv_vk_(self);
+    size_t n = buf != NULL ? cap : 0u;
+    VkResult vr;
+    *out_len = 0u;
+    if (d->made == VK_NULL_HANDLE) return LNV_OK;
+    vr = d->dt.vkGetPipelineCacheData(d->device, d->made, &n, buf);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkGetPipelineCacheData");
+    *out_len = n;                  /* VK_INCOMPLETE: what has been written can be used all the same */
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_pipeline_cache_set(void *self, const void *data, size_t size)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    VkResult vr;
+    const VkPipelineCache made = lnv_vk_pipeline_cache_new_(d, data, size, &vr);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreatePipelineCache");
+    if (d->made != VK_NULL_HANDLE) d->dt.vkDestroyPipelineCache(d->device, d->made, NULL);
+    d->made = made;
+    return LNV_OK;
+}
+
 static const LnvGpuBackendInterface lnv_vk_iface_ = {
     sizeof(LnvGpuBackendInterface),
     LNV_GPU_BACKEND_VULKAN,
@@ -3681,6 +3731,9 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_swapchain_poll_present_feedback,
     lnv_vk_surface_color_spaces,
     lnv_vk_swapchain_set_color_space,
+    lnv_vk_pipeline_cache_key,
+    lnv_vk_pipeline_cache_get,
+    lnv_vk_pipeline_cache_set,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -3728,6 +3781,9 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     NULL,   /* swapchain_poll_present_feedback */
     NULL,   /* surface_color_spaces */
     NULL,   /* swapchain_set_color_space */
+    lnv_vk_pipeline_cache_key,
+    lnv_vk_pipeline_cache_get,
+    lnv_vk_pipeline_cache_set,
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -4357,6 +4413,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         return lnv_gpu_init_fail_(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
     }
     if (d->debug_names && d->it.vkSetDebugUtilsObjectNameEXT == NULL) d->debug_names = false;
+    d->made = lnv_vk_pipeline_cache_new_(d, NULL, 0u, &vr);      /* without one each pipeline is made from the start, as ever */
 
     LNV_VK_ZERO(vf);
     vf.vkGetInstanceProcAddr = d->gipa;
@@ -4985,7 +5042,7 @@ static LnvResult lnv_vk_picture_pipeline_(LnvVk_ *d, LnvVkPictureKind_ *kind, Ln
         gi.layout = kind->layout;
         {
             const int64_t began = lnv_time_now_ns();
-            vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1u, &gi, NULL, out);
+            vr = d->dt.vkCreateGraphicsPipelines(d->device, d->made, 1u, &gi, NULL, out);
             LNV_LOG_DEBUGF(d->ctx, "gpu", "Vulkan: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6, "picture_plane");
         }
     }

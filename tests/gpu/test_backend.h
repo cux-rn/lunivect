@@ -84,6 +84,11 @@ typedef struct TestBackend {
     LnvGpuColorSpace color_space;       /* of the swapchain that was changed last */
     uint32_t swapchain_resizes;
     LnvResult next_color_space_result;  /* returned once instead of changing anything */
+    /* the pipeline cache (RFC-0060), tb_enable_pipeline_cache: the driver has `made_size` bytes, made_byte(i) each */
+    size_t made_size, given_size;       /* given: what pipeline_cache_set got */
+    uint32_t cache_gets, cache_sets;
+    LnvGpuPipelineCacheKey cache_key;
+    LnvResult next_cache_result;        /* returned once by either */
     /* RFC-0022 test hooks */
     bool has_format_features_override;
     LnvGpuFormatFeatures format_features_table[20];
@@ -117,6 +122,7 @@ void tb_disable_timing(TestBackend *tb);
 /* Install optional RFC-0033 §2.3 presentation feedback SPI slots. */
 void tb_enable_present_feedback(TestBackend *tb);
 /* Install the optional colour spaces group (RFC-0055); the surface has `bits`. */
+void tb_enable_pipeline_cache(TestBackend *tb, size_t made_size);
 void tb_enable_color_spaces(TestBackend *tb, uint32_t bits);
 /* The simulated GPU finishes every frame <= frame (bounded by the last ended frame). */
 void tb_complete(TestBackend *tb, uint64_t frame);

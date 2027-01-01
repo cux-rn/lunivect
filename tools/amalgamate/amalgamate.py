@@ -359,6 +359,7 @@ def cmake_sources(module, modules):
         items.append(("src/app/a11y_tree.c", "defined(__APPLE__) || defined(__ANDROID__)"))
         items.append(("src/app/a11y_shot.c", "defined(__ANDROID__)"))
         items.append(("src/app/a11y_android.c", "defined(__ANDROID__)"))
+        items.append(("src/app/pipelines.c", "defined(__ANDROID__)"))
 
     return items
 

@@ -23370,7 +23370,7 @@ static void test_pro_destroy_popup_content_while_typing_no_events(void)
         ev.type = LNV_EVENT_KEY_DOWN;
         ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
         ev.u.key.key = (LnvKey)'a';
-        ev.u.key.mods = LNV_MOD_CTRL;
+        ev.u.key.mods = LNV_MOD_PRIMARY;
         LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
         memset(&ev, 0, sizeof(ev));
         ev.type = LNV_EVENT_TEXT_INPUT;

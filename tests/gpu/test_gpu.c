@@ -5,10 +5,12 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "test_backend.h"
+#include "../../src/gpu/common/gpu_internal.h"
 #include "../../src/gpu/common/unseen.h"
 #include "../../src/gpu/metal/metal_queue.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- fixture ---------------------------------------------------------------------------------- */
@@ -1837,6 +1839,158 @@ static void test_swapchain_color_space(void)
         LNV_CHECK(dev == NULL);
         tb_free(&tb);
         lnv_context_destroy(ctx);
+    }
+}
+
+/* ---- The pipeline cache (RFC-0060) ---- */
+
+#define PC_MADE 500u
+#define PC_ALL (LNV_GPU_PIPELINE_CACHE_HEAD_ + PC_MADE)
+
+static bool fx_init_cache(Fx *f, size_t made)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    memset(f, 0, sizeof(*f));
+    f->sink = lnv_log_sink_init();
+    f->sink.write = capture_log;
+    f->sink.user = &f->log;
+    f->sink.min_level = LNV_LOG_WARN;
+    cd.log = &f->sink;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
+    tb_init(&f->tb, false);
+    tb_enable_pipeline_cache(&f->tb, made);
+    return lnv_gpu_device_create_custom(f->ctx, NULL, &f->tb.iface, &f->tb, &f->dev) == LNV_OK;
+}
+
+static void pc_seal(uint8_t *file, size_t size)      /* both checksums, after something has been changed */
+{
+    uint32_t i, sums[2];
+    sums[0] = lnv_crc32c(file + LNV_GPU_PIPELINE_CACHE_HEAD_, size - LNV_GPU_PIPELINE_CACHE_HEAD_);
+    for (i = 0u; i < 4u; ++i) file[56u + i] = (uint8_t)(sums[0] >> (8u * i));
+    sums[1] = lnv_crc32c(file, 60u);
+    for (i = 0u; i < 4u; ++i) file[60u + i] = (uint8_t)(sums[1] >> (8u * i));
+}
+
+static void test_pipeline_cache(void)
+{
+    Fx f;
+    Scene s;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    uint8_t file[PC_ALL + 1u], bad[PC_ALL + 1u];
+    uint8_t *big;
+    size_t len = 9u, i;
+
+    LNV_REQUIRE(fx_init(&f));                         /* a backend without one */
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK_EQ_U64(caps.features & LNV_GPU_FEAT_PIPELINE_CACHE, 0u);
+    EXPECT_FAIL(&f, lnv_gpu_device_pipeline_cache_save(f.dev, NULL, 0u, &len), LNV_ERR_UNSUPPORTED, "PIPELINE_CACHE");
+    LNV_CHECK_EQ_U64(len, 0u);
+    EXPECT_FAIL(&f, lnv_gpu_device_pipeline_cache_load(f.dev, file, sizeof(file)), LNV_ERR_UNSUPPORTED, "PIPELINE_CACHE");
+    fx_destroy(&f);
+
+    LNV_REQUIRE(fx_init_cache(&f, PC_MADE));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK((caps.features & LNV_GPU_FEAT_PIPELINE_CACHE) != 0u);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_save(f.dev, file, PC_ALL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_save(f.dev, NULL, 1u, &len), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_load(f.dev, NULL, 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_save(f.dev, NULL, 0u, &len));
+    LNV_CHECK_EQ_U64(len, PC_ALL);
+    file[0] = 0u;
+    EXPECT_FAIL(&f, lnv_gpu_device_pipeline_cache_save(f.dev, file, PC_ALL - 1u, &len), LNV_ERR_LIMIT_EXCEEDED, "564 bytes");
+    LNV_CHECK(len == PC_ALL && file[0] == 0u);
+    file[PC_ALL] = 0x5Au;
+    LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_save(f.dev, file, sizeof(file), &len));
+    LNV_CHECK(len == PC_ALL && file[PC_ALL] == 0x5Au);
+
+    /* whatever is wrong with it: an error, and the driver is not asked */
+    for (i = 0u; i < PC_ALL; ++i) {
+        memcpy(bad, file, sizeof(bad));
+        bad[i] ^= 0x10u;
+        if (lnv_gpu_device_pipeline_cache_load(f.dev, bad, PC_ALL) != LNV_ERR_INVALID_DATA) lnv_test_failf(__FILE__, __LINE__, "byte %u changed", (unsigned)i);
+        if (lnv_gpu_device_pipeline_cache_load(f.dev, file, i) != LNV_ERR_INVALID_DATA) lnv_test_failf(__FILE__, __LINE__, "%u bytes of it", (unsigned)i);
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_load(f.dev, file, PC_ALL + 1u), LNV_ERR_INVALID_DATA);
+    for (i = 4u; i < 56u; ++i) {                      /* not damaged, but for somebody else */
+        const LnvResult want = i < 48u ? LNV_ERR_UNSUPPORTED : LNV_ERR_INVALID_DATA;      /* the last is how long it is */
+        memcpy(bad, file, sizeof(bad));
+        bad[i] ^= 0x10u;
+        pc_seal(bad, PC_ALL);
+        if (lnv_gpu_device_pipeline_cache_load(f.dev, bad, PC_ALL) != want) lnv_test_failf(__FILE__, __LINE__, "byte %u changed", (unsigned)i);
+    }
+    big = (uint8_t *)calloc(1u, LNV_GPU_PIPELINE_CACHE_MAX + 1u);
+    LNV_REQUIRE(big != NULL);
+    f.tb.made_size = LNV_GPU_PIPELINE_CACHE_MAX;      /* the driver has too much: what fits is kept */
+    LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_save(f.dev, big, LNV_GPU_PIPELINE_CACHE_MAX + 1u, &len));
+    LNV_CHECK_EQ_U64(len, LNV_GPU_PIPELINE_CACHE_MAX);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_load(f.dev, big, len + 1u), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_U64(f.tb.cache_sets, 0u);
+    LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_load(f.dev, big, len));
+    LNV_CHECK_EQ_U64(f.tb.given_size, LNV_GPU_PIPELINE_CACHE_MAX - LNV_GPU_PIPELINE_CACHE_HEAD_);
+    free(big);
+    f.tb.made_size = PC_MADE;
+
+    f.tb.next_cache_result = LNV_ERR_OUT_OF_MEMORY;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_load(f.dev, file, PC_ALL), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_load(f.dev, file, PC_ALL));
+    LNV_CHECK(f.tb.given_size == PC_MADE && f.tb.cache_sets == 3u);
+    f.tb.next_cache_result = LNV_ERR_OUT_OF_MEMORY;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_pipeline_cache_save(f.dev, file, PC_ALL, &len), LNV_ERR_OUT_OF_MEMORY);
+
+    LNV_REQUIRE(scene_init(&f, &s));                  /* too late to load one, never to save it */
+    EXPECT_FAIL(&f, lnv_gpu_device_pipeline_cache_load(f.dev, file, PC_ALL), LNV_ERR_PRECONDITION, "first pipeline");
+    LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_save(f.dev, file, PC_ALL, &len));
+    LNV_CHECK_EQ_U64(f.tb.cache_sets, 3u);
+    f.tb.made_size = 0u;
+    EXPECT_FAIL(&f, lnv_gpu_device_pipeline_cache_save(f.dev, NULL, 0u, &len), LNV_ERR_UNSUPPORTED, "nothing to keep");
+    LNV_CHECK_EQ_U64(len, 0u);
+    fx_destroy(&f);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &f.ctx) == LNV_OK);      /* the three functions of a backend go together */
+    for (i = 0u; i < 3u; ++i) {
+        tb_init(&f.tb, false);
+        tb_enable_pipeline_cache(&f.tb, PC_MADE);
+        if (i == 0u) f.tb.iface.pipeline_cache_key = NULL;
+        else if (i == 1u) f.tb.iface.pipeline_cache_get = NULL;
+        else f.tb.iface.pipeline_cache_set = NULL;
+        f.dev = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(f.ctx, NULL, &f.tb.iface, &f.tb, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(f.dev == NULL);
+        tb_free(&f.tb);
+    }
+    lnv_context_destroy(f.ctx);
+}
+
+/* Vulkan only promises to refuse what another driver has made. So its own head is looked at as well, before the driver is asked. */
+static void test_pipeline_cache_of_vulkan(void)
+{
+    uint8_t file[LNV_GPU_PIPELINE_CACHE_HEAD_ + 40u], *d = file + LNV_GPU_PIPELINE_CACHE_HEAD_;
+    LnvGpuPipelineCacheKey key;
+    const char *why = NULL;
+    uint32_t i;
+    memset(&key, 0, sizeof(key));
+    key.vendor_id = 0x5143u;
+    key.device_id = 0x43051401u;
+    for (i = 0u; i < 16u; ++i) key.uuid[i] = (uint8_t)(0xA0u + i);
+    for (i = 0u; i < 40u; ++i) d[i] = (uint8_t)i;
+    for (i = 0u; i < 4u; ++i) {
+        d[i] = i == 0u ? 32u : 0u;
+        d[4u + i] = i == 0u ? 1u : 0u;
+        d[8u + i] = (uint8_t)(key.vendor_id >> (8u * i));
+        d[12u + i] = (uint8_t)(key.device_id >> (8u * i));
+    }
+    memcpy(d + 16, key.uuid, 16u);
+    lnv_gpu_pipeline_cache_head_(file, LNV_GPU_BACKEND_VULKAN, &key, d, 40u);
+    LNV_CHECK_OK(lnv_gpu_pipeline_cache_check_(file, sizeof(file), LNV_GPU_BACKEND_VULKAN, &key, &why));
+    LNV_CHECK(why == NULL);
+    LNV_CHECK_EQ_INT(lnv_gpu_pipeline_cache_check_(file, sizeof(file), LNV_GPU_BACKEND_D3D12, &key, &why), LNV_ERR_UNSUPPORTED);
+    for (i = 0u; i < 32u; ++i) {
+        d[i] ^= 0x40u;
+        lnv_gpu_pipeline_cache_head_(file, LNV_GPU_BACKEND_VULKAN, &key, d, 40u);      /* somebody has written it so, checksums and all */
+        if (lnv_gpu_pipeline_cache_check_(file, sizeof(file), LNV_GPU_BACKEND_VULKAN, &key, &why) != LNV_ERR_INVALID_DATA) {
+            lnv_test_failf(__FILE__, __LINE__, "byte %u of the head of the driver changed", (unsigned)i);
+        }
+        d[i] ^= 0x40u;
     }
 }
 
@@ -4427,6 +4581,8 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.leak_report", test_leak_report},
     {"gpu.frames.swapchain", test_swapchain},
     {"gpu.common.swapchain_color_space", test_swapchain_color_space},
+    {"gpu.common.pipeline_cache", test_pipeline_cache},
+    {"gpu.common.pipeline_cache_of_vulkan", test_pipeline_cache_of_vulkan},
     {"gpu.common.present_feedback", test_common_present_feedback},
     {"gpu.frames.counters", test_counters_and_names},
     {"gpu.frames.timing", test_timing},

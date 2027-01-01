@@ -732,6 +732,7 @@ AAR 里是整个 Lunivect，用不到的部分也在。上架用 App Bundle（10
    ```sh
    python tools/android/check_16k_alignment.py hello/build/outputs/apk/release/hello-release.apk
    ```
+5. 缓存文件夹里会有一个 `lunivect/pipelines.bin`：显卡驱动编好的东西，下次启动少等几十毫秒（只在用 Vulkan 的设备上）。系统或者用户删了它没有关系，坏了、换了系统也会自己重做。
 
 ## 10.10 不用 AAR，直接编源码
 

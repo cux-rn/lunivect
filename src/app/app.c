@@ -20,6 +20,10 @@
 #include "window_color.h"
 #include "window_material.h"
 #include "../core/os_path.h"
+#if defined(__ANDROID__)
+#  include "lunivect/folders.h"
+#  include "pipelines.h"
+#endif
 
 #include <limits.h>
 #include <math.h>
@@ -241,6 +245,9 @@ struct LnvApp {
     LnvAppAudioSuspendFn audio_fn; /* lnv_app_set_audio_suspend_hook */
     void *audio_user;
     bool audio_held;              /* fn(user, true) was for an interruption that has not ended */
+#if defined(__ANDROID__)
+    LnvAppPipelines_ pipelines;   /* RFC-0060 */
+#endif
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -2210,7 +2217,12 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         for (it = app->windows; it != NULL; it = it->next) {
             if (!it->dead) lnv_app_out_of_view_(it);
         }
-        if (app->device != NULL && !app->lost) (void)lnv_gpu_wait_idle(app->device);
+        if (app->device != NULL && !app->lost) {
+            (void)lnv_gpu_wait_idle(app->device);
+#if defined(__ANDROID__)
+            lnv_app_pipelines_keep_(&app->pipelines);      /* the program may end without another word */
+#endif
+        }
     } else if (ev->type == LNV_EVENT_DID_ENTER_FOREGROUND) {
         LnvWindow *it;
         app->backgrounded = false;
@@ -2713,6 +2725,9 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     r2 = lnv_gpu_end_frame(app->device);
     if (r == LNV_OK || r2 == LNV_ERR_DEVICE_LOST) r = r2;
     app->in_frame = false;
+#if defined(__ANDROID__)
+    if (acquired && r == LNV_OK) lnv_app_pipelines_shown_(&app->pipelines);
+#endif
     lnv_app_flush_deferred_retires_(app);
     if (r == LNV_ERR_BUSY) {   /* not presentable now (e.g. minimized): wait for a window event */
         w->blocked = true;
@@ -3257,6 +3272,9 @@ static void lnv_app_create_undo_(LnvApp *app)
 {
     lnv_theme_release(app->user_theme);
     lnv_theme_release(app->sys_theme);
+#if defined(__ANDROID__)
+    lnv_app_pipelines_close_(&app->pipelines);
+#endif
     lnv_gpu_device_destroy(app->device);
     if (app->single_instance != NULL) (void)lnv_single_instance_attach_platform(app->single_instance, NULL);
     lnv_platform_destroy(app->platform);
@@ -3429,6 +3447,17 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
             app->timing_enabled = true;
         }
     }
+#if defined(__ANDROID__)
+    if (r == LNV_OK) {
+        LnvStrBuf folder;
+        lnv_strbuf_init(&folder, app->allocator);
+        if (lnv_folder_path(app->platform, LNV_FOLDER_CACHE, "lunivect", &folder) == LNV_OK &&
+            lnv_strbuf_append_cstr(&folder, "/lunivect") == LNV_OK) {        /* the folder of the application itself: ours is in it */
+            lnv_app_pipelines_open_(&app->pipelines, ctx, app->device, folder.data);
+        }
+        lnv_strbuf_destroy(&folder);
+    }
+#endif
     if (r == LNV_OK) r = lnv_platform_set_live_resize_callback(app->platform, lnv_app_live_resize_, app);
     if (r == LNV_OK) {
         LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
@@ -3478,6 +3507,9 @@ void lnv_app_destroy(LnvApp *app)
     lnv_theme_release(app->sys_theme);
     if (app->render2d != NULL) lnv_render2d_destroy(app->render2d);
     if (app->text_engine != NULL) lnv_text_engine_destroy(app->text_engine);
+#if defined(__ANDROID__)
+    lnv_app_pipelines_close_(&app->pipelines);
+#endif
     lnv_gpu_device_destroy(app->device);
     if (app->single_instance != NULL) {
         (void)lnv_single_instance_attach_platform(app->single_instance, NULL);

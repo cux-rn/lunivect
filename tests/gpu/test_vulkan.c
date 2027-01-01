@@ -1322,6 +1322,57 @@ static void test_vulkan_pretransform_and_extent(void)
 }
 
 /* A number of samples below caps.max_msaa_samples may still be missing (lavapipe has 1 and 4): that is an error that says which. */
+/* One device gives it, the next takes it (RFC-0060), and draws the same. */
+static void test_vulkan_pipeline_cache(void)
+{
+    static unsigned char first[RT_SIZE * RT_SIZE * 4], second[RT_SIZE * RT_SIZE * 4];
+    static const Params green = {{0.25f, 1.0f, 0.5f, 1.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
+    void *kept = NULL;
+    size_t len = 0u, cap = 0u;
+    uint32_t run;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    for (run = 0u; run < 2u; ++run) {
+        RenderFx f;
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        LnvGpuCaps caps = lnv_gpu_caps_init();
+        LnvGpuCommandBuffer *cmd;
+        LnvGpuTransient vt;
+        LNV_REQUIRE(render_fx_context(&f));
+        dd.backend = LNV_GPU_BACKEND_VULKAN;
+        dd.flags = render_device_flags(LNV_GPU_BACKEND_VULKAN);
+        LNV_REQUIRE(lnv_gpu_device_create(f.ctx, &dd, &f.dev) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+        LNV_CHECK((caps.features & LNV_GPU_FEAT_PIPELINE_CACHE) != 0u);
+        if (run == 1u) LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_load(f.dev, kept, len));
+        LNV_REQUIRE(render_fx_setup(&f));
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(Vtx), 16u, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, -0.5f, -0.5f, 0.5f, 0.5f);
+        cmd = render_begin_rt_pass(&f, 0.1f, 0.2f, 0.3f, 1.0f);
+        LNV_REQUIRE(cmd != NULL);
+        lnv_gpu_cmd_set_pipeline(cmd, f.color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vt.buffer, vt.offset);
+        lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, &green, sizeof(green));
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK(render_read_rt(&f, run == 0u ? first : second));
+        if (run == 0u) {
+            LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_save(f.dev, NULL, 0u, &cap));
+            LNV_REQUIRE(caps.software ? cap >= 96u : cap > 96u);      /* lavapipe keeps its head and nothing else */
+            kept = malloc(cap);
+            LNV_REQUIRE(kept != NULL);
+            LNV_CHECK_OK(lnv_gpu_device_pipeline_cache_save(f.dev, kept, cap, &len));
+            printf("  %u bytes\n", (unsigned)len);
+        }
+        render_fx_destroy(&f, __LINE__);
+    }
+    LNV_CHECK(memcmp(first, second, sizeof(first)) == 0);
+    CHECK_PX(first, 32, 32, 64, 255, 128, 255);
+    free(kept);
+}
+
 static void test_vulkan_samples(void)
 {
     static const LnvGpuFormat formats[2] = {LNV_GPU_FORMAT_RGBA16_FLOAT, LNV_GPU_FORMAT_D32_FLOAT};
@@ -1355,6 +1406,7 @@ static void test_vulkan_samples(void)
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
     {"gpu.vulkan.samples", test_vulkan_samples},
+    {"gpu.vulkan.pipeline_cache", test_vulkan_pipeline_cache},
 #if defined(__ANDROID__)
     {"gpu.vulkan.egl_first", test_vulkan_egl_first},
 #endif

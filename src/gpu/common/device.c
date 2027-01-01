@@ -835,6 +835,9 @@ static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInte
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "backend interface: surface_color_spaces and swapchain_set_color_space go together");
     }
+    if ((be->pipeline_cache_key == NULL) != (be->pipeline_cache_get == NULL) || (be->pipeline_cache_get == NULL) != (be->pipeline_cache_set == NULL)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: the three functions of the pipeline cache go together");
+    }
     if ((be->completed_frame == NULL) != (be->wait_frame == NULL)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: completed_frame and wait_frame go together");
     }
@@ -913,6 +916,8 @@ void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps)
     } else if (caps->timestamp_queries) {
         caps->features |= LNV_GPU_FEAT_FRAME_TIMING;
     }
+    if (be->pipeline_cache_get != NULL) caps->features |= LNV_GPU_FEAT_PIPELINE_CACHE;
+    else caps->features &= ~(uint64_t)LNV_GPU_FEAT_PIPELINE_CACHE;
     if (caps->max_uniform_block_size == 0u || caps->max_uniform_block_size > LNV_GPU_MAX_UNIFORM_SIZE) {
         caps->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     }
