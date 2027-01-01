@@ -445,6 +445,25 @@ static void test_cocoa_click_through(void)
             const double x = NSMidX(ns.frame), y = NSMidY(ns.frame);
             LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, false));
             (void)fx_front(&f, w, ns);
+            if (i == 0u) {
+                /* One that the mouse has not been over and that does not have the keyboard: the click still is not for the window below. */
+                NSWindow *ns2;
+                LnvPlatformWindow *w2 = fx_window(&f, k_flags[i], &ns2);
+                LnvGpuSwapchain *sc2;
+                LNV_REQUIRE(w2 != NULL);
+                sc2 = fx_swapchain(&f, w2, LNV_GPU_ALPHA_PREMULTIPLIED);
+                LNV_REQUIRE(sc2 != NULL);
+                [ns orderOut:nil];
+                fx_fill(&f, sc2, 0.0f, 0.0f, 0.0f, 0.0f);
+                [f.below makeKeyWindow];
+                below->pressed = 0u;
+                fx_click(&f, x, y);
+                LNV_CHECK_EQ_U64(below->pressed, 0u);
+                lnv_gpu_swapchain_destroy(sc2);
+                lnv_platform_window_destroy(w2);
+                [ns orderFrontRegardless];
+                (void)fx_front(&f, w, ns);
+            }
             f.pressed = below->pressed = 0u;
             fx_click(&f, x, y);
             LNV_CHECK_EQ_U64(f.pressed, 1u);               /* although nothing is drawn there */
