@@ -997,7 +997,7 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
 
 /* ==== Clipboard =============================================================================== */
 
-/** Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
+/** Set the UTF-8 clipboard text. On Wayland, copying requires window focus and a recent input serial (otherwise returns LNV_ERR_PRECONDITION). @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland without focus/valid input serial), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
 /** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). @thread platform thread @ownership Borrows `platform`; appends into caller-owned `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);
@@ -1005,8 +1005,10 @@ LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrB
 /**
  * Offer one or more MIME formats to the system clipboard (RFC-0026 §3.3).
  * On Windows and macOS all items are written eagerly into the OS clipboard so contents persist
- * after `lnv_platform_destroy` or process exit; on Linux (X11/Wayland) data is served via SDL3
- * and post-exit persistence depends on the desktop's clipboard manager.
+ * after `lnv_platform_destroy` or process exit; on Linux (X11/Wayland) data is served natively
+ * (post-exit persistence depends on a clipboard manager on X11 and is not available in the Wayland
+ * protocol). On Wayland, setting the clipboard requires window focus and a recent input serial;
+ * calling while unfocused or when rejected by the compositor returns `LNV_ERR_PRECONDITION`.
  * Items with MIME `text/plain` (with or without `charset=utf-8`) must be valid UTF-8 with no
  * embedded NUL bytes (`LNV_ERR_INVALID_DATA`); all other MIME types are treated as raw bytes.
  * If both `text/plain` and `text/plain;charset=utf-8` are supplied in one call, they are treated
@@ -1020,7 +1022,7 @@ LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrB
  *         LNV_ERR_INVALID_DATA (`text/plain` contains NUL or invalid UTF-8, or malformed `image/bmp`),
  *         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
  *         LNV_ERR_BUSY (OS clipboard locked by another process), LNV_ERR_OUT_OF_MEMORY,
- *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland without focus/valid input serial),
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
  *         the OS clipboard, the clipboard may have been cleared to avoid leaving partial formats).
  * @stability experimental
@@ -1195,8 +1197,9 @@ typedef struct LnvClipboardImage {
  * @ownership Borrows `platform` and `rgba8`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or zero dimension),
  *         LNV_ERR_LIMIT_EXCEEDED (dimension > 16384 or BMP payload > 64 MiB), LNV_ERR_OVERFLOW,
- *         LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
- *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring the OS clipboard,
+ *         LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland without focus/valid input serial),
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
  *         the clipboard may have been cleared).
  * @stability experimental
  */
