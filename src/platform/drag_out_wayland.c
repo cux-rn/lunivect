@@ -17,6 +17,7 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #  define _GNU_SOURCE 1
 #endif
+#include "dbus_client_linux.h"
 #include "platform_internal.h"
 #include "wayland_internal.h"
 
@@ -27,6 +28,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -228,6 +230,7 @@ typedef struct LnvWlDndRx_ {
     /* Legacy LNV_EVENT_DROP_* state when data_device is held without set_drop_handler. */
     bool legacy_active;
     bool legacy_fetching;
+    bool legacy_is_portal;
     bool legacy_is_uri_list;
     bool legacy_saw_leave;
     uint32_t legacy_wid;
@@ -1004,12 +1007,22 @@ static void lnv_wl_dd_offer_(void *data, struct wl_data_device *dev, struct wl_d
     st->pending_offer_count++;
 }
 
-/* Picks the legacy drop MIME (text/uri-list preferred over plain UTF-8 text; COPY only). */
-static const LnvUnixTypeEntry_ *lnv_wl_pick_legacy_mime_(const LnvUnixTypeList_ *types, bool *out_is_uri)
+/* Picks the legacy drop MIME (portal file transfer > text/uri-list > plain UTF-8 text; COPY only). */
+static const LnvUnixTypeEntry_ *lnv_wl_pick_legacy_mime_(const LnvUnixTypeList_ *types, bool allow_portal,
+                                                         bool *out_is_portal, bool *out_is_uri)
 {
     const LnvUnixTypeEntry_ *e;
+    *out_is_portal = false;
     *out_is_uri = false;
     if (types == NULL) return NULL;
+    if (allow_portal) {
+        e = lnv_unix_types_find_(types, "application/vnd.portal.filetransfer");
+        if (e == NULL) e = lnv_unix_types_find_(types, "application/vnd.portal.files");
+        if (e != NULL) {
+            *out_is_portal = true;
+            return e;
+        }
+    }
     e = lnv_unix_types_find_(types, "text/uri-list");
     if (e != NULL) {
         *out_is_uri = true;
@@ -1067,8 +1080,9 @@ static void lnv_wl_dd_enter_(void *data, struct wl_data_device *dev, uint32_t se
     }
 
     if (st->drop_hooks.on_enter == NULL && o != NULL) {
-        bool is_uri = false;
-        const LnvUnixTypeEntry_ *e = lnv_wl_pick_legacy_mime_(&o->types, &is_uri);
+        bool is_portal = false, is_uri = false;
+        const LnvUnixTypeEntry_ *e = lnv_wl_pick_legacy_mime_(&o->types, true, &is_portal, &is_uri);
+        st->rx.legacy_is_portal = is_portal;
         st->rx.legacy_is_uri_list = is_uri;
         st->rx.legacy_text_kind = (e != NULL) ? e->kind : LNV_UNIX_TYPE_TEXT_UTF8_;
         if (e != NULL) {
@@ -1249,6 +1263,84 @@ static void lnv_wl_legacy_emit_uri_list_(LnvPlatform *p, uint32_t wid, float x, 
     }
 }
 
+/* Resolves an xdg-desktop-portal FileTransfer key via org.freedesktop.portal.Documents
+ * (KI-2056) using the shared non-blocking D-Bus client (dbus_client_linux.c). */
+static uint32_t lnv_wl_legacy_emit_portal_(LnvPlatform *p, uint32_t wid, float x, float y,
+                                           const uint8_t *raw, size_t raw_len)
+{
+    const LnvDBusApi_ *api;
+    char key[257];
+    const char *key_ptr;
+    char addr[PATH_MAX * 3u + 32u];
+    LnvDBusConnection_ *conn = NULL;
+    LnvDBusMessage_ *call = NULL;
+    LnvDBusMessage_ *reply = NULL;
+    LnvDBusMessageIter_ it, dict;
+    int64_t deadline_ns;
+    size_t klen = raw_len, i;
+    uint32_t emitted = 0u;
+
+    if (raw == NULL) return 0u;
+    while (klen > 0u && (raw[klen - 1u] == 0u || raw[klen - 1u] == '\r' || raw[klen - 1u] == '\n')) {
+        klen--;
+    }
+    if (klen == 0u || klen >= sizeof(key)) return 0u;
+    for (i = 0u; i < klen; ++i) {
+        if (raw[i] < 0x20u || raw[i] == 0x7Fu) return 0u;
+    }
+    memcpy(key, raw, klen);
+    key[klen] = '\0';
+    if (!lnv_utf8_validate(key, klen, NULL)) return 0u;
+
+    api = lnv_dbus_client_api_();
+    if (api == NULL || !lnv_dbus_client_session_addr_(addr, sizeof(addr))) return 0u;
+    deadline_ns = lnv_time_now_ns() + (int64_t)(LNV_DBUS_TIMEOUT_MS_) * LNV_NS_PER_MS;
+    conn = lnv_dbus_client_connect_(api, addr, deadline_ns, NULL, NULL);
+    if (conn == NULL) return 0u;
+
+    call = api->msg_new_method_call("org.freedesktop.portal.Documents",
+                                    "/org/freedesktop/portal/documents",
+                                    "org.freedesktop.portal.FileTransfer",
+                                    "RetrieveFiles");
+    if (call == NULL) goto done;
+    key_ptr = key;
+    api->msg_iter_init_append(call, &it);
+    if (!api->msg_iter_append_basic(&it, LNV_DBUS_TYPE_STRING_, &key_ptr)) goto done;
+    if (!api->msg_iter_open_container(&it, LNV_DBUS_TYPE_ARRAY_, "{sv}", &dict)) goto done;
+    if (!api->msg_iter_close_container(&it, &dict)) {
+        if (api->msg_iter_abandon_container_if_open != NULL) {
+            api->msg_iter_abandon_container_if_open(&it, &dict);
+        }
+        goto done;
+    }
+
+    reply = lnv_dbus_client_call_(api, conn, call, deadline_ns, NULL, NULL, NULL);
+    if (reply != NULL && api->msg_get_type(reply) == LNV_DBUS_MESSAGE_TYPE_METHOD_RETURN_) {
+        LnvDBusMessageIter_ rit, arr;
+        if (api->msg_iter_init(reply, &rit) &&
+            api->msg_iter_get_arg_type(&rit) == LNV_DBUS_TYPE_ARRAY_) {
+            api->msg_iter_recurse(&rit, &arr);
+            while (emitted < LNV_TRANSFER_MAX_FILES &&
+                   api->msg_iter_get_arg_type(&arr) == LNV_DBUS_TYPE_STRING_) {
+                const char *path = NULL;
+                api->msg_iter_get_basic(&arr, &path);
+                if (path != NULL && path[0] != '\0') {
+                    lnv_wl_queue_legacy_ev_(p, LNV_EVENT_DROP_FILE, wid, x, y, path);
+                    emitted++;
+                }
+                if (!api->msg_iter_next(&arr)) break;
+            }
+        }
+    }
+
+done:
+    if (call != NULL) api->msg_unref(call);
+    if (reply != NULL) api->msg_unref(reply);
+    api->conn_close(conn);
+    api->conn_unref(conn);
+    return emitted;
+}
+
 static void lnv_wl_rx_reset_legacy_(LnvWlDragState_ *st)
 {
     if (st->rx.legacy_fd >= 0) {
@@ -1263,6 +1355,8 @@ static void lnv_wl_rx_reset_legacy_(LnvWlDragState_ *st)
     }
     st->rx.legacy_active = false;
     st->rx.legacy_fetching = false;
+    st->rx.legacy_is_portal = false;
+    st->rx.legacy_is_uri_list = false;
     st->rx.legacy_saw_leave = false;
     st->rx.legacy_wid = 0u;
 }
@@ -1273,6 +1367,7 @@ static void lnv_wl_rx_finish_legacy_(LnvPlatform *p, LnvWlDragState_ *st, LnvRes
     size_t raw_len = 0u, raw_cap = 0u;
     uint32_t wid = st->rx.legacy_wid;
     float x = st->rx.legacy_x, y = st->rx.legacy_y;
+    bool is_portal = st->rx.legacy_is_portal;
     bool is_uri = st->rx.legacy_is_uri_list;
     LnvUnixTypeKind_ kind = st->rx.legacy_text_kind;
     bool ok_fin = false;
@@ -1286,7 +1381,33 @@ static void lnv_wl_rx_finish_legacy_(LnvPlatform *p, LnvWlDragState_ *st, LnvRes
     } else {
         lnv_unix_recv_free_(&st->rx.legacy_recv);
     }
-    if (res == LNV_OK && !(raw_len == 0u && st->rx.legacy_saw_leave)) {
+    if (is_portal) {
+        if (res == LNV_OK && !(raw_len == 0u && st->rx.legacy_saw_leave) &&
+            lnv_wl_legacy_emit_portal_(p, wid, x, y, raw, raw_len) > 0u) {
+            ok_fin = true;
+        } else if (st->rx.legacy_offer != NULL && st->rx.legacy_offer->proxy != NULL &&
+                   !st->rx.legacy_offer->finished && !st->rx.legacy_saw_leave) {
+            bool fb_portal = false, fb_uri = false;
+            const LnvUnixTypeEntry_ *fb = lnv_wl_pick_legacy_mime_(&st->rx.legacy_offer->types, false,
+                                                                   &fb_portal, &fb_uri);
+            int fds[2];
+            if (fb != NULL && lnv_wl_core_make_recv_pipe_(fds)) {
+                st->api.proxy_marshal((struct wl_proxy *)st->rx.legacy_offer->proxy,
+                                      LNV_WL_DATA_OFFER_RECEIVE_, fb->wire_name, fds[1]);
+                if (st->dpy != NULL) (void)st->api.display_flush(st->dpy);
+                (void)close(fds[1]);
+                if (raw != NULL) lnv_free(p->allocator, raw, raw_cap, 1u);
+                st->rx.legacy_fd = fds[0];
+                st->rx.legacy_is_portal = false;
+                st->rx.legacy_is_uri_list = fb_uri;
+                st->rx.legacy_text_kind = fb->kind;
+                st->rx.legacy_fetching = true;
+                lnv_unix_recv_init_(&st->rx.legacy_recv, p->allocator, lnv_time_now_ns(),
+                                    LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
+                return;
+            }
+        }
+    } else if (res == LNV_OK && !(raw_len == 0u && st->rx.legacy_saw_leave)) {
         if (is_uri) {
             if (raw != NULL && raw_len > 0u) {
                 lnv_wl_legacy_emit_uri_list_(p, wid, x, y, raw, raw_len);
