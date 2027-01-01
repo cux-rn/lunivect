@@ -20,9 +20,13 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 #  include <errno.h>
 #  include <fcntl.h>
+#  include <poll.h>
+#  include <pthread.h>
 #  include <sched.h>
 #  include <sys/mount.h>
+#  include <sys/socket.h>
 #  include <sys/stat.h>
+#  include <sys/un.h>
 #  include <sys/wait.h>
 #  include <time.h>
 #  include <unistd.h>
@@ -59,7 +63,7 @@ static void test_args(void)
 #define TR_HOME "home/.local/share/Trash"
 #define TR_VOLUME "work/volume"
 
-static const char *const tr_names[] = {"HOME", "XDG_DATA_HOME", "SNAP"};
+static const char *const tr_names[] = {"HOME", "XDG_DATA_HOME", "SNAP", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"};
 static char *tr_old[LNV_ARRAY_COUNT(tr_names)];
 static FilesFolder tr_folder;
 
@@ -359,6 +363,560 @@ static void test_boxed(void)
     LNV_CHECK(files_has(tr_in("work/a"), "a") && files_count(tr_in("home")) == 0 && files_count(tr_in("work")) == 1);
     trash_faults.flatpak = false;
     LNV_CHECK_OK(faulty_trash(tr_in("work/a")));
+    tr_leave();
+}
+
+/* ---- Fake org.freedesktop.portal.Trash D-Bus server (KI-2056) ------------------------ */
+
+typedef enum TrPortalMode_ {
+    TR_PORTAL_OK_ = 0,
+    TR_PORTAL_RESULT_0_ = 1,
+    TR_PORTAL_RESULT_2_ = 2,
+    TR_PORTAL_DBUS_ERR_ = 3,
+    TR_PORTAL_HANG_ = 4,
+    TR_PORTAL_NO_UNIX_FD_ = 5
+} TrPortalMode_;
+
+typedef struct TrPortalSrv_ {
+    int listen_fd;
+    int stop_pipe[2];
+    pthread_t thread;
+    bool started;
+    pthread_mutex_t mu;
+    TrPortalMode_ mode;
+    const char *remove_path;
+    bool remove_is_dir;
+    uint32_t calls;
+    bool saw_iface_and_method;
+    int last_fd_count;
+    int last_fd_flags;
+    mode_t last_st_mode;
+    dev_t last_st_dev;
+    ino_t last_st_ino;
+} TrPortalSrv_;
+
+static void tr_portal_write_all_(int fd, const void *buf, size_t len)
+{
+    const unsigned char *p = (const unsigned char *)buf;
+    while (len > 0u) {
+        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n > 0) {
+            p += (size_t)n;
+            len -= (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
+static bool tr_portal_read_line_(int fd, int stop_fd, char *out, size_t cap)
+{
+    size_t len = 0u;
+    for (;;) {
+        struct pollfd pfds[2];
+        unsigned char ch = 0u;
+        ssize_t n;
+        pfds[0].fd = stop_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        pfds[1].fd = fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        if (poll(pfds, 2u, 2000) <= 0) return false;
+        if ((pfds[0].revents & POLLIN) != 0) return false;
+        n = recv(fd, &ch, 1u, 0);
+        if (n <= 0) return false;
+        if (len == 0u && ch == 0u) continue; /* leading NUL credential byte */
+        if (ch == '\n') {
+            if (len > 0u && out[len - 1u] == '\r') len--;
+            out[len] = '\0';
+            return true;
+        }
+        if (len + 1u < cap) out[len++] = (char)ch;
+    }
+}
+
+static bool tr_portal_recv_exact_(int fd, int stop_fd, unsigned char *buf, size_t need, int *fds, int *fd_count,
+                                  int fd_cap)
+{
+    size_t got = 0u;
+    while (got < need) {
+        struct pollfd pfds[2];
+        struct msghdr msg;
+        struct iovec iov;
+        union {
+            struct cmsghdr align;
+            unsigned char bytes[CMSG_SPACE(sizeof(int) * 8)];
+        } ctrl;
+        ssize_t n;
+        pfds[0].fd = stop_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        pfds[1].fd = fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        if (poll(pfds, 2u, 2000) <= 0) return false;
+        if ((pfds[0].revents & POLLIN) != 0) return false;
+        memset(&msg, 0, sizeof(msg));
+        memset(&ctrl, 0, sizeof(ctrl));
+        iov.iov_base = buf + got;
+        iov.iov_len = need - got;
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1u;
+        msg.msg_control = ctrl.bytes;
+        msg.msg_controllen = sizeof(ctrl.bytes);
+        n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        got += (size_t)n;
+        if (fds != NULL && fd_count != NULL) {
+            struct cmsghdr *cm;
+            for (cm = CMSG_FIRSTHDR(&msg); cm != NULL; cm = CMSG_NXTHDR(&msg, cm)) {
+                if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+                    size_t data_len = (size_t)(cm->cmsg_len - CMSG_LEN(0));
+                    size_t count = data_len / sizeof(int), i;
+                    for (i = 0u; i < count; ++i) {
+                        int rfd = -1;
+                        memcpy(&rfd, CMSG_DATA(cm) + i * sizeof(int), sizeof(int));
+                        if (*fd_count < fd_cap) fds[(*fd_count)++] = rfd;
+                        else (void)close(rfd);
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static uint32_t tr_u32_le_(const unsigned char *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void tr_put_u32_le_(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+    p[2] = (unsigned char)((v >> 16) & 0xFFu);
+    p[3] = (unsigned char)((v >> 24) & 0xFFu);
+}
+
+static bool tr_mem_contains_(const unsigned char *hay, size_t hlen, const char *needle)
+{
+    size_t nlen = strlen(needle), i;
+    if (nlen == 0u || nlen > hlen) return false;
+    for (i = 0u; i + nlen <= hlen; ++i) {
+        if (memcmp(hay + i, needle, nlen) == 0) return true;
+    }
+    return false;
+}
+
+static bool tr_portal_recv_dbus_(int fd, int stop_fd, unsigned char *buf, size_t cap, size_t *out_len,
+                                 uint32_t *out_serial, int *fds, int *fd_count, int fd_cap)
+{
+    uint32_t body_len, hdr_len;
+    size_t padded_hdr, total;
+    if (!tr_portal_recv_exact_(fd, stop_fd, buf, 16u, fds, fd_count, fd_cap)) return false;
+    body_len = tr_u32_le_(buf + 4u);
+    *out_serial = tr_u32_le_(buf + 8u);
+    hdr_len = tr_u32_le_(buf + 12u);
+    padded_hdr = 16u + (((size_t)hdr_len + 7u) & ~7u);
+    total = padded_hdr + (size_t)body_len;
+    if (total > cap) return false;
+    if (total > 16u && !tr_portal_recv_exact_(fd, stop_fd, buf + 16u, total - 16u, fds, fd_count, fd_cap)) return false;
+    *out_len = total;
+    return true;
+}
+
+static void tr_portal_send_hello_reply_(int fd, uint32_t reply_serial, uint32_t srv_serial)
+{
+    unsigned char pkt[41];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = (unsigned char)'l';
+    pkt[1] = 2u; /* METHOD_RETURN */
+    pkt[3] = 1u; /* protocol version */
+    tr_put_u32_le_(pkt + 4u, 9u); /* body_len: u32(4) + ":1.1\0" */
+    tr_put_u32_le_(pkt + 8u, srv_serial);
+    tr_put_u32_le_(pkt + 12u, 15u); /* header fields array len */
+    /* Field 5: REPLY_SERIAL */
+    pkt[16] = 5u; pkt[17] = 1u; pkt[18] = (unsigned char)'u'; pkt[19] = 0u;
+    tr_put_u32_le_(pkt + 20u, reply_serial);
+    /* Field 8: SIGNATURE = "s" */
+    pkt[24] = 8u; pkt[25] = 1u; pkt[26] = (unsigned char)'g'; pkt[27] = 0u;
+    pkt[28] = 1u; pkt[29] = (unsigned char)'s'; pkt[30] = 0u;
+    /* Body: string ":1.1" */
+    tr_put_u32_le_(pkt + 32u, 4u);
+    memcpy(pkt + 36u, ":1.1", 5u);
+    tr_portal_write_all_(fd, pkt, sizeof(pkt));
+}
+
+static void tr_portal_send_u32_reply_(int fd, uint32_t reply_serial, uint32_t srv_serial, uint32_t val)
+{
+    unsigned char pkt[36];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = (unsigned char)'l';
+    pkt[1] = 2u; /* METHOD_RETURN */
+    pkt[3] = 1u;
+    tr_put_u32_le_(pkt + 4u, 4u);
+    tr_put_u32_le_(pkt + 8u, srv_serial);
+    tr_put_u32_le_(pkt + 12u, 15u);
+    pkt[16] = 5u; pkt[17] = 1u; pkt[18] = (unsigned char)'u'; pkt[19] = 0u;
+    tr_put_u32_le_(pkt + 20u, reply_serial);
+    pkt[24] = 8u; pkt[25] = 1u; pkt[26] = (unsigned char)'g'; pkt[27] = 0u;
+    pkt[28] = 1u; pkt[29] = (unsigned char)'u'; pkt[30] = 0u;
+    tr_put_u32_le_(pkt + 32u, val);
+    tr_portal_write_all_(fd, pkt, sizeof(pkt));
+}
+
+static void tr_portal_send_error_(int fd, uint32_t reply_serial, uint32_t srv_serial, const char *err_name)
+{
+    unsigned char pkt[160];
+    size_t nlen = strlen(err_name);
+    size_t f4_end = 16u + 4u + 4u + nlen + 1u;
+    size_t f5_off = (f4_end + 7u) & ~7u;
+    size_t hdr_arr_len = (f5_off + 8u) - 16u;
+    size_t total = 16u + ((hdr_arr_len + 7u) & ~7u);
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = (unsigned char)'l';
+    pkt[1] = 3u; /* ERROR */
+    pkt[3] = 1u;
+    tr_put_u32_le_(pkt + 4u, 0u);
+    tr_put_u32_le_(pkt + 8u, srv_serial);
+    tr_put_u32_le_(pkt + 12u, (uint32_t)hdr_arr_len);
+    /* Field 4: ERROR_NAME */
+    pkt[16] = 4u; pkt[17] = 1u; pkt[18] = (unsigned char)'s'; pkt[19] = 0u;
+    tr_put_u32_le_(pkt + 20u, (uint32_t)nlen);
+    memcpy(pkt + 24u, err_name, nlen + 1u);
+    /* Field 5: REPLY_SERIAL */
+    pkt[f5_off] = 5u; pkt[f5_off + 1u] = 1u; pkt[f5_off + 2u] = (unsigned char)'u'; pkt[f5_off + 3u] = 0u;
+    tr_put_u32_le_(pkt + f5_off + 4u, reply_serial);
+    tr_portal_write_all_(fd, pkt, total);
+}
+
+static void tr_portal_handle_client_(TrPortalSrv_ *s, int cfd)
+{
+    char line[256];
+    unsigned char msg[4096];
+    size_t mlen = 0u;
+    uint32_t serial = 0u, srv_serial = 1u;
+    int fds[8], fd_count = 0, i;
+    TrPortalMode_ mode;
+    const char *rm_path;
+    bool rm_dir;
+
+    pthread_mutex_lock(&s->mu);
+    mode = s->mode;
+    rm_path = s->remove_path;
+    rm_dir = s->remove_is_dir;
+    pthread_mutex_unlock(&s->mu);
+
+    if (mode == TR_PORTAL_HANG_) {
+        struct pollfd pfd;
+        pfd.fd = s->stop_pipe[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        (void)poll(&pfd, 1u, 1500);
+        return;
+    }
+
+    while (tr_portal_read_line_(cfd, s->stop_pipe[0], line, sizeof(line))) {
+        if (strncmp(line, "AUTH", 4u) == 0) {
+            const char *ok = "OK 0123456789abcdef0123456789abcdef\r\n";
+            tr_portal_write_all_(cfd, ok, strlen(ok));
+        } else if (strcmp(line, "NEGOTIATE_UNIX_FD") == 0) {
+            const char *ans = mode == TR_PORTAL_NO_UNIX_FD_ ? "ERROR\r\n" : "AGREE_UNIX_FD\r\n";
+            tr_portal_write_all_(cfd, ans, strlen(ans));
+        } else if (strcmp(line, "BEGIN") == 0) {
+            break;
+        } else {
+            const char *rej = "REJECTED EXTERNAL\r\n";
+            tr_portal_write_all_(cfd, rej, strlen(rej));
+        }
+    }
+
+    /* 1. Hello */
+    if (!tr_portal_recv_dbus_(cfd, s->stop_pipe[0], msg, sizeof(msg), &mlen, &serial, fds, &fd_count, 8)) goto out;
+    for (i = 0; i < fd_count; ++i) (void)close(fds[i]);
+    fd_count = 0;
+    tr_portal_send_hello_reply_(cfd, serial, srv_serial++);
+
+    if (mode == TR_PORTAL_NO_UNIX_FD_) goto out;
+
+    /* 2. TrashFile */
+    if (!tr_portal_recv_dbus_(cfd, s->stop_pipe[0], msg, sizeof(msg), &mlen, &serial, fds, &fd_count, 8)) goto out;
+    {
+        bool ok_names = tr_mem_contains_(msg, mlen, "org.freedesktop.portal.Trash") &&
+                        tr_mem_contains_(msg, mlen, "TrashFile") &&
+                        tr_mem_contains_(msg, mlen, "/org/freedesktop/portal/desktop");
+        int fl = -1;
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        if (fd_count >= 1) {
+            fl = fcntl(fds[0], F_GETFL);
+            (void)fstat(fds[0], &st);
+        }
+        pthread_mutex_lock(&s->mu);
+        s->calls++;
+        s->saw_iface_and_method = ok_names;
+        s->last_fd_count = fd_count;
+        s->last_fd_flags = fl;
+        s->last_st_mode = st.st_mode;
+        s->last_st_dev = st.st_dev;
+        s->last_st_ino = st.st_ino;
+        pthread_mutex_unlock(&s->mu);
+    }
+    for (i = 0; i < fd_count; ++i) (void)close(fds[i]);
+    fd_count = 0;
+
+    if (mode == TR_PORTAL_OK_) {
+        if (rm_path != NULL) {
+            if (rm_dir) (void)rmdir(rm_path);
+            else (void)unlink(rm_path);
+        }
+        tr_portal_send_u32_reply_(cfd, serial, srv_serial++, 1u);
+    } else if (mode == TR_PORTAL_RESULT_0_) {
+        tr_portal_send_u32_reply_(cfd, serial, srv_serial++, 0u);
+    } else if (mode == TR_PORTAL_RESULT_2_) {
+        tr_portal_send_u32_reply_(cfd, serial, srv_serial++, 2u);
+    } else if (mode == TR_PORTAL_DBUS_ERR_) {
+        tr_portal_send_error_(cfd, serial, srv_serial++, "org.freedesktop.DBus.Error.ServiceUnknown");
+    }
+
+out:
+    for (i = 0; i < fd_count; ++i) (void)close(fds[i]);
+}
+
+static void *tr_portal_thread_(void *arg)
+{
+    TrPortalSrv_ *s = (TrPortalSrv_ *)arg;
+    for (;;) {
+        struct pollfd pfds[2];
+        int cfd;
+        pfds[0].fd = s->stop_pipe[0];
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        pfds[1].fd = s->listen_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        if (poll(pfds, 2u, 2000) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if ((pfds[0].revents & POLLIN) != 0) break;
+        if ((pfds[1].revents & POLLIN) == 0) continue;
+        cfd = accept4(s->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (cfd < 0) continue;
+        tr_portal_handle_client_(s, cfd);
+        (void)close(cfd);
+    }
+    return NULL;
+}
+
+static bool tr_portal_start_(TrPortalSrv_ *s, const char *sock_path)
+{
+    struct sockaddr_un sa;
+    size_t plen = strlen(sock_path);
+    memset(s, 0, sizeof(*s));
+    s->listen_fd = -1;
+    s->stop_pipe[0] = s->stop_pipe[1] = -1;
+    if (plen >= sizeof(sa.sun_path)) return false;
+    if (pipe2(s->stop_pipe, O_CLOEXEC) != 0) return false;
+    s->listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s->listen_fd < 0) return false;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    memcpy(sa.sun_path, sock_path, plen + 1u);
+    (void)unlink(sock_path);
+    if (bind(s->listen_fd, (const struct sockaddr *)&sa, (socklen_t)sizeof(sa)) != 0 ||
+        listen(s->listen_fd, 4) != 0) {
+        return false;
+    }
+    if (pthread_mutex_init(&s->mu, NULL) != 0) return false;
+    if (pthread_create(&s->thread, NULL, tr_portal_thread_, s) != 0) {
+        pthread_mutex_destroy(&s->mu);
+        return false;
+    }
+    s->started = true;
+    return true;
+}
+
+static void tr_portal_stop_(TrPortalSrv_ *s)
+{
+    if (s->started) {
+        char b = 'q';
+        if (write(s->stop_pipe[1], &b, 1u) < 0) {
+            /* best-effort wake */
+        }
+        (void)pthread_join(s->thread, NULL);
+        pthread_mutex_destroy(&s->mu);
+        s->started = false;
+    }
+    if (s->listen_fd >= 0) (void)close(s->listen_fd);
+    if (s->stop_pipe[0] >= 0) (void)close(s->stop_pipe[0]);
+    if (s->stop_pipe[1] >= 0) (void)close(s->stop_pipe[1]);
+    s->listen_fd = s->stop_pipe[0] = s->stop_pipe[1] = -1;
+}
+
+/* KI-2056: Flatpak / Snap trash via org.freedesktop.portal.Trash.TrashFile over a private fake bus. */
+static void test_portal(void)
+{
+    TrPortalSrv_ srv;
+    char sock_path[512];
+    char addr[600];
+    char rm_buf[600];
+    struct stat st;
+    int n;
+
+    LNV_REQUIRE(tr_enter("portal"));
+    n = snprintf(sock_path, sizeof(sock_path), "%s/portal.sock", tr_folder.path);
+    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(sock_path));
+    n = snprintf(addr, sizeof(addr), "unix:path=%s", sock_path);
+    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(addr));
+    LNV_REQUIRE(tr_portal_start_(&srv, sock_path));
+    LNV_CHECK(setenv("DBUS_SESSION_BUS_ADDRESS", addr, 1) == 0);
+    trash_faults.flatpak = true;
+
+    /* 1. Regular file in Flatpak: opened O_RDWR (no O_PATH), fd inode matches, result 1 -> LNV_OK. */
+    LNV_CHECK(files_put(tr_in("work/reg.txt"), "hello"));
+    LNV_CHECK(lstat(tr_in("work/reg.txt"), &st) == 0);
+    n = snprintf(rm_buf, sizeof(rm_buf), "%s", tr_in("work/reg.txt"));
+    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(rm_buf));
+    pthread_mutex_lock(&srv.mu);
+    srv.mode = TR_PORTAL_OK_;
+    srv.remove_path = rm_buf;
+    srv.remove_is_dir = false;
+    pthread_mutex_unlock(&srv.mu);
+    LNV_CHECK_OK(faulty_trash(tr_in("work/reg.txt")));
+    LNV_CHECK(!files_exists(tr_in("work/reg.txt")));
+    LNV_CHECK_EQ_INT(trash_faults.open, 0);
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.calls, 1u);
+    LNV_CHECK(srv.saw_iface_and_method);
+    LNV_CHECK_EQ_INT(srv.last_fd_count, 1);
+    LNV_CHECK_EQ_INT(srv.last_fd_flags & O_ACCMODE, O_RDWR);
+#if defined(O_PATH)
+    LNV_CHECK_EQ_INT(srv.last_fd_flags & O_PATH, 0);
+#endif
+    LNV_CHECK(S_ISREG(srv.last_st_mode) && srv.last_st_dev == st.st_dev && srv.last_st_ino == st.st_ino);
+    pthread_mutex_unlock(&srv.mu);
+
+    /* 2. Regular file in Snap also uses the Trash portal. */
+    trash_faults.flatpak = false;
+    LNV_CHECK(setenv("SNAP", "/snap/app/1", 1) == 0);
+    LNV_CHECK(files_put(tr_in("work/snap.txt"), "snap"));
+    n = snprintf(rm_buf, sizeof(rm_buf), "%s", tr_in("work/snap.txt"));
+    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(rm_buf));
+    pthread_mutex_lock(&srv.mu);
+    srv.mode = TR_PORTAL_OK_;
+    srv.remove_path = rm_buf;
+    srv.remove_is_dir = false;
+    pthread_mutex_unlock(&srv.mu);
+    LNV_CHECK_OK(faulty_trash(tr_in("work/snap.txt")));
+    LNV_CHECK(!files_exists(tr_in("work/snap.txt")));
+    LNV_CHECK(unsetenv("SNAP") == 0);
+    trash_faults.flatpak = true;
+
+    /* 3. Directory in Flatpak: opened O_PATH | O_RDONLY WITHOUT O_NOFOLLOW (required by xdp_app_info_get_path_for_fd). */
+    LNV_CHECK(files_make_dir(tr_in("work/dir")));
+    LNV_CHECK(lstat(tr_in("work/dir"), &st) == 0);
+    n = snprintf(rm_buf, sizeof(rm_buf), "%s", tr_in("work/dir"));
+    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(rm_buf));
+    pthread_mutex_lock(&srv.mu);
+    srv.mode = TR_PORTAL_OK_;
+    srv.remove_path = rm_buf;
+    srv.remove_is_dir = true;
+    pthread_mutex_unlock(&srv.mu);
+    LNV_CHECK_OK(faulty_trash(tr_in("work/dir")));
+    LNV_CHECK(!files_exists(tr_in("work/dir")));
+    LNV_CHECK_EQ_INT(trash_faults.open, 0);
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_INT(srv.last_fd_count, 1);
+#if defined(O_PATH)
+    LNV_CHECK_EQ_INT(srv.last_fd_flags & O_PATH, O_PATH);
+#endif
+    LNV_CHECK_EQ_INT(srv.last_fd_flags & O_NOFOLLOW, 0);
+    LNV_CHECK(S_ISDIR(srv.last_st_mode) && srv.last_st_dev == st.st_dev && srv.last_st_ino == st.st_ino);
+    pthread_mutex_unlock(&srv.mu);
+
+    /* 4. Symlinks (valid and dangling): never followed, never sent to portal, LNV_ERR_UNSUPPORTED, target untouched. */
+    {
+        uint32_t calls_before;
+        LNV_CHECK(files_put(tr_in("work/target.txt"), "keep"));
+        LNV_CHECK(symlink(tr_in("work/target.txt"), tr_in("work/link_ok")) == 0);
+        LNV_CHECK(symlink(tr_in("work/no_such"), tr_in("work/link_bad")) == 0);
+        pthread_mutex_lock(&srv.mu);
+        calls_before = srv.calls;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/link_ok")), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/link_bad")), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(files_has(tr_in("work/target.txt"), "keep"));
+        LNV_CHECK(lstat(tr_in("work/link_ok"), &st) == 0 && S_ISLNK(st.st_mode));
+        LNV_CHECK(lstat(tr_in("work/link_bad"), &st) == 0 && S_ISLNK(st.st_mode));
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.calls, calls_before);
+        pthread_mutex_unlock(&srv.mu);
+    }
+
+    /* 5. Read-only regular file (unless root): O_RDWR denied -> LNV_ERR_ACCESS_DENIED, portal not called. */
+    if (geteuid() != 0u) {
+        uint32_t calls_before;
+        LNV_CHECK(files_put(tr_in("work/ro.txt"), "ro"));
+        LNV_CHECK(chmod(tr_in("work/ro.txt"), 0444) == 0);
+        pthread_mutex_lock(&srv.mu);
+        calls_before = srv.calls;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/ro.txt")), LNV_ERR_ACCESS_DENIED);
+        LNV_CHECK(files_has(tr_in("work/ro.txt"), "ro"));
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.calls, calls_before);
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK(chmod(tr_in("work/ro.txt"), 0644) == 0);
+    }
+
+    /* 6. Portal returns result == 0, unknown result == 2, D-Bus error, or refuses Unix FD -> LNV_ERR_UNSUPPORTED. */
+    LNV_CHECK(files_put(tr_in("work/fail.txt"), "stay"));
+    {
+        static const TrPortalMode_ modes[] = {
+            TR_PORTAL_RESULT_0_, TR_PORTAL_RESULT_2_, TR_PORTAL_DBUS_ERR_, TR_PORTAL_NO_UNIX_FD_
+        };
+        size_t i;
+        for (i = 0u; i < LNV_ARRAY_COUNT(modes); ++i) {
+            pthread_mutex_lock(&srv.mu);
+            srv.mode = modes[i];
+            srv.remove_path = NULL;
+            pthread_mutex_unlock(&srv.mu);
+            LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/fail.txt")), LNV_ERR_UNSUPPORTED);
+            LNV_CHECK(files_has(tr_in("work/fail.txt"), "stay"));
+            LNV_CHECK_EQ_INT(trash_faults.open, 0);
+        }
+    }
+
+    /* 7. Hanging portal (accepts without replying) times out promptly instead of blocking forever. */
+    {
+        struct timespec t0, t1;
+        int64_t elapsed_ms;
+        trash_faults.portal_timeout_ms = 150;
+        pthread_mutex_lock(&srv.mu);
+        srv.mode = TR_PORTAL_HANG_;
+        pthread_mutex_unlock(&srv.mu);
+        (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+        LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/fail.txt")), LNV_ERR_UNSUPPORTED);
+        (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+        elapsed_ms = ((int64_t)t1.tv_sec - (int64_t)t0.tv_sec) * 1000 +
+                     ((int64_t)t1.tv_nsec - (int64_t)t0.tv_nsec) / 1000000L;
+        LNV_CHECK(elapsed_ms < 1000);
+        LNV_CHECK_EQ_INT(trash_faults.open, 0);
+        trash_faults.portal_timeout_ms = 0;
+    }
+
+    /* 8. Missing file returns LNV_ERR_NOT_FOUND without contacting portal. */
+    LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/missing.txt")), LNV_ERR_NOT_FOUND);
+
+    tr_portal_stop_(&srv);
+    (void)unlink(sock_path);
+    trash_faults.flatpak = false;
     tr_leave();
 }
 
@@ -1335,6 +1893,7 @@ LNV_TEST_SUITE(platform_trash) = {
     {"platform.trash.half", test_half},
     {"platform.trash.refused", test_refused},
     {"platform.trash.boxed", test_boxed},
+    {"platform.trash.portal", test_portal},
     {"platform.trash.other_volume", test_other_volume},
     {"platform.trash.volume_without_modes", test_volume_without_modes},
     {"platform.trash.home_unusable", test_home_unusable},

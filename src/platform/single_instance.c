@@ -38,6 +38,9 @@
 #  include <sddl.h>
 #  include <wchar.h>
 #elif !LNV_SI_ALWAYS_PRIMARY_
+#  if defined(__linux__) && !defined(__ANDROID__)
+#    include <dlfcn.h>
+#  endif
 #  include <errno.h>
 #  include <fcntl.h>
 #  include <poll.h>
@@ -51,8 +54,14 @@
 
 #define LNV_SI_MAGIC_            0x3149534Cu /* "LSI1" */
 #define LNV_SI_VERSION_          1u
+#define LNV_SI_VERSION_2_        2u
 #define LNV_SI_HDR_BYTES_        16u
 #define LNV_SI_PAYLOAD_HDR_BYTES_ 12u
+#define LNV_SI_V2_BATCH_HDR_BYTES_ 16u
+#define LNV_SI_V2_PAYLOAD_HDR_BYTES_ (LNV_SI_V2_BATCH_HDR_BYTES_ + LNV_SI_PAYLOAD_HDR_BYTES_)
+#define LNV_SI_MAX_BATCHES_      64u
+#define LNV_SI_MAX_ASSEMBLIES_   8u
+#define LNV_SI_ASSEMBLY_TIMEOUT_MS_ 5000ll
 #define LNV_SI_READ_TIMEOUT_MS_  500u
 #define LNV_SI_DEFAULT_TIMEOUT_MS_ 2000u
 #define LNV_SI_MIN_TIMEOUT_MS_   100u
@@ -62,6 +71,8 @@
 #if !LNV_SI_ALWAYS_PRIMARY_
 static const uint8_t LNV_SI_ACK_[4] = {'O', 'K', 0u, 0u};
 static LnvAtomicU32 lnv_si_test_destroy_delay_ms_;
+static LnvAtomicU32 lnv_si_test_assembly_timeout_ms_;
+static LnvAtomicU32 lnv_si_batch_seq_;
 #endif
 
 void lnv_si_set_destroy_delay_for_test_(uint32_t delay_ms)
@@ -70,6 +81,15 @@ void lnv_si_set_destroy_delay_for_test_(uint32_t delay_ms)
     lnv_atomic_store_u32(&lnv_si_test_destroy_delay_ms_, delay_ms, LNV_ORDER_RELEASE);
 #else
     LNV_UNUSED(delay_ms);
+#endif
+}
+
+void lnv_si_set_assembly_timeout_for_test_(uint32_t timeout_ms)
+{
+#if !LNV_SI_ALWAYS_PRIMARY_
+    lnv_atomic_store_u32(&lnv_si_test_assembly_timeout_ms_, timeout_ms, LNV_ORDER_RELEASE);
+#else
+    LNV_UNUSED(timeout_ms);
 #endif
 }
 
@@ -191,10 +211,22 @@ void lnv_si_msg_free_(const LnvAllocator *a, LnvSiMsg_ *msg)
     memset(msg, 0, sizeof(*msg));
 }
 
-LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
-                             int argc, const char *const *argv,
-                             const char *working_dir, const char *activation_token,
-                             uint8_t **out_buf, size_t *out_len)
+static uint64_t lnv_si_rd_u64_(const uint8_t *p)
+{
+    return (uint64_t)lnv_si_rd_u32_(p) | ((uint64_t)lnv_si_rd_u32_(p + 4u) << 32u);
+}
+
+static void lnv_si_wr_u64_(uint8_t *p, uint64_t v)
+{
+    lnv_si_wr_u32_(p, (uint32_t)(v & 0xFFFFFFFFull));
+    lnv_si_wr_u32_(p + 4u, (uint32_t)(v >> 32u));
+}
+
+static LnvResult lnv_si_encode_common_(const LnvAllocator *a, uint32_t version, uint32_t sender_pid,
+                                       uint64_t batch_id, uint32_t batch_index, uint32_t batch_count,
+                                       int argc, const char *const *argv,
+                                       const char *working_dir, const char *activation_token,
+                                       uint8_t **out_buf, size_t *out_len)
 {
     size_t cwd_len = 0u, tok_len = 0u, payload_len = 0u, total_len = 0u;
     size_t arg_lens[LNV_SINGLE_INSTANCE_MAX_ARGC];
@@ -205,6 +237,13 @@ LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
     if (a == NULL || out_buf == NULL || out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
     *out_buf = NULL;
     *out_len = 0u;
+    if (version != LNV_SI_VERSION_ && version != LNV_SI_VERSION_2_) return LNV_ERR_INVALID_ARGUMENT;
+    if (version == LNV_SI_VERSION_2_) {
+        if (batch_id == 0ull || batch_count == 0u || batch_count > LNV_SI_MAX_BATCHES_ ||
+            batch_index >= batch_count) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
     if (argc < 0 || (uint32_t)argc > LNV_SINGLE_INSTANCE_MAX_ARGC) return LNV_ERR_LIMIT_EXCEEDED;
     if (argc > 0 && argv == NULL) return LNV_ERR_INVALID_ARGUMENT;
 
@@ -217,7 +256,7 @@ LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
         if (tok_len > LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    payload_len = LNV_SI_PAYLOAD_HDR_BYTES_;
+    payload_len = (version == LNV_SI_VERSION_2_) ? LNV_SI_V2_PAYLOAD_HDR_BYTES_ : LNV_SI_PAYLOAD_HDR_BYTES_;
     if (lnv_add_overflow_size(payload_len, (size_t)argc * 4u, &payload_len)) return LNV_ERR_LIMIT_EXCEEDED;
     if (lnv_add_overflow_size(payload_len, cwd_len, &payload_len)) return LNV_ERR_LIMIT_EXCEEDED;
     if (lnv_add_overflow_size(payload_len, tok_len, &payload_len)) return LNV_ERR_LIMIT_EXCEEDED;
@@ -234,11 +273,17 @@ LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
     if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
 
     lnv_si_wr_u32_(buf + 0u, LNV_SI_MAGIC_);
-    lnv_si_wr_u32_(buf + 4u, LNV_SI_VERSION_);
+    lnv_si_wr_u32_(buf + 4u, version);
     lnv_si_wr_u32_(buf + 8u, (uint32_t)payload_len);
     lnv_si_wr_u32_(buf + 12u, sender_pid);
 
     off = LNV_SI_HDR_BYTES_;
+    if (version == LNV_SI_VERSION_2_) {
+        lnv_si_wr_u64_(buf + off + 0u, batch_id);
+        lnv_si_wr_u32_(buf + off + 8u, batch_index);
+        lnv_si_wr_u32_(buf + off + 12u, batch_count);
+        off += LNV_SI_V2_BATCH_HDR_BYTES_;
+    }
     lnv_si_wr_u32_(buf + off + 0u, (uint32_t)argc);
     lnv_si_wr_u32_(buf + off + 4u, (uint32_t)cwd_len);
     lnv_si_wr_u32_(buf + off + 8u, (uint32_t)tok_len);
@@ -266,6 +311,25 @@ LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
     return LNV_OK;
 }
 
+LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
+                             int argc, const char *const *argv,
+                             const char *working_dir, const char *activation_token,
+                             uint8_t **out_buf, size_t *out_len)
+{
+    return lnv_si_encode_common_(a, LNV_SI_VERSION_, sender_pid, 0ull, 0u, 1u,
+                                 argc, argv, working_dir, activation_token, out_buf, out_len);
+}
+
+LnvResult lnv_si_encode_msg_v2_(const LnvAllocator *a, uint32_t sender_pid,
+                                uint64_t batch_id, uint32_t batch_index, uint32_t batch_count,
+                                int argc, const char *const *argv,
+                                const char *working_dir, const char *activation_token,
+                                uint8_t **out_buf, size_t *out_len)
+{
+    return lnv_si_encode_common_(a, LNV_SI_VERSION_2_, sender_pid, batch_id, batch_index, batch_count,
+                                 argc, argv, working_dir, activation_token, out_buf, out_len);
+}
+
 static LnvResult lnv_si_dup_clean_str_(const LnvAllocator *a, const uint8_t *src, size_t len,
                                        char **out_str, size_t *out_alloc)
 {
@@ -288,7 +352,9 @@ static LnvResult lnv_si_dup_clean_str_(const LnvAllocator *a, const uint8_t *src
 LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t len, LnvSiMsg_ *out_msg)
 {
     uint32_t magic, version, payload_len, sender_pid, argc, cwd_len, tok_len, i;
-    size_t off, body_need = 0u, lens_bytes = 0u, total_expected = 0u;
+    uint64_t batch_id = 0ull;
+    uint32_t batch_index = 0u, batch_count = 1u;
+    size_t min_payload, lens_off, off, body_need = 0u, lens_bytes = 0u, total_expected = 0u;
     LnvSiMsg_ msg;
     LnvResult r;
 
@@ -300,8 +366,11 @@ LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t l
     version = lnv_si_rd_u32_(buf + 4u);
     payload_len = lnv_si_rd_u32_(buf + 8u);
     sender_pid = lnv_si_rd_u32_(buf + 12u);
-    if (magic != LNV_SI_MAGIC_ || version != LNV_SI_VERSION_) return LNV_ERR_INVALID_DATA;
-    if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ || payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES) {
+    if (magic != LNV_SI_MAGIC_ || (version != LNV_SI_VERSION_ && version != LNV_SI_VERSION_2_)) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    min_payload = (version == LNV_SI_VERSION_2_) ? LNV_SI_V2_PAYLOAD_HDR_BYTES_ : LNV_SI_PAYLOAD_HDR_BYTES_;
+    if (payload_len < min_payload || payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES) {
         return LNV_ERR_INVALID_DATA;
     }
     if (lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total_expected) ||
@@ -310,10 +379,21 @@ LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t l
     }
 
     off = LNV_SI_HDR_BYTES_;
+    if (version == LNV_SI_VERSION_2_) {
+        batch_id = lnv_si_rd_u64_(buf + off + 0u);
+        batch_index = lnv_si_rd_u32_(buf + off + 8u);
+        batch_count = lnv_si_rd_u32_(buf + off + 12u);
+        off += LNV_SI_V2_BATCH_HDR_BYTES_;
+        if (batch_id == 0ull || batch_count == 0u || batch_count > LNV_SI_MAX_BATCHES_ ||
+            batch_index >= batch_count) {
+            return LNV_ERR_INVALID_DATA;
+        }
+    }
     argc = lnv_si_rd_u32_(buf + off + 0u);
     cwd_len = lnv_si_rd_u32_(buf + off + 4u);
     tok_len = lnv_si_rd_u32_(buf + off + 8u);
     off += LNV_SI_PAYLOAD_HDR_BYTES_;
+    lens_off = off;
 
     if (argc > LNV_SINGLE_INSTANCE_MAX_ARGC ||
         cwd_len > LNV_SINGLE_INSTANCE_MAX_ARG_BYTES ||
@@ -334,7 +414,7 @@ LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t l
             return LNV_ERR_INVALID_DATA;
         }
         for (i = 0u; i < argc; ++i) {
-            uint32_t al = lnv_si_rd_u32_(buf + off + (size_t)i * 4u);
+            uint32_t al = lnv_si_rd_u32_(buf + lens_off + (size_t)i * 4u);
             if (al > LNV_SINGLE_INSTANCE_MAX_ARG_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
             if (lnv_add_overflow_size(sum, (size_t)al, &sum) || sum > len) return LNV_ERR_INVALID_DATA;
         }
@@ -344,6 +424,9 @@ LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t l
     memset(&msg, 0, sizeof(msg));
     msg.sender_pid = sender_pid;
     msg.argc = argc;
+    msg.batch_id = batch_id;
+    msg.batch_index = batch_index;
+    msg.batch_count = batch_count;
 
     off = body_need;
     r = lnv_si_dup_clean_str_(a, buf + off, (size_t)cwd_len, &msg.working_dir, &msg.cwd_alloc);
@@ -379,7 +462,7 @@ LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t l
         msg.argv_alloc = ptr_bytes;
 
         for (i = 0u; i < argc; ++i) {
-            uint32_t al = lnv_si_rd_u32_(buf + LNV_SI_HDR_BYTES_ + LNV_SI_PAYLOAD_HDR_BYTES_ + (size_t)i * 4u);
+            uint32_t al = lnv_si_rd_u32_(buf + lens_off + (size_t)i * 4u);
             if (al == 0u) {
                 char *empty = (char *)lnv_alloc(a, 1u, 1u);
                 if (empty == NULL) {
@@ -432,6 +515,17 @@ LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id
 }
 
 /* ---- Shared LnvSingleInstance state & bounded inbox ------------------------------------------ */
+typedef struct LnvSiAssembly_ {
+    bool active;
+    uint32_t sender_pid;
+    uint64_t batch_id;
+    uint32_t batch_count;
+    uint32_t received_count;
+    int64_t last_ns;
+    LnvSiMsg_ *chunks;
+    bool *have;
+} LnvSiAssembly_;
+
 struct LnvSingleInstance {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -443,6 +537,7 @@ struct LnvSingleInstance {
     LnvPlatform *attached_platform;
     LnvSiMsg_ pending[LNV_SINGLE_INSTANCE_MAX_PENDING];
     uint32_t pending_count;
+    LnvSiAssembly_ assemblies[LNV_SI_MAX_ASSEMBLIES_];
     LnvAtomicU32 stop;
     LnvThread *listener;
 #if defined(_WIN32)
@@ -487,6 +582,22 @@ bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf,
 #endif
 }
 
+static void lnv_si_assembly_free_(const LnvAllocator *a, LnvSiAssembly_ *as)
+{
+    uint32_t i;
+    if (as == NULL || !as->active) return;
+    if (as->chunks != NULL) {
+        for (i = 0u; i < as->batch_count; ++i) {
+            if (as->have != NULL && as->have[i]) lnv_si_msg_free_(a, &as->chunks[i]);
+        }
+        lnv_free(a, as->chunks, (size_t)as->batch_count * sizeof(LnvSiMsg_), LNV_ALIGNOF(LnvSiMsg_));
+    }
+    if (as->have != NULL) {
+        lnv_free(a, as->have, (size_t)as->batch_count * sizeof(bool), LNV_ALIGNOF(bool));
+    }
+    memset(as, 0, sizeof(*as));
+}
+
 #if !LNV_SI_ALWAYS_PRIMARY_
 static void lnv_si_wait_wake_idle_locked_(LnvSingleInstance *inst)
 {
@@ -528,6 +639,210 @@ static void lnv_si_enqueue_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
                         "single-instance inbox full (16); dropped incoming message");
     }
 }
+
+static int64_t lnv_si_assembly_timeout_ns_(void)
+{
+    uint32_t override_ms = lnv_atomic_load_u32(&lnv_si_test_assembly_timeout_ms_, LNV_ORDER_ACQUIRE);
+    int64_t ms = (override_ms > 0u) ? (int64_t)override_ms : LNV_SI_ASSEMBLY_TIMEOUT_MS_;
+    return ms * LNV_NS_PER_MS;
+}
+
+/* Merges all chunks currently held in `slot` into one LnvSiMsg_ and enqueues it; if merging fails
+ * (e.g. OOM or overflow), enqueues each received chunk directly so already-ACK'd chunks are never
+ * silently dropped (KI-1101). */
+static void lnv_si_assembly_flush_(LnvSingleInstance *inst, LnvSiAssembly_ *slot,
+                                   bool is_complete, const char *reason)
+{
+    const LnvAllocator *a = inst->allocator;
+    LnvSiMsg_ merged;
+    uint32_t i, total_argc = 0u;
+    size_t ptr_bytes = 0u, sz_bytes = 0u;
+    bool ok = true;
+
+    if (slot == NULL || !slot->active) return;
+    if (slot->received_count == 0u) {
+        lnv_si_assembly_free_(a, slot);
+        return;
+    }
+    if (!is_complete) {
+        lnv_context_log(inst->ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                        "single-instance: batch %llu incomplete (%u/%u chunks, %s); delivering partial message",
+                        (unsigned long long)slot->batch_id, (unsigned)slot->received_count,
+                        (unsigned)slot->batch_count, reason != NULL ? reason : "incomplete");
+    }
+
+    memset(&merged, 0, sizeof(merged));
+    merged.sender_pid = slot->sender_pid;
+    merged.batch_id = slot->batch_id;
+    merged.batch_count = 1u;
+
+    for (i = 0u; i < slot->batch_count; ++i) {
+        if (!slot->have[i]) continue;
+        if (total_argc > UINT32_MAX - slot->chunks[i].argc) { ok = false; break; }
+        total_argc += slot->chunks[i].argc;
+    }
+    if (ok && total_argc > 0u) {
+        if (lnv_mul_overflow_size((size_t)total_argc, sizeof(char *), &ptr_bytes) ||
+            lnv_mul_overflow_size((size_t)total_argc, sizeof(size_t), &sz_bytes)) {
+            ok = false;
+        } else {
+            merged.argv = (char **)lnv_alloc(a, ptr_bytes, LNV_ALIGNOF(char *));
+            merged.arg_allocs = (size_t *)lnv_alloc(a, sz_bytes, LNV_ALIGNOF(size_t));
+            if (merged.argv == NULL || merged.arg_allocs == NULL) {
+                if (merged.argv != NULL) lnv_free(a, merged.argv, ptr_bytes, LNV_ALIGNOF(char *));
+                if (merged.arg_allocs != NULL) lnv_free(a, merged.arg_allocs, sz_bytes, LNV_ALIGNOF(size_t));
+                merged.argv = NULL;
+                merged.arg_allocs = NULL;
+                ok = false;
+            }
+        }
+    }
+
+    if (ok) {
+        uint32_t dst = 0u;
+        merged.argv_alloc = ptr_bytes;
+        merged.argc = total_argc;
+        for (i = 0u; i < slot->batch_count; ++i) {
+            uint32_t j;
+            if (!slot->have[i]) continue;
+            if (merged.working_dir == NULL && slot->chunks[i].working_dir != NULL) {
+                merged.working_dir = slot->chunks[i].working_dir;
+                merged.cwd_alloc = slot->chunks[i].cwd_alloc;
+                slot->chunks[i].working_dir = NULL;
+                slot->chunks[i].cwd_alloc = 0u;
+            }
+            if (merged.activation_token == NULL && slot->chunks[i].activation_token != NULL) {
+                merged.activation_token = slot->chunks[i].activation_token;
+                merged.token_alloc = slot->chunks[i].token_alloc;
+                slot->chunks[i].activation_token = NULL;
+                slot->chunks[i].token_alloc = 0u;
+            }
+            for (j = 0u; j < slot->chunks[i].argc; ++j) {
+                merged.argv[dst] = slot->chunks[i].argv[j];
+                merged.arg_allocs[dst] = slot->chunks[i].arg_allocs[j];
+                slot->chunks[i].argv[j] = NULL;
+                slot->chunks[i].arg_allocs[j] = 0u;
+                dst++;
+            }
+        }
+        lnv_si_assembly_free_(a, slot);
+        lnv_si_enqueue_msg_(inst, &merged);
+        return;
+    }
+
+    lnv_context_log(inst->ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                    "single-instance: batch %llu merge failed; delivering %u received chunk(s) directly",
+                    (unsigned long long)slot->batch_id, (unsigned)slot->received_count);
+    for (i = 0u; i < slot->batch_count; ++i) {
+        if (!slot->have[i]) continue;
+        slot->have[i] = false;
+        lnv_si_enqueue_msg_(inst, &slot->chunks[i]);
+    }
+    lnv_si_assembly_free_(a, slot);
+}
+
+/* Flushes any incomplete assemblies past their timeout and returns nanoseconds until the next
+ * remaining assembly expires (0 if none are active), so listener loops wake on time (KI-1101). */
+static int64_t lnv_si_flush_expired_assemblies_(LnvSingleInstance *inst, int64_t now_ns)
+{
+    const int64_t timeout_ns = lnv_si_assembly_timeout_ns_();
+    int64_t min_rem = 0;
+    uint32_t i;
+    for (i = 0u; i < LNV_SI_MAX_ASSEMBLIES_; ++i) {
+        if (!inst->assemblies[i].active) continue;
+        {
+            int64_t rem = (inst->assemblies[i].last_ns + timeout_ns) - now_ns;
+            if (rem <= 0) {
+                lnv_si_assembly_flush_(inst, &inst->assemblies[i], false, "timed out");
+            } else if (min_rem == 0 || rem < min_rem) {
+                min_rem = rem;
+            }
+        }
+    }
+    return min_rem;
+}
+
+/* Reassembles v2 multi-batch messages keyed by (sender_pid, batch_id) into a single LnvSiMsg_
+ * before enqueueing, while v1 and single-batch messages bypass reassembly directly (KI-1101). */
+static void lnv_si_ingest_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
+{
+    const LnvAllocator *a = inst->allocator;
+    int64_t now;
+    LnvSiAssembly_ *slot = NULL;
+    uint32_t i;
+
+    if (msg->batch_count <= 1u || msg->batch_id == 0ull) {
+        lnv_si_enqueue_msg_(inst, msg);
+        return;
+    }
+    if (msg->batch_count > LNV_SI_MAX_BATCHES_ || msg->batch_index >= msg->batch_count) {
+        lnv_si_msg_free_(a, msg);
+        return;
+    }
+
+    now = lnv_time_now_ns();
+    (void)lnv_si_flush_expired_assemblies_(inst, now);
+    for (i = 0u; i < LNV_SI_MAX_ASSEMBLIES_; ++i) {
+        if (inst->assemblies[i].active &&
+            inst->assemblies[i].sender_pid == msg->sender_pid &&
+            inst->assemblies[i].batch_id == msg->batch_id) {
+            slot = &inst->assemblies[i];
+            break;
+        }
+    }
+    if (slot != NULL) {
+        if (slot->batch_count != msg->batch_count || slot->have[msg->batch_index]) {
+            lnv_context_log(inst->ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                            "single-instance: batch %llu duplicate/conflicting chunk %u/%u; delivering directly",
+                            (unsigned long long)msg->batch_id, (unsigned)msg->batch_index,
+                            (unsigned)msg->batch_count);
+            lnv_si_enqueue_msg_(inst, msg);
+            return;
+        }
+    } else {
+        uint32_t oldest = 0u;
+        for (i = 0u; i < LNV_SI_MAX_ASSEMBLIES_; ++i) {
+            if (!inst->assemblies[i].active) { slot = &inst->assemblies[i]; break; }
+            if (inst->assemblies[i].last_ns < inst->assemblies[oldest].last_ns) oldest = i;
+        }
+        if (slot == NULL) {
+            slot = &inst->assemblies[oldest];
+            lnv_si_assembly_flush_(inst, slot, false, "evicted");
+        }
+        slot->chunks = (LnvSiMsg_ *)lnv_alloc(a, (size_t)msg->batch_count * sizeof(LnvSiMsg_), LNV_ALIGNOF(LnvSiMsg_));
+        slot->have = (bool *)lnv_alloc(a, (size_t)msg->batch_count * sizeof(bool), LNV_ALIGNOF(bool));
+        if (slot->chunks == NULL || slot->have == NULL) {
+            if (slot->chunks != NULL) lnv_free(a, slot->chunks, (size_t)msg->batch_count * sizeof(LnvSiMsg_), LNV_ALIGNOF(LnvSiMsg_));
+            if (slot->have != NULL) lnv_free(a, slot->have, (size_t)msg->batch_count * sizeof(bool), LNV_ALIGNOF(bool));
+            memset(slot, 0, sizeof(*slot));
+            lnv_context_log(inst->ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                            "single-instance: out of memory allocating batch %llu slot; delivering chunk directly",
+                            (unsigned long long)msg->batch_id);
+            lnv_si_enqueue_msg_(inst, msg);
+            return;
+        }
+        memset(slot->chunks, 0, (size_t)msg->batch_count * sizeof(LnvSiMsg_));
+        memset(slot->have, 0, (size_t)msg->batch_count * sizeof(bool));
+        slot->active = true;
+        slot->sender_pid = msg->sender_pid;
+        slot->batch_id = msg->batch_id;
+        slot->batch_count = msg->batch_count;
+        slot->received_count = 0u;
+    }
+
+    {
+        uint32_t bidx = msg->batch_index;
+        slot->chunks[bidx] = *msg;
+        memset(msg, 0, sizeof(*msg));
+        slot->have[bidx] = true;
+        slot->received_count++;
+        slot->last_ns = now;
+    }
+
+    if (slot->received_count == slot->batch_count) {
+        lnv_si_assembly_flush_(inst, slot, true, NULL);
+    }
+}
 #endif
 
 void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p)
@@ -545,7 +860,9 @@ void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p)
     lnv_mutex_unlock(&inst->mu);
 
     for (i = 0u; i < count; ++i) {
-        const char *strs[LNV_SINGLE_INSTANCE_MAX_ARGC + 2u];
+        const char *stack_strs[LNV_SINGLE_INSTANCE_MAX_ARGC + 2u];
+        const char **strs = stack_strs;
+        size_t dyn_bytes = 0u;
         uint32_t sc = 0u, j;
         LnvEvent ev;
         memset(&ev, 0, sizeof(ev));
@@ -553,12 +870,23 @@ void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p)
         ev.window_id = 0u;
         ev.timestamp_ns = lnv_time_now_ns();
         ev.u.open_files.from_second_instance = true;
+        if (batch[i].argc > LNV_SINGLE_INSTANCE_MAX_ARGC) {
+            size_t total_slots = (size_t)batch[i].argc + 2u;
+            if (!lnv_mul_overflow_size(total_slots, sizeof(const char *), &dyn_bytes)) {
+                strs = (const char **)lnv_alloc(inst->allocator, dyn_bytes, LNV_ALIGNOF(const char *));
+            }
+            if (strs == NULL) {
+                lnv_si_msg_free_(inst->allocator, &batch[i]);
+                continue;
+            }
+        }
         strs[sc++] = batch[i].working_dir != NULL ? batch[i].working_dir : "";
         strs[sc++] = batch[i].activation_token != NULL ? batch[i].activation_token : "";
-        for (j = 0u; j < batch[i].argc && j < LNV_SINGLE_INSTANCE_MAX_ARGC; ++j) {
+        for (j = 0u; j < batch[i].argc; ++j) {
             strs[sc++] = batch[i].argv[j] != NULL ? batch[i].argv[j] : "";
         }
         (void)lnv_platform_queue_event_(p, &ev, strs, sc);
+        if (strs != stack_strs) lnv_free(inst->allocator, strs, dyn_bytes, LNV_ALIGNOF(const char *));
         lnv_si_msg_free_(inst->allocator, &batch[i]);
     }
 }
@@ -585,9 +913,48 @@ static uint32_t lnv_si_clamp_timeout_ms_(uint32_t ms)
     return ms;
 }
 
-/* ---- Shared multi-batch forwarding helper (RFC-0032 §2.2, §4) ------------------------------- */
+/* ---- Shared multi-batch forwarding helper (RFC-0032 §2.2, §4, KI-1101) ---------------------- */
 #if !LNV_SI_ALWAYS_PRIMARY_
 typedef LnvResult (*LnvSiSendFn_)(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns);
+
+static LnvResult lnv_si_send_one_batch_(const LnvAllocator *a, uint32_t sender_pid,
+                                        bool *io_use_v2, uint64_t batch_id,
+                                        uint32_t batch_index, uint32_t total_batches,
+                                        uint32_t batch_count, const char *const *batch,
+                                        const char *safe_cwd, const char *safe_tok,
+                                        int64_t deadline_ns, LnvSiSendFn_ send_fn, void *send_user)
+{
+    uint8_t *wire = NULL;
+    size_t wire_len = 0u;
+    LnvResult r;
+    if (*io_use_v2) {
+        r = lnv_si_encode_msg_v2_(a, sender_pid, batch_id, batch_index, total_batches,
+                                  (int)batch_count, batch_count > 0u ? batch : NULL,
+                                  safe_cwd, safe_tok, &wire, &wire_len);
+    } else {
+        r = lnv_si_encode_msg_(a, sender_pid, (int)batch_count, batch_count > 0u ? batch : NULL,
+                               safe_cwd, safe_tok, &wire, &wire_len);
+    }
+    if (r != LNV_OK) return r;
+    r = send_fn(send_user, wire, wire_len, deadline_ns);
+    lnv_free(a, wire, wire_len, 1u);
+    /* Mixed v2-secondary -> old v1-primary compatibility (KI-1101): an older v1 primary closes the
+     * connection without ACK on seeing version==2. Retry batch 0 immediately in v1; if accepted,
+     * finish all remaining batches in v1 so zero arguments are lost. */
+    if (*io_use_v2 && batch_index == 0u && (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_IO)) {
+        LnvResult r1 = lnv_si_encode_msg_(a, sender_pid, (int)batch_count, batch_count > 0u ? batch : NULL,
+                                          safe_cwd, safe_tok, &wire, &wire_len);
+        if (r1 != LNV_OK) return r1;
+        r1 = send_fn(send_user, wire, wire_len, deadline_ns);
+        lnv_free(a, wire, wire_len, 1u);
+        if (r1 == LNV_OK) {
+            *io_use_v2 = false;
+            return LNV_OK;
+        }
+        return r1;
+    }
+    return r;
+}
 
 static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a, uint32_t sender_pid,
                                          int argc, const char *const *argv,
@@ -599,10 +966,10 @@ static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a,
     const char *safe_tok = activation_token;
     size_t cwd_len = 0u, tok_len = 0u;
     const char *batch[LNV_SINGLE_INSTANCE_MAX_ARGC];
-    uint32_t batch_count = 0u;
-    size_t base_payload = LNV_SI_PAYLOAD_HDR_BYTES_;
-    size_t batch_payload = 0u;
-    bool sent_any = false;
+    uint32_t batch_count = 0u, total_batches = 0u, batch_index = 0u;
+    size_t base_payload, batch_payload = 0u;
+    bool sent_any = false, use_v2 = false;
+    uint64_t batch_id = 0ull;
     int i;
     if (out_sent_any != NULL) *out_sent_any = false;
 
@@ -626,10 +993,10 @@ static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a,
             tok_len = 0u;
         }
     }
-    base_payload += cwd_len + tok_len;
+    /* Plan total batch count using the v2 header budget so both v2 and v1 fallback split identically. */
+    base_payload = LNV_SI_V2_PAYLOAD_HDR_BYTES_ + cwd_len + tok_len;
     batch_payload = base_payload;
-
-    /* Skip argv[0] (program path): OPEN_FILES from a second instance carries CLI args after argv[0]. */
+    batch_count = 0u;
     for (i = (argc >= 1) ? 1 : 0; i < argc; ++i) {
         const char *arg = (argv != NULL && argv[i] != NULL) ? argv[i] : "";
         size_t al = strlen(arg);
@@ -644,16 +1011,44 @@ static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a,
         if (batch_count > 0u &&
             (batch_count >= LNV_SINGLE_INSTANCE_MAX_ARGC ||
              batch_payload + add_bytes > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES)) {
-            uint8_t *wire = NULL;
-            size_t wire_len = 0u;
-            LnvResult r = lnv_si_encode_msg_(a, sender_pid, (int)batch_count, batch,
-                                             safe_cwd, safe_tok, &wire, &wire_len);
-            if (r != LNV_OK) return r;
-            r = send_fn(send_user, wire, wire_len, deadline_ns);
-            lnv_free(a, wire, wire_len, 1u);
+            total_batches++;
+            batch_count = 0u;
+            batch_payload = base_payload;
+        }
+        batch_count++;
+        batch_payload += add_bytes;
+    }
+    if (batch_count > 0u || total_batches == 0u) total_batches++;
+
+    /* Single-batch launches (common case) and extreme >64-batch launches use v1 directly for zero
+     * overhead and direct compatibility with older primaries; 2..64 batches use v2 atomic merging. */
+    use_v2 = (total_batches >= 2u && total_batches <= LNV_SI_MAX_BATCHES_);
+    if (use_v2) {
+        uint32_t seq = lnv_atomic_fetch_add_u32(&lnv_si_batch_seq_, 1u, LNV_ORDER_RELAXED) + 1u;
+        batch_id = ((uint64_t)lnv_time_now_ns() << 16u) ^ ((uint64_t)sender_pid << 32u) ^ (uint64_t)seq;
+        if (batch_id == 0ull) batch_id = 1ull;
+    }
+
+    batch_count = 0u;
+    batch_payload = base_payload;
+    /* Skip argv[0] (program path): OPEN_FILES from a second instance carries CLI args after argv[0]. */
+    for (i = (argc >= 1) ? 1 : 0; i < argc; ++i) {
+        const char *arg = (argv != NULL && argv[i] != NULL) ? argv[i] : "";
+        size_t al = strlen(arg);
+        size_t add_bytes;
+        if (al > LNV_SINGLE_INSTANCE_MAX_ARG_BYTES) continue;
+        add_bytes = 4u + al;
+        if (batch_count > 0u &&
+            (batch_count >= LNV_SINGLE_INSTANCE_MAX_ARGC ||
+             batch_payload + add_bytes > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES)) {
+            LnvResult r = lnv_si_send_one_batch_(a, sender_pid, &use_v2, batch_id,
+                                                 batch_index, total_batches,
+                                                 batch_count, batch, safe_cwd, safe_tok,
+                                                 deadline_ns, send_fn, send_user);
             if (r != LNV_OK) return r;
             sent_any = true;
             if (out_sent_any != NULL) *out_sent_any = true;
+            batch_index++;
             batch_count = 0u;
             batch_payload = base_payload;
         }
@@ -662,19 +1057,32 @@ static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a,
     }
 
     if (batch_count > 0u || !sent_any) {
-        uint8_t *wire = NULL;
-        size_t wire_len = 0u;
-        LnvResult r = lnv_si_encode_msg_(a, sender_pid, (int)batch_count,
-                                         batch_count > 0u ? batch : NULL,
-                                         safe_cwd, safe_tok, &wire, &wire_len);
-        if (r != LNV_OK) return r;
-        r = send_fn(send_user, wire, wire_len, deadline_ns);
-        lnv_free(a, wire, wire_len, 1u);
+        LnvResult r = lnv_si_send_one_batch_(a, sender_pid, &use_v2, batch_id,
+                                             batch_index, total_batches,
+                                             batch_count, batch, safe_cwd, safe_tok,
+                                             deadline_ns, send_fn, send_user);
         if (r != LNV_OK) return r;
     }
     return LNV_OK;
 }
 #endif
+
+LnvResult lnv_si_forward_batched_for_test_(LnvContext *ctx, const LnvAllocator *a, uint32_t sender_pid,
+                                           int argc, const char *const *argv,
+                                           const char *working_dir, const char *activation_token,
+                                           int64_t deadline_ns, LnvSiTestSendFn_ send_fn, void *send_user,
+                                           bool *out_sent_any)
+{
+#if !LNV_SI_ALWAYS_PRIMARY_
+    return lnv_si_forward_batched_(ctx, a, sender_pid, argc, argv, working_dir, activation_token,
+                                   deadline_ns, send_fn, send_user, out_sent_any);
+#else
+    LNV_UNUSED(ctx); LNV_UNUSED(a); LNV_UNUSED(sender_pid); LNV_UNUSED(argc); LNV_UNUSED(argv);
+    LNV_UNUSED(working_dir); LNV_UNUSED(activation_token); LNV_UNUSED(deadline_ns);
+    LNV_UNUSED(send_fn); LNV_UNUSED(send_user); LNV_UNUSED(out_sent_any);
+    return LNV_ERR_UNSUPPORTED;
+#endif
+}
 
 /* ---- Platform-specific lock & IPC backends --------------------------------------------------- */
 #if defined(_WIN32)
@@ -889,15 +1297,16 @@ static void lnv_si_win32_slot_step_(LnvSingleInstance *inst, LnvSiWinSlot_ *s, S
         BOOL ok;
         if (s->state == LNV_SI_SLOT_READ_HDR_) {
             if (s->done >= LNV_SI_HDR_BYTES_) {
+                uint32_t ver = lnv_si_rd_u32_(s->hdr + 4u);
                 uint32_t payload_len;
                 size_t total = 0u;
                 if (lnv_si_rd_u32_(s->hdr + 0u) != LNV_SI_MAGIC_ ||
-                    lnv_si_rd_u32_(s->hdr + 4u) != LNV_SI_VERSION_) {
+                    (ver != LNV_SI_VERSION_ && ver != LNV_SI_VERSION_2_)) {
                     lnv_si_win32_slot_arm_(inst, s, sa);
                     return;
                 }
                 payload_len = lnv_si_rd_u32_(s->hdr + 8u);
-                if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ ||
+                if (payload_len < (ver == LNV_SI_VERSION_2_ ? LNV_SI_V2_PAYLOAD_HDR_BYTES_ : LNV_SI_PAYLOAD_HDR_BYTES_) ||
                     payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES ||
                     lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total)) {
                     lnv_si_win32_slot_arm_(inst, s, sa);
@@ -938,7 +1347,7 @@ static void lnv_si_win32_slot_step_(LnvSingleInstance *inst, LnvSiWinSlot_ *s, S
                     lnv_si_win32_slot_arm_(inst, s, sa);
                     return;
                 }
-                lnv_si_enqueue_msg_(inst, &msg);
+                lnv_si_ingest_msg_(inst, &msg);
                 s->done = 0u;
                 s->state = LNV_SI_SLOT_WRITE_ACK_;
                 s->deadline_ns = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
@@ -1026,6 +1435,13 @@ static void lnv_si_win32_thread_(void *arg)
         int64_t now = lnv_time_now_ns();
 
         waits[0] = inst->stop_ev;
+        {
+            int64_t asm_rem_ns = lnv_si_flush_expired_assemblies_(inst, now);
+            if (asm_rem_ns > 0) {
+                DWORD rem_ms = (DWORD)(asm_rem_ns / 1000000ll + 1ll);
+                if (wait_ms == INFINITE || rem_ms < wait_ms) wait_ms = rem_ms;
+            }
+        }
         for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
             if (slots[i].ev == NULL) continue;
             if (slots[i].state == LNV_SI_SLOT_FREE_) {
@@ -1079,6 +1495,7 @@ static void lnv_si_win32_thread_(void *arg)
                 lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
             }
         }
+        (void)lnv_si_flush_expired_assemblies_(inst, lnv_time_now_ns());
     }
 
     for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
@@ -1337,15 +1754,16 @@ static void lnv_si_posix_slot_io_(LnvSingleInstance *inst, LnvSiPosixSlot_ *s)
             s->done += (size_t)r;
             if (s->done < LNV_SI_HDR_BYTES_) continue;
             {
+                uint32_t ver = lnv_si_rd_u32_(s->hdr + 4u);
                 uint32_t payload_len;
                 size_t total = 0u;
                 if (lnv_si_rd_u32_(s->hdr + 0u) != LNV_SI_MAGIC_ ||
-                    lnv_si_rd_u32_(s->hdr + 4u) != LNV_SI_VERSION_) {
+                    (ver != LNV_SI_VERSION_ && ver != LNV_SI_VERSION_2_)) {
                     lnv_si_posix_slot_close_(inst->allocator, s);
                     return;
                 }
                 payload_len = lnv_si_rd_u32_(s->hdr + 8u);
-                if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ ||
+                if (payload_len < (ver == LNV_SI_VERSION_2_ ? LNV_SI_V2_PAYLOAD_HDR_BYTES_ : LNV_SI_PAYLOAD_HDR_BYTES_) ||
                     payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES ||
                     lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total)) {
                     lnv_si_posix_slot_close_(inst->allocator, s);
@@ -1384,7 +1802,7 @@ static void lnv_si_posix_slot_io_(LnvSingleInstance *inst, LnvSiPosixSlot_ *s)
                     lnv_si_posix_slot_close_(inst->allocator, s);
                     return;
                 }
-                lnv_si_enqueue_msg_(inst, &msg);
+                lnv_si_ingest_msg_(inst, &msg);
                 s->done = 0u;
                 s->state = LNV_SI_PX_WRITE_ACK_;
             }
@@ -1435,6 +1853,13 @@ static void lnv_si_posix_thread_(void *arg)
                 continue;
             }
             active++;
+        }
+        {
+            int64_t asm_rem_ns = lnv_si_flush_expired_assemblies_(inst, now);
+            if (asm_rem_ns > 0) {
+                int rem_ms = (int)(asm_rem_ns / 1000000ll + 1ll);
+                if (wait_ms < 0 || rem_ms < wait_ms) wait_ms = rem_ms;
+            }
         }
 
         fds[nfd].fd = inst->stop_pipe[0];
@@ -1502,6 +1927,7 @@ static void lnv_si_posix_thread_(void *arg)
                 lnv_si_posix_slot_io_(inst, &slots[free_i]);
             }
         }
+        (void)lnv_si_flush_expired_assemblies_(inst, lnv_time_now_ns());
     }
 
     for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
@@ -1613,6 +2039,196 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
     }
     close(fd);
     return memcmp(ack, LNV_SI_ACK_, sizeof(ack)) == 0 ? LNV_OK : LNV_ERR_IO;
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+/* Minimal self-contained xdg_activation_v1 token requester (zero SDL/Wayland link deps; KI-1096). */
+typedef struct LnvSiWlMsg_ {
+    const char *name;
+    const char *signature;
+    const void **types;
+} LnvSiWlMsg_;
+
+typedef struct LnvSiWlIface_ {
+    const char *name;
+    int version;
+    int method_count;
+    const LnvSiWlMsg_ *methods;
+    int event_count;
+    const LnvSiWlMsg_ *events;
+} LnvSiWlIface_;
+
+static const void *lnv_si_wl_null_types_[2] = {NULL, NULL};
+static const LnvSiWlMsg_ lnv_si_wl_tok_reqs_[] = {
+    {"set_serial", "uo", lnv_si_wl_null_types_},
+    {"set_app_id", "s", lnv_si_wl_null_types_},
+    {"set_surface", "o", lnv_si_wl_null_types_},
+    {"commit", "", lnv_si_wl_null_types_},
+    {"destroy", "", lnv_si_wl_null_types_},
+};
+static const LnvSiWlMsg_ lnv_si_wl_tok_evs_[] = {
+    {"done", "s", lnv_si_wl_null_types_},
+};
+static const LnvSiWlIface_ lnv_si_wl_tok_iface_ = {
+    "xdg_activation_token_v1", 1, 5, lnv_si_wl_tok_reqs_, 1, lnv_si_wl_tok_evs_
+};
+static const void *lnv_si_wl_get_tok_types_[1] = {&lnv_si_wl_tok_iface_};
+
+static const LnvSiWlMsg_ lnv_si_wl_act_reqs_[] = {
+    {"destroy", "", lnv_si_wl_null_types_},
+    {"get_activation_token", "n", lnv_si_wl_get_tok_types_},
+    {"activate", "so", lnv_si_wl_null_types_},
+};
+static const LnvSiWlIface_ lnv_si_wl_act_iface_ = {
+    "xdg_activation_v1", 1, 3, lnv_si_wl_act_reqs_, 0, NULL
+};
+
+typedef struct LnvSiWlReqCtx_ {
+    void *(*marshal_ctor_ver)(void *proxy, uint32_t op, const void *iface, uint32_t ver, ...);
+    void (*marshal)(void *proxy, uint32_t op, ...);
+    void (*destroy_proxy)(void *proxy);
+    int (*add_listener)(void *proxy, void (**impl)(void), void *data);
+    void *activation;
+    char *out_tok;
+    size_t out_cap;
+    bool got_tok;
+} LnvSiWlReqCtx_;
+
+static void lnv_si_wl_reg_global_(void *data, void *reg, uint32_t name, const char *iface, uint32_t ver)
+{
+    LnvSiWlReqCtx_ *c = (LnvSiWlReqCtx_ *)data;
+    LNV_UNUSED(ver);
+    if (c->activation == NULL && iface != NULL && strcmp(iface, "xdg_activation_v1") == 0) {
+        c->activation = c->marshal_ctor_ver(reg, 0u /* bind */, &lnv_si_wl_act_iface_, 1u,
+                                            name, "xdg_activation_v1", 1u, NULL);
+    }
+}
+static void lnv_si_wl_reg_remove_(void *data, void *reg, uint32_t name)
+{ LNV_UNUSED(data); LNV_UNUSED(reg); LNV_UNUSED(name); }
+
+typedef struct LnvSiWlRegL_ {
+    void (*global)(void *, void *, uint32_t, const char *, uint32_t);
+    void (*remove)(void *, void *, uint32_t);
+} LnvSiWlRegL_;
+static const LnvSiWlRegL_ lnv_si_wl_reg_l_ = { lnv_si_wl_reg_global_, lnv_si_wl_reg_remove_ };
+
+static void lnv_si_wl_tok_done_(void *data, void *tok, const char *str)
+{
+    LnvSiWlReqCtx_ *c = (LnvSiWlReqCtx_ *)data;
+    LNV_UNUSED(tok);
+    if (str == NULL || str[0] == '\0' || c->out_tok == NULL || c->out_cap == 0u) return;
+    {
+        size_t n = strlen(str);
+        if (n >= c->out_cap) n = c->out_cap - 1u;
+        memcpy(c->out_tok, str, n);
+        c->out_tok[n] = '\0';
+        c->got_tok = true;
+    }
+}
+typedef struct LnvSiWlTokL_ {
+    void (*done)(void *, void *, const char *);
+} LnvSiWlTokL_;
+static const LnvSiWlTokL_ lnv_si_wl_tok_l_ = { lnv_si_wl_tok_done_ };
+
+static bool lnv_si_wl_sym_(void *lib, const char *name, void *out)
+{
+    void *s = dlsym(lib, name);
+    if (s == NULL) return false;
+    memcpy(out, &s, sizeof(s));
+    return true;
+}
+
+static void lnv_si_wl_request_token_(const char *app_id, char *out_tok, size_t out_cap)
+{
+    void *lib;
+    void *(*dpy_connect)(const char *);
+    void (*dpy_disconnect)(void *);
+    int (*dpy_roundtrip)(void *);
+    const void *reg_iface;
+    LnvSiWlReqCtx_ c;
+    void *dpy = NULL, *reg = NULL, *tok = NULL;
+    void (**impl)(void) = NULL;
+    const void *rl = &lnv_si_wl_reg_l_;
+    const void *tl = &lnv_si_wl_tok_l_;
+
+    if (out_tok == NULL || out_cap == 0u) return;
+    out_tok[0] = '\0';
+    if (getenv("WAYLAND_DISPLAY") == NULL || getenv("WAYLAND_DISPLAY")[0] == '\0') return;
+
+    lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (lib == NULL) return;
+    memset(&c, 0, sizeof(c));
+    c.out_tok = out_tok;
+    c.out_cap = out_cap;
+    if (!lnv_si_wl_sym_(lib, "wl_display_connect", &dpy_connect) ||
+        !lnv_si_wl_sym_(lib, "wl_display_disconnect", &dpy_disconnect) ||
+        !lnv_si_wl_sym_(lib, "wl_display_roundtrip", &dpy_roundtrip) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_marshal_constructor_versioned", &c.marshal_ctor_ver) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_marshal", &c.marshal) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_destroy", &c.destroy_proxy) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_add_listener", &c.add_listener)) {
+        return;
+    }
+    reg_iface = dlsym(lib, "wl_registry_interface");
+    if (reg_iface == NULL) return;
+
+    dpy = dpy_connect(NULL);
+    if (dpy == NULL) return;
+    reg = c.marshal_ctor_ver(dpy, 1u /* get_registry */, reg_iface, 1u, NULL);
+    if (reg != NULL) {
+        memcpy(&impl, &rl, sizeof(impl));
+        (void)c.add_listener(reg, impl, &c);
+        (void)dpy_roundtrip(dpy);
+        if (c.activation != NULL) {
+            tok = c.marshal_ctor_ver(c.activation, 1u /* get_activation_token */,
+                                     &lnv_si_wl_tok_iface_, 1u, NULL);
+            if (tok != NULL) {
+                memcpy(&impl, &tl, sizeof(impl));
+                (void)c.add_listener(tok, impl, &c);
+                if (app_id != NULL && app_id[0] != '\0') {
+                    c.marshal(tok, 1u /* set_app_id */, app_id);
+                }
+                c.marshal(tok, 3u /* commit */);
+                (void)dpy_roundtrip(dpy);
+                c.marshal(tok, 4u /* destroy */);
+                c.destroy_proxy(tok);
+            }
+            c.marshal(c.activation, 0u /* destroy */);
+            c.destroy_proxy(c.activation);
+        }
+        c.destroy_proxy(reg);
+    }
+    dpy_disconnect(dpy);
+}
+#endif
+
+static void lnv_si_consume_launch_token_(const char *app_id, char *out_tok, size_t out_cap)
+{
+    const char *env;
+    out_tok[0] = '\0';
+    env = getenv("XDG_ACTIVATION_TOKEN");
+    if (env != NULL && env[0] != '\0') {
+        size_t n = strlen(env);
+        if (n >= out_cap) n = out_cap - 1u;
+        memcpy(out_tok, env, n);
+        out_tok[n] = '\0';
+        (void)unsetenv("XDG_ACTIVATION_TOKEN");
+        return;
+    }
+    env = getenv("DESKTOP_STARTUP_ID");
+    if (env != NULL && env[0] != '\0') {
+        size_t n = strlen(env);
+        if (n >= out_cap) n = out_cap - 1u;
+        memcpy(out_tok, env, n);
+        out_tok[n] = '\0';
+        (void)unsetenv("DESKTOP_STARTUP_ID");
+        return;
+    }
+#if defined(__linux__) && !defined(__ANDROID__)
+    lnv_si_wl_request_token_(app_id, out_tok, out_cap);
+#else
+    LNV_UNUSED(app_id);
+#endif
 }
 
 #endif
@@ -1834,6 +2450,9 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         {
             int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
             bool final_try = false;
+            char launch_tok[LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 1u];
+            bool launch_tok_loaded = false;
+            launch_tok[0] = '\0';
             for (;;) {
                 int open_tries;
                 int open_err = 0;
@@ -1876,8 +2495,11 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                         return lnv_context_fail(ctx, LNV_ERR_TIMEOUT, "%s: failed to forward args to primary instance", fn);
                     }
                     /* Threat model: activation tokens are intentionally forwarded to the same-UID primary over the 0700-directory, O_NOFOLLOW-guarded AF_UNIX socket (RFC-0032 §1.5). */
-                    token = getenv("XDG_ACTIVATION_TOKEN");
-                    if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
+                    if (!launch_tok_loaded) {
+                        launch_tok_loaded = true;
+                        lnv_si_consume_launch_token_(desc->app_id, launch_tok, sizeof(launch_tok));
+                    }
+                    token = launch_tok[0] != '\0' ? launch_tok : NULL;
                     r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
                                                 deadline_ns, lnv_si_posix_forward_, sock_path, &sent_any);
                     if (r == LNV_OK) {
@@ -2014,23 +2636,8 @@ LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst, LnvPlatfo
     return LNV_OK;
 }
 
-void lnv_single_instance_destroy(LnvSingleInstance *inst)
+static void lnv_si_stop_listener_(LnvSingleInstance *inst)
 {
-    const LnvAllocator *a;
-    uint32_t i;
-    if (inst == NULL) return;
-    a = inst->allocator;
-
-    lnv_mutex_lock(&inst->mu);
-    if (inst->attached_platform != NULL) {
-        inst->attached_platform->attached_si = NULL;
-        inst->attached_platform = NULL;
-    }
-#if !LNV_SI_ALWAYS_PRIMARY_
-    lnv_si_wait_wake_idle_locked_(inst);
-#endif
-    lnv_mutex_unlock(&inst->mu);
-
     lnv_atomic_store_u32(&inst->stop, 1u, LNV_ORDER_RELEASE);
 #if defined(_WIN32)
     if (inst->stop_ev != NULL) (void)SetEvent(inst->stop_ev);
@@ -2051,6 +2658,38 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
         lnv_thread_join(inst->listener);
         inst->listener = NULL;
     }
+}
+
+/* The batches belong to the listener: it ends first, and the calling thread has them from then on. */
+void lnv_si_ingest_for_test_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
+{
+#if !LNV_SI_ALWAYS_PRIMARY_
+    if (inst == NULL || msg == NULL) return;
+    lnv_si_stop_listener_(inst);
+    lnv_si_ingest_msg_(inst, msg);
+#else
+    LNV_UNUSED(inst); LNV_UNUSED(msg);
+#endif
+}
+
+void lnv_single_instance_destroy(LnvSingleInstance *inst)
+{
+    const LnvAllocator *a;
+    uint32_t i;
+    if (inst == NULL) return;
+    a = inst->allocator;
+
+    lnv_mutex_lock(&inst->mu);
+    if (inst->attached_platform != NULL) {
+        inst->attached_platform->attached_si = NULL;
+        inst->attached_platform = NULL;
+    }
+#if !LNV_SI_ALWAYS_PRIMARY_
+    lnv_si_wait_wake_idle_locked_(inst);
+#endif
+    lnv_mutex_unlock(&inst->mu);
+
+    lnv_si_stop_listener_(inst);
 #if !LNV_SI_ALWAYS_PRIMARY_
     {
         uint32_t delay_ms = lnv_atomic_load_u32(&lnv_si_test_destroy_delay_ms_, LNV_ORDER_ACQUIRE);
@@ -2077,6 +2716,9 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
     if (inst->stop_pipe[1] >= 0) close(inst->stop_pipe[1]);
     if (inst->lock_fd >= 0) close(inst->lock_fd);
 #endif
+    for (i = 0u; i < LNV_SI_MAX_ASSEMBLIES_; ++i) {
+        lnv_si_assembly_free_(a, &inst->assemblies[i]);
+    }
     for (i = 0u; i < inst->pending_count; ++i) {
         lnv_si_msg_free_(a, &inst->pending[i]);
     }

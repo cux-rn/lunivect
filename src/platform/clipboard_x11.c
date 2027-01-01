@@ -58,6 +58,7 @@ typedef struct LnvX11Clip_ {
     LnvX11CAtom_ a_clip_mgr;
     LnvX11CAtom_ a_save_targets;
     LnvX11CAtom_ a_prop_save;
+    LnvX11CAtom_ a_prop_ts;
 
     LnvX11ClipItem_ *items;
     uint32_t item_count;
@@ -225,6 +226,8 @@ static bool lnv_x11_clip_serve_one_(LnvX11Clip_ *c, const LnvX11CSelReqEvent_ *r
         if (c->hooks.has_offer != NULL && c->hooks.has_offer(c->p) && c->hooks.provide_atom != NULL) {
             if (!c->p->in_provide) {
                 ok = c->hooks.provide_atom(c->p, target, &bytes, &len, &cap, &out_type, &need_free);
+                /* Wake idle main loop after lazy provide callback (KI-1326). */
+                if (c->p->be != NULL && c->p->be->wake != NULL) c->p->be->wake(c->p);
             }
         } else if (c->owns_eager) {
             const LnvX11ClipItem_ *it = lnv_x11_clip_find_eager_by_atom_(c, target);
@@ -245,6 +248,7 @@ static bool lnv_x11_clip_serve_one_(LnvX11Clip_ *c, const LnvX11CSelReqEvent_ *r
             bool started = lnv_x11c_incr_start_(c->p->allocator, &c->incr_out, c->api, c->dpy, c->a_incr, req, prop,
                                                 out_type, bytes, len, c->max_chunk, lnv_time_now_ns(), send_notify);
             if (need_free && bytes != NULL) lnv_free(c->p->allocator, bytes, cap, 1u);
+            if (started && c->p->be != NULL && c->p->be->wake != NULL) c->p->be->wake(c->p);
             if (!started && send_notify) lnv_x11_clip_send_notify_(c, req, 0ul);
             return started;
         }
@@ -400,7 +404,10 @@ static bool lnv_x11_clip_hook_(void *user, const void *xevent)
         /* It may have waited in the queue since before the last thing we copied, and anybody may send one. */
         if (lnv_x11_clip_we_own_(c)) return false;
         lnv_x11_clip_free_eager_(c);
-        if (c->hooks.on_clear != NULL) c->hooks.on_clear(c->p);
+        if (c->hooks.on_clear != NULL) {
+            c->hooks.on_clear(c->p);
+            if (c->p->be != NULL && c->p->be->wake != NULL) c->p->be->wake(c->p);
+        }
         return false;
     }
 
@@ -484,6 +491,7 @@ static LnvX11Clip_ *lnv_x11_clip_ensure_(LnvPlatform *p)
     c->a_clip_mgr = api->intern_atom(dpy, "CLIPBOARD_MANAGER", 0);
     c->a_save_targets = api->intern_atom(dpy, "SAVE_TARGETS", 0);
     c->a_prop_save = api->intern_atom(dpy, "LNV_CLIP_SAVE", 0);
+    c->a_prop_ts = api->intern_atom(dpy, "LNV_CLIP_TS", 0);
     c->win = lnv_x11c_create_helper_win_(api, dpy, LNV_X11C_PROP_CHANGE_MASK_);
     if (c->win == 0ul || c->a_clip == 0ul || c->a_targets == 0ul || c->a_incr == 0ul) {
         if (c->win != 0ul) (void)api->destroy_window(dpy, c->win);
@@ -493,6 +501,49 @@ static LnvX11Clip_ *lnv_x11_clip_ensure_(LnvPlatform *p)
     p->x11_clip = c;
     lnv_x11_hook_set_(LNV_X11_HOOK_CLIP_, lnv_x11_clip_hook_, c);
     return c;
+}
+
+static int lnv_x11_clip_ts_pred_(void *dpy, LnvX11CEvent_ *ev, char *arg)
+{
+    const LnvX11Clip_ *c = (const LnvX11Clip_ *)(const void *)arg;
+    LNV_UNUSED(dpy);
+    return ev->type == LNV_X11C_PROPERTY_NOTIFY_ &&
+           ev->xproperty.window == c->win &&
+           ev->xproperty.atom == c->a_prop_ts &&
+           ev->xproperty.state == LNV_X11C_PROP_NEW_VALUE_ ? 1 : 0;
+}
+
+/* ICCCM §2.1: obtain the current X server timestamp via a zero-length PropertyNotify round-trip on our
+ * helper window, then pass that server timestamp to XSetSelectionOwner and store it for TIMESTAMP replies (KI-2403 #3).
+ * Uses XSync + XCheckIfEvent instead of SDL_PumpEvents() so clipboard_set_data never pumps unrelated
+ * X11/SDL events (e.g. XFixesSelectionNotify -> SDL_FORMATS) re-entrantly. */
+static unsigned long lnv_x11_clip_server_time_(LnvX11Clip_ *c)
+{
+    static const unsigned char empty = 0u;
+    LnvX11CEvent_ ev;
+    LnvX11ErrorHandlerFn_ prev;
+    bool err;
+    if (c->a_prop_ts == 0ul || c->win == 0ul || c->api->check_if_event == NULL) return LNV_X11C_CURRENT_TIME_;
+    while (c->api->check_if_event(c->dpy, &ev, lnv_x11_clip_ts_pred_, (char *)(void *)c) != 0) {
+    }
+    prev = lnv_x11c_trap_begin_(c->api);
+    (void)c->api->change_property(c->dpy, c->win, c->a_prop_ts, LNV_X11C_XA_INTEGER_, 8,
+                                  LNV_X11C_PROP_REPLACE_, &empty, 0);
+    err = lnv_x11c_trap_end_(c->api, c->dpy, prev);
+    if (!err && c->api->check_if_event(c->dpy, &ev, lnv_x11_clip_ts_pred_, (char *)(void *)c) != 0) {
+        return ev.xproperty.time;
+    }
+    return LNV_X11C_CURRENT_TIME_;
+}
+
+static bool lnv_x11_clip_acquire_(LnvX11Clip_ *c)
+{
+    unsigned long ts = lnv_x11_clip_server_time_(c);
+    (void)c->api->set_selection_owner(c->dpy, c->a_clip, c->win, ts);
+    (void)c->api->sync(c->dpy, 0);
+    if (!lnv_x11_clip_we_own_(c)) return false;
+    c->own_time = ts;
+    return true;
 }
 
 /* Synchronous request on our private window, never stealing CLIPBOARD on timeout (KI-2061). */
@@ -692,9 +743,7 @@ LnvResult lnv_x11_clip_set_data_(LnvPlatform *p, const LnvClipboardItem *items, 
         }
     }
 
-    (void)c->api->set_selection_owner(c->dpy, c->a_clip, c->win, LNV_X11C_CURRENT_TIME_);
-    (void)c->api->sync(c->dpy, 0);
-    if (!lnv_x11_clip_we_own_(c)) {
+    if (!lnv_x11_clip_acquire_(c)) {
         for (i = 0u; i < count; ++i) {
             if (next_items[i].data != NULL) lnv_free(p->allocator, next_items[i].data, next_items[i].size, 1u);
         }
@@ -707,7 +756,6 @@ LnvResult lnv_x11_clip_set_data_(LnvPlatform *p, const LnvClipboardItem *items, 
     c->items = next_items;
     c->item_count = count;
     c->owns_eager = true;
-    c->own_time = (unsigned long)(lnv_time_now_ns() / LNV_NS_PER_MS);
     return LNV_OK;
 }
 
@@ -1006,13 +1054,10 @@ LnvResult lnv_x11_clip_take_owner_(LnvPlatform *p, const char *fn)
 {
     LnvX11Clip_ *c = lnv_x11_clip_ensure_(p);
     if (c == NULL) return lnv_platform_fail_(p, LNV_ERR_IO, "%s: X11 display unavailable", fn);
-    (void)c->api->set_selection_owner(c->dpy, c->a_clip, c->win, LNV_X11C_CURRENT_TIME_);
-    (void)c->api->sync(c->dpy, 0);
-    if (!lnv_x11_clip_we_own_(c)) {
+    if (!lnv_x11_clip_acquire_(c)) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "%s: XSetSelectionOwner failed", fn);
     }
     lnv_x11_clip_free_eager_(c);
-    c->own_time = (unsigned long)(lnv_time_now_ns() / LNV_NS_PER_MS);
     return LNV_OK;
 }
 

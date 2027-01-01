@@ -5375,7 +5375,17 @@ static void test_keep_awake_and_raise_sdl3(void)
     wd.title = "Raise Test";
     LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
 #if defined(__linux__) && !defined(__ANDROID__)
-    LNV_CHECK_EQ_INT(lnv_platform_window_raise(f.p, w, "test-token"), LNV_ERR_NOT_IMPLEMENTED);
+    {
+        LnvPlatformCaps caps;
+        LnvResult rr;
+        lnv_platform_caps(f.p, &caps);
+        rr = lnv_platform_window_raise(f.p, w, "test-token");
+        if (strcmp(caps.video_driver, "x11") == 0) {
+            LNV_CHECK_OK(rr);
+        } else {
+            LNV_CHECK(rr == LNV_OK || rr == LNV_ERR_UNSUPPORTED);
+        }
+    }
     LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, NULL));
 #else
     LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, "test-token"));

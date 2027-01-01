@@ -90,6 +90,10 @@ static uint32_t lnv_uisem_role_(const LnvUi *ui, const LnvUiNode_ *n)
      * LNV_ROLE_TAB_PANEL (RFC-0017 §2.5). */
     if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, NULL)) return LNV_ROLE_LIST_ITEM;
     if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TAB_VIEW, NULL)) return LNV_ROLE_TAB_PANEL;
+    if ((cls == NULL || cls->semantic_role == LNV_ROLE_GENERIC) &&
+        lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TABLE_VIEW, NULL)) {
+        return LNV_ROLE_TABLE_CELL;
+    }
     return cls != NULL ? cls->semantic_role : LNV_ROLE_GENERIC;
 }
 
@@ -265,6 +269,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
 static uint32_t lnv_uisem_hides_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     uint32_t v = LNV_PROP_ACCESSIBLE_HIDDEN_NONE;
+    if (!ui->sem_any_hidden) return LNV_PROP_ACCESSIBLE_HIDDEN_NONE;
     (void)lnv_uisem_enum_prop_(ui, n, LNV_PROP_ACCESSIBLE_HIDDEN, &v);
     return v;
 }
@@ -275,6 +280,10 @@ static const LnvUiNode_ *lnv_uisem_hidden_by_(const LnvUi *ui, const LnvUiNode_ 
 {
     const LnvUiNode_ *by = NULL;
     LnvNode focused = {0u}, passed = {0u};
+    if (!ui->sem_any_hidden) {
+        if (out_focused != NULL) *out_focused = focused;
+        return NULL;
+    }
     while (n != NULL) {
         if (n->self_handle.id == ui->focused_node.id) passed = n->self_handle;
         if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE) {
@@ -291,7 +300,7 @@ static const LnvUiNode_ *lnv_uisem_hidden_by_(const LnvUi *ui, const LnvUiNode_ 
 static bool lnv_uisem_is_there_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     LnvNode focused;
-    if (n->self_handle.id == ui->focused_node.id || (n->flags & LNV_UISEM_WINDOW_ROOT_) != 0u) return true;
+    if (!ui->sem_any_hidden || n->self_handle.id == ui->focused_node.id || (n->flags & LNV_UISEM_WINDOW_ROOT_) != 0u) return true;
     return lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && lnv_uisem_hidden_by_(ui, n, &focused) == NULL;
 }
 
@@ -401,11 +410,11 @@ LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out)
     if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE) return LNV_OK;
     if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && lnv_ui_semantics(ui, top, &sem) == LNV_OK) {
         const bool shows = sem.role == LNV_ROLE_TEXT || sem.role == LNV_ROLE_IMAGE || sem.role == LNV_ROLE_CANVAS || sem.role == LNV_ROLE_GRAPH;
-        if (shows && sem.name != NULL && sem.name[0] != '\0') {
+        if ((shows || sem.role == LNV_ROLE_TABLE_CELL) && sem.name != NULL && sem.name[0] != '\0') {
             if (out->len != 0u) r = lnv_strbuf_append_cstr(out, ", ");
             return r == LNV_OK ? lnv_strbuf_append_cstr(out, sem.name) : r;
         }
-        if (!shows && sem.role != LNV_ROLE_GENERIC) return LNV_OK;
+        if (!shows && sem.role != LNV_ROLE_GENERIC && sem.role != LNV_ROLE_TABLE_CELL) return LNV_OK;
     }
     n = lnv_ui_get_node_(ui, top);
     ch.id = n != NULL ? n->first_child.id : 0u;
@@ -716,6 +725,13 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         }
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
             (void)lnv_w_list_view_row_semantic_info_(ui, lv_parent, id.node, &tmp);
+        }
+        if (n->parent.id != 0u) {
+            const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+            const LnvUiClassEntry_ *pcls = pn != NULL ? lnv_uisem_class_(ui, pn) : NULL;
+            if (pcls != NULL && pcls->child_sem != NULL && pcls->child_sem->info != NULL) {
+                (void)pcls->child_sem->info(ui, pn, id.node, &tmp);
+            }
         }
         if (cls != NULL && cls->resolved_cb.semantic_info != NULL) {
             const LnvUiSemStrings_ was = lnv_uisem_strings_(ui, n, lnv_uisem_role_(ui, n));
@@ -1081,6 +1097,16 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
             r = lnv_w_list_view_row_semantic_action_(ui, lv_parent->self_handle, id.node, action, arg);
             if (r != LNV_ERR_UNSUPPORTED) return r;
+        }
+    }
+    if (n->parent.id != 0u) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+        const LnvUiClassEntry_ *pcls = pn != NULL ? lnv_uisem_class_(ui, pn) : NULL;
+        if (pcls != NULL && pcls->child_sem != NULL && pcls->child_sem->action != NULL) {
+            r = pcls->child_sem->action(ui, pn->self_handle, id.node, action, arg);
+            if (r != LNV_ERR_UNSUPPORTED) return r;
+            n = lnv_ui_get_node_(ui, id.node);
+            if (n == NULL) return LNV_ERR_STALE_HANDLE;
         }
     }
 
@@ -1958,6 +1984,26 @@ void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent)
     lnv_uisem_push_structure_(ui, parent);
 }
 
+/* True if `child` (or a descendant of it) holds keyboard focus inside an accessibleHidden=subtree ancestor
+ * of `parent`, so moving, detaching, or re-rooting `child` changes the semantic children at the outermost
+ * hidden ancestor's semantic parent (KI-2175). */
+bool lnv_uisem_child_had_hidden_focus_(const LnvUi *ui, LnvNode parent, LnvNode child)
+{
+    const LnvUiNode_ *pn, *cn;
+    if (!lnv_uisem_has_observer_(ui) || !ui->sem_any_hidden || ui->focused_node.id == 0u) return false;
+    pn = lnv_ui_get_node_(ui, parent);
+    cn = lnv_ui_get_node_(ui, child);
+    if (pn == NULL || cn == NULL) return false;
+    if ((pn->flags & LNV_UISEM_WINDOW_ROOT_) != 0u || lnv_uisem_hidden_by_(ui, pn, NULL) == NULL) return false;
+    return child.id == ui->focused_node.id || lnv_uisem_focus_in_(ui, cn) != NULL;
+}
+
+void lnv_uisem_notify_structure_forced_(LnvUi *ui, LnvNode parent)
+{
+    if (!lnv_uisem_has_observer_(ui) || lnv_ui_get_node_(ui, parent) == NULL) return;
+    lnv_uisem_push_structure_(ui, parent);
+}
+
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node)
 {
     const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, node) : NULL;
@@ -2057,7 +2103,9 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && old_parent.id != 0u) {
         vp = lnv_ui_node_viewport_(ui, old_parent);
     }
-    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u && lnv_uisem_is_there_(ui, n)) {
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u &&
+        (lnv_uisem_is_there_(ui, n) ||
+         (old_parent.id != 0u && lnv_uisem_child_had_hidden_focus_(ui, old_parent, n->self_handle)))) {
         if (old_parent.id != 0u) {
             sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
         } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
@@ -2115,7 +2163,9 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     ev.str_offset = UINT32_MAX;
     (void)lnv_uisem_push_ev_(ui, &ev);
 
-    if (sem_parent.node.id != 0u) lnv_uisem_notify_structure_(ui, old_parent.id != 0u ? old_parent : sem_parent.node);
+    /* `sem_parent` already bypassed any accessibleHidden=subtree ancestor when `n` was exposed or carried
+     * focus (KI-2175), so push structure change there directly instead of filtering by `old_parent`. */
+    if (sem_parent.node.id != 0u) lnv_uisem_push_structure_(ui, sem_parent.node);
 }
 
 void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,

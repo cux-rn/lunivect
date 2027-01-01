@@ -7,6 +7,7 @@
 #include "clipboard_offer.h"
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
 #  include "x11_internal.h"
+#  include "wayland_internal.h"
 #endif
 
 #include <string.h>
@@ -33,11 +34,22 @@ static bool lnv_clip_is_native_x11_(const LnvPlatform *p)
 #endif
 }
 
-/* Whether reading runs asynchronously (worker thread on Windows/iOS, non-blocking X11 events on X11). */
+/* Whether the clipboard is native Wayland (RFC-0040 PR #7) and not a host or X11. */
+static bool lnv_clip_is_native_wayland_(const LnvPlatform *p)
+{
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    return p->kind != LNV_PLATFORM_BACKEND_HOST && lnv_wl_is_wayland_driver_();
+#else
+    LNV_UNUSED(p);
+    return false;
+#endif
+}
+
+/* Whether reading runs asynchronously (worker thread on Windows/iOS, non-blocking on X11/Wayland). */
 static bool lnv_clip_reads_aside_(const LnvPlatform *p)
 {
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
-    return lnv_clip_is_native_x11_(p);
+    return lnv_clip_is_native_x11_(p) || lnv_clip_is_native_wayland_(p);
 #elif defined(LNV_CLIP_ASIDE_)
     return p->kind != LNV_PLATFORM_BACKEND_HOST;
 #else
@@ -328,6 +340,10 @@ LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataO
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_x11_clip_offer_put_(platform, o, fn);
 #endif
+    } else if (lnv_clip_is_native_wayland_(platform)) {
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        r = lnv_wl_clip_offer_put_(platform, o, fn);
+#endif
     } else {
         r = lnv_clip_offer_now_(platform, o, fn);
         if (r == LNV_OK) {
@@ -455,7 +471,13 @@ static void lnv_clip_reads_pump_(LnvPlatform *p)
     const uint64_t end = reads->next_id;                   /* what `fn` starts is for the next time */
     LnvClipRead_ *read;
 #if defined(LNV_CLIP_ASIDE_)
-    if (reads->reader != NULL) lnv_clip_aside_take_(p, reads);
+    if (reads->reader != NULL) {
+#  if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        if (lnv_clip_is_native_wayland_(p)) lnv_wl_clip_aside_take_(p, reads);
+        else
+#  endif
+        lnv_clip_aside_take_(p, reads);
+    }
 #endif
     for (read = reads->first; read != NULL; read = reads->first) {
         while (read != NULL && !(read->id < end && (read->cancelled || !lnv_clip_reads_aside_(p)))) read = read->next;
@@ -469,7 +491,13 @@ static void lnv_clip_reads_end_(LnvPlatform *p)
     LnvClipReads_ *reads = p->clip_reads;
     reads->closing = true;
 #if defined(LNV_CLIP_ASIDE_)
-    if (reads->reader != NULL) lnv_clip_aside_end_(reads);
+    if (reads->reader != NULL) {
+#  if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        if (lnv_clip_is_native_wayland_(p)) lnv_wl_clip_aside_end_(reads);
+        else
+#  endif
+        lnv_clip_aside_end_(reads);
+    }
 #endif
     while (reads->first != NULL) lnv_clip_read_done_(p, reads->first, LNV_ERR_CANCELLED, NULL, NULL, 0u);
     lnv_free(p->allocator, reads, sizeof(*reads), LNV_ALIGNOF(LnvClipReads_));
@@ -522,6 +550,10 @@ LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *t
 #endif
 #if defined(LNV_CLIP_ASIDE_)
     if (lnv_clip_reads_aside_(platform)) {
+#  if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        if (lnv_clip_is_native_wayland_(platform)) r = lnv_wl_clip_aside_start_(platform, reads, read);
+        else
+#  endif
         r = lnv_clip_aside_start_(platform, reads, read);
         if (r != LNV_OK) {
             lnv_free(platform->allocator, read, sizeof(*read), LNV_ALIGNOF(LnvClipRead_));
@@ -552,7 +584,13 @@ LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t rea
     if (read == NULL || read->cancelled) return LNV_ERR_NOT_FOUND;   /* not worth a line in the log: it can end at any time */
     read->cancelled = true;
 #if defined(LNV_CLIP_ASIDE_)
-    if (platform->clip_reads->reader != NULL) lnv_clip_aside_forget_(platform->clip_reads, read_id);
+    if (platform->clip_reads->reader != NULL) {
+#  if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        if (lnv_clip_is_native_wayland_(platform)) lnv_wl_clip_aside_forget_(platform->clip_reads, read_id);
+        else
+#  endif
+        lnv_clip_aside_forget_(platform->clip_reads, read_id);
+    }
 #endif
     platform->be->wake(platform);
     return LNV_OK;

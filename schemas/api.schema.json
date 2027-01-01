@@ -24940,6 +24940,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_SEM_FLAG_CHECKABLE",
+          "header": "lunivect/ui.h",
+          "value": "0x20u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_SEM_EVENT_FOCUS_CHANGED",
           "header": "lunivect/ui.h",
           "value": "1u",

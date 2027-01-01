@@ -783,8 +783,18 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | Windows | 自己的 `IDropTarget`，关掉 SDL 的（`SDL_SetEventEnabled(SDL_EVENT_DROP_FILE / DROP_TEXT, false)`）。COM 的写法沿用 `drag_out_win32.c` | `CF_HDROP` 的偏移和结尾、`HTML Format` 的偏移、`HGLOBAL` 的实际大小、非法 UTF-16 |
 | macOS | 在内容视图上盖一个点不到的子视图（`hitTest:` 返回空）并登记类型，系统就问它，不再问 SDL 的窗口（`drop_in_cocoa.m`）。类是运行时造的：写在源文件里的 Objective-C 类会进每一个程序 | 类型数量和长度、URL 指向的位置 |
 | X11 | 用现有的事件钩子先于 SDL 处理 `Xdnd*` 消息。和对外拖放共用 INCR 与超时代码 | 窗口随时消失、类型列表过长、`XdndTypeList` 不是 `ATOM`、伪造的 `ClientMessage`、INCR 声称的大小 |
-| Wayland | 扩展 `drag_out_wayland.c` 自己的 `wl_data_device`：它已经收到全部外来的 `offer`，现在只用来认自己的拖动 | 对端不关管道、类型过多；SDL 那一份 `wl_data_device` 也会答复，每次移动都要在它之后再答一次（现有做法） |
+| Wayland | 复用 `drag_out_wayland.c` 自己的 `wl_data_device`（平时在默认队列，悬停期间切到平台线程的悬停队列，确保先于 SDL 分派并在 `drop` 回调内当场发 `receive`） | 对端不关管道、类型过多、来源中途取消、放下后再来消息；SDL 那一份 `wl_data_device` 也会答复或销毁自己的 `offer` |
 | 宿主后端 | 宿主直接调用 `lnv_ui_drop_input`（§6.5） | 宿主负责，上限照样检查 |
+
+**Wayland 三类桌面的多 `wl_data_device` 行为与我们的分派次序（2027-01-01 补）**：因为 SDL 已经创建了一份 `wl_data_device`，剪贴板或拖放打开后本进程会有两份 `wl_data_device`，三类桌面合成器的行为不同：
+
+1. **只发给最新一份（GNOME / Weston）**：我们的 `wl_data_device` 建得比 SDL 晚，因此 SDL 收不到拖放。未装 `set_drop_handler` 但剪贴板持有 `wl_data_device` 时，我们关掉 SDL 的 `DROP` 事件，复用同一套悬停与读取代码自己发旧的 `LNV_EVENT_DROP_BEGIN / POSITION / FILE / TEXT / COMPLETE`（只认 `text/uri-list` 与文字、只答 `COPY`）；从未用过剪贴板的程序仍完全由 SDL 处理。
+2. **每份都发，新的在前，不调 `finish` 就销毁会取消来源（wlroots / sway 等）**：SDL 在放下时销毁它那份 `offer` 而不调 `finish`，会导致合成器取消整个来源。
+3. **每份都发，旧的在前，放下后销毁会向来源发 `dnd_finished`（KDE 等）**：SDL 先收到 `drop` 并销毁它那份 `offer`，来源收到 `dnd_finished` 后多半立即释放；若我们的 `receive` 晚于 SDL 发出，数据就会丢失。
+
+因此，平时除对外拖出外的所有 Wayland 代理（含 `wl_data_device`、`wl_data_offer`、剪贴板 `wl_data_source`）均在连接的默认队列上由平台线程随 SDL 事件循环一起分派（空闲时不多线程、不多醒）；进入拖动悬停（`enter` 到 `leave`/`drop` 处理完）时，把 `wl_data_device` 和该 `offer` 切到平台线程私有的悬停队列，事件循环先读并分派悬停队列、再跑 `SDL_PollEvent`，并在 `drop` 回调内当场发 `wl_data_offer.receive` 与 `flush`。这样无论合成器先发给旧设备还是新设备，我们的 `receive` 总先于 SDL 销毁它的 `offer` 到达合成器；退出悬停后切回默认队列并将悬停队列分派到空。来源被取消后，若已读到完整数据仍算成功，若读到 0 字节且来源已消失则按 `LNV_ERR_IO` 报告。
+
+合成器定的是“移动”、应用放下时却答了“复制”，我们销毁 `offer` 而不调 `finish`：来源会当作取消，什么都不删。放下的位置用松手前最后一次移动的位置，哪怕那次移动和 `drop` 是一起读到的。别的程序拖文字过来时按住 Shift 还不会变成“移动”（KI-2405）。
 
 别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 也是，那里没有告诉来源“不要删”的办法。文字、图片没有这个问题：答复来源之前内容已经在手里。
 
@@ -990,9 +1000,9 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 - **剪贴板历史、远程桌面**这类程序会在复制之后马上把常见格式都读一遍，那时延迟提供省不了时间（Win+V 读哪些格式，没有核实）。
 - **X11 不再经过 SDL**：用 `drag_out_x11.c` 的选区收发代码处理 `CLIPBOARD`，§1 的两个问题（清空别人的剪贴板、大数据不分段）随之消失。Wayland 同理。
 
-**2026-12-26 补（第 1 个 PR） / 2027-01-01 补（第 6 个 PR，X11）**：
+**2026-12-26 补（第 1 个 PR） / 2027-01-01 补（第 6、7 个 PR，X11 & Wayland）**：
 
-- **Wayland 现在仍是立即生成**（macOS 从 2027-01-01 起按需），走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 Wayland 返回 `LNV_ERR_UNSUPPORTED`。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。Wayland 那一行是第 8 个 PR 的目标。
+- **macOS 从 2027-01-01 起按需生成**；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 macOS 没有要做的事。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。**Wayland 已在第 7 个 PR 中按上表实现**：不再经过 SDL3，除对外拖出（`wl_data_source` 及其写任务留在私有队列和后台线程）外，全部代理与剪贴板/拖入均在平台线程的默认队列上随 SDL 事件循环分派（`set_selection` 往返用平台线程单独队列、拖入悬停用平台线程悬停队列，空闲时不多线程不多醒）；自有 `wl_data_source`/`wl_data_offer` 支持按需生成、真实输入序号与焦点校验（无焦点或被合成器拒绝返回 `LNV_ERR_PRECONDITION`，无 seat/ddm 返回 `LNV_ERR_UNSUPPORTED`）、非阻塞写（放大管道缓冲、防 `SIGPIPE`）与非阻塞读（5 秒空闲 / 30 秒总超时 / 64 MiB 上限 / 1 字节滴水防护）、`flush` 返回 `LNV_ERR_UNSUPPORTED`，以及入站拖放（悬停队列先于 SDL 发出 `receive`、放下后按合成器最终 `dnd_action` 给 `proposed`、外部文件禁 `MOVE`、零协议错误；用过剪贴板但未装处理器时由同一套代码发旧 `LNV_EVENT_DROP_*`，从未用过剪贴板时仍全交 SDL）。上表其余一行（macOS）是第 8 个 PR 的目标。
 - **Windows 上等着打开剪贴板时要继续回答别的程序**。占着剪贴板的程序可能正在等我们生成内容：只睡眠的话两边互相等，实测 1.5 秒打不开；等的时候放行别的线程发来的消息，156 ms 就好了。
 - **读的线程要有自己的窗口。** `OpenClipboard(NULL)` 时，两个都不带窗口的程序不会互相挡住，后来的会把剪贴板抢走，前一个读到一半就失败（实测）。
 - **读的线程不用平台的任何东西**，销毁平台时也不等它：对方不回答时它要卡 30 秒。
@@ -1222,6 +1232,8 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 | 没有打开的程序（`hello-ui`） | 1 KB | 1.7 KB。新代码是 4.1 KB：列表 1.3、表格 0.9（松开时才变单选，没有键时选择跟着行走）、事件 0.6、两个属性的登记 0.4、读屏 0.3（问完控件后重新查，KI-2082）等；同时把内置控件的回调表在空的地方截断，省下 2.3 KB |
 | 打开之后，已经自己用 `lnv_ui_start_drag` 的程序 | 10 KB | 29 KB：`ui_reorder.c` 15.1，列表 4.2，表格 3.6，多行预览 1.8，投放 1.1，读屏 0.9，会话 0.8，事件 0.7，其余是展开信息和小处 |
 | 打开之后，没有用过 `lnv_ui_start_drag` 的程序 | — | 35 KB：列表自己会开始拖动，所以上一行之外再带进内容打包和 `lnv_ui_start_drag` |
+
+**第 7 个 PR（Wayland）的实测与新上限**（2027-01-01，Linux x64 GCC Release `-O3`）：初版实测 `hello-ui` 增 +22.9 KiB（`text` +23.1 KiB；含 `clipboard_wayland.c.o` 15.6 KiB 与共用核心增量，经 `check_drag_zero_link` 验证未链接 `clipboard_offer_wayland.c.o` 7.2 KiB 与 `drop_in_wayland.c.o` 9.2 KiB），启用拖放的 `lunivect-player-demo` 增 +35.7 KiB（`text` +33.0 KiB）。架构师 2027-01-01 接受这两项作为 Wayland 新上限（+22.9 KiB / +35.7 KiB，用过剪贴板后的旧 `LNV_EVENT_DROP_*` 回退另给至多 +3 KiB）。
 
 打开之后超出的原因：预算只算了插入线、多选、键盘和播报。实际最大的几块是应用在回调里改数据时跟着走（区间、落点、按键找回、重问）、落点的几何（网格、横向、从右到左、`both`）、请委托生成预览的行并在各种时候收回。这些是 §5.3 要求的行为，没有为体积去掉检查。只用列表的程序也会带进表格的那 3.6 KB，反过来一样；要省掉就得把函数表挂在控件类上，那样没有打开的程序会多 7 KB。
 

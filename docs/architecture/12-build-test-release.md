@@ -152,7 +152,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | Runner | 配置 | GPU |
 |---|---|---|
 | Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe（Vulkan，注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`） |
-| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
+| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz。写代码时只想跑几组测试（含窗口测试，也能在 ASan、TSan 下跑），手动运行 `linux.yml`，几分钟出结果，用法在文件开头 | lavapipe |
 | macOS arm64 | `macos.yml`：AppleClang Debug、Release，MSL 编译。**不在 PR 上运行**：每周在 `main` 上跑一次；改到 macOS 代码的分支、每个大进度之后和发布之前手动运行 `gh workflow run macos.yml --ref <分支>`（`docs/decisions/2026-12-23-macos-not-on-pull-requests.md`） | Metal（Apple Paravirtual device） |
 | Windows ARM64 | `windows-arm.yml`，在 `windows-11-arm` 上：MSVC Release、MSVC Debug、clang-cl 三种每周整套；大进度之后手动 `gh workflow run windows-arm.yml --ref <分支>`（只有 MSVC Release），`-f builds=all` 是三种。只跑几组：`-f some="lnv_audio_tests audio.clock."`，`-f times=300` 连跑 300 遍 | WARP（D3D11、D3D12）。没有 Vulkan 驱动 |
 | 长稳 | `soak.yml`（`tests/soak/`）：每周 Windows、Linux、macOS 各 4 分钟；一小时以上手动 `-f minutes=90` | 软件渲染；macOS 是虚拟的 Apple GPU |

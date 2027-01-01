@@ -240,6 +240,178 @@ static void test_vulkan_swapchain(void)
     render_fx_destroy(&f, __LINE__);
     DestroyWindow(hwnd);
 }
+
+void lnv_vk_set_acquire_hook_for_test_(LnvGpuDevice *device, bool disable_present_wait,
+                                       PFN_vkAcquireNextImageKHR hook,
+                                       PFN_vkAcquireNextImageKHR *out_orig);
+
+typedef struct VkAcquireHookState_ {
+    PFN_vkAcquireNextImageKHR orig;
+    uint32_t calls;
+    uint64_t last_timeout;
+    bool inject_once;
+    VkResult inject_result;
+    bool force_suboptimal_once;
+} VkAcquireHookState_;
+
+static VkAcquireHookState_ g_vk_acq_hook_;
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vk_acquire_hook_(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                                                            VkSemaphore semaphore, VkFence fence, uint32_t *pImageIndex)
+{
+    VkResult vr;
+    g_vk_acq_hook_.calls++;
+    g_vk_acq_hook_.last_timeout = timeout;
+    if (g_vk_acq_hook_.inject_once) {
+        g_vk_acq_hook_.inject_once = false;
+        return g_vk_acq_hook_.inject_result;
+    }
+    vr = g_vk_acq_hook_.orig(device, swapchain, timeout, semaphore, fence, pImageIndex);
+    if (vr == VK_SUCCESS && g_vk_acq_hook_.force_suboptimal_once) {
+        g_vk_acq_hook_.force_suboptimal_once = false;
+        return VK_SUBOPTIMAL_KHR;
+    }
+    return vr;
+}
+
+static void test_vulkan_ki2162_swapchain_wait_no_present_wait(void)
+{
+    RenderFx f;
+    HWND hwnd;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+    LnvGpuTextureDesc td;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    RECT r;
+
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    if (test_vulkan_skip_presentation()) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    memset(&g_vk_acq_hook_, 0, sizeof(g_vk_acq_hook_));
+    lnv_vk_set_acquire_hook_for_test_(f.dev, true, test_vk_acquire_hook_, &g_vk_acq_hook_.orig);
+    LNV_REQUIRE(g_vk_acq_hook_.orig != NULL);
+
+    hwnd = test_window(256, 192);
+    LNV_REQUIRE(hwnd != NULL);
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = hwnd;
+    sd.width = 256u;
+    sd.height = 192u;
+    sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+    sd.present_mode = LNV_GPU_PRESENT_FIFO;
+    sd.debug_name = "vulkan ki2162";
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+
+    /* 1. Busy swapchain with timeout 0 must return LNV_ERR_TIMEOUT without blocking. */
+    g_vk_acq_hook_.calls = 0u;
+    g_vk_acq_hook_.last_timeout = UINT64_MAX;
+    g_vk_acq_hook_.inject_once = true;
+    g_vk_acq_hook_.inject_result = VK_NOT_READY;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_wait(sc, 0), LNV_ERR_TIMEOUT);
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.last_timeout, 0u);
+
+    g_vk_acq_hook_.inject_once = true;
+    g_vk_acq_hook_.inject_result = VK_TIMEOUT;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_wait(sc, 0), LNV_ERR_TIMEOUT);
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 2u);
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.last_timeout, 0u);
+
+    /* 2. Ready image is stashed by swapchain_wait(0), idempotent on repeat wait, and consumed by acquire. */
+    g_vk_acq_hook_.calls = 0u;
+    g_vk_acq_hook_.last_timeout = UINT64_MAX;
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.last_timeout, 0u);
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = back;
+    att.clear[2] = 0.75f;
+    att.clear[3] = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    /* 3. VK_SUBOPTIMAL_KHR during wait keeps the stashed image usable for this acquire and recreates on the next frame. */
+    g_vk_acq_hook_.calls = 0u;
+    g_vk_acq_hook_.force_suboptimal_once = true;
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 16000000));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.last_timeout, 16000000u);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    /* Next wait sees needs_recreate set by acquire's suboptimal handling, so acquire rebuilds and acquires. */
+    g_vk_acq_hook_.calls = 0u;
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 0u);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    /* 4. Stash followed by resize discards the stashed image and acquires from the rebuilt swapchain. */
+    g_vk_acq_hook_.calls = 0u;
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    r.left = 0;
+    r.top = 0;
+    r.right = 160;
+    r.bottom = 120;
+    (void)AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    (void)SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+    LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 160u, 120u));
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 2u);
+    LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, back, &td));
+    LNV_CHECK_EQ_U64(td.width, 160u);
+    LNV_CHECK_EQ_U64(td.height, 120u);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    /* 5. OUT_OF_DATE during wait marks needs_recreate and returns LNV_OK so acquire rebuilds. */
+    g_vk_acq_hook_.calls = 0u;
+    g_vk_acq_hook_.inject_once = true;
+    g_vk_acq_hook_.inject_result = VK_ERROR_OUT_OF_DATE_KHR;
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 1u);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.calls, 2u);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    /* 6. Stashing an image and destroying the swapchain without acquiring cleans up without validation errors. */
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, -1));
+    LNV_CHECK_EQ_U64(g_vk_acq_hook_.last_timeout, UINT64_MAX);
+    lnv_vk_set_acquire_hook_for_test_(f.dev, false, g_vk_acq_hook_.orig, NULL);
+    lnv_gpu_swapchain_destroy(sc);
+    render_fx_destroy(&f, __LINE__);
+    DestroyWindow(hwnd);
+}
 #endif
 
 /* ---- embed_vulkan: Lunivect records into a host's command buffer (05-context §4.1) ------------------------- */
@@ -1413,6 +1585,7 @@ LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.recover", test_vulkan_recover},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},
+    {"gpu.vulkan.ki2162_swapchain_wait_no_present_wait", test_vulkan_ki2162_swapchain_wait_no_present_wait},
 #endif
     {"gpu.vulkan.embed_vulkan", test_vulkan_embed},
     {"gpu.vulkan.ahb_plane", test_vulkan_ahb_plane},

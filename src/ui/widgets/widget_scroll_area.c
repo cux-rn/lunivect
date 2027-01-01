@@ -313,7 +313,7 @@ static void lnv_uiarea_go_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, const L
         if (!st->goal_follows) st->goal[a] = to[a];
     }
     if (stays) return;
-    if (animate && lnv_uiscroll_to_(ui, node, lnv_vec2((float)(to[0] - s->pos[0]), (float)(to[1] - s->pos[1])), true)) {
+    if (animate && lnv_uiscroll_to_(ui, node, to[0] - s->pos[0], to[1] - s->pos[1], true)) {
         for (a = 0; a < 2; ++a) {
             if (st->goal_follows) st->goal[a] = to[a];
         }

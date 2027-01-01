@@ -24,14 +24,49 @@
 #define LNV_X11_MOD1_MASK_    0x08u
 #define LNV_X11_MOD2_MASK_    0x10u
 #define LNV_X11_MOD4_MASK_    0x40u
-#define LNV_X11_BAD_ACCESS_   10
-#define LNV_X11_FOCUS_IN_     9
-#define LNV_X11_FOCUS_OUT_    10
+#define LNV_X11_BAD_ACCESS_       10
+#define LNV_X11_FOCUS_IN_         9
+#define LNV_X11_FOCUS_OUT_        10
+#define LNV_X11_GENERIC_EVENT_    35
+#define LNV_XI_ALL_DEVICES_       0
+#define LNV_XI_ALL_MASTER_DEVS_   1
+#define LNV_XI_RAW_KEY_RELEASE_   14
 
 typedef struct LnvX11ModifierKeymap_ {
     int max_keypermod;
     unsigned char *modifiermap;      /* 8 rows of max_keypermod keycodes: Shift, Lock, Control, Mod1 to Mod5 */
 } LnvX11ModifierKeymap_;
+
+typedef struct LnvX11HkXIEventMask_ {
+    int deviceid;
+    int mask_len;
+    unsigned char *mask;
+} LnvX11HkXIEventMask_;
+
+typedef struct LnvX11HkGenericCookie_ {
+    int type;
+    unsigned long serial;
+    int send_event;
+    void *display;
+    int extension;
+    int evtype;
+    unsigned int cookie;
+    void *data;
+} LnvX11HkGenericCookie_;
+
+typedef struct LnvX11HkXIRawEvent_ {
+    int type;
+    unsigned long serial;
+    int send_event;
+    void *display;
+    int extension;
+    int evtype;
+    unsigned long time;
+    int deviceid;
+    int sourceid;
+    int detail;
+    int flags;
+} LnvX11HkXIRawEvent_;
 
 typedef struct LnvX11HotkeyApi_ {
     int (*screen_count)(void *dpy);
@@ -44,7 +79,15 @@ typedef struct LnvX11HotkeyApi_ {
     LnvX11ModifierKeymap_ *(*get_modifier_mapping)(void *dpy);
     int (*free_modifier_map)(LnvX11ModifierKeymap_ *map);
     int (*repeat_rate)(void *dpy, unsigned int device, unsigned int *out_delay_ms, unsigned int *out_interval_ms);
+    int (*query_extension)(void *dpy, const char *name, int *major_opcode, int *first_event, int *first_error);
+    int (*xfree)(void *data);
 } LnvX11HotkeyApi_;
+
+typedef struct LnvX11HotkeyXiApi_ {
+    int (*query_version)(void *dpy, int *major, int *minor);
+    int (*select_events)(void *dpy, LnvX11Xid_ win, LnvX11HkXIEventMask_ *masks, int num_masks);
+    LnvX11HkXIEventMask_ *(*get_selected_events)(void *dpy, LnvX11Xid_ win, int *num_masks_return);
+} LnvX11HotkeyXiApi_;
 
 typedef struct LnvX11FocusEvent_ {
     int type;
@@ -59,18 +102,26 @@ typedef struct LnvX11FocusEvent_ {
 typedef struct LnvX11Hotkeys_ {
     LnvPlatform *p;
     LnvX11HotkeyApi_ api;
+    LnvX11HotkeyXiApi_ xi;
     void *dpy;
+    int xi_opcode;
+    bool xi2_active;
+    uint64_t xi_screens_added;       /* bit s = we added XI_RawKeyRelease on screen s root */
     unsigned int num_mask, alt_mask, super_mask;   /* which of Mod1 to Mod5 they are; `num_mask` is 0 if there is no such key */
     uint32_t count;
     struct {
         uint32_t serial, code;
         unsigned int mods, num_mask; /* `num_mask` as it was then: the keyboard can get another one */
         unsigned int pressed_ms;     /* when it came last, by the clock of the server */
-        bool down;                   /* pressed, and no release seen */
+        bool down;                   /* physically pressed and no release seen yet */
+        bool swallow_release;        /* next core KeyRelease for this key belongs to our swallowed press */
         bool repeats;                /* it came more than once since */
-        bool unsure;                 /* the release may have gone to another program */
+        bool unsure;                 /* fallback only (no XI2): core KeyRelease may have gone to another program */
     } grabs[LNV_HOTKEYS_MAX];
 } LnvX11Hotkeys_;
+
+static bool lnv_x11_hotkeys_disable_xi2_;
+void lnv_x11_hotkeys_disable_xi2_for_test_(bool disable) { lnv_x11_hotkeys_disable_xi2_ = disable; }
 
 static LnvAtomicU32 lnv_x11_hotkeys_error_;     /* the first error code since it was set to 0 */
 static LnvAtomicPtr lnv_x11_hotkeys_trap_dpy_;
@@ -189,30 +240,44 @@ static void lnv_x11_hotkeys_each_(const LnvX11Hotkeys_ *h, uint32_t code, unsign
     }
 }
 
-static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods)
+static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_trap_begin_(const LnvX11Hotkeys_ *h)
 {
-    LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
-    const unsigned int m = ((mods & LNV_MOD_SHIFT) != 0u ? LNV_X11_SHIFT_MASK_ : 0u) | ((mods & LNV_MOD_CTRL) != 0u ? LNV_X11_CONTROL_MASK_ : 0u) |
-                           ((mods & LNV_MOD_ALT) != 0u ? h->alt_mask : 0u) | ((mods & LNV_MOD_SUPER) != 0u ? h->super_mask : 0u);
     LnvX11ErrorHandlerFn_ before;
-    int error;
     (void)h->api.sync(h->dpy, 0);                          /* errors of others are not ours */
     lnv_atomic_store_u32(&lnv_x11_hotkeys_error_, 0u, LNV_ORDER_RELAXED);
     before = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
     /* It is there already if another thread has put back what it found while we were here: never call ourselves. */
     if (before != lnv_x11_hotkeys_trap_) lnv_x11_hotkeys_store_before_(before);
     lnv_atomic_store_ptr(&lnv_x11_hotkeys_trap_dpy_, h->dpy, LNV_ORDER_RELEASE);
-    lnv_x11_hotkeys_each_(h, code, m, h->num_mask, true);
+    return before;
+}
+
+static int lnv_x11_hotkeys_trap_take_(const LnvX11Hotkeys_ *h)
+{
     (void)h->api.sync(h->dpy, 0);
-    error = (int)lnv_atomic_load_u32(&lnv_x11_hotkeys_error_, LNV_ORDER_ACQUIRE);
-    if (error != 0) lnv_x11_hotkeys_each_(h, code, m, h->num_mask, false);   /* all or nothing: with Caps Lock it would work, without it not */
-    (void)h->api.sync(h->dpy, 0);
+    return (int)lnv_atomic_exchange_u32(&lnv_x11_hotkeys_error_, 0u, LNV_ORDER_ACQ_REL);
+}
+
+static void lnv_x11_hotkeys_trap_end_(const LnvX11Hotkeys_ *h, LnvX11ErrorHandlerFn_ before)
+{
+    const LnvX11ErrorHandlerFn_ prev = lnv_x11_hotkeys_load_before_();
     /* Clear trap_dpy before restoring so that if our trap stays chained, every future error forwards to `before`. */
     lnv_atomic_store_ptr(&lnv_x11_hotkeys_trap_dpy_, NULL, LNV_ORDER_RELEASE);
-    {
-        const LnvX11ErrorHandlerFn_ prev = lnv_x11_hotkeys_load_before_();
-        (void)h->api.set_error_handler(prev != NULL ? prev : before);
-    }
+    (void)h->api.set_error_handler(prev != NULL ? prev : before);
+}
+
+static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods)
+{
+    LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
+    const unsigned int m = ((mods & LNV_MOD_SHIFT) != 0u ? LNV_X11_SHIFT_MASK_ : 0u) | ((mods & LNV_MOD_CTRL) != 0u ? LNV_X11_CONTROL_MASK_ : 0u) |
+                           ((mods & LNV_MOD_ALT) != 0u ? h->alt_mask : 0u) | ((mods & LNV_MOD_SUPER) != 0u ? h->super_mask : 0u);
+    const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_trap_begin_(h);
+    int error;
+    lnv_x11_hotkeys_each_(h, code, m, h->num_mask, true);
+    error = lnv_x11_hotkeys_trap_take_(h);
+    if (error != 0) lnv_x11_hotkeys_each_(h, code, m, h->num_mask, false);   /* all or nothing: with Caps Lock it would work, without it not */
+    (void)h->api.sync(h->dpy, 0);
+    lnv_x11_hotkeys_trap_end_(h, before);
     if (error == LNV_X11_BAD_ACCESS_) return LNV_ERR_ALREADY_EXISTS;
     if (error != 0) {
         LNV_LOG_WARNF(h->p->ctx, "platform", "XGrabKey failed with X11 error %d", error);
@@ -263,9 +328,29 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
     unsigned int mods;
     uint32_t i;
     bool ours = false;
+    if (h->xi2_active && ev->type == LNV_X11_GENERIC_EVENT_) {
+        /* SDL3 calls XGetEventData before the event hook and XFreeEventData after, so cookie->data is already populated.
+         * Raw releases are unaffected by grabs or focus changes and never fire for XKB auto-repeat. */
+        const LnvX11HkGenericCookie_ *const ck = (const LnvX11HkGenericCookie_ *)xevent;
+        if (ck->extension == h->xi_opcode && ck->evtype == LNV_XI_RAW_KEY_RELEASE_ && ck->data != NULL) {
+            const LnvX11HkXIRawEvent_ *const raw = (const LnvX11HkXIRawEvent_ *)ck->data;
+            for (i = 0u; i < h->count; ++i) {
+                if (h->grabs[i].code == (uint32_t)raw->detail) {
+                    /* Keep swallow_release intact: when our window owns the grab, XI_RawKeyRelease precedes core KeyRelease. */
+                    h->grabs[i].down = false;
+                    h->grabs[i].unsure = false;
+                }
+            }
+        }
+        return true;
+    }
     if (ev->type == LNV_X11_FOCUS_IN_ || ev->type == LNV_X11_FOCUS_OUT_) {
         const int mode = ((const LnvX11FocusEvent_ *)xevent)->mode;
-        for (i = 0u; i < h->count && mode != 1 && mode != 2; ++i) h->grabs[i].unsure = h->grabs[i].down;
+        for (i = 0u; i < h->count && mode != 1 && mode != 2; ++i) {
+            /* FocusOut sends any pending release to the other window; FocusIn keeps swallowing only while the key is still held. */
+            h->grabs[i].swallow_release = (ev->type == LNV_X11_FOCUS_IN_) && h->grabs[i].down;
+            if (!h->xi2_active) h->grabs[i].unsure = h->grabs[i].down;
+        }
         return true;
     }
     if (ev->type != LNV_X11_KEY_PRESS_ && ev->type != LNV_X11_KEY_RELEASE_) return true;
@@ -273,8 +358,10 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
     for (i = 0u; i < h->count; ++i) {
         if (h->grabs[i].code != ev->keycode) continue;
         if (ev->type == LNV_X11_KEY_RELEASE_) {            /* the user may have let go of Ctrl before */
-            ours = ours || h->grabs[i].down;
+            ours = ours || h->grabs[i].swallow_release;
+            h->grabs[i].swallow_release = false;
             h->grabs[i].down = false;
+            h->grabs[i].unsure = false;
         } else if (h->grabs[i].mods == mods) {
             const unsigned int now_ms = (unsigned int)ev->time;
             ours = true;
@@ -284,20 +371,140 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
                 (void)lnv_hotkeys_pressed_(h->p, h->grabs[i].serial);
             }
             h->grabs[i].down = true;
+            h->grabs[i].swallow_release = true;
             h->grabs[i].pressed_ms = now_ms;
         } else {
             /* A new press of this key with non-matching modifiers proves any earlier hotkey release was lost. */
             h->grabs[i].down = false;
+            h->grabs[i].swallow_release = false;
             h->grabs[i].unsure = false;
         }
     }
     return !ours;
 }
 
+static bool lnv_x11_hotkeys_xi2_bit_(const LnvX11HkXIEventMask_ *m, int ev)
+{
+    const int byte = ev >> 3;
+    return m->mask != NULL && m->mask_len > byte && (m->mask[byte] & (unsigned char)(1u << (ev & 7))) != 0u;
+}
+
+/* Merge or remove only our XI_RawKeyRelease bit on `root` without clobbering SDL3's own root-window XI2 masks. */
+static bool lnv_x11_hotkeys_xi2_set_mask_(const LnvX11Hotkeys_ *h, LnvX11Xid_ root, bool add, bool *out_changed)
+{
+    int nmasks = 0, i, len = 0;
+    LnvX11HkXIEventMask_ *const masks = h->xi.get_selected_events(h->dpy, root, &nmasks);
+    const LnvX11HkXIEventMask_ *master = NULL;
+    unsigned char buf[64];
+    LnvX11HkXIEventMask_ em;
+    *out_changed = false;
+    if (masks != NULL) {
+        for (i = 0; i < nmasks; ++i) {
+            if (add && (masks[i].deviceid == LNV_XI_ALL_MASTER_DEVS_ || masks[i].deviceid == LNV_XI_ALL_DEVICES_) &&
+                lnv_x11_hotkeys_xi2_bit_(&masks[i], LNV_XI_RAW_KEY_RELEASE_)) {
+                (void)h->api.xfree(masks);
+                return true;
+            }
+            if (masks[i].deviceid == LNV_XI_ALL_MASTER_DEVS_) master = &masks[i];
+        }
+    }
+    memset(buf, 0, sizeof(buf));
+    if (master != NULL && master->mask != NULL && master->mask_len > 0) {
+        if (master->mask_len > (int)sizeof(buf)) {
+            (void)h->api.xfree(masks);
+            return false;
+        }
+        memcpy(buf, master->mask, (size_t)master->mask_len);
+        len = master->mask_len;
+    }
+    if (masks != NULL) (void)h->api.xfree(masks);
+    if (add) {
+        if (len < 4) len = 4;
+        buf[LNV_XI_RAW_KEY_RELEASE_ >> 3] |= (unsigned char)(1u << (LNV_XI_RAW_KEY_RELEASE_ & 7));
+    } else {
+        if (len <= (LNV_XI_RAW_KEY_RELEASE_ >> 3)) return true;
+        buf[LNV_XI_RAW_KEY_RELEASE_ >> 3] &= (unsigned char)~(1u << (LNV_XI_RAW_KEY_RELEASE_ & 7));
+    }
+    em.deviceid = LNV_XI_ALL_MASTER_DEVS_;
+    em.mask_len = len;
+    em.mask = buf;
+    (void)h->xi.select_events(h->dpy, root, &em, 1);
+    *out_changed = true;
+    return true;
+}
+
+static void lnv_x11_hotkeys_xi2_unselect_(LnvX11Hotkeys_ *h)
+{
+    const int screens = h->api.screen_count(h->dpy);
+    int s;
+    for (s = 0; s < screens && s < 64; ++s) {
+        if ((h->xi_screens_added & (1ull << (unsigned)s)) != 0ull) {
+            bool ignored = false;
+            (void)lnv_x11_hotkeys_xi2_set_mask_(h, h->api.root_window(h->dpy, s), false, &ignored);
+        }
+    }
+    h->xi_screens_added = 0ull;
+}
+
+static bool lnv_x11_hotkeys_symbol_(void *lib, const char *name, void *out);
+
+static void lnv_x11_hotkeys_xi2_init_(LnvX11Hotkeys_ *h)
+{
+    int opcode = 0, xi_ev = 0, xi_err = 0, screens, s, nmasks = 0;
+    void *lib_xi;
+    LnvX11ErrorHandlerFn_ before;
+    LnvX11HkXIEventMask_ *probe;
+    bool ok = true;
+    if (lnv_x11_hotkeys_disable_xi2_) return;
+    if (h->api.query_extension(h->dpy, "XInputExtension", &opcode, &xi_ev, &xi_err) == 0 || opcode <= 0) return;
+    lib_xi = dlopen("libXi.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (lib_xi == NULL || !lnv_x11_hotkeys_symbol_(lib_xi, "XIQueryVersion", &h->xi.query_version) ||
+        !lnv_x11_hotkeys_symbol_(lib_xi, "XISelectEvents", &h->xi.select_events) ||
+        !lnv_x11_hotkeys_symbol_(lib_xi, "XIGetSelectedEvents", &h->xi.get_selected_events)) {
+        return;
+    }
+    before = lnv_x11_hotkeys_trap_begin_(h);
+    /* Probe via XIGetSelectedEvents first so we never send XIQueryVersion with a lower minor than SDL3 already negotiated. */
+    probe = h->xi.get_selected_events(h->dpy, h->api.root_window(h->dpy, 0), &nmasks);
+    if (probe != NULL) (void)h->api.xfree(probe);
+    if (lnv_x11_hotkeys_trap_take_(h) != 0) {
+        int maj = 2, min = 0;
+        const int rc = h->xi.query_version(h->dpy, &maj, &min);
+        if (rc != 0 || lnv_x11_hotkeys_trap_take_(h) != 0 || maj < 2) {
+            lnv_x11_hotkeys_trap_end_(h, before);
+            return;
+        }
+    }
+    screens = h->api.screen_count(h->dpy);
+    for (s = 0; s < screens && s < 64; ++s) {
+        bool changed = false;
+        if (!lnv_x11_hotkeys_xi2_set_mask_(h, h->api.root_window(h->dpy, s), true, &changed)) {
+            ok = false;
+            break;
+        }
+        if (changed) h->xi_screens_added |= (1ull << (unsigned)s);
+    }
+    if (!ok || lnv_x11_hotkeys_trap_take_(h) != 0) {
+        lnv_x11_hotkeys_xi2_unselect_(h);
+        (void)lnv_x11_hotkeys_trap_take_(h);
+        lnv_x11_hotkeys_trap_end_(h, before);
+        return;
+    }
+    lnv_x11_hotkeys_trap_end_(h, before);
+    h->xi_opcode = opcode;
+    h->xi2_active = true;
+}
+
 static void lnv_x11_hotkeys_close_(void *state)
 {
     LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
     lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, NULL, NULL);
+    if (h->xi2_active && h->xi_screens_added != 0ull) {
+        const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_trap_begin_(h);
+        lnv_x11_hotkeys_xi2_unselect_(h);
+        (void)lnv_x11_hotkeys_trap_take_(h);
+        lnv_x11_hotkeys_trap_end_(h, before);
+    }
     lnv_free(h->p->allocator, h, sizeof(*h), sizeof(void *));
 }
 
@@ -329,7 +536,8 @@ static bool lnv_x11_hotkeys_load_(LnvX11HotkeyApi_ *a)
            lnv_x11_hotkeys_symbol_(lib, "XGrabKey", &a->grab_key) && lnv_x11_hotkeys_symbol_(lib, "XUngrabKey", &a->ungrab_key) &&
            lnv_x11_hotkeys_symbol_(lib, "XSync", &a->sync) && lnv_x11_hotkeys_symbol_(lib, "XKeysymToKeycode", &a->keysym_to_keycode) &&
            lnv_x11_hotkeys_symbol_(lib, "XSetErrorHandler", &a->set_error_handler) && lnv_x11_hotkeys_symbol_(lib, "XGetModifierMapping", &a->get_modifier_mapping) &&
-           lnv_x11_hotkeys_symbol_(lib, "XFreeModifiermap", &a->free_modifier_map) && lnv_x11_hotkeys_symbol_(lib, "XkbGetAutoRepeatRate", &a->repeat_rate);
+           lnv_x11_hotkeys_symbol_(lib, "XFreeModifiermap", &a->free_modifier_map) && lnv_x11_hotkeys_symbol_(lib, "XkbGetAutoRepeatRate", &a->repeat_rate) &&
+           lnv_x11_hotkeys_symbol_(lib, "XQueryExtension", &a->query_extension) && lnv_x11_hotkeys_symbol_(lib, "XFree", &a->xfree);
 }
 
 LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state)
@@ -350,6 +558,7 @@ LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_sys
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_hotkeys_set: no access to the X11 display of SDL");
     }
     (void)lnv_x11_hotkeys_find_modifiers_(h);
+    lnv_x11_hotkeys_xi2_init_(h);
     lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, lnv_x11_hotkeys_event_, h);
     *out_system = &system;
     *out_state = h;

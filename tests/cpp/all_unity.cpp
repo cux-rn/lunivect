@@ -66,6 +66,7 @@
 #  include "../../src/platform/trash_win32.c"
 #elif defined(__linux__) && !defined(__ANDROID__)
 #  include "../../src/platform/fs_watch_linux.c"
+#  include "../../src/platform/dbus_client_linux.c"
 #  include "../../src/platform/trash_linux.c"
 #elif defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)
 #  include "../../src/platform/fs_watch_macos.c"

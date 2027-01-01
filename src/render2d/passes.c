@@ -102,7 +102,10 @@ static void r2d_collect_reads(R2dPlacing_ *x)
     LnvRender2D *r = x->r;
     uint32_t i, k, m;
     x->read_count = 0u;
-    for (i = 0u; i < x->ref_count; ++i) r2d_read(x, x->refs[i].source, r->items[x->refs[i].item].pass_idx);
+    for (i = 0u; i < x->ref_count; ++i) {
+        const uint32_t reader = r->items[x->refs[i].item].pass_idx;
+        if (reader == 0u || x->index[reader] != UINT32_MAX) r2d_read(x, x->refs[i].source, reader);
+    }
     for (i = 1u; i < r->pass_count; ++i) {
         const LnvR2dPass_ *p = &r->passes[i];
         if (x->index[i] == UINT32_MAX) continue;
@@ -119,7 +122,8 @@ static void r2d_collect_reads(R2dPlacing_ *x)
             for (m = 0u; m < x->ref_count; ++m) {
                 const R2dRef_ *ref = &x->refs[m];
                 LnvR2dDrawItem_ *it = &r->items[ref->item];
-                if (it->pass_idx == from && ref->nth < p->replay->segs[k].item_count && lnv_r2d_replay_shows_(r, it, &r->passes[from], p)) {
+                if (it->pass_idx == from && ref->nth < p->replay->segs[k].item_count &&
+                    lnv_r2d_replay_shows_(r, it, &r->passes[from], p, &p->replay->segs[k])) {
                     r2d_read(x, ref->source, i);
                 }
             }
@@ -233,6 +237,20 @@ static void r2d_lose_passes(R2dPlacing_ *x, bool *lost, bool *needed)
             const LnvR2dDrawItem_ *it = &r->items[x->refs[k].item];
             if (it->pass_idx == pass && it->draw_kind != LNV_R2D_DRAW_NOTHING) needed[x->index[x->refs[k].source]] = true;
         }
+        if (r->passes[pass].replay != NULL) {
+            const LnvR2dReplay_ *rp = r->passes[pass].replay;
+            uint32_t si;
+            for (si = 0u; si < rp->count; ++si) {
+                for (k = 0u; k < x->ref_count; ++k) {
+                    const R2dRef_ *ref = &x->refs[k];
+                    const LnvR2dDrawItem_ *it = &r->items[ref->item];
+                    if (it->pass_idx == rp->segs[si].pass && ref->nth < rp->segs[si].item_count &&
+                        it->draw_kind != LNV_R2D_DRAW_NOTHING) {
+                        needed[x->index[ref->source]] = true;
+                    }
+                }
+            }
+        }
 #if LNV_RENDER2D_HAS_FILTERS
         if (r->passes[pass].filter != NULL) {
             const LnvR2dFilterDraw_ *d = r->passes[pass].filter;
@@ -327,7 +345,7 @@ static LnvResult r2d_try_to_place(LnvRender2D *r, bool apart, LnvR2dPlan_ *out, 
         const LnvR2dPass_ *p = &r->passes[i];
         const LnvGpuFormatInfo *info = lnv_gpu_format_info(p->format);
         LnvR2dPlanPass_ *pp = &x.plan[n];
-        if (!p->active) continue;
+        if (!p->active || p->replay_only) continue;
         pass_of[n] = i;
         x.index[i] = n++;
         pp->width = p->width;
