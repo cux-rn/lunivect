@@ -175,6 +175,7 @@ typedef struct LnvGlEglCtx_ {
     LnvEGLConfig cfg;
     LnvEGLSurface surf;
     LnvEGLContext egl_ctx;
+    PfnEglChooseConfig eglChooseConfig;
     PfnEglCreateWindowSurface eglCreateWindowSurface;
     PfnEglDestroySurface eglDestroySurface;
     PfnEglQuerySurface eglQuerySurface;
@@ -273,10 +274,11 @@ static LnvResult gles3_egl_sc_set_p3_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
 }
 
 static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
-                                      uint32_t width, uint32_t height, bool srgb, void **out_sc)
+                                      uint32_t width, uint32_t height, bool srgb, bool premul, void **out_sc)
 {
     LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
     LnvGlEglSc_ *sc;
+    LnvEGLConfig use_cfg = c->cfg;
     uintptr_t native_win = 0u;
     void *wl_win = NULL;
     LnvEGLSurface egl_surf;
@@ -288,6 +290,10 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
     if (srgb && !c->base.has_srgb_swapchain) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                 "GLES3 EGL: sRGB swapchain requires EGL 1.5 or EGL_KHR_gl_colorspace");
+    }
+    if (premul && !c->base.has_transparent_swapchain) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3 EGL: premultiplied transparent swapchain unsupported");
     }
     if (surface->kind == LNV_NATIVE_SURFACE_ANDROID) {
         if (surface->window == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -302,6 +308,70 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                     "GLES3 EGL: Wayland EGLDisplay cannot create X11 window surface");
         }
+#if defined(LNV_PLATFORM_LINUX)
+        if (premul) {
+            typedef struct LnvEglXWinAttr_ {
+                int x, y, width, height, border_width, depth;
+                void *visual;
+                unsigned char pad[256];
+            } LnvEglXWinAttr_;
+            typedef void *(*PfnXOpen)(const char *);
+            typedef int (*PfnXClose)(void *);
+            typedef int (*PfnXAttrs)(void *, unsigned long, LnvEglXWinAttr_ *);
+            typedef unsigned long (*PfnXVisId)(void *);
+            static bool x11_probed = false;
+            static PfnXOpen p_open = NULL;
+            static PfnXClose p_close = NULL;
+            static PfnXAttrs p_attrs = NULL;
+            static PfnXVisId p_vid = NULL;
+            void *xdpy = surface->display;
+            bool own_xdpy = false;
+            LnvEglXWinAttr_ wa;
+            unsigned long win_vid = 0ul;
+            if (!x11_probed) {
+                void *lx = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+                x11_probed = true;
+                if (lx != NULL) {
+                    void *s;
+                    s = dlsym(lx, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+                    s = dlsym(lx, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+                    s = dlsym(lx, "XGetWindowAttributes"); memcpy(&p_attrs, &s, sizeof(s));
+                    s = dlsym(lx, "XVisualIDFromVisual"); memcpy(&p_vid, &s, sizeof(s));
+                }
+            }
+            if (xdpy == NULL && p_open != NULL) {
+                xdpy = p_open(NULL);
+                own_xdpy = (xdpy != NULL);
+            }
+            memset(&wa, 0, sizeof(wa));
+            if (xdpy == NULL || p_attrs == NULL || p_vid == NULL ||
+                p_attrs(xdpy, (unsigned long)surface->window_id, &wa) == 0 || wa.visual == NULL || wa.depth != 32) {
+                if (own_xdpy && p_close != NULL) (void)p_close(xdpy);
+                return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                        "GLES3 EGL: transparent X11 swapchain requires a 32-bit ARGB window");
+            }
+            win_vid = p_vid(wa.visual);
+            if (own_xdpy && p_close != NULL) (void)p_close(xdpy);
+            if (c->eglChooseConfig != NULL && win_vid != 0ul) {
+                LnvEGLint match_attribs[] = {
+                    LNV_EGL_SURFACE_TYPE, LNV_EGL_WINDOW_BIT,
+                    LNV_EGL_RENDERABLE_TYPE, LNV_EGL_OPENGL_ES3_BIT,
+                    LNV_EGL_RED_SIZE, 8, LNV_EGL_GREEN_SIZE, 8, LNV_EGL_BLUE_SIZE, 8, LNV_EGL_ALPHA_SIZE, 8,
+                    LNV_EGL_NATIVE_VISUAL_ID, (LnvEGLint)win_vid,
+                    LNV_EGL_NONE
+                };
+                LnvEGLConfig matched = NULL;
+                LnvEGLint nm = 0;
+                if (c->eglChooseConfig(c->dpy, match_attribs, &matched, 1, &nm) && nm >= 1 && matched != NULL) {
+                    use_cfg = matched;
+                } else {
+                    return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                            "GLES3 EGL: no alpha-8 EGLConfig matches 32-bit X11 visual 0x%lx",
+                                            win_vid);
+                }
+            }
+        }
+#endif
         native_win = (uintptr_t)surface->window_id;
     } else if (surface->kind == LNV_NATIVE_SURFACE_WAYLAND) {
         if (surface->window == NULL || surface->display == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -331,7 +401,7 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                                 (unsigned)surface->kind);
     }
 
-    egl_surf = c->eglCreateWindowSurface(c->dpy, c->cfg, native_win, srgb ? k_egl_srgb_attribs : NULL);
+    egl_surf = c->eglCreateWindowSurface(c->dpy, use_cfg, native_win, srgb ? k_egl_srgb_attribs : NULL);
     if (egl_surf == LNV_EGL_NO_SURFACE) {
         LnvEGLint err = c->eglGetError != NULL ? c->eglGetError() : LNV_EGL_SUCCESS;
         if (wl_win != NULL) c->wl_egl_window_destroy(wl_win);
@@ -837,10 +907,18 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
             LNV_EGL_NONE
         };
         if (p_choose_cfg(c->dpy, k_es3_win_pb, &cfg, 1, &num_cfg) && num_cfg >= 1) {
-            if (!used_surfaceless_platform) c->base.has_window_surface = true;
+            if (!used_surfaceless_platform) {
+                c->base.has_window_surface = true;
+#if defined(LNV_PLATFORM_LINUX)
+                c->base.has_transparent_swapchain = true;
+#endif
+            }
         } else if (want_wayland && surfaceless &&
                    p_choose_cfg(c->dpy, k_es3_win, &cfg, 1, &num_cfg) && num_cfg >= 1) {
             c->base.has_window_surface = true;
+#if defined(LNV_PLATFORM_LINUX)
+            c->base.has_transparent_swapchain = true;
+#endif
         } else {
             num_cfg = 0;
             (void)p_choose_cfg(c->dpy, k_es3_pb, &cfg, 1, &num_cfg);
@@ -857,6 +935,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: no suitable ES3 EGLConfig found");
         }
         c->cfg = cfg;
+        c->eglChooseConfig = p_choose_cfg;
     }
 
     if (!surfaceless) {

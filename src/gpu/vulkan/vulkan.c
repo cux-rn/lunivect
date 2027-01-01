@@ -38,6 +38,8 @@
 #  include <android/api-level.h>
 #  include <android/hardware_buffer.h>
 #  include <dlfcn.h>
+#elif defined(LNV_PLATFORM_LINUX)
+#  include <dlfcn.h>
 #endif
 
 #include "lnv_volk.h"
@@ -163,6 +165,11 @@ typedef struct LnvVkSwapchain_ {
     VkColorSpaceKHR color_space;
     LnvGpuFormat format;
     LnvGpuAlphaMode alpha_mode;
+#if defined(LNV_PLATFORM_LINUX)
+    LnvNativeSurfaceKind surface_kind;
+    void *x11_dpy;
+    uint64_t x11_win;
+#endif
     VkPresentModeKHR mode;
     uint32_t width, height;        /* requested size; 0 = not presentable */
     uint32_t extent_w, extent_h;   /* size of the current images */
@@ -2972,6 +2979,51 @@ static void lnv_vk_handle_suboptimal_(LnvVk_ *d, LnvVkSwapchain_ *s)
     }
 }
 
+#if defined(LNV_PLATFORM_LINUX)
+static bool lnv_vk_x11_window_has_depth32_(void *dpy, uint64_t win_id)
+{
+    typedef struct LnvVkXWinAttr_ {
+        int x, y, width, height, border_width, depth;
+        void *visual;
+        unsigned char pad[256];
+    } LnvVkXWinAttr_;
+    typedef void *(*PfnXOpenDisplay)(const char *);
+    typedef int (*PfnXCloseDisplay)(void *);
+    typedef int (*PfnXGetWindowAttributes)(void *, unsigned long, LnvVkXWinAttr_ *);
+    static bool probed = false;
+    static PfnXOpenDisplay p_open = NULL;
+    static PfnXCloseDisplay p_close = NULL;
+    static PfnXGetWindowAttributes p_attrs = NULL;
+    void *use_dpy = dpy;
+    bool own_dpy = false;
+    LnvVkXWinAttr_ wa;
+    int rc;
+
+    if (win_id == 0u) return false;
+    if (!probed) {
+        void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+        probed = true;
+        if (lib != NULL) {
+            void *s;
+            s = dlsym(lib, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+            s = dlsym(lib, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+            s = dlsym(lib, "XGetWindowAttributes"); memcpy(&p_attrs, &s, sizeof(s));
+        }
+    }
+    if (p_attrs == NULL) return false;
+    if (use_dpy == NULL) {
+        if (p_open == NULL || p_close == NULL) return false;
+        use_dpy = p_open(NULL);
+        if (use_dpy == NULL) return false;
+        own_dpy = true;
+    }
+    memset(&wa, 0, sizeof(wa));
+    rc = p_attrs(use_dpy, (unsigned long)win_id, &wa);
+    if (own_dpy) (void)p_close(use_dpy);
+    return rc != 0 && wa.depth == 32;
+}
+#endif
+
 /* (Re)create the VkSwapchainKHR and its views for the current requested size. */
 static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
@@ -3010,11 +3062,32 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = pre_transform;
     if (s->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED) {
-        if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) == 0u) {
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "Vulkan: surface does not support VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR");
+#if defined(LNV_PLATFORM_LINUX)
+        if (s->surface_kind == LNV_NATIVE_SURFACE_XLIB || s->surface_kind == LNV_NATIVE_SURFACE_XCB) {
+            /* X11 Present WSI (e.g. Mesa X11) reports OPAQUE | INHERIT and delegates alpha compositing
+             * to the 32-bit ARGB X11 visual + compositing manager (RFC-0030 §4.2). Require depth == 32
+             * so opaque 24-bit windows reliably fail with LNV_ERR_UNSUPPORTED. */
+            if (!lnv_vk_x11_window_has_depth32_(s->x11_dpy, s->x11_win)) {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Vulkan: X11 window does not have a 32-bit ARGB visual");
+            }
+            if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0u) {
+                ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+            } else if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0u) {
+                ci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+            } else {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Vulkan: X11 surface does not support PRE_MULTIPLIED or INHERIT compositeAlpha");
+            }
+        } else
+#endif
+        {
+            if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) == 0u) {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Vulkan: surface does not support VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR");
+            }
+            ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
         }
-        ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
     } else {
         ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                           : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
@@ -3232,6 +3305,11 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     s->stashed = UINT32_MAX;
     lnv_gpu_unseen_reset_(&s->unseen, 0u);
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
+#if defined(LNV_PLATFORM_LINUX)
+    s->surface_kind = desc->surface.kind;
+    s->x11_dpy = desc->surface.display;
+    s->x11_win = desc->surface.window_id;
+#endif
     s->width = desc->width;
     s->height = desc->height;
     r = lnv_vk_create_surface_(d, &desc->surface, &s->surface);
@@ -4539,6 +4617,12 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
             c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
             c->hdr_output = true;
         }
+#if defined(LNV_PLATFORM_LINUX)
+        if (d->swapchain_ext) {
+            /* Device exists before any window; swapchain_create checks surface supportedCompositeAlpha / depth. */
+            c->features |= LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
+        }
+#endif
         if (d->depth_bias_clamp) c->features |= LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
         if (d->queue_supports_compute) c->features |= LNV_GPU_FEATURE_COMPUTE;
         if (d->draw_indirect_first_instance) c->features |= LNV_GPU_FEATURE_INDIRECT_DRAW;

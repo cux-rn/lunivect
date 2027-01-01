@@ -204,7 +204,11 @@ typedef uint64_t LnvGpuFeatureFlags;
 #define LNV_GPU_FEATURE_MSAA_RESOLVE                   (1ULL << 10) /* LnvGpuColorAttachment::resolve_texture */
 #define LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS         (1ULL << 11) /* STORAGE_BUFFER_RO bound in vertex stage */
 #define LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP               (1ULL << 12) /* non-zero LnvGpuDepthStencilState::depth_bias_clamp */
-/** Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental */
+/** Transparent premultiplied-alpha swapchain supported (RFC-0030 §2).
+ *  On Linux (Vulkan, GLES3) the device exists before any window, so this bit means the system/driver
+ *  may support transparent swapchains; `lnv_gpu_swapchain_create` still checks the actual window surface
+ *  (32-bit ARGB visual / alpha-8 config / `supportedCompositeAlpha`) and returns `LNV_ERR_UNSUPPORTED`
+ *  when that surface cannot composite with alpha. @stability experimental */
 #define LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN             (1ULL << 13)
 /** A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, or both, if the
  *  display has them (lnv_gpu_surface_color_spaces, RFC-0055). @stability experimental */
