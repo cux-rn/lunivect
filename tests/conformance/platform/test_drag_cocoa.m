@@ -59,7 +59,8 @@ typedef struct DragFx {
     bool want_drag;
     LnvResult started;
     LnvDragOutEventData end;
-    uint32_t ends, frames, cancels;
+    uint32_t ends, frames, cancels, escs;
+    bool give_up_at_once, give_up_soon;
     uint64_t drag_id;
     uint32_t give_up_after;            /* frames */
     int64_t last_frame_ns, longest_ns;
@@ -124,6 +125,7 @@ static void dfx_run(DragFx *f, int ms)
             if (!lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e)) continue;
             if (e.type >= LNV_EVENT_DROP_BEGIN && e.type <= LNV_EVENT_DROP_COMPLETE) f->old_events += 1u;
             if (e.type == LNV_EVENT_POINTER_CANCEL) f->cancels += 1u;
+            if ((e.type == LNV_EVENT_KEY_DOWN || e.type == LNV_EVENT_KEY_UP) && e.u.key.key == LNV_KEY_ESCAPE) f->escs += 1u;
             if (e.type == LNV_EVENT_DRAG_OUT_COMPLETE) {
                 f->end = e.u.drag_out;
                 f->ends += 1u;
@@ -133,6 +135,14 @@ static void dfx_run(DragFx *f, int ms)
                 f->started = lnv_platform_start_drag(f->p, f->w, &f->drag, &f->drag_id);
                 atomic_store(&f->path.begun, true);
                 if (f->started != LNV_OK) printf("  %s\n", lnv_context_last_error(f->ctx));
+                if (f->give_up_at_once) LNV_CHECK_OK(lnv_platform_cancel_drag(f->p, f->drag_id));
+                if (f->give_up_soon) {                     /* the search for events only returns when the drag is over */
+                    NSTimer *t = [NSTimer timerWithTimeInterval:0.2 repeats:NO block:^(NSTimer *timer) {
+                        (void)timer;
+                        LNV_CHECK_OK(lnv_platform_cancel_drag(f->p, f->drag_id));
+                    }];
+                    [[NSRunLoop currentRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+                }
             }
         }
     }
@@ -213,7 +223,8 @@ static void dfx_forget(DragFx *f)
     f->want_drag = false;
     f->allowed_first = LNV_DRAG_ACTION_NONE;
     f->over = f->leave = f->drop = f->old_events = f->calls_in_wait = f->files = f->skipped = 0u;
-    f->ends = f->frames = f->cancels = f->give_up_after = 0u;
+    f->ends = f->frames = f->cancels = f->escs = f->give_up_after = 0u;
+    f->give_up_at_once = f->give_up_soon = false;
     f->last_frame_ns = f->longest_ns = 0;
     f->types[0] = f->type[0] = f->text[0] = f->file[0] = '\0';
     f->result = LNV_ERR_UNKNOWN_YET;
@@ -475,7 +486,8 @@ static void test_cocoa_drag_out(void)
     DragFx f;
     Goods g;
     LnvDataOffer o;
-    int token = 0;
+    LnvClipboardItem list;
+    int token = 0, i;
     if (!dfx_init(&f)) return;
     (void)unlink("/tmp/lnv-made-1.txt");
     (void)unlink("/tmp/lnv-made-2.txt");
@@ -541,6 +553,25 @@ static void test_cocoa_drag_out(void)
         LNV_CHECK(!f.end.accepted && !f.end.dropped && f.end.result == LNV_OK);
         LNV_CHECK(strstr(f.other.said, "drop") == NULL);
         LNV_CHECK_EQ_U64(g.released, 1u);
+        LNV_CHECK_EQ_U64(f.escs, 0u);                      /* nobody has pressed it */
+
+        /* Also before the system has begun, and where nobody waits for the end of the drag. */
+        for (i = 0; i < 2; ++i) {
+            dfx_forget(&f);
+            f.drag.offer = NULL;
+            f.drag.text_utf8 = "given up";
+            f.want_drag = true;
+            f.path.hold_ms = 600;
+            f.give_up_at_once = i == 0;
+            f.give_up_soon = i == 1;
+            dfx_drag(&f, 350, 420, 660, 420);
+            dfx_run(&f, 300);
+            printf("  given up %s: %u ends, %u times Esc, dropped %d\n", i == 0 ? "at once" : "on the way", f.ends, f.escs, f.end.dropped);
+            LNV_CHECK_EQ_U64(f.ends, 1u);
+            LNV_CHECK(!f.end.accepted && !f.end.dropped);
+            LNV_CHECK_EQ_U64(f.escs, 0u);
+        }
+        f.drag.text_utf8 = NULL;
 
         /* So does the user. */
         dfx_forget(&f);
@@ -568,6 +599,22 @@ static void test_cocoa_drag_out(void)
         f.want_drag = true;
         dfx_drag(&f, 350, 420, 660, 420);
         LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_MOVE && !f.end.remove_source);
+
+        /* Also if they come as a list, and nobody waits for the end of the drag. */
+        LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-1.txt", "made", 4u, LNV_FS_REPLACE));
+        dfx_forget(&f);
+        memset(&list, 0, sizeof(list));
+        list.mime_type = "text/uri-list";
+        list.data = (const uint8_t *)"file:///tmp/lnv-made-1.txt\r\n";
+        list.size = 28u;
+        f.drag.offer = NULL;
+        f.drag.mime_items = &list;
+        f.drag.mime_count = 1u;
+        f.want_drag = true;
+        dfx_drag(&f, 350, 420, 660, 420);
+        printf("  a list of files, moved: accepted %d, action 0x%x, delete %d\n", f.end.accepted, f.end.action, f.end.remove_source);
+        LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_MOVE && !f.end.remove_source);
+        (void)unlink("/tmp/lnv-made-1.txt");
     }
     dfx_end_other(&f);
 
@@ -586,7 +633,8 @@ static void test_cocoa_drag_out(void)
     LNV_CHECK(f.over > 5u && f.drop == 1u && f.session == &token);
     LNV_CHECK(strstr(f.types, "application/x-lunivect-test") != NULL);
     LNV_CHECK_EQ_U64(g.own, 0u);                           /* a session needs no copy */
-    LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_MOVE && f.end.dropped && !f.end.outside);
+    LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_COPY && !f.end.remove_source);    /* as on the other systems */
+    LNV_CHECK(f.end.dropped && !f.end.outside);
 
     /* Nobody takes it where no window is. */
     dfx_forget(&f);

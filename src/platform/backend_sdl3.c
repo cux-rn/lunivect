@@ -4104,7 +4104,7 @@ void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask)
     if (s != NULL) s->detach_fail_mask_for_test = mask;
 }
 
-void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w)
+void *lnv_sdl_window_handle_(const LnvPlatformWindow *w)
 {
     LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
     return sw != NULL ? (void *)sw->win : NULL;

@@ -1352,9 +1352,8 @@ LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_
  * for files of another program on Windows, you move them yourself, now or later: that program is told not to delete them. On macOS there is
  * no way to tell it, and `allowed` does not have LNV_DRAG_ACTION_MOVE for files of another program.
  * A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
- * own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. On Windows the system is told one of
- * `allowed` then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and the cursor is a plain arrow, without the sign for copying;
- * `remove_source` is false there, and `fn` has to say itself that it has moved it.
+ * own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. LNV_EVENT_DRAG_OUT_COMPLETE has one of
+ * `allowed` then, `remove_source` is false there, and `fn` has to say itself that it has moved it. The cursor has no sign for copying.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows and macOS, and with the host backend: nothing is written to the log, the
  *         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,

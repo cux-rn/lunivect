@@ -77,6 +77,9 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
     NSEventType _upEventType;
     NSUInteger _btnMask;
     bool _selfRetained;
+    bool _begun;
+    bool _escWanted;
+    NSEvent *_esc;                     /* from us, and perhaps still in the queue */
 @public
     LnvPlatform *platform;             /* with an offer or a session, until the drag has ended; else NULL */
     LnvDragPayload_ *payload;          /* the same */
@@ -94,6 +97,7 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
 - (void)setActiveSession:(NSDraggingSession *)session;
 - (void)markSelfRetained;
 - (void)cancelVisualFeedback;
+- (void)pressEsc;
 @end
 
 @implementation LnvCocoaDragSource_
@@ -125,6 +129,7 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
 - (void)dealloc
 {
     _session = nil;
+    [_esc release];
     [_provider release];
     _provider = nil;
     if (_shell != NULL) {
@@ -152,6 +157,41 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
     if (_session != nil) {
         _session.animatesToStartingPositionsOnCancelOrFail = NO;
     }
+}
+
+/* AppKit has no function that ends a drag. What the user would do does it: an Esc, which AppKit takes from our own queue while the button is
+ * down. Before the drag has begun it would not look there, and the application would get the key. */
+- (void)pressEsc
+{
+    if (!_begun) {
+        _escWanted = true;
+    } else if (_esc == nil && !released && !ended) {
+        _esc = [[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+                                timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:0 context:nil
+                               characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53] retain];
+        if (_esc != nil) [NSApp postEvent:_esc atStart:YES];
+    }
+}
+
+/* Nobody has wanted it: nobody is to get it now. */
+- (void)takeEscBack
+{
+    NSEvent *first;
+    if (_esc == nil) return;
+    first = [NSApp nextEventMatchingMask:NSEventMaskKeyDown untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:NO];
+    if (first != nil && first.keyCode == 53u && first.windowNumber == 0 && fabs(first.timestamp - _esc.timestamp) < 0.001) {
+        (void)[NSApp nextEventMatchingMask:NSEventMaskKeyDown untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
+    }
+    [_esc release];
+    _esc = nil;
+}
+
+- (void)draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)screenPoint
+{
+    (void)session;
+    (void)screenPoint;
+    _begun = true;
+    if (_escWanted) [self pressEsc];
 }
 
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session
@@ -202,6 +242,7 @@ sourceOperationMaskForDraggingContext:(NSDraggingContext)context
     (void)session;
     _session = nil;
     ended = true;
+    [self takeEscBack];
     end.action = action;
     end.accepted = accepted;
     if (accepted) end.dropped = true;
@@ -638,9 +679,7 @@ void lnv_cocoa_drag_pump_(LnvPlatform *p, void *state)
         end.action = action;
         end.result = res;
         end.accepted = accepted;
-        /* Whoever moves files moves them itself: there is nothing left to remove. */
-        end.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE &&
-                            (p->active_drag_payload == NULL || p->active_drag_payload->file_count == 0u);
+        lnv_platform_drag_settle_(p->active_drag_payload, &end);
         @autoreleasepool {
             lnv_cocoa_drag_clear_active_(st);
         }
@@ -653,16 +692,11 @@ static void lnv_cocoa_drag_wait_(LnvPlatform *p, LnvCocoaDragState_ *st, LnvPlat
 {
     LnvCocoaDragSource_ *source = [st->active_source retain];
     LnvDragOutEventData end;
-    bool files = payload->file_count > 0u;
-    uint32_t i;
     p->in_drag_modal = true;
     p->drag_frame_ns = 0;
     lnv_platform_drag_emit_cancel_(p, src);
     payload->cocoa_new->run(p, &source->ended);
     p->in_drag_modal = false;
-    for (i = 0u; payload->offer != NULL && i < payload->offer->offer.type_count; ++i) {
-        if (lnv_clip_offer_is_files_(payload->offer, i)) files = true;
-    }
     end = source->end;
     end.drag_id = drag_id;
     if (payload->offer != NULL && payload->offer->files_result != LNV_OK) {
@@ -670,7 +704,7 @@ static void lnv_cocoa_drag_wait_(LnvPlatform *p, LnvCocoaDragState_ *st, LnvPlat
         end.drag_id = drag_id;
         end.result = payload->offer->files_result;         /* as if nothing was dropped */
     }
-    end.remove_source = end.accepted && end.action == LNV_DRAG_ACTION_MOVE && !files;      /* whoever moves files moves them itself */
+    lnv_platform_drag_settle_(payload, &end);
     source->platform = NULL;
     source->payload = NULL;
     [source release];
@@ -717,7 +751,7 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_platform_start_drag: missing source window or payload");
     }
-    sdlWin = (SDL_Window *)lnv_sdl_window_handle_for_test_(src);
+    sdlWin = (SDL_Window *)lnv_sdl_window_handle_(src);
     if (sdlWin == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: SDL window handle unavailable");
     }
@@ -952,16 +986,8 @@ LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id)
         /* AppKit exposes no public NSDraggingSession -cancel selector. Mark cancel requested so
          * sourceOperationMaskForDraggingContext returns NSDragOperationNone (preventing Finder or
          * targets from moving/copying files), unbind payload so late data queries return empty,
-         * and keep wake_type + active_drag_id alive until endedAtPoint:operation: finishes.
-         * What the user would do ends it at once: an Esc, which AppKit takes from our own queue while
-         * the button is down. */
-        if (st->active_source != nil && !st->active_source->released && !st->active_source->ended &&
-            !lnv_drag_shell_is_cancel_requested_(st->active_shell)) {
-            NSEvent *esc = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-                                           timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:0 context:nil
-                                          characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53];
-            if (esc != nil) [NSApp postEvent:esc atStart:YES];
-        }
+         * and keep wake_type + active_drag_id alive until endedAtPoint:operation: finishes. */
+        if (!lnv_drag_shell_is_cancel_requested_(st->active_shell)) [st->active_source pressEsc];
         lnv_drag_shell_request_cancel_(st->active_shell);
         if (st->active_source != nil) {
             [st->active_source cancelVisualFeedback];

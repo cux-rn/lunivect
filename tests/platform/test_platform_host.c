@@ -13,6 +13,7 @@
 #include "lunivect/media_controls.h"
 #include "lunivect/platform_android.h"
 #include "clip_formats.h"
+#include "clipboard_offer.h"
 #include "mobile_text.h"
 #include "platform_internal.h"
 #include "../../src/core/transfer_internal.h"
@@ -5189,6 +5190,65 @@ static LnvResult mock_host_fail_start_drag_(void *user, uint32_t window_id, cons
     return LNV_ERR_PRECONDITION;
 }
 
+static LnvDragOutEventData settled(const LnvDragPayload_ *pl, LnvDragAction action, bool accepted)
+{
+    LnvDragOutEventData e;
+    memset(&e, 0, sizeof(e));
+    e.drag_id = 7u;
+    e.action = action;
+    e.accepted = accepted;
+    e.remove_source = true;            /* whatever it was */
+    lnv_platform_drag_settle_(pl, &e);
+    LNV_CHECK_EQ_U64(e.drag_id, 7u);
+    return e;
+}
+
+/* Who deletes the original after a drag on macOS: in doubt nobody. */
+static void test_host_drag_who_deletes(void)
+{
+    static const char *const canon[] = {"text/plain", "text/uri-list"};
+    LnvDragPayload_ pl;
+    LnvDragMimeItem_ mimes[2];
+    struct LnvClipOffer_ offer;
+    LnvDragOutEventData e;
+    memset(&pl, 0, sizeof(pl));
+    memset(mimes, 0, sizeof(mimes));
+    memset(&offer, 0, sizeof(offer));
+    pl.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    LNV_CHECK(settled(&pl, LNV_DRAG_ACTION_MOVE, true).remove_source);
+    LNV_CHECK(!settled(&pl, LNV_DRAG_ACTION_COPY, true).remove_source);
+    LNV_CHECK(!settled(&pl, LNV_DRAG_ACTION_MOVE, false).remove_source);
+    LNV_CHECK(!settled(NULL, LNV_DRAG_ACTION_MOVE, true).remove_source);   /* nobody knows what it was: that may have been files */
+
+    /* Files in any of the three places. */
+    pl.file_count = 1u;
+    LNV_CHECK(!settled(&pl, LNV_DRAG_ACTION_MOVE, true).remove_source);
+    pl.file_count = 0u;
+    pl.mimes = mimes;
+    pl.mime_count = 2u;
+    (void)snprintf(mimes[0].canon_mime, sizeof(mimes[0].canon_mime), "%s", "text/plain");
+    (void)snprintf(mimes[1].canon_mime, sizeof(mimes[1].canon_mime), "%s", "text/html");
+    LNV_CHECK(settled(&pl, LNV_DRAG_ACTION_MOVE, true).remove_source);
+    (void)snprintf(mimes[1].canon_mime, sizeof(mimes[1].canon_mime), "%s", "text/uri-list");
+    LNV_CHECK(!settled(&pl, LNV_DRAG_ACTION_MOVE, true).remove_source);
+    pl.mime_count = 0u;
+    pl.offer = &offer;
+    offer.canon = canon;
+    offer.offer.type_count = 1u;
+    LNV_CHECK(settled(&pl, LNV_DRAG_ACTION_MOVE, true).remove_source);
+    offer.offer.type_count = 2u;
+    LNV_CHECK(!settled(&pl, LNV_DRAG_ACTION_MOVE, true).remove_source);
+    pl.offer = NULL;
+
+    /* Our own window has moved what others may only copy or link: it has told the source itself. */
+    pl.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK;
+    e = settled(&pl, LNV_DRAG_ACTION_MOVE, true);
+    LNV_CHECK(e.accepted && e.action == LNV_DRAG_ACTION_COPY && !e.remove_source);
+    pl.allowed_actions = LNV_DRAG_ACTION_LINK;
+    e = settled(&pl, LNV_DRAG_ACTION_MOVE, true);
+    LNV_CHECK(e.accepted && e.action == LNV_DRAG_ACTION_LINK && !e.remove_source);
+}
+
 static void test_host_drag_pointer_cancel_and_suppress_release(void)
 {
     LnvTrackingAllocator tr;
@@ -8311,6 +8371,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
      test_host_outgoing_dnd_validation_lifecycle_and_cancel},
     {"platform.host.outgoing_dnd_without_memory", test_host_outgoing_dnd_without_memory},
+    {"platform.host.drag_who_deletes", test_host_drag_who_deletes},
     {"platform.host.drag_uri_list_and_shell_concurrency",
      test_host_drag_uri_list_and_shell_concurrency},
     {"platform.host.drag_pointer_cancel_and_suppress_release",

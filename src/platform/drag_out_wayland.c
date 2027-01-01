@@ -1710,7 +1710,7 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
     if (src == NULL || payload == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_start_drag: invalid source window");
     }
-    sdlWin = (SDL_Window *)lnv_sdl_window_handle_for_test_(src);
+    sdlWin = (SDL_Window *)lnv_sdl_window_handle_(src);
     if (sdlWin == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: SDL window handle unavailable");
     }
@@ -1792,7 +1792,7 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
                     SDL_Window *sw;
                     struct wl_surface *ws;
                     if (iter->deferred_destroy || iter->native_lost) continue;
-                    sw = (SDL_Window *)lnv_sdl_window_handle_for_test_(iter);
+                    sw = (SDL_Window *)lnv_sdl_window_handle_(iter);
                     if (sw == NULL) continue;
                     ws = (struct wl_surface *)SDL_GetPointerProperty(
                         SDL_GetWindowProperties(sw), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);

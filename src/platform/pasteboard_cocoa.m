@@ -180,7 +180,7 @@ NSArray<NSURL *> *lnv_cocoa_board_files_(const LnvPlatform *p, const struct LnvC
 
 NSWindow *lnv_cocoa_nswindow_(const LnvPlatformWindow *w)
 {
-    SDL_Window *win = w != NULL ? (SDL_Window *)lnv_sdl_window_handle_for_test_(w) : NULL;
+    SDL_Window *win = w != NULL ? (SDL_Window *)lnv_sdl_window_handle_(w) : NULL;
     return win != NULL ? (NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL) : nil;
 }
 

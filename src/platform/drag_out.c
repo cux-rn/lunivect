@@ -336,6 +336,25 @@ void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction a
     lnv_platform_drag_end_(p, &end);
 }
 
+void lnv_platform_drag_settle_(const LnvDragPayload_ *pl, LnvDragOutEventData *io)
+{
+    uint32_t i;
+    io->remove_source = false;
+    if (!io->accepted || pl == NULL) return;               /* in doubt one copy too many, not none */
+    if ((io->action & ~pl->allowed_actions) != 0u) {       /* only our own window may do that, and tells the source itself */
+        io->action = pl->allowed_actions & (0u - pl->allowed_actions);
+        return;
+    }
+    if (io->action != LNV_DRAG_ACTION_MOVE || pl->file_count > 0u) return; /* whoever moves files moves them itself */
+    for (i = 0u; i < pl->mime_count; ++i) {
+        if (strcmp(pl->mimes[i].canon_mime, "text/uri-list") == 0) return;
+    }
+    for (i = 0u; pl->offer != NULL && i < pl->offer->offer.type_count; ++i) {
+        if (strcmp(pl->offer->canon[i], "text/uri-list") == 0) return;
+    }
+    io->remove_source = true;
+}
+
 void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end)
 {
     LnvDragPayload_ *payload;

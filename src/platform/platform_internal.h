@@ -532,6 +532,8 @@ void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);   /* wi
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 /* The drag `end->drag_id` is over: queues the event and lets go of the content. */
 void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end);
+/* macOS: whether the source has to delete the original. `io` has what the system says; `action` becomes one that the source has allowed. */
+void lnv_platform_drag_settle_(const LnvDragPayload_ *pl, LnvDragOutEventData *io);
 /* The same where "moved" always means that the source deletes the original. */
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
@@ -952,7 +954,7 @@ void lnv_wayland_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);
 /* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */
 void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
-void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
+void *lnv_sdl_window_handle_(const LnvPlatformWindow *w);
 void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
 void lnv_sdl_get_keep_awake_state_for_test_(const LnvPlatform *p, bool *out_ss_disabled, bool *out_sys_active);
 void *lnv_sdl_dialog_make_req_for_test_(LnvPlatform *p, uint64_t request_id);

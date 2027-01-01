@@ -1581,7 +1581,7 @@ static LnvResult lnv_x11_start_drag_impl_(LnvPlatform *p, LnvX11DragState_ *st,
     if (st == NULL || src == NULL || payload == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: X11 drag state unavailable");
     }
-    sdlWin = (SDL_Window *)lnv_sdl_window_handle_for_test_(src);
+    sdlWin = (SDL_Window *)lnv_sdl_window_handle_(src);
     if (sdlWin == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: SDL window handle unavailable");
     }
