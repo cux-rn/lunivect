@@ -45,6 +45,7 @@ typedef struct LnvWlDropIn_ {
     LnvUnixTypeList_ dnd_types;     /* plain-text aliases collapsed to "text/plain" */
     bool has_files;
     bool is_own_drag;
+    bool app_fixed_action;          /* app disagreed with proposed once during this enter: stop widening */
     LnvDragAction last_allowed;
     LnvDragAction last_proposed;
     LnvDragAction drop_proposed;    /* compositor's final dnd_action snapshotted at DROP */
@@ -113,6 +114,7 @@ static void lnv_wli_reset_(LnvWlDropIn_ *d, bool destroy_offer_proxy)
     d->target_wid = 0ull;
     d->has_files = false;
     d->is_own_drag = false;
+    d->app_fixed_action = false;
     d->accepted = false;
     d->saw_leave_after_drop = false;
     d->accepted_action = LNV_DRAG_ACTION_NONE;
@@ -184,7 +186,7 @@ static void lnv_wli_compute_actions_(const LnvWlDropIn_ *d, LnvDragAction *out_a
 }
 
 static void lnv_wli_send_reply_(LnvPlatform *p, LnvWlDropIn_ *d, LnvDragAction allowed,
-                                LnvDropReply reply, bool *out_own_moves)
+                                LnvDragAction proposed, LnvDropReply reply, bool *out_own_moves)
 {
     bool ok = false;
     uint32_t wl_acts = LNV_WL_DND_ACTION_NONE_;
@@ -198,15 +200,19 @@ static void lnv_wli_send_reply_(LnvPlatform *p, LnvWlDropIn_ *d, LnvDragAction a
 
     if (reply.action != LNV_DRAG_ACTION_NONE && reply.type < d->dnd_types.count) {
         if ((reply.action & allowed) != 0u) {
+            bool both_allowed = !d->has_files &&
+                                ((allowed & (LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE)) ==
+                                 (LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE));
             ok = true;
             d->accepted_action = reply.action;
-            if (reply.action == LNV_DRAG_ACTION_MOVE) {
-                wl_acts = LNV_WL_DND_ACTION_COPY_ | LNV_WL_DND_ACTION_MOVE_;
-                wl_pref = LNV_WL_DND_ACTION_MOVE_;
-            } else {
-                wl_acts = LNV_WL_DND_ACTION_COPY_;
-                wl_pref = LNV_WL_DND_ACTION_COPY_;
+            if (reply.action != proposed) {
+                /* Once app overrides proposed, report only app's action until leave to avoid oscillation (KI-2405). */
+                d->app_fixed_action = true;
             }
+            wl_pref = (reply.action == LNV_DRAG_ACTION_MOVE) ? LNV_WL_DND_ACTION_MOVE_ : LNV_WL_DND_ACTION_COPY_;
+            wl_acts = (both_allowed && !d->app_fixed_action)
+                          ? (LNV_WL_DND_ACTION_COPY_ | LNV_WL_DND_ACTION_MOVE_)
+                          : wl_pref;
         } else if (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE) {
             /* RFC-0040 §3.3: own window may MOVE even when external allowed only exposes COPY. */
             ok = true;
@@ -340,7 +346,7 @@ static void lnv_wli_ask_over_(LnvPlatform *p)
         d->dnd_types.count == 0u || allowed == LNV_DRAG_ACTION_NONE) {
         reply.action = LNV_DRAG_ACTION_NONE;
         reply.type = 0u;
-        lnv_wli_send_reply_(p, d, allowed, reply, &own_moves);
+        lnv_wli_send_reply_(p, d, allowed, proposed, reply, &own_moves);
         return;
     }
     in = lnv_wli_make_input_(p, d, LNV_DROP_PHASE_OVER, allowed, proposed);
@@ -351,7 +357,7 @@ static void lnv_wli_ask_over_(LnvPlatform *p)
         reply.action = LNV_DRAG_ACTION_NONE;
         reply.type = 0u;
     }
-    lnv_wli_send_reply_(p, d, allowed, reply, &own_moves);
+    lnv_wli_send_reply_(p, d, allowed, proposed, reply, &own_moves);
     p->own_drag_moves = own_moves;
 }
 
@@ -397,6 +403,7 @@ static void lnv_wli_on_enter_(void *user, uint32_t serial, struct wl_surface *su
                      p->active_drag_payload != NULL && p->active_drag_payload->session != NULL;
     lnv_unix_types_init_(&d->dnd_types);
     d->has_files = false;
+    d->app_fixed_action = false;
     for (i = 0u; i < offer->types.count; ++i) {
         (void)lnv_unix_types_add_(&d->dnd_types, 0ull, offer->types.items[i].wire_name, true);
         if (strcmp(offer->types.items[i].canon, "text/uri-list") == 0) d->has_files = true;

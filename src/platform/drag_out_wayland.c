@@ -48,6 +48,7 @@
 #define LNV_WL_DND_EV_LEAVE_                    (1u << 2)
 #define LNV_WL_DND_EV_DROP_                     (1u << 3)
 #define LNV_WL_DND_EV_POST_DROP_LEAVE_          (1u << 4)
+#define LNV_WL_DND_EV_ACTION_                   (1u << 5)
 
 typedef struct LnvWlArray_ {
     size_t size;
@@ -844,7 +845,15 @@ static void lnv_wl_offer_action_(void *data, struct wl_data_offer *raw, uint32_t
     LnvWlOffer_ *o = (LnvWlOffer_ *)data;
     LNV_UNUSED(raw);
     if (o == NULL) return;
-    o->dnd_action = dnd_action;
+    if (o->dnd_action != dnd_action) {
+        o->dnd_action = dnd_action;
+        /* Re-ask OVER in the hover pump when compositor action changes (e.g. Shift held, KI-2405). */
+        if (o->st != NULL && o->st->rx.offer == o && !o->st->rx.dropped &&
+            o->st->drop_hooks.on_enter != NULL) {
+            o->st->rx.pending_events |= LNV_WL_DND_EV_ACTION_;
+            lnv_wl_push_wake_(o->st->wake_type);
+        }
+    }
 }
 
 static const LnvWlDataOfferListener_ lnv_wl_offer_listener_ = {
@@ -1332,7 +1341,9 @@ static void lnv_wl_rx_pump_(LnvPlatform *p, LnvWlDragState_ *st)
             st->drop_hooks.on_enter(st->drop_hooks.user, st->rx.enter_serial, st->rx.surface,
                                     st->rx.x, st->rx.y, offer, gen);
         }
-        if ((evs & LNV_WL_DND_EV_MOTION_) != 0u && (evs & LNV_WL_DND_EV_DROP_) == 0u &&
+        if (((evs & LNV_WL_DND_EV_MOTION_) != 0u ||
+             ((evs & LNV_WL_DND_EV_ACTION_) != 0u && (evs & LNV_WL_DND_EV_ENTER_) == 0u)) &&
+            (evs & (LNV_WL_DND_EV_DROP_ | LNV_WL_DND_EV_LEAVE_)) == 0u &&
             st->drop_hooks.on_motion != NULL) {
             st->drop_hooks.on_motion(st->drop_hooks.user, st->rx.x, st->rx.y);
         }

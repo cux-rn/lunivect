@@ -363,6 +363,7 @@ typedef enum TWlSrvCmdKind {
     TWL_CMD_DND_ENTER,
     TWL_CMD_DND_MOTION,
     TWL_CMD_DND_SET_ACTION,
+    TWL_CMD_DND_MOD_ACTION,
     TWL_CMD_DND_DROP,
     TWL_CMD_DND_DROP_DEAD_SOURCE,
     TWL_CMD_DND_LEAVE,
@@ -433,6 +434,8 @@ typedef struct TWlSrv {
     uint32_t set_selection_calls;
     uint32_t set_selection_rejected;
     uint32_t dnd_accept_count;
+    uint32_t dnd_set_actions_count;
+    uint32_t dnd_force_action;
     char last_dnd_accept_mime[160];
     uint32_t last_dnd_actions;
     uint32_t last_dnd_pref;
@@ -597,12 +600,14 @@ static void twl_srv_do_set_actions_(struct wl_client *c, struct wl_resource *res
     o->chosen_actions = dnd_actions;
     o->pref_action = preferred_action;
     if (o->is_dnd) {
+        s->dnd_set_actions_count++;
         s->last_dnd_actions = dnd_actions;
         s->last_dnd_pref = preferred_action;
     }
     src_acts = (o->source != NULL && o->source->actions != 0u) ? o->source->actions : 1u;
     common = dnd_actions & src_acts;
-    if ((common & preferred_action) != 0u) chosen = preferred_action;
+    if (s->dnd_force_action != 0u && (common & s->dnd_force_action) != 0u) chosen = s->dnd_force_action;
+    else if ((common & preferred_action) != 0u) chosen = preferred_action;
     else if ((common & 1u) != 0u) chosen = 1u;
     else if ((common & 2u) != 0u) chosen = 2u;
     o->negotiated_action = chosen;
@@ -1446,6 +1451,30 @@ static void twl_srv_run_cmd_(TWlSrv *s, const TWlSrvCmd *cmd)
             if (o != NULL && o->res != NULL && !o->destroyed && s->api.resource_get_version(o->res) >= 3) {
                 o->negotiated_action = cmd->action;
                 s->api.resource_post_event(o->res, 2u /* action */, cmd->action);
+            }
+        }
+    } else if (cmd->kind == TWL_CMD_DND_MOD_ACTION) {
+        /* Simulates user pressing/releasing Shift/Ctrl while hovering without moving the pointer:
+         * compositor re-negotiates against target's last set_actions() mask and posts wl_data_offer.action. */
+        s->dnd_force_action = cmd->action;
+        for (i = 0u; i < s->active_dnd_count; ++i) {
+            TWlSrvOffer *o = s->active_dnd_offers[i];
+            if (o != NULL && o->res != NULL && !o->destroyed && s->api.resource_get_version(o->res) >= 3) {
+                uint32_t src_acts = (o->source != NULL && o->source->actions != 0u) ? o->source->actions : 1u;
+                uint32_t common = o->chosen_actions & src_acts;
+                uint32_t chosen = 0u;
+                if (s->dnd_force_action != 0u && (common & s->dnd_force_action) != 0u) chosen = s->dnd_force_action;
+                else if ((common & o->pref_action) != 0u) chosen = o->pref_action;
+                else if ((common & 1u) != 0u) chosen = 1u;
+                else if ((common & 2u) != 0u) chosen = 2u;
+                if (chosen != o->negotiated_action) {
+                    o->negotiated_action = chosen;
+                    s->api.resource_post_event(o->res, 2u /* action */, chosen);
+                    if (o->source != NULL && o->source->alive && o->source->res != NULL &&
+                        s->api.resource_get_version(o->source->res) >= 3) {
+                        s->api.resource_post_event(o->source->res, 5u /* action */, chosen);
+                    }
+                }
             }
         }
     } else if (cmd->kind == TWL_CMD_DND_DROP) {
@@ -2704,6 +2733,7 @@ typedef struct TWlDropCap {
     uint32_t last_type_count;
     char last_types[8][64];
     LnvDragAction reply_action;
+    bool follow_proposed;
     uint32_t reply_type;
     LnvDragAction drop_reply_action;
     LnvResult drop_result;
@@ -2728,7 +2758,7 @@ static void twl_drop_fn_(void *user, const LnvDropInput *in, LnvDropReply *out)
         for (i = 0u; i < in->type_count && i < 8u; ++i) {
             snprintf(c->last_types[i], sizeof(c->last_types[i]), "%s", in->types[i]);
         }
-        out->action = c->reply_action;
+        out->action = c->follow_proposed ? in->proposed : c->reply_action;
         out->type = c->reply_type;
     } else if (in->phase == LNV_DROP_PHASE_LEAVE) {
         c->leave_count++;
@@ -4114,6 +4144,185 @@ static void test_wayland_place_clear_move_sends(void)
     twl_srv_stop_(&srv);
 }
 
+/* ==== Test 12: KI-2405 Shift-drag text becomes MOVE; disagreeing app does not oscillate ======= */
+
+static void test_wayland_shift_move_and_no_oscillation(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-ki2405";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cap, 0, sizeof(cap));
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+
+    /* a. Source offers COPY|MOVE for text, app follows proposed:
+     *    initial COPY -> set_actions(COPY|MOVE, COPY); holding Shift (no pointer motion!) switches
+     *    action to MOVE and re-asks OVER with proposed == MOVE; drop finishes as MOVE. */
+    {
+        static const char *const k_m[] = {"text/plain;charset=utf-8"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"shift-move", 10u);
+        uint32_t fin_before, over_before;
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = true;
+        cap.drop_reply_action = LNV_DRAG_ACTION_MOVE;
+        pthread_mutex_lock(&srv.mu);
+        srv.dnd_force_action = 0u;
+        fin_before = srv.dnd_finish_count;
+        pthread_mutex_unlock(&srv.mu);
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 50; cmd.y = 60; cmd.actions = 3u; cmd.action = 1u /* COPY */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count >= 1u);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 3u /* COPY|MOVE */);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 1u /* COPY */);
+        pthread_mutex_unlock(&srv.mu);
+
+        /* Hold Shift without moving the pointer -> compositor switches to MOVE -> re-asks OVER. */
+        over_before = cap.over_count;
+        cmd.kind = TWL_CMD_DND_MOD_ACTION; cmd.action = 2u /* MOVE */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count > over_before);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 3u /* COPY|MOVE */);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 2u /* MOVE */);
+        pthread_mutex_unlock(&srv.mu);
+
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK_EQ_U64(cap.drop_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        LNV_CHECK(cap.drop_len == 10u && cap.drop_data != NULL && memcmp(cap.drop_data, "shift-move", 10u) == 0);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.dnd_finish_count, fin_before + 1u);
+        pthread_mutex_unlock(&srv.mu);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* b. Anti-oscillation: app ALWAYS replies COPY while compositor ALWAYS wants MOVE (Shift held).
+     *    Must narrow to COPY, remember until leave, and bound set_actions count strictly. */
+    {
+        static const char *const k_m[] = {"text/plain"};
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"copy-only", 9u);
+        uint32_t count_base, count_after, count_after_motion;
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = false;
+        cap.reply_action = LNV_DRAG_ACTION_COPY;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        pthread_mutex_lock(&srv.mu);
+        srv.dnd_force_action = 2u /* MOVE */;
+        count_base = srv.dnd_set_actions_count;
+        pthread_mutex_unlock(&srv.mu);
+
+        /* Start with initial COPY then Shift kicks in -> widens once, then disagrees -> narrows & stays COPY. */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 40; cmd.y = 40; cmd.actions = 3u; cmd.action = 1u /* COPY */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+
+        pthread_mutex_lock(&srv.mu);
+        count_after = srv.dnd_set_actions_count - count_base;
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 1u /* COPY only */);
+        LNV_CHECK_EQ_U64(srv.last_dnd_pref, 1u /* COPY */);
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK(count_after >= 2u && count_after <= 4u);
+
+        /* Subsequent motion while Shift is still held must stay narrowed to COPY (no widening back). */
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 60; cmd.y = 60; cmd.action = 0u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 80u);
+        pthread_mutex_lock(&srv.mu);
+        count_after_motion = srv.dnd_set_actions_count - count_base;
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 1u /* still COPY only */);
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK(count_after_motion <= count_after + 2u);
+
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+        LNV_CHECK_EQ_U64(cap.leave_count, 1u);
+
+        /* After leave, a new enter with a follow-proposed app resets the sticky flag and allows MOVE again. */
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = true;
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 50; cmd.y = 50; cmd.actions = 3u; cmd.action = 2u /* MOVE */;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 3u /* COPY|MOVE restored after leave */);
+        pthread_mutex_unlock(&srv.mu);
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+    }
+
+    /* c. External files (text/uri-list) NEVER advertise MOVE even when source offers COPY|MOVE and Shift is held. */
+    {
+        static const char *const k_f[] = {"text/uri-list"};
+        static const char k_u[] = "file:///tmp/ki2405.txt\r\n";
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_f, 1u, 3u /* COPY|MOVE */, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)k_u, strlen(k_u));
+        memset(&cap, 0, sizeof(cap));
+        cap.follow_proposed = true;
+        pthread_mutex_lock(&srv.mu);
+        srv.dnd_force_action = 2u /* MOVE */;
+        pthread_mutex_unlock(&srv.mu);
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx;
+        cmd.x = 30; cmd.y = 30; cmd.actions = 3u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK_EQ_U64(cap.last_allowed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        LNV_CHECK_EQ_U64(cap.last_proposed, (uint32_t)LNV_DRAG_ACTION_COPY);
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.last_dnd_actions, 1u /* COPY only for files */);
+        pthread_mutex_unlock(&srv.mu);
+        cmd.kind = TWL_CMD_DND_LEAVE;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 40u);
+    }
+
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
 LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
     {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
@@ -4126,6 +4335,7 @@ LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.drag_out_concurrent_clipboard", test_wayland_drag_out_concurrent_clipboard},
     {"conformance.platform.wayland_transfer.regressions_5_6_7", test_wayland_regressions_5_6_7},
     {"conformance.platform.wayland_transfer.place_clear_move_sends", test_wayland_place_clear_move_sends},
+    {"conformance.platform.wayland_transfer.shift_move_and_no_oscillation", test_wayland_shift_move_and_no_oscillation},
 };
 LNV_TEST_SUITE_COUNT(wayland_transfer);
 
