@@ -9,6 +9,11 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Windows on ARM64 (`T7-WIN-01`, experimental; it has run on GitHub's Windows 11 on ARM, a virtual machine, never on a real computer): the same sources with MSVC and clang-cl, the package with the static and the shared libraries, and `lib/pkgconfig/lunivect.pc` for the shared one. Direct3D 11 and 12 with the software renderer; Vulkan is built and has not run there, for lack of a driver. Fixed: on ARM (Android, iOS, Macs, Windows) the position of an audio stream could be wrong once in a very long while, because two writes may change places there (KI-2304).
+- Resampling between 44.1 and 48 kHz is three times as fast on every ARM processor; until now only x64 had vector instructions for it.
+- Fixed, macOS: `SIGTERM` and `SIGINT` (`kill`, Ctrl+C) end a program that has nothing to do; it waited for the next event (KI-2305).
+- Fixed: a GPU device that is lost and comes back takes no more memory each time (KI-2306, about 350 bytes).
+- Added `tests/soak/`, which does the same work for minutes or hours and looks for memory, handles, threads and frame times that grow; `soak.yml` runs it on Windows, Linux and macOS (`T7-COMPAT-01`).
 - The oldest macOS is 12.0. Without a `CMAKE_OSX_DEPLOYMENT_TARGET` (and `MACOSX_DEPLOYMENT_TARGET`) the libraries were for the system of the computer that built them, and now they are for 12.0; the presets say so, too. Nobody has run anything on a macOS before 26 yet.
 - macOS, drag and drop (`T5-REF-01`, RFC-0040): with `lnv_app_enable_drag_drop` controls take what other programs drag over them, and what is dragged out of a window goes to the other windows of the program, to the Finder and to other programs, with content that is made when it is asked for. `lnv_platform_set_drop_handler`, `LnvDragDesc::offer` and `LnvDragDesc::session` work there. **Changed**: `lnv_platform_start_drag` returns at the end of a drag that has one of the two; other drags are as before.
 - macOS, clipboard: `lnv_platform_clipboard_set_offer` makes the content when somebody pastes it (files when they are copied), and `lnv_platform_clipboard_flush` keeps it. Files and HTML are exchanged with the Finder, browsers and other programs: `text/uri-list` was an unknown type for them, and HTML without a declared encoding came out garbled.
