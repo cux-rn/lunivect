@@ -352,6 +352,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_content_ns_exact = 0.0;
                 s->rt_audible_ns = 0.0;
                 s->rt_ended_notified = false;
+                s->rt_seek_wait = false;
                 lnv_rt_reset_stream_dsps_(snap, s->handle_id);
             }
             break;
@@ -370,6 +371,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_resets++;
                 lnv_rt_cut_stream_(s, cmd.i64_arg > 0);
                 s->rt_ended_notified = false;
+                s->rt_seek_wait = true;
                 if (s->rt_state == LNV_AUDIO_STREAM_DRAINING || s->rt_state == LNV_AUDIO_STREAM_ENDED) {
                     s->rt_state = LNV_AUDIO_STREAM_PLAYING;
                 }
@@ -389,6 +391,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 }
                 s->rt_state = LNV_AUDIO_STREAM_PAUSED;
                 s->rt_ended_notified = false;
+                s->rt_seek_wait = false;
                 s->rt_follow_in.len_ns = 0.0;
                 s->rt_follow_out.len_ns = 0.0;
                 s->rt_follow_prev = cmd.other_id;
@@ -598,6 +601,8 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
         double start_content_ns = s->rt_content_ns_exact;
         float eff_rate = 0.0f;
 
+        if (take > 0u || eos_pos != UINT64_MAX) s->rt_seek_wait = false;
+
         if (eos_pos != UINT64_MAX && s->rt_state == LNV_AUDIO_STREAM_PLAYING) {
             s->rt_state = LNV_AUDIO_STREAM_DRAINING;
         }
@@ -634,7 +639,7 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
         }
         if (eos_pos != UINT64_MAX && rp >= eos_pos) {
             lnv_rt_end_stream_(output, s);
-        } else if (take < chunk_frames) {
+        } else if (take < chunk_frames && !s->rt_seek_wait) {
             lnv_rt_count_underrun_(output, s);
         }
 
@@ -1300,6 +1305,9 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         if (bus_lat_frames > 0u) {
             total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)rate) / (double)dev_rate;
         }
+        if (consumed_src_frames > 0u || s->rt_eos_pos != UINT64_MAX) {
+            s->rt_seek_wait = false;
+        }
         if (reached_eos) {
             /* The end is heard once enough silence has gone in to push out what the DSPs held. */
             s->rt_tail_frames += silent_frames;
@@ -1310,7 +1318,7 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
                 && need != UINT64_MAX && s->rt_dev_frames >= need) {
                 s->rt_follow_dry_frames += silent_frames;
             }
-            lnv_rt_count_underrun_(output, s);
+            if (!s->rt_seek_wait) lnv_rt_count_underrun_(output, s);
         }
         if (ended) {
             /* What the DSPs still hold is not heard any more. */
