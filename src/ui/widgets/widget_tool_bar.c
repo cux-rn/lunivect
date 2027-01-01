@@ -1484,6 +1484,7 @@ static LnvResult lnv_wtlb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, 
                                        it->rect.w, it->rect.h);
         io_info->base.states = LNV_SEM_STATE_FOCUSABLE;
         if (!it->cached_enabled) io_info->base.states |= LNV_SEM_STATE_DISABLED;
+        if (it->cached_checkable) io_info->flags |= LNV_SEM_FLAG_CHECKABLE;
         if (it->cached_checked) io_info->base.states |= LNV_SEM_STATE_CHECKED;
         if ((n->states & LNV_STATE_FOCUSED) != 0u && st->focused_idx == (int32_t)idx) {
             io_info->base.states |= LNV_SEM_STATE_FOCUSED;

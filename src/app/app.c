@@ -135,6 +135,8 @@ struct LnvWindow {
     int64_t cap_wake_ns;          /* earliest due time while deferred in current iteration */
     int64_t skip_next_ns, skip_hold_ns; /* lnv_app_skip_ */
     int64_t stuck_ns, stuck_hold_ns;    /* lnv_app_stuck_: no frame before this time; 0: the display takes them */
+    int64_t acquire_retry_ns, acquire_hold_ns; /* KI-377: 16 ms..1 s backoff on non-BUSY/loss acquire errors */
+    LnvResult acquire_err;
     bool stuck_slow;                    /* and the last try has taken as long as a system waits */
     int32_t drawn_w, drawn_h;     /* pixels of the last frame */
     LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
@@ -355,7 +357,8 @@ static bool lnv_app_has_frame_(const LnvWindow *w, int64_t now_ns)
 
 static bool lnv_app_wants_frame_(const LnvWindow *w, int64_t now_ns)
 {
-    return !w->blocked && (w->stuck_ns == 0 || now_ns >= w->stuck_ns) && lnv_app_has_frame_(w, now_ns);
+    return !w->blocked && (w->stuck_ns == 0 || now_ns >= w->stuck_ns) &&
+           (w->acquire_retry_ns == 0 || now_ns >= w->acquire_retry_ns) && lnv_app_has_frame_(w, now_ns);
 }
 
 static bool lnv_app_ui_owner_has_drawable_(const LnvApp *app, const LnvWindow *owner)
@@ -398,19 +401,26 @@ static int64_t lnv_app_earliest_ui_deadline_(const LnvApp *app, int64_t now_ns)
         const LnvWindow *aux;
         if (w->dead || w->is_floating_aux || w->ui == NULL) continue;
         if (!lnv_app_ui_owner_has_drawable_(app, w)) continue;
-        if (w->visible && !w->minimized && !w->blocked && !w->surface_lost && !app->backgrounded &&
-            lnv_app_wants_frame_(w, now_ns)) {
-            if (w->cap_deferred && w->cap_wake_ns > 0) {
+        if (w->visible && !w->minimized && !w->blocked && !w->surface_lost && !app->backgrounded) {
+            if (w->acquire_retry_ns > now_ns && lnv_app_has_frame_(w, now_ns)) {
                 any_deferred_want = true;
-                if (w->cap_wake_ns < earliest_cap_wake) earliest_cap_wake = w->cap_wake_ns;
-            } else {
-                any_undeferred_want = true;
+                if (w->acquire_retry_ns < earliest_cap_wake) earliest_cap_wake = w->acquire_retry_ns;
+            } else if (lnv_app_wants_frame_(w, now_ns)) {
+                if (w->cap_deferred && w->cap_wake_ns > 0) {
+                    any_deferred_want = true;
+                    if (w->cap_wake_ns < earliest_cap_wake) earliest_cap_wake = w->cap_wake_ns;
+                } else {
+                    any_undeferred_want = true;
+                }
             }
         }
         for (aux = app->windows; aux != NULL; aux = aux->next) {
             if (aux->dead || !aux->is_floating_aux || aux->owner_window != w) continue;
             if (!aux->visible || aux->minimized || aux->blocked || aux->surface_lost || app->backgrounded) continue;
-            if (lnv_app_wants_frame_(aux, now_ns)) {
+            if (aux->acquire_retry_ns > now_ns && lnv_app_has_frame_(aux, now_ns)) {
+                any_deferred_want = true;
+                if (aux->acquire_retry_ns < earliest_cap_wake) earliest_cap_wake = aux->acquire_retry_ns;
+            } else if (lnv_app_wants_frame_(aux, now_ns)) {
                 if (aux->cap_deferred && aux->cap_wake_ns > 0) {
                     any_deferred_want = true;
                     if (aux->cap_wake_ns < earliest_cap_wake) earliest_cap_wake = aux->cap_wake_ns;
@@ -833,9 +843,26 @@ static void lnv_app_free_(LnvWindow *w)
 {
     w->blocked = false;
     w->stuck_ns = w->stuck_hold_ns = 0;
+    w->acquire_retry_ns = w->acquire_hold_ns = 0;
+    w->acquire_err = LNV_OK;
     if (!w->stuck_slow) return;
     w->stuck_slow = false;
     lnv_app_sync_present_feedback_(w);
+}
+
+/* KI-377: exponential backoff (16 ms -> 1 s) when swapchain acquire/resize fails with a non-BUSY, non-loss error. */
+static void lnv_app_acquire_fail_(LnvApp *app, LnvWindow *w, LnvResult r)
+{
+    const int64_t prev = w->acquire_hold_ns;
+    int64_t hold = prev == 0 ? (16 * LNV_NS_PER_MS) : (2 * prev);
+    if (hold > LNV_NS_PER_SEC) hold = LNV_NS_PER_SEC;
+    w->acquire_hold_ns = hold;
+    w->acquire_retry_ns = lnv_time_now_ns() + hold;
+    if (r != w->acquire_err || hold > prev) {
+        w->acquire_err = r;
+        LNV_LOG_ERRORF(app->ctx, "app", "swapchain acquire failed on window %u (%s); backing off %lld ms",
+                       (unsigned)w->id, lnv_result_name(r), (long long)(hold / LNV_NS_PER_MS));
+    }
 }
 
 /* It is shown, or nobody can tell. */
@@ -2071,6 +2098,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         switch (ev->type) {
         case LNV_EVENT_WINDOW_SHOWN:
             w->visible = true;
+            lnv_app_free_(w);
             w->dirty = true;
             if (w->is_floating_aux) {
                 w->hidden_with_owner = false;
@@ -2611,7 +2639,10 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         }
     } else {
         r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) {
+            if (r != LNV_ERR_DEVICE_LOST && r != LNV_ERR_BUSY) lnv_app_acquire_fail_(app, w, r);
+            return r;
+        }
     }
     w->drawn_w = pw;
     w->drawn_h = ph;
@@ -2638,6 +2669,12 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     if (r == LNV_OK || r == LNV_ERR_BUSY) {
         const int64_t now = lnv_time_now_ns();
         lnv_app_stuck_(w, r != LNV_OK, now - t_acquire, now);
+    }
+    if (r == LNV_OK) {
+        w->acquire_retry_ns = w->acquire_hold_ns = 0;
+        w->acquire_err = LNV_OK;
+    } else if (r != LNV_ERR_BUSY && r != LNV_ERR_DEVICE_LOST) {
+        lnv_app_acquire_fail_(app, w, r);
     }
     screen = target;
     if (r == LNV_OK) {
@@ -2995,6 +3032,10 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
         if (w->stuck_ns != 0 && lnv_app_has_frame_(w, now_ns)) {
             int64_t look = w->stuck_ns > now_ns ? w->stuck_ns - now_ns : 0;
             if (w->stuck_slow && w->present_feedback_active && look > LNV_APP_STUCK_LOOK_NS) look = LNV_APP_STUCK_LOOK_NS;
+            if (timeout < 0 || look < timeout) timeout = look;
+        }
+        if (w->acquire_retry_ns != 0 && lnv_app_has_frame_(w, now_ns)) {
+            int64_t look = w->acquire_retry_ns > now_ns ? w->acquire_retry_ns - now_ns : 0;
             if (timeout < 0 || look < timeout) timeout = look;
         }
         if (w->color != NULL && w->color->off_ns != 0) {
@@ -3986,7 +4027,7 @@ void lnv_window_request_frame(LnvWindow *window)
     if (lnv_app_enter_(window->app, "lnv_window_request_frame") != LNV_OK) return;
     if (window->dead) return;
     window->dirty = true;   /* on this thread the loop is not sleeping: no wake needed */
-    if (!window->stuck_slow) lnv_app_free_(window);
+    if (!window->stuck_slow && window->acquire_retry_ns == 0) lnv_app_free_(window);
 }
 
 void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode)

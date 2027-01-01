@@ -65,24 +65,24 @@ static bool lnv_fsw_validate_input_path_(const char *path_utf8, size_t *out_len)
     return true;
 }
 
-static void lnv_fsw_free_str_(LnvFsWatch *w, char **ptr, size_t *len, size_t *alloc_sz)
+static void lnv_fsw_free_str_(LnvFsWatch *w, char **ptr, uint32_t *len)
 {
     if (*ptr != NULL) {
-        w->string_bytes -= *alloc_sz;
-        lnv_free(w->alloc, *ptr, *alloc_sz, 1u);
+        size_t alloc_sz = (size_t)(*len) + 1u;
+        w->string_bytes -= alloc_sz;
+        lnv_free(w->alloc, *ptr, alloc_sz, 1u);
         *ptr = NULL;
     }
     *len = 0u;
-    *alloc_sz = 0u;
 }
 
 static LnvResult lnv_fsw_dup_str_(LnvFsWatch *w, const char *src, size_t len,
-                                  char **out_ptr, size_t *out_len, size_t *out_alloc)
+                                  char **out_ptr, uint32_t *out_len)
 {
     size_t need;
     char *buf;
     if (len > LNV_FSW_MAX_PATH_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
-    if (lnv_add_overflow_size(len, 1u, &need)) return LNV_ERR_OVERFLOW;
+    need = len + 1u;
     if (w->string_bytes > LNV_FSW_MAX_STRING_POOL_BYTES_ ||
         need > LNV_FSW_MAX_STRING_POOL_BYTES_ - w->string_bytes) {
         return LNV_ERR_LIMIT_EXCEEDED;
@@ -93,8 +93,7 @@ static LnvResult lnv_fsw_dup_str_(LnvFsWatch *w, const char *src, size_t len,
     buf[len] = '\0';
     w->string_bytes += need;
     *out_ptr = buf;
-    *out_len = len;
-    *out_alloc = need;
+    *out_len = (uint32_t)len;
     return LNV_OK;
 }
 
@@ -141,14 +140,14 @@ static void lnv_fsw_make_live_(LnvFsWatch *w, uint32_t idx)
     uint32_t b = lnv_fsw_bucket_(w, e->watch_id, e->path, e->path_len);
     e->hash_next = w->buckets[b];
     w->buckets[b] = idx;
-    e->live = true;
+    e->live = 1u;
 }
 
 static void lnv_fsw_retire_(LnvFsWatch *w, uint32_t idx)
 {
     LnvFswPending_ *e = &w->pool[idx];
     uint32_t *link;
-    if (!e->live) return;
+    if (e->live == 0u) return;
     link = &w->buckets[lnv_fsw_bucket_(w, e->watch_id, e->path, e->path_len)];
     while (*link != LNV_FSW_INVALID_IDX_) {
         if (*link == idx) {
@@ -158,7 +157,464 @@ static void lnv_fsw_retire_(LnvFsWatch *w, uint32_t idx)
         link = &w->pool[*link].hash_next;
     }
     e->hash_next = LNV_FSW_INVALID_IDX_;
-    e->live = false;
+    e->live = 0u;
+}
+
+/* ==== Intrusive RB-trees for directory descendant queries (KI-367) ==========================
+ *
+ * Every entry whose path (or old_path) contains '/' is indexed in an intrusive RB-tree ordered by
+ * (watch_id, path, seq). Entries strictly below a directory `D` form a contiguous range starting at
+ * the lower bound of `(watch_id, D + "/")` and ending at the first entry that does not start with
+ * `D + "/"`. Links live inside `LnvFswPending_`, so indexing needs zero extra heap allocations and
+ * handles arbitrary directory depth in O(N) total memory.
+ */
+#define LNV_FSW_TF_IN_PATH_  (1u << 0)
+#define LNV_FSW_TF_RED_PATH_ (1u << 1)
+#define LNV_FSW_TF_IN_OLD_   (1u << 2)
+#define LNV_FSW_TF_RED_OLD_  (1u << 3)
+
+static uint32_t lnv_fsw_prefix4_(const char *s, size_t len)
+{
+    uint32_t v = 0u;
+    if (len > 0u) v |= (uint32_t)(uint8_t)s[0] << 24u;
+    if (len > 1u) v |= (uint32_t)(uint8_t)s[1] << 16u;
+    if (len > 2u) v |= (uint32_t)(uint8_t)s[2] << 8u;
+    if (len > 3u) v |= (uint32_t)(uint8_t)s[3];
+    return v;
+}
+
+static uint32_t lnv_fsw_dir_slash_head4_(const char *dir, size_t dlen)
+{
+    uint32_t v = 0u;
+    if (dlen > 0u) v |= (uint32_t)(uint8_t)dir[0] << 24u;
+    else           v |= (uint32_t)(uint8_t)'/' << 24u;
+    if (dlen > 1u) v |= (uint32_t)(uint8_t)dir[1] << 16u;
+    else if (dlen == 1u) v |= (uint32_t)(uint8_t)'/' << 16u;
+    if (dlen > 2u) v |= (uint32_t)(uint8_t)dir[2] << 8u;
+    else if (dlen == 2u) v |= (uint32_t)(uint8_t)'/' << 8u;
+    if (dlen > 3u) v |= (uint32_t)(uint8_t)dir[3];
+    else if (dlen == 3u) v |= (uint32_t)(uint8_t)'/';
+    return v;
+}
+
+static uint32_t *lnv_fsw_rb_root_(LnvFsWatch *w, bool is_old)
+{
+    return is_old ? &w->old_tree_root : &w->path_tree_root;
+}
+
+static uint32_t *lnv_fsw_rb_left_(LnvFswPending_ *e, bool is_old)
+{
+    return is_old ? &e->ot_left : &e->pt_left;
+}
+
+static uint32_t *lnv_fsw_rb_right_(LnvFswPending_ *e, bool is_old)
+{
+    return is_old ? &e->ot_right : &e->pt_right;
+}
+
+static uint32_t *lnv_fsw_rb_parent_(LnvFswPending_ *e, bool is_old)
+{
+    return is_old ? &e->ot_parent : &e->pt_parent;
+}
+
+static bool lnv_fsw_rb_is_red_(const LnvFsWatch *w, uint32_t idx, bool is_old)
+{
+    uint8_t bit = is_old ? LNV_FSW_TF_RED_OLD_ : LNV_FSW_TF_RED_PATH_;
+    return idx != LNV_FSW_INVALID_IDX_ && (w->pool[idx].tree_flags & bit) != 0u;
+}
+
+static void lnv_fsw_rb_set_red_(LnvFsWatch *w, uint32_t idx, bool is_old, bool red)
+{
+    uint8_t bit = is_old ? LNV_FSW_TF_RED_OLD_ : LNV_FSW_TF_RED_PATH_;
+    if (red) w->pool[idx].tree_flags = (uint8_t)(w->pool[idx].tree_flags | bit);
+    else     w->pool[idx].tree_flags = (uint8_t)(w->pool[idx].tree_flags & ~bit);
+}
+
+static int lnv_fsw_rb_cmp_nodes_(const LnvFswPending_ *a, const LnvFswPending_ *b, bool is_old)
+{
+    const char *sa, *sb;
+    uint32_t la, lb, m;
+    int c;
+    if (a->watch_id != b->watch_id) return a->watch_id < b->watch_id ? -1 : 1;
+    if (!is_old) {
+        if (a->path_head4 != b->path_head4) return a->path_head4 < b->path_head4 ? -1 : 1;
+        sa = a->path; la = a->path_len;
+        sb = b->path; lb = b->path_len;
+    } else {
+        sa = a->old_path; la = a->old_path_len;
+        sb = b->old_path; lb = b->old_path_len;
+    }
+    m = la < lb ? la : lb;
+    if (m > 0u) {
+        c = memcmp(sa, sb, (size_t)m);
+        if (c != 0) return c;
+    }
+    if (la != lb) return la < lb ? -1 : 1;
+    if (a->seq != b->seq) return a->seq < b->seq ? -1 : 1;
+    return 0;
+}
+
+static int lnv_fsw_rb_cmp_dir_slash_(const LnvFswPending_ *e, bool is_old,
+                                     LnvFsWatchId id, const char *dir, size_t dlen, uint32_t dir_head4)
+{
+    const char *s;
+    size_t slen, m;
+    int c;
+    if (e->watch_id != id) return e->watch_id < id ? -1 : 1;
+    if (!is_old) {
+        if (e->path_head4 != dir_head4) return e->path_head4 < dir_head4 ? -1 : 1;
+        s = e->path; slen = e->path_len;
+    } else {
+        s = e->old_path; slen = e->old_path_len;
+    }
+    m = slen < dlen ? slen : dlen;
+    if (m > 0u) {
+        c = memcmp(s, dir, m);
+        if (c != 0) return c;
+    }
+    if (slen <= dlen) return -1;
+    if ((uint8_t)s[dlen] < (uint8_t)'/') return -1;
+    if ((uint8_t)s[dlen] > (uint8_t)'/') return 1;
+    return 1;
+}
+
+static void lnv_fsw_rb_rot_left_(LnvFsWatch *w, uint32_t x, bool is_old)
+{
+    uint32_t *root = lnv_fsw_rb_root_(w, is_old);
+    uint32_t y = *lnv_fsw_rb_right_(&w->pool[x], is_old);
+    uint32_t yl = *lnv_fsw_rb_left_(&w->pool[y], is_old);
+    uint32_t xp = *lnv_fsw_rb_parent_(&w->pool[x], is_old);
+    *lnv_fsw_rb_right_(&w->pool[x], is_old) = yl;
+    if (yl != LNV_FSW_INVALID_IDX_) *lnv_fsw_rb_parent_(&w->pool[yl], is_old) = x;
+    *lnv_fsw_rb_parent_(&w->pool[y], is_old) = xp;
+    if (xp == LNV_FSW_INVALID_IDX_) *root = y;
+    else if (x == *lnv_fsw_rb_left_(&w->pool[xp], is_old)) *lnv_fsw_rb_left_(&w->pool[xp], is_old) = y;
+    else *lnv_fsw_rb_right_(&w->pool[xp], is_old) = y;
+    *lnv_fsw_rb_left_(&w->pool[y], is_old) = x;
+    *lnv_fsw_rb_parent_(&w->pool[x], is_old) = y;
+}
+
+static void lnv_fsw_rb_rot_right_(LnvFsWatch *w, uint32_t y, bool is_old)
+{
+    uint32_t *root = lnv_fsw_rb_root_(w, is_old);
+    uint32_t x = *lnv_fsw_rb_left_(&w->pool[y], is_old);
+    uint32_t xr = *lnv_fsw_rb_right_(&w->pool[x], is_old);
+    uint32_t yp = *lnv_fsw_rb_parent_(&w->pool[y], is_old);
+    *lnv_fsw_rb_left_(&w->pool[y], is_old) = xr;
+    if (xr != LNV_FSW_INVALID_IDX_) *lnv_fsw_rb_parent_(&w->pool[xr], is_old) = y;
+    *lnv_fsw_rb_parent_(&w->pool[x], is_old) = yp;
+    if (yp == LNV_FSW_INVALID_IDX_) *root = x;
+    else if (y == *lnv_fsw_rb_right_(&w->pool[yp], is_old)) *lnv_fsw_rb_right_(&w->pool[yp], is_old) = x;
+    else *lnv_fsw_rb_left_(&w->pool[yp], is_old) = x;
+    *lnv_fsw_rb_right_(&w->pool[x], is_old) = y;
+    *lnv_fsw_rb_parent_(&w->pool[y], is_old) = x;
+}
+
+static void lnv_fsw_rb_insert_(LnvFsWatch *w, uint32_t z, bool is_old)
+{
+    uint32_t *root = lnv_fsw_rb_root_(w, is_old);
+    uint32_t y = LNV_FSW_INVALID_IDX_;
+    uint32_t x = *root;
+    LnvFswPending_ *ze = &w->pool[z];
+    while (x != LNV_FSW_INVALID_IDX_) {
+        y = x;
+        if (lnv_fsw_rb_cmp_nodes_(ze, &w->pool[x], is_old) < 0) x = *lnv_fsw_rb_left_(&w->pool[x], is_old);
+        else x = *lnv_fsw_rb_right_(&w->pool[x], is_old);
+    }
+    *lnv_fsw_rb_parent_(ze, is_old) = y;
+    *lnv_fsw_rb_left_(ze, is_old) = LNV_FSW_INVALID_IDX_;
+    *lnv_fsw_rb_right_(ze, is_old) = LNV_FSW_INVALID_IDX_;
+    if (y == LNV_FSW_INVALID_IDX_) *root = z;
+    else if (lnv_fsw_rb_cmp_nodes_(ze, &w->pool[y], is_old) < 0) *lnv_fsw_rb_left_(&w->pool[y], is_old) = z;
+    else *lnv_fsw_rb_right_(&w->pool[y], is_old) = z;
+    ze->tree_flags = (uint8_t)(ze->tree_flags | (is_old ? LNV_FSW_TF_IN_OLD_ : LNV_FSW_TF_IN_PATH_));
+    lnv_fsw_rb_set_red_(w, z, is_old, true);
+
+    while (z != *root) {
+        uint32_t p = *lnv_fsw_rb_parent_(&w->pool[z], is_old);
+        uint32_t g;
+        if (!lnv_fsw_rb_is_red_(w, p, is_old)) break;
+        g = *lnv_fsw_rb_parent_(&w->pool[p], is_old);
+        if (g == LNV_FSW_INVALID_IDX_) break;
+        if (p == *lnv_fsw_rb_left_(&w->pool[g], is_old)) {
+            uint32_t u = *lnv_fsw_rb_right_(&w->pool[g], is_old);
+            if (lnv_fsw_rb_is_red_(w, u, is_old)) {
+                lnv_fsw_rb_set_red_(w, p, is_old, false);
+                lnv_fsw_rb_set_red_(w, u, is_old, false);
+                lnv_fsw_rb_set_red_(w, g, is_old, true);
+                z = g;
+            } else {
+                if (z == *lnv_fsw_rb_right_(&w->pool[p], is_old)) {
+                    z = p;
+                    lnv_fsw_rb_rot_left_(w, z, is_old);
+                    p = *lnv_fsw_rb_parent_(&w->pool[z], is_old);
+                    g = *lnv_fsw_rb_parent_(&w->pool[p], is_old);
+                }
+                lnv_fsw_rb_set_red_(w, p, is_old, false);
+                lnv_fsw_rb_set_red_(w, g, is_old, true);
+                lnv_fsw_rb_rot_right_(w, g, is_old);
+            }
+        } else {
+            uint32_t u = *lnv_fsw_rb_left_(&w->pool[g], is_old);
+            if (lnv_fsw_rb_is_red_(w, u, is_old)) {
+                lnv_fsw_rb_set_red_(w, p, is_old, false);
+                lnv_fsw_rb_set_red_(w, u, is_old, false);
+                lnv_fsw_rb_set_red_(w, g, is_old, true);
+                z = g;
+            } else {
+                if (z == *lnv_fsw_rb_left_(&w->pool[p], is_old)) {
+                    z = p;
+                    lnv_fsw_rb_rot_right_(w, z, is_old);
+                    p = *lnv_fsw_rb_parent_(&w->pool[z], is_old);
+                    g = *lnv_fsw_rb_parent_(&w->pool[p], is_old);
+                }
+                lnv_fsw_rb_set_red_(w, p, is_old, false);
+                lnv_fsw_rb_set_red_(w, g, is_old, true);
+                lnv_fsw_rb_rot_left_(w, g, is_old);
+            }
+        }
+    }
+    if (*root != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, *root, is_old, false);
+}
+
+static void lnv_fsw_rb_transplant_(LnvFsWatch *w, uint32_t u, uint32_t v, bool is_old)
+{
+    uint32_t *root = lnv_fsw_rb_root_(w, is_old);
+    uint32_t up = *lnv_fsw_rb_parent_(&w->pool[u], is_old);
+    if (up == LNV_FSW_INVALID_IDX_) *root = v;
+    else if (u == *lnv_fsw_rb_left_(&w->pool[up], is_old)) *lnv_fsw_rb_left_(&w->pool[up], is_old) = v;
+    else *lnv_fsw_rb_right_(&w->pool[up], is_old) = v;
+    if (v != LNV_FSW_INVALID_IDX_) *lnv_fsw_rb_parent_(&w->pool[v], is_old) = up;
+}
+
+static uint32_t lnv_fsw_rb_min_(LnvFsWatch *w, uint32_t x, bool is_old)
+{
+    while (x != LNV_FSW_INVALID_IDX_) {
+        uint32_t l = *lnv_fsw_rb_left_(&w->pool[x], is_old);
+        if (l == LNV_FSW_INVALID_IDX_) break;
+        x = l;
+    }
+    return x;
+}
+
+static uint32_t lnv_fsw_rb_next_(LnvFsWatch *w, uint32_t x, bool is_old)
+{
+    uint32_t r = *lnv_fsw_rb_right_(&w->pool[x], is_old);
+    uint32_t p;
+    if (r != LNV_FSW_INVALID_IDX_) return lnv_fsw_rb_min_(w, r, is_old);
+    p = *lnv_fsw_rb_parent_(&w->pool[x], is_old);
+    while (p != LNV_FSW_INVALID_IDX_ && x == *lnv_fsw_rb_right_(&w->pool[p], is_old)) {
+        x = p;
+        p = *lnv_fsw_rb_parent_(&w->pool[x], is_old);
+    }
+    return p;
+}
+
+static void lnv_fsw_rb_delete_fixup_(LnvFsWatch *w, uint32_t x, uint32_t xp, bool is_old)
+{
+    uint32_t *root = lnv_fsw_rb_root_(w, is_old);
+    while (x != *root && !lnv_fsw_rb_is_red_(w, x, is_old)) {
+        if (xp == LNV_FSW_INVALID_IDX_) break;
+        if (x == *lnv_fsw_rb_left_(&w->pool[xp], is_old)) {
+            uint32_t s = *lnv_fsw_rb_right_(&w->pool[xp], is_old);
+            if (lnv_fsw_rb_is_red_(w, s, is_old)) {
+                lnv_fsw_rb_set_red_(w, s, is_old, false);
+                lnv_fsw_rb_set_red_(w, xp, is_old, true);
+                lnv_fsw_rb_rot_left_(w, xp, is_old);
+                s = *lnv_fsw_rb_right_(&w->pool[xp], is_old);
+            }
+            if (s == LNV_FSW_INVALID_IDX_ ||
+                (!lnv_fsw_rb_is_red_(w, *lnv_fsw_rb_left_(&w->pool[s], is_old), is_old) &&
+                 !lnv_fsw_rb_is_red_(w, *lnv_fsw_rb_right_(&w->pool[s], is_old), is_old))) {
+                if (s != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, s, is_old, true);
+                x = xp;
+                xp = *lnv_fsw_rb_parent_(&w->pool[x], is_old);
+            } else {
+                if (!lnv_fsw_rb_is_red_(w, *lnv_fsw_rb_right_(&w->pool[s], is_old), is_old)) {
+                    uint32_t sl = *lnv_fsw_rb_left_(&w->pool[s], is_old);
+                    if (sl != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, sl, is_old, false);
+                    lnv_fsw_rb_set_red_(w, s, is_old, true);
+                    lnv_fsw_rb_rot_right_(w, s, is_old);
+                    s = *lnv_fsw_rb_right_(&w->pool[xp], is_old);
+                }
+                lnv_fsw_rb_set_red_(w, s, is_old, lnv_fsw_rb_is_red_(w, xp, is_old));
+                lnv_fsw_rb_set_red_(w, xp, is_old, false);
+                {
+                    uint32_t sr = *lnv_fsw_rb_right_(&w->pool[s], is_old);
+                    if (sr != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, sr, is_old, false);
+                }
+                lnv_fsw_rb_rot_left_(w, xp, is_old);
+                x = *root;
+                break;
+            }
+        } else {
+            uint32_t s = *lnv_fsw_rb_left_(&w->pool[xp], is_old);
+            if (lnv_fsw_rb_is_red_(w, s, is_old)) {
+                lnv_fsw_rb_set_red_(w, s, is_old, false);
+                lnv_fsw_rb_set_red_(w, xp, is_old, true);
+                lnv_fsw_rb_rot_right_(w, xp, is_old);
+                s = *lnv_fsw_rb_left_(&w->pool[xp], is_old);
+            }
+            if (s == LNV_FSW_INVALID_IDX_ ||
+                (!lnv_fsw_rb_is_red_(w, *lnv_fsw_rb_right_(&w->pool[s], is_old), is_old) &&
+                 !lnv_fsw_rb_is_red_(w, *lnv_fsw_rb_left_(&w->pool[s], is_old), is_old))) {
+                if (s != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, s, is_old, true);
+                x = xp;
+                xp = *lnv_fsw_rb_parent_(&w->pool[x], is_old);
+            } else {
+                if (!lnv_fsw_rb_is_red_(w, *lnv_fsw_rb_left_(&w->pool[s], is_old), is_old)) {
+                    uint32_t sr = *lnv_fsw_rb_right_(&w->pool[s], is_old);
+                    if (sr != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, sr, is_old, false);
+                    lnv_fsw_rb_set_red_(w, s, is_old, true);
+                    lnv_fsw_rb_rot_left_(w, s, is_old);
+                    s = *lnv_fsw_rb_left_(&w->pool[xp], is_old);
+                }
+                lnv_fsw_rb_set_red_(w, s, is_old, lnv_fsw_rb_is_red_(w, xp, is_old));
+                lnv_fsw_rb_set_red_(w, xp, is_old, false);
+                {
+                    uint32_t sl = *lnv_fsw_rb_left_(&w->pool[s], is_old);
+                    if (sl != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, sl, is_old, false);
+                }
+                lnv_fsw_rb_rot_right_(w, xp, is_old);
+                x = *root;
+                break;
+            }
+        }
+    }
+    if (x != LNV_FSW_INVALID_IDX_) lnv_fsw_rb_set_red_(w, x, is_old, false);
+}
+
+static void lnv_fsw_rb_remove_(LnvFsWatch *w, uint32_t z, bool is_old)
+{
+    uint8_t in_bit = is_old ? LNV_FSW_TF_IN_OLD_ : LNV_FSW_TF_IN_PATH_;
+    uint8_t clear_mask = (uint8_t)(is_old ? (LNV_FSW_TF_IN_OLD_ | LNV_FSW_TF_RED_OLD_)
+                                          : (LNV_FSW_TF_IN_PATH_ | LNV_FSW_TF_RED_PATH_));
+    uint32_t y = z, x, xp;
+    bool y_orig_red;
+    if ((w->pool[z].tree_flags & in_bit) == 0u) return;
+
+    y_orig_red = lnv_fsw_rb_is_red_(w, y, is_old);
+    if (*lnv_fsw_rb_left_(&w->pool[z], is_old) == LNV_FSW_INVALID_IDX_) {
+        x = *lnv_fsw_rb_right_(&w->pool[z], is_old);
+        xp = *lnv_fsw_rb_parent_(&w->pool[z], is_old);
+        lnv_fsw_rb_transplant_(w, z, x, is_old);
+    } else if (*lnv_fsw_rb_right_(&w->pool[z], is_old) == LNV_FSW_INVALID_IDX_) {
+        x = *lnv_fsw_rb_left_(&w->pool[z], is_old);
+        xp = *lnv_fsw_rb_parent_(&w->pool[z], is_old);
+        lnv_fsw_rb_transplant_(w, z, x, is_old);
+    } else {
+        uint32_t zr = *lnv_fsw_rb_right_(&w->pool[z], is_old);
+        uint32_t zl = *lnv_fsw_rb_left_(&w->pool[z], is_old);
+        y = lnv_fsw_rb_min_(w, zr, is_old);
+        y_orig_red = lnv_fsw_rb_is_red_(w, y, is_old);
+        x = *lnv_fsw_rb_right_(&w->pool[y], is_old);
+        if (*lnv_fsw_rb_parent_(&w->pool[y], is_old) == z) {
+            xp = y;
+        } else {
+            xp = *lnv_fsw_rb_parent_(&w->pool[y], is_old);
+            lnv_fsw_rb_transplant_(w, y, x, is_old);
+            *lnv_fsw_rb_right_(&w->pool[y], is_old) = zr;
+            *lnv_fsw_rb_parent_(&w->pool[zr], is_old) = y;
+        }
+        lnv_fsw_rb_transplant_(w, z, y, is_old);
+        *lnv_fsw_rb_left_(&w->pool[y], is_old) = zl;
+        *lnv_fsw_rb_parent_(&w->pool[zl], is_old) = y;
+        lnv_fsw_rb_set_red_(w, y, is_old, lnv_fsw_rb_is_red_(w, z, is_old));
+    }
+
+    *lnv_fsw_rb_left_(&w->pool[z], is_old) = LNV_FSW_INVALID_IDX_;
+    *lnv_fsw_rb_right_(&w->pool[z], is_old) = LNV_FSW_INVALID_IDX_;
+    *lnv_fsw_rb_parent_(&w->pool[z], is_old) = LNV_FSW_INVALID_IDX_;
+    w->pool[z].tree_flags = (uint8_t)(w->pool[z].tree_flags & ~clear_mask);
+
+    if (!y_orig_red) lnv_fsw_rb_delete_fixup_(w, x, xp, is_old);
+}
+
+static void lnv_fsw_ensure_path_tree_(LnvFsWatch *w)
+{
+    uint32_t cur;
+    if (w->path_tree_built) return;
+    w->path_tree_built = true;
+    for (cur = w->fifo_head; cur != LNV_FSW_INVALID_IDX_; cur = w->pool[cur].next) {
+        LnvFswPending_ *e = &w->pool[cur];
+        w->test.dir_scan_steps++;
+        if (memchr(e->path, '/', (size_t)e->path_len) != NULL) {
+            e->path_head4 = lnv_fsw_prefix4_(e->path, (size_t)e->path_len);
+            lnv_fsw_rb_insert_(w, cur, false);
+        }
+    }
+}
+
+static void lnv_fsw_ensure_old_tree_(LnvFsWatch *w)
+{
+    uint32_t cur;
+    if (w->old_tree_built) return;
+    w->old_tree_built = true;
+    for (cur = w->fifo_head; cur != LNV_FSW_INVALID_IDX_; cur = w->pool[cur].next) {
+        const LnvFswPending_ *e = &w->pool[cur];
+        w->test.dir_scan_steps++;
+        if (e->old_path != NULL && memchr(e->old_path, '/', (size_t)e->old_path_len) != NULL) {
+            lnv_fsw_rb_insert_(w, cur, true);
+        }
+    }
+}
+
+static uint32_t lnv_fsw_rb_first_below_(LnvFsWatch *w, bool is_old,
+                                        LnvFsWatchId id, const char *dir, size_t dlen)
+{
+    uint32_t cur = *lnv_fsw_rb_root_(w, is_old);
+    uint32_t best = LNV_FSW_INVALID_IDX_;
+    uint32_t head4 = is_old ? 0u : lnv_fsw_dir_slash_head4_(dir, dlen);
+    while (cur != LNV_FSW_INVALID_IDX_) {
+        const LnvFswPending_ *e = &w->pool[cur];
+        w->test.dir_scan_steps++;
+        if (lnv_fsw_rb_cmp_dir_slash_(e, is_old, id, dir, dlen, head4) >= 0) {
+            best = cur;
+            cur = *lnv_fsw_rb_left_(&w->pool[cur], is_old);
+        } else {
+            cur = *lnv_fsw_rb_right_(&w->pool[cur], is_old);
+        }
+    }
+    if (best != LNV_FSW_INVALID_IDX_) {
+        const LnvFswPending_ *e = &w->pool[best];
+        const char *s = is_old ? e->old_path : e->path;
+        size_t slen = is_old ? e->old_path_len : e->path_len;
+        if (e->watch_id != id || !lnv_fsw_path_below_(s, slen, dir, dlen)) {
+            return LNV_FSW_INVALID_IDX_;
+        }
+    }
+    return best;
+}
+
+static void lnv_fsw_sort_by_seq_(const LnvFsWatch *w, uint32_t *arr, uint32_t n)
+{
+    uint32_t i;
+    if (n <= 1u) return;
+    /* Iterative heapsort: O(n log n) worst-case, zero recursion. */
+    for (i = n / 2u; i > 0u; --i) {
+        uint32_t root = i - 1u;
+        for (;;) {
+            uint32_t child = root * 2u + 1u;
+            uint32_t tmp;
+            if (child >= n) break;
+            if (child + 1u < n && w->pool[arr[child]].seq < w->pool[arr[child + 1u]].seq) child++;
+            if (w->pool[arr[root]].seq >= w->pool[arr[child]].seq) break;
+            tmp = arr[root]; arr[root] = arr[child]; arr[child] = tmp;
+            root = child;
+        }
+    }
+    for (i = n - 1u; i > 0u; --i) {
+        uint32_t root = 0u;
+        uint32_t tmp = arr[0]; arr[0] = arr[i]; arr[i] = tmp;
+        for (;;) {
+            uint32_t child = root * 2u + 1u;
+            if (child >= i) break;
+            if (child + 1u < i && w->pool[arr[child]].seq < w->pool[arr[child + 1u]].seq) child++;
+            if (w->pool[arr[root]].seq >= w->pool[arr[child]].seq) break;
+            tmp = arr[root]; arr[root] = arr[child]; arr[child] = tmp;
+            root = child;
+        }
+    }
 }
 
 static uint32_t lnv_fsw_find_live_(const LnvFsWatch *w, LnvFsWatchId id, const char *path, size_t len)
@@ -211,6 +667,12 @@ static LnvResult lnv_fsw_grow_pool_(LnvFsWatch *w)
         new_pool[i].prev = LNV_FSW_INVALID_IDX_;
         new_pool[i].next = (i + 1u < new_cap) ? (i + 1u) : w->free_head;
         new_pool[i].hash_next = LNV_FSW_INVALID_IDX_;
+        new_pool[i].pt_left = LNV_FSW_INVALID_IDX_;
+        new_pool[i].pt_right = LNV_FSW_INVALID_IDX_;
+        new_pool[i].pt_parent = LNV_FSW_INVALID_IDX_;
+        new_pool[i].ot_left = LNV_FSW_INVALID_IDX_;
+        new_pool[i].ot_right = LNV_FSW_INVALID_IDX_;
+        new_pool[i].ot_parent = LNV_FSW_INVALID_IDX_;
     }
     w->free_head = w->pool_cap;
     w->pool = new_pool;
@@ -220,7 +682,7 @@ static LnvResult lnv_fsw_grow_pool_(LnvFsWatch *w)
     w->buckets = new_bkt;
     w->bucket_count = new_buckets;
     for (i = w->fifo_head; i != LNV_FSW_INVALID_IDX_; i = w->pool[i].next) {
-        if (w->pool[i].live) lnv_fsw_make_live_(w, i);
+        if (w->pool[i].live != 0u) lnv_fsw_make_live_(w, i);
     }
     return LNV_OK;
 }
@@ -229,6 +691,8 @@ static void lnv_fsw_unlink_free_(LnvFsWatch *w, uint32_t idx)
 {
     LnvFswPending_ *e = &w->pool[idx];
     lnv_fsw_retire_(w, idx);
+    if ((e->tree_flags & LNV_FSW_TF_IN_PATH_) != 0u) lnv_fsw_rb_remove_(w, idx, false);
+    if ((e->tree_flags & LNV_FSW_TF_IN_OLD_) != 0u) lnv_fsw_rb_remove_(w, idx, true);
     if (e->prev != LNV_FSW_INVALID_IDX_) {
         w->pool[e->prev].next = e->next;
     } else {
@@ -239,15 +703,21 @@ static void lnv_fsw_unlink_free_(LnvFsWatch *w, uint32_t idx)
     } else {
         w->fifo_tail = e->prev;
     }
-    lnv_fsw_free_str_(w, &e->path, &e->path_len, &e->path_alloc);
-    lnv_fsw_free_str_(w, &e->old_path, &e->old_path_len, &e->old_path_alloc);
-    e->alive = false;
+    lnv_fsw_free_str_(w, &e->path, &e->path_len);
+    lnv_fsw_free_str_(w, &e->old_path, &e->old_path_len);
+    e->alive = 0u;
     e->watch_id = 0u;
     e->kind = 0u;
+    e->seq = 0u;
+    e->path_head4 = 0u;
     e->prev = LNV_FSW_INVALID_IDX_;
     e->next = w->free_head;
     w->free_head = idx;
     w->live_count--;
+    if (w->live_count == 0u) {
+        w->path_tree_built = false;
+        w->old_tree_built = false;
+    }
 }
 
 void lnv_fsw_discard_root_events_locked_(LnvFsWatch *w, LnvFsWatchId id)
@@ -283,44 +753,59 @@ static void lnv_fsw_append_(LnvFsWatch *w, LnvFsWatchId id, LnvFsWatchKind kind,
                             const char *path, size_t path_len,
                             const char *old_path, size_t old_path_len, int64_t now_ns)
 {
-    uint32_t idx;
+    uint32_t idx, p_len = 0u, o_len = 0u;
     char *p_copy = NULL, *old_copy = NULL;
-    size_t p_len = 0u, p_alloc = 0u, o_len = 0u, o_alloc = 0u;
     LnvFswPending_ *e;
 
     if (w->live_count >= w->max_queue_events ||
-        lnv_fsw_dup_str_(w, path, path_len, &p_copy, &p_len, &p_alloc) != LNV_OK) {
+        lnv_fsw_dup_str_(w, path, path_len, &p_copy, &p_len) != LNV_OK) {
         lnv_fsw_mark_overflow_locked_(w, id);
         return;
     }
-    if ((old_path != NULL && lnv_fsw_dup_str_(w, old_path, old_path_len, &old_copy, &o_len, &o_alloc) != LNV_OK) ||
+    if ((old_path != NULL && lnv_fsw_dup_str_(w, old_path, old_path_len, &old_copy, &o_len) != LNV_OK) ||
         (w->free_head == LNV_FSW_INVALID_IDX_ && lnv_fsw_grow_pool_(w) != LNV_OK)) {
-        lnv_fsw_free_str_(w, &p_copy, &p_len, &p_alloc);
-        lnv_fsw_free_str_(w, &old_copy, &o_len, &o_alloc);
+        lnv_fsw_free_str_(w, &p_copy, &p_len);
+        lnv_fsw_free_str_(w, &old_copy, &o_len);
         lnv_fsw_mark_overflow_locked_(w, id);
         return;
+    }
+
+    if (w->next_seq == UINT32_MAX) {
+        /* Renumbering in FIFO order preserves relative seq ordering of every existing RB-tree node. */
+        uint32_t cur, s = 0u;
+        for (cur = w->fifo_head; cur != LNV_FSW_INVALID_IDX_; cur = w->pool[cur].next) {
+            w->pool[cur].seq = ++s;
+        }
+        w->next_seq = s;
     }
 
     idx = w->free_head;
     e = &w->pool[idx];
     w->free_head = e->next;
 
-    e->alive = true;
-    e->live = false;
+    e->alive = 1u;
+    e->live = 0u;
     e->watch_id = id;
     e->kind = kind;
-    e->is_dir = is_dir;
+    e->is_dir = (uint8_t)is_dir;
+    e->tree_flags = 0u;
     e->last_ns = now_ns;
     e->deadline_ns = now_ns + w->debounce_ns;
     e->path = p_copy;
     e->path_len = p_len;
-    e->path_alloc = p_alloc;
     e->old_path = old_copy;
     e->old_path_len = o_len;
-    e->old_path_alloc = o_alloc;
+    e->seq = ++w->next_seq;
+    e->path_head4 = 0u;
     e->prev = w->fifo_tail;
     e->next = LNV_FSW_INVALID_IDX_;
     e->hash_next = LNV_FSW_INVALID_IDX_;
+    e->pt_left = LNV_FSW_INVALID_IDX_;
+    e->pt_right = LNV_FSW_INVALID_IDX_;
+    e->pt_parent = LNV_FSW_INVALID_IDX_;
+    e->ot_left = LNV_FSW_INVALID_IDX_;
+    e->ot_right = LNV_FSW_INVALID_IDX_;
+    e->ot_parent = LNV_FSW_INVALID_IDX_;
     if (w->fifo_tail != LNV_FSW_INVALID_IDX_) {
         /* poll() stops at the first entry that is not due yet, so deadlines never decrease. */
         if (e->deadline_ns < w->pool[w->fifo_tail].deadline_ns) e->deadline_ns = w->pool[w->fifo_tail].deadline_ns;
@@ -331,6 +816,13 @@ static void lnv_fsw_append_(LnvFsWatch *w, LnvFsWatchId id, LnvFsWatchKind kind,
     w->fifo_tail = idx;
     w->live_count++;
     lnv_fsw_make_live_(w, idx);
+    if (w->path_tree_built && memchr(e->path, '/', (size_t)e->path_len) != NULL) {
+        e->path_head4 = lnv_fsw_prefix4_(e->path, (size_t)e->path_len);
+        lnv_fsw_rb_insert_(w, idx, false);
+    }
+    if (w->old_tree_built && e->old_path != NULL && memchr(e->old_path, '/', (size_t)e->old_path_len) != NULL) {
+        lnv_fsw_rb_insert_(w, idx, true);
+    }
 }
 
 /* ==== Reads and renames =====================================================================
@@ -523,22 +1015,29 @@ static void lnv_fsw_queue_removed_(LnvFsWatch *w, LnvFsWatchId id, uint32_t is_d
 
     (void)lnv_fsw_forget_read_(w, id, path, len);
     if (is_dir != 0u) {
-        uint32_t cur = w->fifo_head;
+        uint32_t cur;
         lnv_fsw_forget_reads_below_(w, id, path, len);
+        lnv_fsw_ensure_path_tree_(w);
+        cur = lnv_fsw_rb_first_below_(w, false, id, path, len);
         while (cur != LNV_FSW_INVALID_IDX_) {
             const LnvFswPending_ *e = &w->pool[cur];
-            uint32_t next = e->next;
-            if (e->watch_id == id) {
-                bool below = lnv_fsw_path_below_(e->path, e->path_len, path, len);
-                bool from_below = e->old_path != NULL && lnv_fsw_path_below_(e->old_path, e->old_path_len, path, len);
-                if (below && e->live && (e->kind & LNV_FS_WATCH_RENAMED) == 0u) {
-                    lnv_fsw_unlink_free_(w, cur);
-                } else if (below || from_below) {
-                    if (below) lnv_fsw_retire_(w, cur);
-                    referenced = true;
-                }
+            uint32_t next;
+            if (e->watch_id != id || !lnv_fsw_path_below_(e->path, e->path_len, path, len)) break;
+            w->test.dir_scan_steps++;
+            next = lnv_fsw_rb_next_(w, cur, false);
+            if (e->live != 0u && (e->kind & LNV_FS_WATCH_RENAMED) == 0u) {
+                lnv_fsw_unlink_free_(w, cur);
+            } else {
+                lnv_fsw_retire_(w, cur);
+                referenced = true;
             }
             cur = next;
+        }
+        if (!referenced) {
+            lnv_fsw_ensure_old_tree_(w);
+            if (lnv_fsw_rb_first_below_(w, true, id, path, len) != LNV_FSW_INVALID_IDX_) {
+                referenced = true;
+            }
         }
     }
 
@@ -570,12 +1069,17 @@ static void lnv_fsw_move_contents_(LnvFsWatch *w, LnvFswRoot_ *r, uint32_t last,
     const LnvFsWatchKind read_again = LNV_FS_WATCH_CREATED | LNV_FS_WATCH_MODIFIED | LNV_FS_WATCH_ATTR;
     LnvFsWatchId id = r->id;
     char buf[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-    uint32_t cur;
+    uint32_t cur, last_seq = w->pool[last].seq;
     memcpy(buf, path, len);
 
-    for (cur = w->fifo_head; cur != last; cur = w->pool[cur].next) {
+    lnv_fsw_ensure_path_tree_(w);
+    cur = lnv_fsw_rb_first_below_(w, false, id, path, len);
+    while (cur != LNV_FSW_INVALID_IDX_) {
         const LnvFswPending_ *e = &w->pool[cur];
-        if (e->watch_id == id && lnv_fsw_path_below_(e->path, e->path_len, path, len)) lnv_fsw_retire_(w, cur);
+        if (e->watch_id != id || !lnv_fsw_path_below_(e->path, e->path_len, path, len)) break;
+        w->test.dir_scan_steps++;
+        if (e->live != 0u && e->seq < last_seq) lnv_fsw_retire_(w, cur);
+        cur = lnv_fsw_rb_next_(w, cur, false);
     }
     /* What it was told before first, then what is still in the queue. */
     if (w->reads != NULL) {
@@ -597,27 +1101,95 @@ static void lnv_fsw_move_contents_(LnvFsWatch *w, LnvFswRoot_ *r, uint32_t last,
             lnv_fsw_queue_exists_(w, id, LNV_FS_WATCH_MODIFIED, 0u, buf, len + rest, now_ns);
         }
     }
-    cur = w->fifo_head;
-    while (cur != last && !r->overflow_pending) {
-        const LnvFswPending_ *e = &w->pool[cur];
-        uint32_t next = e->next, type = e->is_dir;
-        LnvFsWatchKind kind = type == 1u ? 0u : (e->kind & read_again);
-        size_t total = 0u;
-        if (e->live && e->watch_id == id && lnv_fsw_path_below_(e->path, e->path_len, old_path, old_len)) {
-            total = len + (e->path_len - old_len);
+    if (r->overflow_pending) return;
+
+    /* Collect live entries strictly below old_path that predate `last`, sort into FIFO order, then move them. */
+    {
+        uint32_t stack_buf[64];
+        uint32_t *matches = stack_buf;
+        uint32_t count = 0u, cap = 64u, i;
+        bool heap_oom = false;
+        last_seq = w->pool[last].seq; /* refresh in case reads caused seq renumbering */
+
+        cur = lnv_fsw_rb_first_below_(w, false, id, old_path, old_len);
+        while (cur != LNV_FSW_INVALID_IDX_) {
+            const LnvFswPending_ *e = &w->pool[cur];
+            if (e->watch_id != id || !lnv_fsw_path_below_(e->path, e->path_len, old_path, old_len)) break;
+            w->test.dir_scan_steps++;
+            if (e->live != 0u && e->seq < last_seq) {
+                if (count == cap) {
+                    uint32_t new_cap = cap * 2u;
+                    size_t new_bytes = 0u;
+                    uint32_t *nb = NULL;
+                    if (!lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &new_bytes)) {
+                        nb = (uint32_t *)lnv_alloc(w->alloc, new_bytes, LNV_ALIGNOF(uint32_t));
+                    }
+                    if (nb == NULL) {
+                        heap_oom = true;
+                        break;
+                    }
+                    memcpy(nb, matches, (size_t)count * sizeof(uint32_t));
+                    if (matches != stack_buf) {
+                        lnv_free(w->alloc, matches, (size_t)cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+                    }
+                    matches = nb;
+                    cap = new_cap;
+                }
+                matches[count++] = cur;
+            }
+            cur = lnv_fsw_rb_next_(w, cur, false);
+        }
+
+        if (heap_oom) {
+            if (matches != stack_buf) {
+                lnv_free(w->alloc, matches, (size_t)cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+            }
+            /* Fallback to FIFO scan so scratch OOM never causes a spurious OVERFLOW. */
+            cur = w->fifo_head;
+            while (cur != last && !r->overflow_pending) {
+                const LnvFswPending_ *e = &w->pool[cur];
+                uint32_t next = e->next, type = e->is_dir;
+                LnvFsWatchKind kind = type == 1u ? 0u : (e->kind & read_again);
+                if (e->live != 0u && e->watch_id == id && lnv_fsw_path_below_(e->path, e->path_len, old_path, old_len)) {
+                    size_t total = len + ((size_t)e->path_len - old_len);
+                    if (total > LNV_FSW_MAX_PATH_BYTES_) {
+                        lnv_fsw_mark_overflow_locked_(w, id);
+                        return;
+                    }
+                    memcpy(buf + len, e->path + old_len, total - len);
+                    if (kind == 0u || (e->kind & LNV_FS_WATCH_RENAMED) != 0u) lnv_fsw_retire_(w, cur);
+                    else lnv_fsw_unlink_free_(w, cur);
+                    if (kind != 0u) lnv_fsw_queue_exists_(w, id, kind, type, buf, total, now_ns);
+                }
+                cur = next;
+            }
+            return;
+        }
+
+        if (count > 1u) lnv_fsw_sort_by_seq_(w, matches, count);
+        for (i = 0u; i < count && !r->overflow_pending; ++i) {
+            uint32_t m_idx = matches[i];
+            const LnvFswPending_ *e = &w->pool[m_idx];
+            uint32_t type = e->is_dir;
+            LnvFsWatchKind kind = type == 1u ? 0u : (e->kind & read_again);
+            size_t total;
+            if (e->alive == 0u || e->live == 0u) continue;
+            total = len + ((size_t)e->path_len - old_len);
             if (total > LNV_FSW_MAX_PATH_BYTES_) {
                 lnv_fsw_mark_overflow_locked_(w, id);
-                return;
+                break;
             }
             memcpy(buf + len, e->path + old_len, total - len);
             if (kind == 0u || (e->kind & LNV_FS_WATCH_RENAMED) != 0u) {
-                lnv_fsw_retire_(w, cur);
+                lnv_fsw_retire_(w, m_idx);
             } else {
-                lnv_fsw_unlink_free_(w, cur);
+                lnv_fsw_unlink_free_(w, m_idx);
             }
             if (kind != 0u) lnv_fsw_queue_exists_(w, id, kind, type, buf, total, now_ns);
         }
-        cur = next;
+        if (matches != stack_buf) {
+            lnv_free(w->alloc, matches, (size_t)cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        }
     }
 }
 
@@ -839,6 +1411,9 @@ LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc,
     w->free_head = LNV_FSW_INVALID_IDX_;
     w->fifo_head = LNV_FSW_INVALID_IDX_;
     w->fifo_tail = LNV_FSW_INVALID_IDX_;
+    w->path_tree_root = LNV_FSW_INVALID_IDX_;
+    w->old_tree_root = LNV_FSW_INVALID_IDX_;
+    w->next_seq = 0u;
     lnv_atomic_store_u64(&w->worker_wake_count, 0u, LNV_ORDER_RELAXED);
 
     res = lnv_mutex_init(&w->mu);

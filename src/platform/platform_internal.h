@@ -447,6 +447,7 @@ struct LnvPlatform {
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
     void *x11_clip;                    /* lazy native X11 CLIPBOARD state (clipboard_x11.c) */
+    void *wl_clip;                     /* lazy native Wayland CLIPBOARD state (clipboard_wayland.c) */
     void (*drop_in_pump)(LnvPlatform *p);
     void (*drop_in_end)(LnvPlatform *p);
     bool (*drop_in_busy)(const LnvPlatform *p);
@@ -588,6 +589,9 @@ bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w
 typedef struct LnvSiMsg_ {
     uint32_t sender_pid;
     uint32_t argc;
+    uint64_t batch_id;
+    uint32_t batch_index;
+    uint32_t batch_count;
     char *working_dir;
     size_t cwd_alloc;
     char *activation_token;
@@ -601,6 +605,11 @@ LnvResult lnv_si_encode_msg_(const LnvAllocator *a, uint32_t sender_pid,
                              int argc, const char *const *argv,
                              const char *working_dir, const char *activation_token,
                              uint8_t **out_buf, size_t *out_len);
+LnvResult lnv_si_encode_msg_v2_(const LnvAllocator *a, uint32_t sender_pid,
+                                uint64_t batch_id, uint32_t batch_index, uint32_t batch_count,
+                                int argc, const char *const *argv,
+                                const char *working_dir, const char *activation_token,
+                                uint8_t **out_buf, size_t *out_len);
 LnvResult lnv_si_decode_msg_(const LnvAllocator *a, const uint8_t *buf, size_t len, LnvSiMsg_ *out_msg);
 void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p);
 void lnv_si_clear_attached_platform_(LnvSingleInstance *inst, LnvPlatform *p);
@@ -608,6 +617,14 @@ LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id
                                              size_t sun_path_cap, char *out_path, size_t out_cap);
 bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap);
 void lnv_si_set_destroy_delay_for_test_(uint32_t delay_ms);
+void lnv_si_set_assembly_timeout_for_test_(uint32_t timeout_ms);
+void lnv_si_ingest_for_test_(LnvSingleInstance *inst, LnvSiMsg_ *msg);
+typedef LnvResult (*LnvSiTestSendFn_)(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns);
+LnvResult lnv_si_forward_batched_for_test_(LnvContext *ctx, const LnvAllocator *a, uint32_t sender_pid,
+                                           int argc, const char *const *argv,
+                                           const char *working_dir, const char *activation_token,
+                                           int64_t deadline_ns, LnvSiTestSendFn_ send_fn, void *send_user,
+                                           bool *out_sent_any);
 /* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
 bool lnv_platform_mime_is_plain_utf8_(const char *canon);
@@ -954,10 +971,15 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state);
 void lnv_wayland_drag_pump_(LnvPlatform *p, void *state);
 bool lnv_wayland_drag_supported_(const void *state);
 bool lnv_wayland_drag_has_pending_work_(const void *state);
+bool lnv_wayland_is_hovering_(const void *state);
+void lnv_wayland_hover_pump_(LnvPlatform *p, void *state, int32_t wait_ms);
+void lnv_wayland_wake_pipe_(void *state);
+void lnv_wayland_drain_wake_pipe_(void *state);
 LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                   LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_wayland_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_wayland_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+LnvResult lnv_x11_window_raise_(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token);
 #  endif
 /* Internal test hooks (not LNV_API; used only by tests/conformance/platform/test_platform_sdl3.c). */
 void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);

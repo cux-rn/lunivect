@@ -59,6 +59,7 @@ const LnvX11CApi_ *lnv_x11c_api_(void)
             lnv_x11c_sym_(lib, "XTranslateCoordinates", &api.translate_coords) &&
             lnv_x11c_sym_(lib, "XQueryPointer", &api.query_pointer) &&
             lnv_x11c_sym_(lib, "XSendEvent", &api.send_event) &&
+            lnv_x11c_sym_(lib, "XCheckIfEvent", &api.check_if_event) &&
             lnv_x11c_sym_(lib, "XFlush", &api.flush) &&
             lnv_x11c_sym_(lib, "XSync", &api.sync) &&
             lnv_x11c_sym_(lib, "XConnectionNumber", &api.connection_number) &&

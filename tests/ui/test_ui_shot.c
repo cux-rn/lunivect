@@ -8,6 +8,7 @@
 #include "lunivect/ui_custom.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 #include "reader_list.h"
 #include "widgets/picker_ui.h"
 
@@ -632,6 +633,109 @@ static void test_no_memory(void)
     }
 }
 
+/* KI-351: Android snapshot marks unchecked checkable buttons and menu items as LNV_A11Y_CHECKABLE_. */
+static LnvResult sh_ki351_custom_sem_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self);
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    io_info->base.role = LNV_ROLE_BUTTON;
+    io_info->base.name = "Custom Pin";
+    io_info->flags |= LNV_SEM_FLAG_CHECKABLE;
+    return LNV_OK;
+}
+
+static void sh_ki351_noop_cmd_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(user);
+}
+
+static void test_checkable_button_and_menu_item(void)
+{
+    Sh t;
+    LnvNode tb, menu, mi_plain, mi_chk, custom_btn;
+    LnvCommand c_save = {0u}, c_wrap = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi[2];
+    LnvA11yShotNode_ s;
+    if (!sh_open(&t)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(t.f.ui, LNV_WIDGETS_PRO));
+
+    cd = lnv_command_desc_default();
+    cd.name = "sh.save";
+    cd.label = "Save";
+    cd.execute = sh_ki351_noop_cmd_;
+    LNV_CHECK_OK(lnv_ui_command_create(t.f.ui, &cd, &c_save));
+    cd = lnv_command_desc_default();
+    cd.name = "sh.wrap";
+    cd.label = "Wrap";
+    cd.execute = sh_ki351_noop_cmd_;
+    cd.checkable = true;
+    cd.checked = false;
+    LNV_CHECK_OK(lnv_ui_command_create(t.f.ui, &cd, &c_wrap));
+
+    LNV_CHECK_OK(lnv_node_create(t.f.ui, LNV_WIDGET_TOOL_BAR, &tb));
+    LNV_CHECK_OK(lnv_node_append(t.f.ui, sh_root(&t), tb));
+    tbi[0] = lnv_tool_bar_item_desc_default();
+    tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[0].command_name = "sh.save";
+    tbi[1] = lnv_tool_bar_item_desc_default();
+    tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[1].command_name = "sh.wrap";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(t.f.ui, tb, tbi, 2u));
+
+    {
+        static LnvWidgetCallbacks cb_tbl;
+        LnvWidgetClassDesc wcd;
+        LnvWidgetClassId cid = 0u;
+        memset(&cb_tbl, 0, sizeof(cb_tbl));
+        cb_tbl.size = (uint32_t)sizeof(cb_tbl);
+        cb_tbl.semantic_info = sh_ki351_custom_sem_;
+        memset(&wcd, 0, sizeof(wcd));
+        wcd.size = (uint32_t)sizeof(wcd);
+        wcd.name = "ShKi351Toggle";
+        wcd.semantic_role = LNV_ROLE_BUTTON;
+        wcd.callbacks = &cb_tbl;
+        LNV_CHECK_OK(lnv_ui_register_widget(t.f.ui, &wcd, &cid));
+        LNV_CHECK_OK(lnv_node_create(t.f.ui, cid, &custom_btn));
+        LNV_CHECK_OK(lnv_node_set_length(t.f.ui, custom_btn, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(t.f.ui, custom_btn, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+        LNV_CHECK_OK(lnv_node_append(t.f.ui, sh_root(&t), custom_btn));
+    }
+
+    lnv_a11y_shots_on_(&t.s, true);
+    sh_step(&t, 16u);
+
+    s = sh_named(&t, "Save");
+    LNV_CHECK(s.number != 0u && (s.flags & LNV_A11Y_CHECKABLE_) == 0u);
+    s = sh_named(&t, "Wrap");
+    LNV_CHECK(s.number != 0u && (s.flags & (LNV_A11Y_CHECKABLE_ | LNV_A11Y_CHECKED_)) == LNV_A11Y_CHECKABLE_);
+    s = sh_named(&t, "Custom Pin");
+    LNV_CHECK(s.number != 0u && (s.flags & (LNV_A11Y_CHECKABLE_ | LNV_A11Y_CHECKED_)) == LNV_A11Y_CHECKABLE_);
+
+    /* Open menu with a plain item and an unchecked checkable item. */
+    LNV_CHECK_OK(lnv_node_create(t.f.ui, LNV_WIDGET_MENU, &menu));
+    LNV_CHECK_OK(lnv_node_create(t.f.ui, LNV_WIDGET_MENU_ITEM, &mi_plain));
+    LNV_CHECK_OK(lnv_node_set_string(t.f.ui, mi_plain, LNV_PROP_TEXT, "Run"));
+    LNV_CHECK_OK(lnv_node_append(t.f.ui, menu, mi_plain));
+    LNV_CHECK_OK(lnv_node_create(t.f.ui, LNV_WIDGET_MENU_ITEM, &mi_chk));
+    LNV_CHECK_OK(lnv_node_set_string(t.f.ui, mi_chk, LNV_PROP_TEXT, "Rulers"));
+    LNV_CHECK_OK(lnv_node_set_bool(t.f.ui, mi_chk, LNV_PROP_CHECKABLE, true));
+    LNV_CHECK_OK(lnv_node_append(t.f.ui, menu, mi_chk));
+    LNV_CHECK_OK(lnv_menu_open(t.f.ui, menu, tb, LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)));
+    sh_step(&t, 200u);
+
+    s = sh_named(&t, "Run");
+    LNV_CHECK(s.number != 0u && (s.flags & LNV_A11Y_CHECKABLE_) == 0u);
+    s = sh_named(&t, "Rulers");
+    LNV_CHECK(s.number != 0u && (s.flags & (LNV_A11Y_CHECKABLE_ | LNV_A11Y_CHECKED_)) == LNV_A11Y_CHECKABLE_);
+
+    lnv_menu_close(t.f.ui, menu);
+    lnv_node_destroy(t.f.ui, menu);
+    sh_close(&t);
+}
+
 LNV_TEST_SUITE(ui_shot) = {
     {"ui.shot.what_is_said", test_what_is_said},
     {"ui.shot.a_selection", test_a_selection},
@@ -642,5 +746,6 @@ LNV_TEST_SUITE(ui_shot) = {
     {"ui.shot.how_often", test_how_often},
     {"ui.shot.doing", test_doing},
     {"ui.shot.no_memory", test_no_memory},
+    {"ui.shot.checkable_button_and_menu_item", test_checkable_button_and_menu_item},
 };
 LNV_TEST_SUITE_COUNT(ui_shot);

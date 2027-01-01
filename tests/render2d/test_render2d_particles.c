@@ -1303,6 +1303,22 @@ static void test_particles_homes_of_thin_shapes(void)
         free(verbs);
         free(pts);
     }
+    {   /* A band along the diagonal, between the points of the wide grid: four of 660 million are taken. Going past each of the others
+         * took most of a second, and this a minute (KI-2406). */
+        static const LnvPathVerb verbs[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        const float side = 16384.0f, thick = 0.19f * side;
+        const LnvVec2 pts[4] = {{0.0f, 0.0f}, {side - thick, side - thick}, {side - thick, side}, {0.0f, thick}};
+        const LnvPathData band = {verbs, 5u, pts, 4u};
+        uint32_t k;
+        for (k = 0u; k < 20u; ++k) {
+            LNV_REQUIRE(lnv_particle_homes_from_path(&band, LNV_FILL_NONZERO, 0.0f, white, out, 4u, &n) == LNV_OK);
+            LNV_REQUIRE(n == 4u);
+            for (i = 0u; i < 4u; ++i) {
+                LNV_CHECK(out[i].at.y > out[i].at.x && out[i].at.y < out[i].at.x + thick);
+                LNV_CHECK(i == 0u || out[i].at.y > out[i - 1u].at.y + 0.15f * side);   /* and not all at one end */
+            }
+        }
+    }
 }
 
 /* ---- 12a. Corners in the middle of a row, rows of a picture with something between them --------- */

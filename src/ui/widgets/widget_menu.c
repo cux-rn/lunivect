@@ -1249,6 +1249,29 @@ static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     }
 }
 
+static bool lnv_wmenu_item_is_checkable_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvCommand cmd;
+    if (lnv_wmenu_bool_prop_(ui, n, LNV_PROP_CHECKABLE, false)) return true;
+    cmd = lnv_wmenu_cmd_prop_(ui, n);
+    if (cmd.id != 0u) {
+        LnvCommandInfo ci = lnv_command_info_default();
+        if (lnv_ui_command_get_info(ui, cmd, &ci) == LNV_OK && ci.checkable) return true;
+    }
+    return false;
+}
+
+static LnvResult lnv_wmi_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (lnv_wmenu_item_is_checkable_(self->ui, n)) {
+        io_info->flags |= LNV_SEM_FLAG_CHECKABLE;
+    }
+    return LNV_OK;
+}
+
 static LnvResult lnv_wmi_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
 {
     LnvUi *ui = self->ui;
@@ -1325,7 +1348,7 @@ static const LnvUiCallbacksSem_ lnv_cb_menu_item_ = {
     lnv_wmi_on_prop_changed_,
     NULL,
     NULL,
-    NULL,
+    lnv_wmi_sem_info_,
     lnv_wmi_sem_action_,
     NULL,
     NULL

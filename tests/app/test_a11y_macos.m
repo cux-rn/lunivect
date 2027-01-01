@@ -9,6 +9,7 @@
 #include "a11y_macos_test.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 
 #import <AppKit/AppKit.h>
 
@@ -603,6 +604,66 @@ static void test_no_memory(void)
     }
 }
 
+/* KI-351: unchecked checkable toolbar button exposes AXCheckBox + AXToggle + value 0 -> 1 on macOS. */
+static void ax_ki351_toggle_cmd(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    bool *on = (bool *)user;
+    if (on != NULL) {
+        *on = !(*on);
+        (void)lnv_ui_command_set_checked(ui, cmd, *on);
+    }
+}
+
+static void test_checkable_button(void)
+{
+    @autoreleasepool {
+        Ax x;
+        LnvNode tb;
+        LnvCommand c_save = {0u}, c_wrap = {0u};
+        LnvCommandDesc cd;
+        LnvToolBarItemDesc tbi[2];
+        bool wrap_on = false;
+        id e_save, e_wrap;
+        if (!ax_open(&x)) return;
+
+        cd = lnv_command_desc_default();
+        cd.name = "mac.save";
+        cd.label = "Save";
+        cd.execute = ax_ki351_toggle_cmd;
+        LNV_CHECK_OK(lnv_ui_command_create(x.ui, &cd, &c_save));
+        cd = lnv_command_desc_default();
+        cd.name = "mac.wrap";
+        cd.label = "Word Wrap";
+        cd.checkable = true;
+        cd.checked = false;
+        cd.execute = ax_ki351_toggle_cmd;
+        cd.user = &wrap_on;
+        LNV_CHECK_OK(lnv_ui_command_create(x.ui, &cd, &c_wrap));
+
+        LNV_CHECK_OK(lnv_node_create(x.ui, LNV_WIDGET_TOOL_BAR, &tb));
+        LNV_CHECK_OK(lnv_node_append(x.ui, x.page, tb));
+        tbi[0] = lnv_tool_bar_item_desc_default();
+        tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tbi[0].command_name = "mac.save";
+        tbi[1] = lnv_tool_bar_item_desc_default();
+        tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tbi[1].command_name = "mac.wrap";
+        LNV_CHECK_OK(lnv_tool_bar_set_items(x.ui, tb, tbi, 2u));
+        ax_update(&x);
+
+        e_save = ax_at(&x, @"Save");
+        LNV_CHECK(AX_IS_(e_save, NSAccessibilityButtonRole) && [e_save accessibilitySubrole] == nil);
+
+        e_wrap = ax_at(&x, @"Word Wrap");
+        LNV_CHECK(AX_IS_(e_wrap, NSAccessibilityCheckBoxRole));
+        LNV_CHECK([[e_wrap accessibilitySubrole] isEqualToString:NSAccessibilityToggleSubrole]);
+        LNV_CHECK([[e_wrap accessibilityValue] isEqual:@0]);
+        LNV_CHECK([e_wrap accessibilityPerformPress]);
+        LNV_CHECK(wrap_on && [[e_wrap accessibilityValue] isEqual:@1]);
+        ax_close(&x);
+    }
+}
+
 LNV_TEST_SUITE(a11y_macos) = {
     {"a11y.macos.nobody_asks", test_nobody_asks},
     {"a11y.macos.walk", test_walk},
@@ -612,5 +673,6 @@ LNV_TEST_SUITE(a11y_macos) = {
     {"a11y.macos.afterwards", test_afterwards},
     {"a11y.macos.plain_view", test_plain_view},
     {"a11y.macos.no_memory", test_no_memory},
+    {"a11y.macos.checkable_button", test_checkable_button},
 };
 LNV_TEST_SUITE_COUNT(a11y_macos);

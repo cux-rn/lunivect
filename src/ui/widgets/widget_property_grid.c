@@ -2482,6 +2482,7 @@ static LnvResult lnv_wpg_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         rw = &st->rows[row_idx];
         io_info->set_size = st->row_count;
         io_info->pos_in_set = row_idx + 1u;
+        io_info->row_index = row_idx + 1u;
         io_info->base.states = LNV_SEM_STATE_FOCUSABLE;
         if ((int32_t)row_idx == st->selected_row) {
             io_info->base.states |= LNV_SEM_STATE_SELECTED;

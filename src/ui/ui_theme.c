@@ -1066,6 +1066,10 @@ static LnvResult lnv_uistyle_compile_rule_(LnvUi *ui, LnvUiCompiledTheme_ *ct, c
         ds->prop_slot = pe->slot;
         ds->prop_id = pe->id;
         if (lnv_uival_copy_in_(ui, &raw, &ds->value) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+        if (pe->id == LNV_PROP_ACCESSIBLE_HIDDEN && raw.type == LNV_VALUE_ENUM &&
+            raw.u.bits != LNV_PROP_ACCESSIBLE_HIDDEN_NONE) {
+            ui->sem_any_hidden = true;
+        }
         ds->transition_ns = ss->transition_ns;
         ds->transition_easing = ss->transition_easing;
         dr->setter_count++;

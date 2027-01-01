@@ -6337,6 +6337,10 @@
       "header": "lunivect/ui.h",
       "value": "2u"
     },
+    "LNV_SEM_FLAG_CHECKABLE": {
+      "header": "lunivect/ui.h",
+      "value": "0x20u"
+    },
     "LNV_SEM_FLAG_HORIZONTAL": {
       "header": "lunivect/ui.h",
       "value": "0x08u"

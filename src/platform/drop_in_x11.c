@@ -225,6 +225,8 @@ static LnvDropReply lnv_x11i_tell_(LnvPlatform *p, const LnvDropInput *in)
     lnv_platform_call_back_(p, true);
     if (p->drop_in != NULL) p->drop_in->busy = false;
     p->woken = true;
+    /* Wake SDL_WaitEventTimeout(-1) so the app repaints drop cues / advances auto-scroll (KI-1326). */
+    if (p->be != NULL && p->be->wake != NULL) p->be->wake(p);
     return reply;
 }
 
@@ -624,6 +626,9 @@ static void lnv_x11i_on_drop_(LnvPlatform *p, LnvX11Xid_ target_win, const int64
         (void)d->api->flush(d->dpy);
         if (lnv_x11c_trap_end_(d->api, d->dpy, prev)) {
             lnv_x11i_finish_fetch_(p, LNV_ERR_IO);
+        } else if (p->be != NULL && p->be->wake != NULL) {
+            /* Wake main loop so lnv_sdl_pump switches to short-wait for fetch timeouts (KI-1326). */
+            p->be->wake(p);
         }
     }
 }

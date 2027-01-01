@@ -6,11 +6,17 @@
  * made first, and the name of that file is what two programs cannot both get. Then one rename: before it the file is where it was,
  * after it in the trash. Nothing is copied, so a file only goes to a trash on its own volume.
  */
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1
+#elif !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
 #  define _XOPEN_SOURCE 700
 #endif
 #include "../core/os_path.h"
 #include "folders_internal.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#  include "dbus_client_linux.h"
+#  include "lunivect/core/time.h"
+#endif
 
 #include "lunivect/core/url.h"
 
@@ -34,6 +40,7 @@ typedef struct Trash_ {
     dev_t volume;
     dev_t item_dev;
     ino_t item_ino;
+    mode_t item_mode;
     char place[LNV_OS_PATH_CHARS_ + TRASH_NAME_MAX_ + 8u];  /* a trash, and behind it for a while the name of something in it */
     size_t place_len;
 } Trash_;
@@ -103,6 +110,7 @@ static LnvResult trash_find_item_(Trash_ *t, const char *path)
     if (lstat(t->item, &st) != 0) return lnv_os_result_((uint32_t)errno);
     t->item_dev = st.st_dev;
     t->item_ino = st.st_ino;
+    t->item_mode = st.st_mode;
     return trash_is_in_one_(t) ? LNV_ERR_UNSUPPORTED : LNV_OK;
 }
 
@@ -308,13 +316,112 @@ static bool trash_is_boxed_(void)
     return (snap != NULL && snap[0] != '\0') || access("/.flatpak-info", F_OK) == 0;
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+
+#  ifndef TRASH_PORTAL_TIMEOUT_MS_
+#    define TRASH_PORTAL_TIMEOUT_MS_ 5000
+#  endif
+
+/* Call org.freedesktop.portal.Trash.TrashFile(h fd) -> (u result) on the session bus via the
+ * shared non-blocking D-Bus client (dbus_client_linux.c).
+ * Per xdg-desktop-portal (data/org.freedesktop.portal.Trash.xml & desktop-portal/trash.c):
+ * result == 1 means success; 0 (or any future non-1 value) or D-Bus error means failure. */
+static LnvResult trash_portal_send_fd_(int fd)
+{
+    const LnvDBusApi_ *api = lnv_dbus_client_api_();
+    char addr[PATH_MAX * 3u + 32u];
+    LnvDBusConnection_ *conn = NULL;
+    LnvDBusMessage_ *call = NULL;
+    LnvDBusMessage_ *reply = NULL;
+    int64_t deadline_ns;
+    LnvResult res = LNV_ERR_UNSUPPORTED;
+
+    if (api == NULL || !lnv_dbus_client_session_addr_(addr, sizeof(addr))) return LNV_ERR_UNSUPPORTED;
+    deadline_ns = lnv_time_now_ns() + (int64_t)(TRASH_PORTAL_TIMEOUT_MS_) * 1000000ll;
+    conn = lnv_dbus_client_connect_(api, addr, deadline_ns, NULL, NULL);
+    if (conn == NULL) return LNV_ERR_UNSUPPORTED;
+    if (api->conn_can_send_type == NULL || !api->conn_can_send_type(conn, LNV_DBUS_TYPE_UNIX_FD_)) goto done;
+
+    call = api->msg_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                    "org.freedesktop.portal.Trash", "TrashFile");
+    if (call == NULL) goto done;
+    if (!api->msg_append_args(call, LNV_DBUS_TYPE_UNIX_FD_, &fd, LNV_DBUS_TYPE_INVALID_)) goto done;
+    reply = lnv_dbus_client_call_(api, conn, call, deadline_ns, NULL, NULL, NULL);
+    if (reply != NULL && api->msg_get_type(reply) == LNV_DBUS_MESSAGE_TYPE_METHOD_RETURN_) {
+        LnvDBusMessageIter_ it;
+        if (api->msg_iter_init(reply, &it) && api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_UINT32_) {
+            uint32_t portal_result = 0u;
+            api->msg_iter_get_basic(&it, &portal_result);
+            if (portal_result == 1u) res = LNV_OK;
+        }
+    }
+
+done:
+    if (call != NULL) api->msg_unref(call);
+    if (reply != NULL) api->msg_unref(reply);
+    api->conn_close(conn);
+    api->conn_unref(conn);
+    return res;
+}
+
+/* Open `t->item` with the exact flags xdg-desktop-portal's xdp_app_info_get_path_for_fd accepts (KI-2056):
+ * - Regular files: O_RDWR | O_CLOEXEC | O_NOFOLLOW (portal requires r/w access proof).
+ * - Directories: O_PATH | O_CLOEXEC | O_RDONLY WITHOUT O_NOFOLLOW (portal explicitly rejects O_PATH|O_NOFOLLOW;
+ *   fstat verifies S_ISDIR + same dev/ino to guard against symlink swap after lstat).
+ * - Symlinks & special files: cannot be safely passed without following or blocking -> LNV_ERR_UNSUPPORTED. */
+static LnvResult trash_in_portal_(const Trash_ *t)
+{
+    struct stat st;
+    int fd = -1;
+    LnvResult r;
+
+    if (S_ISLNK(t->item_mode)) return LNV_ERR_UNSUPPORTED;
+    if (S_ISREG(t->item_mode)) {
+        fd = open(t->item, O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0);
+        if (fd < 0) {
+            if (errno == ELOOP || errno == EISDIR) return LNV_ERR_UNSUPPORTED;
+            return lnv_os_result_((uint32_t)errno);
+        }
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != t->item_dev || st.st_ino != t->item_ino) {
+            (void)close(fd);
+            return LNV_ERR_BUSY;
+        }
+    } else if (S_ISDIR(t->item_mode)) {
+#  if defined(O_PATH)
+        fd = open(t->item, O_PATH | O_CLOEXEC | O_RDONLY, 0);
+        if (fd < 0) return lnv_os_result_((uint32_t)errno);
+        if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_dev != t->item_dev || st.st_ino != t->item_ino) {
+            (void)close(fd);
+            return LNV_ERR_BUSY;
+        }
+#  else
+        return LNV_ERR_UNSUPPORTED;
+#  endif
+    } else {
+        return LNV_ERR_UNSUPPORTED;
+    }
+    r = trash_portal_send_fd_(fd);
+    (void)close(fd);
+    return r;
+}
+
+#else
+
+static LnvResult trash_in_portal_(const Trash_ *t)
+{
+    LNV_UNUSED(t);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+#endif
+
 LnvResult lnv_trash_(const char *path)
 {
     Trash_ t;
     bool far = false;
     LnvResult r = trash_find_item_(&t, path);
     if (r != LNV_OK) return r;
-    if (trash_is_boxed_()) return LNV_ERR_UNSUPPORTED;
+    if (trash_is_boxed_()) return trash_in_portal_(&t);
     r = trash_in_home_(&t, &far);
     return far ? trash_in_volume_(&t) : r;
 }

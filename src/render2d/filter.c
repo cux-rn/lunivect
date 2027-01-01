@@ -452,7 +452,19 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
     LnvR2dBox_ shadow;
     switch (s->kind) {
     case LNV_FILTER_GAUSSIAN_BLUR:
-        if (s->mode == LNV_FILTER_TILE_REPEAT) return extent;   /* reads the opposite edge */
+        if (s->mode == LNV_FILTER_TILE_REPEAT) {
+            /* Only axes where blur reach crosses an edge need the opposite side of `extent` (KI-2243). */
+            LnvR2dBox_ in = lnv_r2d_flt_blur_input_(s, out);
+            if (in.x0 < extent.x0 || in.x1 > extent.x1) {
+                in.x0 = extent.x0;
+                in.x1 = extent.x1;
+            }
+            if (in.y0 < extent.y0 || in.y1 > extent.y1) {
+                in.y0 = extent.y0;
+                in.y1 = extent.y1;
+            }
+            return in;
+        }
         if (s->mode != LNV_FILTER_TILE_DECAL) return lnv_r2d_flt_blur_input_(s, out);   /* complete: r2d_flt_tile can be skipped */
         return r2d_flt_box_grow(out, r2d_flt_blur_reach(s->sigma_x), r2d_flt_blur_reach(s->sigma_y));
     case LNV_FILTER_DROP_SHADOW:
@@ -550,6 +562,7 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
     *out_layer = has_bounds ? r2d_flt_box_intersect(bounds, clip) : clip;
     ch = (LnvR2dFilterChain_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*ch), LNV_R2D_ALIGNOF(LnvR2dFilterChain_));
     if (ch == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(ch, 0, sizeof(*ch));
     for (i = 0u; i < count; ++i) {
         if (!r2d_flt_resolve_step(r, &ops[i], &m, linear, &ch->steps[n])) continue;
         if (ch->steps[n].kind == LNV_FILTER_GAUSSIAN_BLUR && ch->steps[n].mode != LNV_FILTER_TILE_DECAL) tiled = true;
@@ -602,6 +615,56 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
         if (r2d_flt_box_empty(need)) break;
         if (s->kind == LNV_FILTER_CUSTOM && s->p.custom->whole) s->extent = r2d_flt_whole_extent(need, s->extent);
         need = r2d_flt_box_intersect(r2d_flt_step_need(s, need, s->extent), s->extent);
+    }
+    /* KI-2243: when a REPEAT Gaussian blur crosses an edge of a much larger layer extent, record the layer
+     * into a replay_only pass over the full extent (0 VRAM) and stitch only the visible + opposite-edge strips
+     * into `strip_box` at filter emission time instead of allocating the whole extent. */
+    if (root == NULL && !r2d_flt_box_empty(need)) {
+        for (i = 0u; i < n; ++i) {
+            const LnvR2dFilterStep_ *s = &ch->steps[i];
+            if (s->kind == LNV_FILTER_GAUSSIAN_BLUR && s->mode == LNV_FILTER_TILE_REPEAT) {
+                LnvR2dBox_ ext = s->extent;
+                LnvR2dBox_ in_box = lnv_r2d_flt_blur_input_(s, s->need);
+                int64_t ext_w = (int64_t)ext.x1 - (int64_t)ext.x0;
+                int64_t ext_h = (int64_t)ext.y1 - (int64_t)ext.y0;
+                int64_t in_w = (int64_t)in_box.x1 - (int64_t)in_box.x0;
+                int64_t in_h = (int64_t)in_box.y1 - (int64_t)in_box.y0;
+                bool cross_x = in_box.x0 < ext.x0 || in_box.x1 > ext.x1;
+                bool cross_y = in_box.y0 < ext.y0 || in_box.y1 > ext.y1;
+                bool stitch_x = cross_x && in_w < ext_w;
+                bool stitch_y = cross_y && in_h < ext_h;
+                if ((stitch_x || stitch_y) && ext_w > 0 && ext_h > 0) {
+                    LnvR2dBox_ sb;
+                    int64_t sb_w, sb_h, need_w = (int64_t)need.x1 - (int64_t)need.x0, need_h = (int64_t)need.y1 - (int64_t)need.y0;
+                    sb.x0 = stitch_x ? in_box.x0 : (cross_x ? ext.x0 : in_box.x0);
+                    sb.x1 = stitch_x ? in_box.x1 : (cross_x ? ext.x1 : in_box.x1);
+                    sb.y0 = stitch_y ? in_box.y0 : (cross_y ? ext.y0 : in_box.y0);
+                    sb.y1 = stitch_y ? in_box.y1 : (cross_y ? ext.y1 : in_box.y1);
+                    sb_w = (int64_t)sb.x1 - (int64_t)sb.x0;
+                    sb_h = (int64_t)sb.y1 - (int64_t)sb.y0;
+                    if (sb_w > 0 && sb_h > 0 && sb_w <= (int64_t)r->caps.max_texture_2d &&
+                        sb_h <= (int64_t)r->caps.max_texture_2d &&
+                        (need_w > (int64_t)r->caps.max_texture_2d || need_h > (int64_t)r->caps.max_texture_2d ||
+                         (r2d_flt_box_area(need) > 512LL * 512LL && r2d_flt_box_area(need) > 4 * r2d_flt_box_area(sb)))) {
+                        uint32_t j;
+                        ch->repeat_strips = true;
+                        ch->repeat_step = i;
+                        ch->strip_box = sb;
+                        ch->repeat_extent = ext;
+                        for (j = 0u; j < i; ++j) {
+                            ch->steps[j].need = sb;
+                            ch->steps[j].extent = sb;
+                        }
+                        *out_layer = ext;
+                        *out_chain = ch;
+                        return LNV_OK;
+                    }
+                }
+                break;
+            }
+            /* Only position-independent color filters may precede a strip-stitched REPEAT blur. */
+            if (s->kind != LNV_FILTER_COLOR_MATRIX && s->kind != LNV_FILTER_COLOR_LUT) break;
+        }
     }
     *out_layer = r2d_flt_box_empty(need) ? need : r2d_flt_box_fit(need, clip, r->caps.max_texture_2d);
     *out_chain = ch;
@@ -719,56 +782,160 @@ static void r2d_flt_blur_kernel(float sigma, float dir_x, float dir_y, bool from
     rows->v[0][3] = from_alpha ? 1.0f : 0.0f;
 }
 
+static void r2d_flt_set_tile_rows(LnvR2dFilterRows_ *rows, const LnvR2dFilterImage_ *src, LnvR2dBox_ edge, uint32_t mode)
+{
+    if (mode == LNV_FILTER_TILE_DECAL || r2d_flt_box_empty(edge)) return;
+    rows->v[7][0] = (float)(edge.x0 - src->box.x0) / (float)src->tex_w;
+    rows->v[7][1] = (float)(edge.y0 - src->box.y0) / (float)src->tex_h;
+    rows->v[7][2] = (float)(edge.x1 - src->box.x0) / (float)src->tex_w;
+    rows->v[7][3] = (float)(edge.y1 - src->box.y0) / (float)src->tex_h;
+    rows->v[8][0] = (float)mode;
+    rows->v[8][1] = 0.5f / (float)src->tex_w;
+    rows->v[8][2] = 0.5f / (float)src->tex_h;
+}
+
 /*
- * Blur `src` (only its coverage, if `coverage`) for the pixels of `out`. The result may be on a coarser
- * grid; it then has one more cell around `out` for the bilinear enlargement by whoever reads it.
+ * Blur `src` (only its coverage, if `coverage`) for the pixels of `out`. When `tile_step` is non-NULL
+ * and its mode is not DECAL, the edge continuation happens inside the first downsample pass that fits in
+ * max_texture_2d or directly inside the 1:1 blur passes so edges are never truncated by max_texture_2d (KI-306).
+ * The result may be on a coarser grid; it then has one more cell around `out` for bilinear enlargement.
  */
-LnvR2dFilterImage_ lnv_r2d_flt_blur_(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, float sigma_x, float sigma_y, LnvR2dBox_ out, bool coverage)
+static LnvR2dFilterImage_ r2d_flt_blur_ex(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, float sigma_x, float sigma_y,
+                                          LnvR2dBox_ out, bool coverage, const LnvR2dFilterStep_ *tile_step)
 {
     int32_t nx = r2d_flt_blur_grid(sigma_x), ny = r2d_flt_blur_grid(sigma_y);
     float cell_x = r2d_flt_blur_grid_sigma(sigma_x, nx), cell_y = r2d_flt_blur_grid_sigma(sigma_y, ny);
-    LnvR2dBox_ used = r2d_flt_box_grow(out, r2d_flt_blur_reach(sigma_x) + 2 * nx, r2d_flt_blur_reach(sigma_y) + 2 * ny);
+    LnvR2dBox_ used = r2d_flt_box_grow(out, sigma_x > 0.0f ? r2d_flt_blur_reach(sigma_x) + 2 * nx : 0,
+                                       sigma_y > 0.0f ? r2d_flt_blur_reach(sigma_y) + 2 * ny : 0);
     LnvR2dBox_ dst = r2d_flt_box_grow(r2d_flt_box_reduce(out, nx, ny), nx > 1 ? 1 : 0, ny > 1 ? 1 : 0);
+    uint32_t mode = tile_step != NULL ? tile_step->mode : LNV_FILTER_TILE_DECAL;
+    LnvR2dBox_ edge = mode != LNV_FILTER_TILE_DECAL ? r2d_flt_box_intersect(tile_step->extent, src.box) : src.box;
+    LnvR2dBox_ used_px = r2d_flt_box_reduce(used, nx, ny);
+    bool tile_x, tile_y;
     LnvR2dFilterRows_ rows;
     LnvR2dFilterImage_ cur = src, next;
+    used_px.x0 *= nx;
+    used_px.x1 *= nx;
+    used_px.y0 *= ny;
+    used_px.y1 *= ny;
+    if (r2d_flt_box_empty(edge)) mode = LNV_FILTER_TILE_DECAL;
+    tile_x = mode != LNV_FILTER_TILE_DECAL && sigma_x > 0.0f && (used_px.x0 < edge.x0 || used_px.x1 > edge.x1);
+    tile_y = mode != LNV_FILTER_TILE_DECAL && sigma_y > 0.0f && (used_px.y0 < edge.y0 || used_px.y1 > edge.y1);
     while (b->result == LNV_OK && (cur.nx < nx || cur.ny < ny)) {
         int32_t fx = nx / cur.nx, fy = ny / cur.ny;
-        LnvR2dBox_ have = cur.box;
+        int32_t next_nx, next_ny;
+        LnvR2dBox_ have = cur.box, box;
+        bool use_tile = false;
         if (fx > 4) fx = 4;
         if (fy > 4) fy = 4;
+        next_nx = cur.nx * fx;
+        next_ny = cur.ny * fy;
         have.x0 *= cur.nx;
         have.x1 *= cur.nx;
         have.y0 *= cur.ny;
         have.y1 *= cur.ny;
         have = r2d_flt_box_intersect(have, used);
-        if (r2d_flt_box_empty(have)) break;   /* nothing of the image reaches `out`: any part of it reads as empty */
+        if (!tile_x && !tile_y && r2d_flt_box_empty(have)) break;   /* nothing of the image reaches `out` */
+        box = r2d_flt_box_reduce(have, next_nx, next_ny);
         memset(&rows, 0, sizeof(rows));
+        if (tile_x || tile_y) {
+            LnvR2dBox_ red_used = r2d_flt_box_reduce(used, next_nx, next_ny);
+            LnvR2dBox_ red_edge = r2d_flt_box_reduce(edge, next_nx, next_ny);
+            LnvR2dBox_ cur_edge = r2d_flt_box_reduce(edge, cur.nx, cur.ny);
+            LnvR2dBox_ pass_edge = cur.box;
+            bool clear_x = false, clear_y = false;
+            if (tile_x) {
+                pass_edge.x0 = cur_edge.x0;
+                pass_edge.x1 = cur_edge.x1;
+                if ((uint32_t)(red_used.x1 - red_used.x0) <= b->r->caps.max_texture_2d) {
+                    box.x0 = red_used.x0;
+                    box.x1 = red_used.x1;
+                    use_tile = true;
+                    clear_x = true;
+                } else {
+                    LnvR2dBox_ lim = mode == LNV_FILTER_TILE_REPEAT ? red_edge : r2d_flt_box_intersect(red_used, red_edge);
+                    box.x0 = lim.x0;
+                    box.x1 = lim.x1;
+                    if (fx > 1 && (red_edge.x0 * next_nx < edge.x0 || red_edge.x1 * next_nx > edge.x1)) use_tile = true;
+                }
+            }
+            if (tile_y) {
+                pass_edge.y0 = cur_edge.y0;
+                pass_edge.y1 = cur_edge.y1;
+                if ((uint32_t)(red_used.y1 - red_used.y0) <= b->r->caps.max_texture_2d) {
+                    box.y0 = red_used.y0;
+                    box.y1 = red_used.y1;
+                    use_tile = true;
+                    clear_y = true;
+                } else {
+                    LnvR2dBox_ lim = mode == LNV_FILTER_TILE_REPEAT ? red_edge : r2d_flt_box_intersect(red_used, red_edge);
+                    box.y0 = lim.y0;
+                    box.y1 = lim.y1;
+                    if (fy > 1 && (red_edge.y0 * next_ny < edge.y0 || red_edge.y1 * next_ny > edge.y1)) use_tile = true;
+                }
+            }
+            if (use_tile) r2d_flt_set_tile_rows(&rows, &cur, pass_edge, mode);
+            if (clear_x) tile_x = false;
+            if (clear_y) tile_y = false;
+        }
+        if (r2d_flt_box_empty(box)) break;
         /* The new cell's centre is a corner of four old ones: one bilinear tap averages 2 x 2, four 4 x 4. */
         rows.v[0][0] = fx == 4 ? 1.0f / (float)cur.tex_w : 0.0f;
         rows.v[0][1] = fy == 4 ? 1.0f / (float)cur.tex_h : 0.0f;
         rows.v[0][2] = (fx == 4 || fy == 4) ? 1.0f : 0.0f;
         rows.v[0][3] = (coverage && !cur.coverage) ? 1.0f : 0.0f;
-        next = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_SAMPLE, r2d_flt_box_reduce(have, cur.nx * fx, cur.ny * fy), cur.nx * fx,
-                           cur.ny * fy, coverage, &cur, NULL, 0.0f, 0.0f, &rows);
+        next = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_SAMPLE, box, next_nx, next_ny, coverage, &cur, NULL, 0.0f, 0.0f, &rows);
         cur = next;
     }
     if (cell_x > 0.0f && b->result == LNV_OK) {
         LnvR2dBox_ lines = r2d_flt_box_reduce(used, nx, ny);   /* the rows the vertical pass reads */
         lines.x0 = dst.x0;
         lines.x1 = dst.x1;
-        if (lines.y0 < cur.box.y0) lines.y0 = cur.box.y0;
-        if (lines.y1 > cur.box.y1) lines.y1 = cur.box.y1;
+        if (tile_y) {
+            LnvR2dBox_ ce = r2d_flt_box_reduce(edge, cur.nx, cur.ny);
+            if (mode == LNV_FILTER_TILE_REPEAT) {
+                lines.y0 = ce.y0;
+                lines.y1 = ce.y1;
+            } else {
+                if (lines.y0 < ce.y0) lines.y0 = ce.y0;
+                if (lines.y1 > ce.y1) lines.y1 = ce.y1;
+            }
+        } else {
+            if (lines.y0 < cur.box.y0) lines.y0 = cur.box.y0;
+            if (lines.y1 > cur.box.y1) lines.y1 = cur.box.y1;
+        }
         if (r2d_flt_box_empty(lines)) lines = dst;
         r2d_flt_blur_kernel(cell_x, 1.0f / (float)cur.tex_w, 0.0f, coverage && !cur.coverage, &rows);
+        if (tile_x) {
+            LnvR2dBox_ h_edge = cur.box;
+            LnvR2dBox_ ce = r2d_flt_box_reduce(edge, cur.nx, cur.ny);
+            h_edge.x0 = ce.x0;
+            h_edge.x1 = ce.x1;
+            r2d_flt_set_tile_rows(&rows, &cur, h_edge, mode);
+            tile_x = false;
+        }
         next = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_BLUR, lines, nx, ny, coverage, &cur, NULL, 0.0f, 0.0f, &rows);
         cur = next;
     }
     if (cell_y > 0.0f && b->result == LNV_OK) {
         r2d_flt_blur_kernel(cell_y, 0.0f, 1.0f / (float)cur.tex_h, coverage && !cur.coverage, &rows);
+        if (tile_y) {
+            LnvR2dBox_ v_edge = cur.box;
+            LnvR2dBox_ ce = r2d_flt_box_reduce(edge, cur.nx, cur.ny);
+            if (ce.y0 > v_edge.y0) v_edge.y0 = ce.y0;
+            if (ce.y1 < v_edge.y1) v_edge.y1 = ce.y1;
+            r2d_flt_set_tile_rows(&rows, &cur, v_edge, mode);
+            tile_y = false;
+        }
         next = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_BLUR, dst, nx, ny, coverage, &cur, NULL, 0.0f, 0.0f, &rows);
         cur = next;
     }
     return cur;
+}
+
+LnvR2dFilterImage_ lnv_r2d_flt_blur_(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, float sigma_x, float sigma_y, LnvR2dBox_ out, bool coverage)
+{
+    return r2d_flt_blur_ex(b, src, sigma_x, sigma_y, out, coverage, NULL);
 }
 
 /* Dilate or erode with a rectangle. Radii add up over passes, so large ones take several. */
@@ -893,15 +1060,77 @@ static LnvR2dFilterShader_ r2d_flt_pixel_rows(const LnvR2dFilterStep_ *s, LnvR2d
     }
 }
 
+/* Stitch the visible region and opposite-edge wrap strips of a replay_only layer pass into one compact pass (KI-2243). */
+static LnvResult r2d_flt_stitch_repeat(LnvRender2D *r, uint32_t layer_pass, LnvR2dBox_ sb, LnvR2dBox_ ext, uint32_t *out_pass)
+{
+    const LnvR2dPass_ *lp = &r->passes[layer_pass];
+    LnvR2dReplay_ *rp;
+    LnvResult res;
+    int32_t rx0[2], rx1[2], sx[2], ry0[2], ry1[2], sy[2];
+    uint32_t nx = 0u, ny = 0u, ix, iy;
+    int32_t ext_w = ext.x1 - ext.x0, ext_h = ext.y1 - ext.y0;
+    int32_t mx0 = sb.x0 > ext.x0 ? sb.x0 : ext.x0, mx1 = sb.x1 < ext.x1 ? sb.x1 : ext.x1;
+    int32_t my0 = sb.y0 > ext.y0 ? sb.y0 : ext.y0, my1 = sb.y1 < ext.y1 ? sb.y1 : ext.y1;
+
+    if (mx1 > mx0) {
+        rx0[nx] = mx0; rx1[nx] = mx1; sx[nx] = 0; nx++;
+    }
+    if (sb.x0 < ext.x0) {
+        rx0[nx] = sb.x0; rx1[nx] = ext.x0 < sb.x1 ? ext.x0 : sb.x1; sx[nx] = ext_w; nx++;
+    } else if (sb.x1 > ext.x1) {
+        rx0[nx] = ext.x1 > sb.x0 ? ext.x1 : sb.x0; rx1[nx] = sb.x1; sx[nx] = -ext_w; nx++;
+    }
+    if (my1 > my0) {
+        ry0[ny] = my0; ry1[ny] = my1; sy[ny] = 0; ny++;
+    }
+    if (sb.y0 < ext.y0) {
+        ry0[ny] = sb.y0; ry1[ny] = ext.y0 < sb.y1 ? ext.y0 : sb.y1; sy[ny] = ext_h; ny++;
+    } else if (sb.y1 > ext.y1) {
+        ry0[ny] = ext.y1 > sb.y0 ? ext.y1 : sb.y0; ry1[ny] = sb.y1; sy[ny] = -ext_h; ny++;
+    }
+
+    rp = (LnvR2dReplay_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*rp), LNV_R2D_ALIGNOF(LnvR2dReplay_));
+    if (rp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(rp, 0, sizeof(*rp));
+    for (iy = 0u; iy < ny; ++iy) {
+        for (ix = 0u; ix < nx; ++ix) {
+            if (rx1[ix] <= rx0[ix] || ry1[iy] <= ry0[iy]) continue;
+            rp->segs[rp->count].pass = layer_pass;
+            rp->segs[rp->count].item_count = lp->item_count;
+            rp->segs[rp->count].shift_x = sx[ix];
+            rp->segs[rp->count].shift_y = sy[iy];
+            rp->segs[rp->count].has_clip = true;
+            rp->segs[rp->count].clip[0] = (uint32_t)(rx0[ix] - sb.x0);
+            rp->segs[rp->count].clip[1] = (uint32_t)(ry0[iy] - sb.y0);
+            rp->segs[rp->count].clip[2] = (uint32_t)(rx1[ix] - rx0[ix]);
+            rp->segs[rp->count].clip[3] = (uint32_t)(ry1[iy] - ry0[iy]);
+            rp->count++;
+        }
+    }
+    res = lnv_r2d_pass_acquire_(r, lp->format, false, sb.x0, sb.y0, (uint32_t)(sb.x1 - sb.x0),
+                                (uint32_t)(sb.y1 - sb.y0), out_pass);
+    if (res != LNV_OK) return res;
+    r->passes[*out_pass].replay = rp;
+    lnv_r2d_pass_complete_(r, *out_pass);
+    return LNV_OK;
+}
+
 LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint32_t layer_pass, LnvR2dFilterOut_ *result)
 {
     LnvRender2D *r = c->r2d;
-    const LnvR2dPass_ *lp = &r->passes[layer_pass];
+    const LnvR2dPass_ *lp;
     LnvR2dFilterRows_ rows;
     LnvR2dFilterBuilder_ b;
     LnvR2dFilterImage_ cur;
     LnvR2dBox_ shown;
     uint32_t i;
+    if (ch->repeat_strips) {
+        uint32_t stitched = 0u;
+        LnvResult sr = r2d_flt_stitch_repeat(r, layer_pass, ch->strip_box, ch->repeat_extent, &stitched);
+        if (sr != LNV_OK) return sr;
+        layer_pass = stitched;
+    }
+    lp = &r->passes[layer_pass];
     b.r = r;
     b.color_format = lp->format;
     b.clip = ch->clip;
@@ -921,16 +1150,29 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
     result->pass = UINT32_MAX;
     for (i = 0u; i < ch->count && b.result == LNV_OK; ++i) {
         const LnvR2dFilterStep_ *s = &ch->steps[i];
-        LnvR2dBox_ out = r2d_flt_box_intersect(s->need, r2d_flt_step_extent(s, cur.box));
+        LnvR2dFilterStep_ st_local;
+        LnvR2dBox_ out;
         LnvR2dFilterImage_ next;
+        if (ch->repeat_strips && i == ch->repeat_step) {
+            st_local = *s;
+            if (ch->strip_box.x0 < ch->repeat_extent.x0 || ch->strip_box.x1 > ch->repeat_extent.x1) {
+                st_local.extent.x0 = ch->strip_box.x0;
+                st_local.extent.x1 = ch->strip_box.x1;
+            }
+            if (ch->strip_box.y0 < ch->repeat_extent.y0 || ch->strip_box.y1 > ch->repeat_extent.y1) {
+                st_local.extent.y0 = ch->strip_box.y0;
+                st_local.extent.y1 = ch->strip_box.y1;
+            }
+            s = &st_local;
+        }
+        out = r2d_flt_box_intersect(s->need, r2d_flt_step_extent(s, cur.box));
         if (r2d_flt_box_empty(out)) {   /* nothing of it is visible */
             return LNV_OK;
         }
         memset(&rows, 0, sizeof(rows));
         switch (s->kind) {
         case LNV_FILTER_GAUSSIAN_BLUR:
-            next = s->mode != LNV_FILTER_TILE_DECAL ? lnv_r2d_flt_tile_(&b, cur, s, lnv_r2d_flt_blur_input_(s, out)) : cur;
-            next = lnv_r2d_flt_blur_(&b, next, s->sigma_x, s->sigma_y, out, false);
+            next = r2d_flt_blur_ex(&b, cur, s->sigma_x, s->sigma_y, out, false, s->mode != LNV_FILTER_TILE_DECAL ? s : NULL);
             /* A coarse result is enlarged by whoever reads it: the parent, unless another step follows. */
             if (b.result == LNV_OK && (next.nx > 1 || next.ny > 1) && i + 1u < ch->count) {
                 LnvR2dFilterImage_ full = lnv_r2d_flt_pass_(&b, LNV_R2D_FILTER_PS_SAMPLE, out, 1, 1, false, &next, NULL, 0.0f, 0.0f, &rows);
@@ -1185,6 +1427,14 @@ void lnv_r2d_filter_move_(LnvR2dFilterDraw_ *d, uint32_t which, float kx, float 
     switch (d->shader) {
     case LNV_R2D_FILTER_PS_SAMPLE:
     case LNV_R2D_FILTER_PS_BLUR:
+        if (which == 0u) {
+            v[0][0] *= kx;
+            v[0][1] *= ky;
+            for (i = 0u; i < 4u; ++i) v[7][i] *= (i & 1u) != 0u ? ky : kx;
+            v[8][1] *= kx;
+            v[8][2] *= ky;
+        }
+        break;
     case LNV_R2D_FILTER_PS_MORPH:
     case LNV_R2D_FILTER_PS_EDGE:
         if (which == 0u) {

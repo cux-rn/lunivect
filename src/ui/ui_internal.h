@@ -454,6 +454,13 @@ bool lnv_w_list_ranges_change_(LnvVec *ranges, LnvVec *tmp, const LnvListChange 
 /* The number of a row after LNV_LIST_CHANGE_MOVE. */
 uint32_t lnv_wlv_map_move_index_(uint32_t idx, uint32_t from, uint32_t cnt, uint32_t to);
 
+/* Optional container-level semantic augmentation for direct realized children (e.g. TableView cells, KI-1075),
+ * registered per class so unused widgets stay zero-linked. */
+typedef struct LnvUiChildSemHooks_ {
+    bool (*info)(const LnvUi *ui, const struct LnvUiNode_ *parent, LnvNode child, LnvSemanticInfo *io_info);
+    LnvResult (*action)(LnvUi *ui, LnvNode parent, LnvNode child, uint32_t action, const LnvValue *arg);
+} LnvUiChildSemHooks_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -484,6 +491,7 @@ typedef struct LnvUiClassEntry_ {
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
     const LnvUiProject_ *project;    /* NULL: the children lie flat in the widget */
     LnvUiGroundFn_ ground;           /* NULL: as every widget */
+    const LnvUiChildSemHooks_ *child_sem; /* NULL: direct children need no parent-supplied grid/cell semantics */
     size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
     size_t own_state_at;         /* where its own begins */
@@ -1342,6 +1350,7 @@ struct LnvUi {
     uint32_t sem_dedup_cap;
     bool sem_overflowed;         /* collapsed to root STRUCTURE_CHANGED when hitting 4096 */
     bool sem_focus_pending;      /* explicit focus event recorded this frame */
+    bool sem_any_hidden;         /* KI-2149: true once any node, class default, or style rule sets accessibleHidden != none */
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
@@ -1805,6 +1814,7 @@ void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ 
 void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
+void lnv_uireg_set_child_sem_(LnvUi *ui, LnvWidgetClassId id, const LnvUiChildSemHooks_ *child_sem);
 void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id);
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
 bool lnv_uitouch_no_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
@@ -1937,9 +1947,9 @@ void lnv_uiscroll_destroy_(LnvUi *ui);
 /* The wheel event `wheel` (NULL: a click beside the thumb) moves the content by `delta` DIP (positive = towards the end),
  * with the next step. False if it is going to the end of its range already: then the event is for the view around it. */
 bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *wheel);
-/* Send the content `delta` DIP from where it is, smoothly. False if that is not possible: move it at once.
+/* Send the content (`dx`, `dy`) DIP from where it is, smoothly. False if that is not possible: move it at once.
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
-bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
+bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, double dx, double dy, bool has_goal);
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
 /* For a ScrollArea only. halt: nothing moves axis `a` any more; true: something still moves the other one. follow:
  * asks scroll_range for a goal once, in the next step, also with reduced motion; false: out of memory. rested: tells the widget if
@@ -2305,6 +2315,8 @@ void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
+bool lnv_uisem_child_had_hidden_focus_(const LnvUi *ui, LnvNode parent, LnvNode child);
+void lnv_uisem_notify_structure_forced_(LnvUi *ui, LnvNode parent);
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
 #define LNV_UI_MAX_ROW_NAME_ 512u    /* bytes; after that no more words are begun */
 LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out);

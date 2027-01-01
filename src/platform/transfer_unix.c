@@ -302,7 +302,7 @@ LnvResult lnv_unix_decode_text_(const LnvAllocator *alloc, LnvUnixTypeKind_ kind
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
         }
-        buf = (uint8_t *)lnv_alloc(a, need, 1u);
+        buf = (uint8_t *)lnv_alloc(a, need + 1u, 1u);
         if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
         for (i = 0u; i < n; ++i) {
             if (raw[i] < 0x80u) {
@@ -312,21 +312,23 @@ LnvResult lnv_unix_decode_text_(const LnvAllocator *alloc, LnvUnixTypeKind_ kind
                 buf[pos++] = (uint8_t)(0x80u | (raw[i] & 0x3Fu));
             }
         }
+        buf[pos] = 0u;
         *out_data = buf;
         *out_len = need;
-        if (out_cap != NULL) *out_cap = need;
+        if (out_cap != NULL) *out_cap = need + 1u;
         return LNV_OK;
     }
 
     if (lnv_utf8_validate((const char *)raw, n, NULL)) {
         uint8_t *buf;
         if (n > (size_t)LNV_TRANSFER_MAX_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-        buf = (uint8_t *)lnv_alloc(a, n, 1u);
+        buf = (uint8_t *)lnv_alloc(a, n + 1u, 1u);
         if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
         memcpy(buf, raw, n);
+        buf[n] = 0u;
         *out_data = buf;
         *out_len = n;
-        if (out_cap != NULL) *out_cap = n;
+        if (out_cap != NULL) *out_cap = n + 1u;
         return LNV_OK;
     }
 
@@ -352,15 +354,16 @@ LnvResult lnv_unix_decode_text_(const LnvAllocator *alloc, LnvUnixTypeKind_ kind
             lnv_strbuf_destroy(&sb);
             return LNV_ERR_LIMIT_EXCEEDED;
         }
-        buf = (uint8_t *)lnv_alloc(a, sb.len, 1u);
+        buf = (uint8_t *)lnv_alloc(a, sb.len + 1u, 1u);
         if (buf == NULL) {
             lnv_strbuf_destroy(&sb);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         memcpy(buf, sb.data, sb.len);
+        buf[sb.len] = 0u;
         *out_data = buf;
         *out_len = sb.len;
-        if (out_cap != NULL) *out_cap = sb.len;
+        if (out_cap != NULL) *out_cap = sb.len + 1u;
         lnv_strbuf_destroy(&sb);
         return LNV_OK;
     }

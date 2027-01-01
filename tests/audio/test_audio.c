@@ -2141,6 +2141,90 @@ static void test_clock_resampled_position_and_fade(void)
     }
 }
 
+/* KI-2282: after seek_reset, an empty ring waits cleanly for post-seek data or EOS without underrunning. */
+static void test_clock_seek_waits_for_data_or_eos(void)
+{
+    static const uint32_t rates[2] = { 48000u, 44100u };
+    uint32_t ri;
+    for (ri = 0u; ri < 2u; ri++) {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, rates[ri]);
+        float out_buf[480 * 2];
+        float pcm[4800 * 2];
+        uint32_t i, written = 0u;
+        LnvAudioPosition pos;
+        for (i = 0u; i < 4800u * 2u; i++) pcm[i] = 0.5f;
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 2400u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        for (i = 0u; i < 3u; i++) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        LNV_CHECK_EQ_U64(oa_pos_(&r).underrun_count, 0u);
+
+        /* 1. Seek with empty ring: 3 rendered blocks do not underrun; clock holds at 5 s with rate 0. */
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 5000000000LL), LNV_OK);
+        for (i = 0u; i < 3u; i++) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        pos = oa_pos_(&r);
+        LNV_CHECK_EQ_U64(pos.underrun_count, 0u);
+        LNV_CHECK_EQ_INT(pos.content_ns, 5000000000LL);
+        LNV_CHECK_NEAR(pos.playback_rate, 0.0, 1e-6);
+
+        /* 2. Once a full block is written, playback starts immediately and clock advances with 0 underruns. */
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 1200u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        pos = oa_pos_(&r);
+        LNV_CHECK_EQ_U64(pos.underrun_count, 0u);
+        LNV_CHECK(pos.content_ns > 5000000000LL);
+        LNV_CHECK(fabsf(out_buf[479 * 2]) > 0.4f);
+
+        /* 3. Seek near EOF (< 1 block + mark_eos): plays tail and ends cleanly with 0 underruns. */
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 9000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 100u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(r.out, r.s), LNV_OK);
+        for (i = 0u; i < 4u; i++) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        pos = oa_pos_(&r);
+        LNV_CHECK_EQ_U64(pos.underrun_count, 0u);
+        LNV_CHECK_EQ_INT(pos.state, LNV_AUDIO_STREAM_ENDED);
+
+        /* 4. Seek while PAUSED: stays paused and silent until play(). */
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 2000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_pause(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 2400u, &written), LNV_OK);
+        for (i = 0u; i < 3u; i++) LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        pos = oa_pos_(&r);
+        LNV_CHECK_EQ_U64(pos.underrun_count, 0u);
+        LNV_CHECK_EQ_INT(pos.state, LNV_AUDIO_STREAM_PAUSED);
+        LNV_CHECK_EQ_INT(pos.content_ns, 2000000000LL);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        pos = oa_pos_(&r);
+        LNV_CHECK_EQ_U64(pos.underrun_count, 0u);
+        LNV_CHECK(pos.content_ns > 2000000000LL);
+
+        oa_close_(&r);
+    }
+
+    /* Bitperfect mode also waits after seek_reset without underrunning. */
+    {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_BITPERFECT, 48000u);
+        int16_t pcm[1200 * 2], out_buf[480 * 2];
+        uint32_t i, written = 0u;
+        for (i = 0u; i < 1200u * 2u; i++) pcm[i] = 10000;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 960u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 3000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        LNV_CHECK_EQ_U64(oa_pos_(&r).underrun_count, 0u);
+        LNV_CHECK_EQ_INT(oa_pos_(&r).content_ns, 3000000000LL);
+        LNV_CHECK_EQ_INT(out_buf[0], 0);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 960u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        LNV_CHECK_EQ_U64(oa_pos_(&r).underrun_count, 0u);
+        LNV_CHECK_EQ_INT(out_buf[0], 10000);
+        oa_close_(&r);
+    }
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -2154,6 +2238,7 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.no_clicks_after_seek_with_dsps", test_clock_no_clicks_after_seek_with_dsps },
     { "audio.clock.tail_of_dsps", test_clock_tail_of_dsps },
     { "audio.clock.resampled_position_and_fade", test_clock_resampled_position_and_fade },
+    { "audio.clock.seek_waits_for_data_or_eos", test_clock_seek_waits_for_data_or_eos },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 

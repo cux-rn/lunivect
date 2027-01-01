@@ -1841,7 +1841,7 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
         bool want_anim = sv->pending_animate;
         sv->has_pending_scroll = false;
         if (!user_moving) {
-            if (want_anim && lnv_uiscroll_to_(ui, n->self_handle, lnv_vec2(goal.x - off.x, goal.y - off.y), false)) {
+            if (want_anim && lnv_uiscroll_to_(ui, n->self_handle, (double)(goal.x - off.x), (double)(goal.y - off.y), false)) {
                 /* smooth motion starts from current `off` toward `goal` */
             } else {
                 off = goal;
@@ -2569,7 +2569,7 @@ LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offs
     }
 
     from = lnv_scroll_get_offset_(ui, n);
-    if (animate && lnv_uiscroll_to_(ui, scroll_view, lnv_vec2(clamped.x - from.x, clamped.y - from.y), false)) {
+    if (animate && lnv_uiscroll_to_(ui, scroll_view, (double)(clamped.x - from.x), (double)(clamped.y - from.y), false)) {
         return LNV_OK;
     }
     return lnv_scroll_place_(ui, scroll_view, from, clamped);
@@ -2705,7 +2705,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                         if (dy < -range.back[1]) dy = -range.back[1];
                         if (dy > range.forward[1]) dy = range.forward[1];
                         if (dx != 0.0 || dy != 0.0) {
-                            if (!(animate && lnv_uiscroll_to_(ui, anc_h, lnv_vec2((float)dx, (float)dy), false))) {
+                            if (!(animate && lnv_uiscroll_to_(ui, anc_h, dx, dy, false))) {
                                 double delta[2];
                                 delta[0] = dx;
                                 delta[1] = dy;

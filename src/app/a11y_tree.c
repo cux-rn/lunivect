@@ -380,45 +380,57 @@ static bool at_named_(const LnvSemanticInfo *info)
     return (info->base.name != NULL && info->base.name[0] != '\0') || info->base.labelled_by.id != 0u;
 }
 
-static void at_walk_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, bool in_control, uint32_t depth);
+#define AT_IN_CONTROL_    1u
+#define AT_IN_TABLE_ROWS_ 2u
 
-static void at_one_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, bool in_control, uint32_t depth)
+static void at_walk_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, uint32_t flags, uint32_t depth);
+
+static void at_one_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, uint32_t flags, uint32_t depth)
 {
     const size_t from = t->stops.count;
     LnvSemanticInfo info = lnv_semantic_info_init();
     LnvSemanticRole role;
-    bool named;
+    bool named, in_control = (flags & AT_IN_CONTROL_) != 0u, plain_cell;
     if (lnv_ui_semantic_info(t->ui, id, &info) != LNV_OK) return;
     role = info.base.role;
     named = at_named_(&info);
     if (role == LNV_ROLE_TOOLTIP || role == LNV_ROLE_SEPARATOR) return;
-    if (lnv_a11y_is_control_(role) && !(role == LNV_ROLE_TABLE_ROW && at_has_(t, id, LNV_ROLE_TABLE_CELL, false))) {
+    /* Plain cells inside a table whose virtual rows already read them do not form separate stops (KI-1075);
+     * interactive controls inside those cells still stop during the walk below. */
+    plain_cell = role == LNV_ROLE_TABLE_CELL && (flags & AT_IN_TABLE_ROWS_) != 0u &&
+                 (info.base.states & LNV_SEM_STATE_FOCUSABLE) == 0u &&
+                 (info.base.actions & LNV_SEM_ACTION_CLICK) == 0u;
+    if (lnv_a11y_is_control_(role) && !plain_cell && !(role == LNV_ROLE_TABLE_ROW && at_has_(t, id, LNV_ROLE_TABLE_CELL, false))) {
         at_stop_(t, from, id, &info, holder);
-        at_walk_(t, id, holder, true, depth);              /* what is written in it is its name; another control in it stops too */
+        at_walk_(t, id, holder, flags | AT_IN_CONTROL_, depth); /* what is written in it is its name; another control in it stops too */
         return;
     }
     if (lnv_a11y_is_said_(role)) {
         if (named && !in_control) at_stop_(t, from, id, &info, holder);
-        at_walk_(t, id, holder, in_control, depth);
+        at_walk_(t, id, holder, flags, depth);
         return;
     }
     if (role == LNV_ROLE_LIST || role == LNV_ROLE_TABLE || role == LNV_ROLE_TREE) holder = id;
     /* Its rows have said what is in the cells, which come after all of the rows. */
-    if (role == LNV_ROLE_TABLE && at_has_(t, id, LNV_ROLE_TABLE_ROW, true)) in_control = true;
-    at_walk_(t, id, holder, in_control, depth);
+    if (role == LNV_ROLE_TABLE) {
+        if (at_has_(t, id, LNV_ROLE_TABLE_ROW, true)) flags |= AT_IN_CONTROL_ | AT_IN_TABLE_ROWS_;
+        else flags &= ~AT_IN_TABLE_ROWS_;
+        in_control = (flags & AT_IN_CONTROL_) != 0u;
+    }
+    at_walk_(t, id, holder, flags, depth);
     /* It is announced itself if it can be reached with the keys, or if there is nothing in it that would be. */
     if ((role == LNV_ROLE_GENERIC || role == LNV_ROLE_GROUP) && (named ? (info.base.states & LNV_SEM_STATE_FOCUSABLE) != 0u : lnv_a11y_is_nameless_(t->ui, id, &info)))
         at_stop_(t, from, id, &info, holder);
     else if (t->stops.count == from && !in_control && (named || (info.base.actions & LNV_SEM_ACTION_CLICK) != 0u)) at_stop_(t, from, id, &info, holder);
 }
 
-static void at_walk_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, bool in_control, uint32_t depth)
+static void at_walk_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, uint32_t flags, uint32_t depth)
 {
     const size_t from = t->walk.count;
     uint32_t i, n;
     if (depth >= AT_DEPTH_) return;
     n = at_children_(t, id);
-    for (i = 0u; i < n; ++i) at_one_(t, *LNV_VEC_AT(&t->walk, LnvSemanticId, from + i), holder, in_control, depth + 1u);
+    for (i = 0u; i < n; ++i) at_one_(t, *LNV_VEC_AT(&t->walk, LnvSemanticId, from + i), holder, flags, depth + 1u);
     (void)lnv_vec_resize(&t->walk, from);
 }
 
@@ -444,11 +456,11 @@ static LnvSemanticId at_look_(LnvA11yTree_ *t)
         if ((info.flags & LNV_SEM_FLAG_IS_MODAL) != 0u || info.base.role == LNV_ROLE_MENU) screen = id;
     }
     if (lnv_semantic_id_equal(screen, root)) {
-        for (i = 0u; i < n; ++i) at_one_(t, *LNV_VEC_AT(&t->walk, LnvSemanticId, i), none, false, 1u);
+        for (i = 0u; i < n; ++i) at_one_(t, *LNV_VEC_AT(&t->walk, LnvSemanticId, i), none, 0u, 1u);
         lnv_vec_clear(&t->walk);
     } else {
         lnv_vec_clear(&t->walk);
-        at_walk_(t, screen, none, false, 0u);
+        at_walk_(t, screen, none, 0u, 0u);
     }
     if (t->failed) t->stale = true;                        /* what there is now, and once more the next time */
     return screen;

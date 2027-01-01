@@ -4323,6 +4323,1108 @@ static void test_a11y_own_widget(void)
     DestroyWindow(hwnd);
 }
 
+/* ---- Test: KI-2112 TreeView, TableView, PropertyGrid, DockSpace, Graph UIA roles & patterns ---- */
+
+struct Ki2112TreeModel {
+    LnvTreeModel base;
+    uint32_t root_count;
+};
+
+static uint32_t ki2112_tree_child_count(const LnvTreeModel *m, uint64_t parent_id)
+{
+    const Ki2112TreeModel *tm = reinterpret_cast<const Ki2112TreeModel *>(m);
+    if (parent_id == LNV_TREE_ROOT_ID) return tm->root_count;
+    if (parent_id == 1ull) return 2u;
+    return 0u;
+}
+static uint64_t ki2112_tree_child_id(const LnvTreeModel *, uint64_t parent_id, uint32_t child_index)
+{
+    if (parent_id == LNV_TREE_ROOT_ID) return static_cast<uint64_t>(child_index) + 1ull;
+    if (parent_id == 1ull) return 100ull + static_cast<uint64_t>(child_index) + 1ull;
+    return 0ull;
+}
+static bool ki2112_tree_has_children(const LnvTreeModel *, uint64_t node_id) { return node_id == 1ull; }
+static LnvResult ki2112_tree_sub(LnvTreeModel *, LnvTreeModelChangedFn, void *, uint64_t *tok)
+{
+    if (tok != nullptr) *tok = 1u;
+    return LNV_OK;
+}
+static void ki2112_tree_unsub(LnvTreeModel *, uint64_t) {}
+
+static const LnvTreeModelVtbl g_ki2112_tree_vtbl = {
+    static_cast<uint32_t>(sizeof(LnvTreeModelVtbl)),
+    ki2112_tree_child_count,
+    ki2112_tree_child_id,
+    ki2112_tree_has_children,
+    nullptr,
+    ki2112_tree_sub,
+    ki2112_tree_unsub,
+};
+
+static LnvResult ki2112_tree_create_item(LnvUi *ui, uint32_t, void *, LnvNode *out)
+{
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+static void ki2112_tree_bind_item(LnvUi *ui, LnvNode item, const LnvTreeModel *, uint64_t node_id,
+                                  uint32_t, bool, bool, void *user)
+{
+    const char *prefix = static_cast<const char *>(user);
+    char buf[48];
+    if (node_id >= 100ull) (void)snprintf(buf, sizeof(buf), "Child 1.%llu", (unsigned long long)(node_id - 100ull));
+    else (void)snprintf(buf, sizeof(buf), "%s %llu", prefix, (unsigned long long)node_id);
+    (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, buf);
+}
+
+static LnvResult ki2112_table_create_cell(LnvUi *ui, uint32_t col_id, void *, LnvNode *out)
+{
+    if (col_id == 30u) {
+        LnvNode box = {0u}, txt = {0u};
+        LnvResult r = lnv_node_create(ui, LNV_WIDGET_ROW, &box);
+        if (r != LNV_OK) return r;
+        r = lnv_node_create(ui, LNV_WIDGET_TEXT, &txt);
+        if (r != LNV_OK) {
+            (void)lnv_node_destroy(ui, box);
+            return r;
+        }
+        if (lnv_node_append(ui, box, txt) != LNV_OK) {
+            (void)lnv_node_destroy(ui, box);
+            return LNV_ERR_IO;
+        }
+        *out = box;
+        return LNV_OK;
+    }
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+static void ki2112_table_bind_cell(LnvUi *ui, LnvNode cell, const LnvListModel *, uint32_t row, uint32_t col_id, void *)
+{
+    char buf[32];
+    (void)snprintf(buf, sizeof(buf), "R%uC%u", (unsigned)(row + 1u), (unsigned)col_id);
+    if (col_id == 30u) {
+        LnvNode ch = lnv_node_first_child(ui, cell);
+        if (ch.id != 0u) (void)lnv_node_set_string(ui, ch, LNV_PROP_TEXT, buf);
+        (void)lnv_node_set_string(ui, cell, LNV_PROP_ACCESSIBLE_NAME, buf);
+    } else {
+        (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, buf);
+    }
+}
+
+struct Ki2112PropSource {
+    LnvPropertySource base;
+    bool flag;
+};
+
+static uint32_t ki2112_pg_count(const LnvPropertySource *) { return 2u; }
+static LnvResult ki2112_pg_entry(const LnvPropertySource *, uint32_t idx, LnvPropertyEntry *out)
+{
+    *out = lnv_property_entry_default();
+    out->group_utf8 = "General";
+    if (idx == 0u) {
+        out->id = 1u;
+        out->name_utf8 = "enabled";
+        out->type = LNV_VALUE_BOOL;
+    } else {
+        out->id = 2u;
+        out->name_utf8 = "label";
+        out->type = LNV_VALUE_STRING;
+    }
+    return LNV_OK;
+}
+static LnvResult ki2112_pg_get(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    const Ki2112PropSource *ps = reinterpret_cast<const Ki2112PropSource *>(s);
+    memset(out, 0, sizeof(*out));
+    if (id == 1u) {
+        out->type = LNV_VALUE_BOOL;
+        out->u.b = ps->flag;
+    } else {
+        out->type = LNV_VALUE_STRING;
+        out->u.str.ptr = "hi";
+        out->u.str.len = 2u;
+    }
+    return LNV_OK;
+}
+static LnvResult ki2112_pg_set(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    Ki2112PropSource *ps = reinterpret_cast<Ki2112PropSource *>(s);
+    if (id == 1u && v->type == LNV_VALUE_BOOL) ps->flag = v->u.b;
+    return LNV_OK;
+}
+
+static const LnvPropertySourceVtbl g_ki2112_pg_vtbl = {
+    static_cast<uint32_t>(sizeof(LnvPropertySourceVtbl)),
+    ki2112_pg_count,
+    ki2112_pg_entry,
+    ki2112_pg_get,
+    ki2112_pg_set,
+};
+
+static void ki2112_graph_semantics(const LnvWidgetSelf *, LnvSemantics *out)
+{
+    out->role = LNV_ROLE_GRAPH;
+    out->name = "SceneGraph";
+}
+
+static IUIAutomationElement *ki2112_find_by_name(IUIAutomation *uia, IUIAutomationElement *root, const wchar_t *name)
+{
+    IUIAutomationCondition *c = nullptr;
+    IUIAutomationElement *el = nullptr;
+    VARIANT v = {};
+    v.vt = VT_BSTR;
+    v.bstrVal = SysAllocString(name);
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_NamePropertyId, v, &c)) && c != nullptr) {
+        (void)root->FindFirst(TreeScope_Descendants, c, &el);
+        c->Release();
+    }
+    SysFreeString(v.bstrVal);
+    return el;
+}
+
+static bool ki2112_has_pattern(IUIAutomationElement *el, PATTERNID pid)
+{
+    IUnknown *p = nullptr;
+    HRESULT hr = el->GetCurrentPattern(pid, &p);
+    bool ok = (SUCCEEDED(hr) && p != nullptr);
+    if (p != nullptr) p->Release();
+    return ok;
+}
+
+struct Ki2112ClientArgs {
+    HWND hwnd;
+    HANDLE done_event;
+    HRESULT last_hr;
+    /* TreeView (scrollable, single) */
+    CONTROLTYPEID tree_ct, branch_ct, leaf_ct;
+    bool tree_has_sel, tree_multi, tree_has_scroll, tree_vscroll;
+    int branch_level, child_level;
+    bool branch_sel_ok, branch_selected, tree_get_sel_ok, branch_scroll_ok;
+    bool branch_ec_ok, branch_ec_idempotent, leaf_no_ec;
+    /* TreeView (non-scrollable, selectionMode=none) */
+    CONTROLTYPEID tree_none_ct, plain_leaf_ct;
+    bool tree_none_no_sel, tree_none_no_scroll, plain_leaf_no_sel_item, plain_leaf_no_ec;
+    /* TableView (virtualized 100x2, headers, multiple) */
+    CONTROLTYPEID table_ct, row_ct, cell_row_ct;
+    bool table_has_grid, table_has_table, table_has_sel, table_multi, table_has_scroll, table_vscroll;
+    int table_rows, table_cols, table_col_hdr_cnt, table_row_hdr_cnt;
+    bool table_row_major, table_hdr_names_ok;
+    bool c00_ok, c00_grid_item_ok, c00_table_item_ok, c00_scroll_item_ok;
+    bool c01_ok, c01_grid_item_ok, c01_table_item_ok;
+    bool virtual_c95_null, oob_rejected, row_sel_ok, row_desel_ok, row_scroll_ok;
+    /* TableView (headerless, non-scrollable, selectionMode=none) */
+    CONTROLTYPEID plain_table_ct;
+    bool plain_table_has_grid, plain_table_no_table, plain_table_no_sel, plain_table_no_scroll;
+    bool plain_row_no_sel_item, plain_cell_has_grid_item, plain_cell_no_table_item;
+    /* PropertyGrid */
+    CONTROLTYPEID pg_ct, pg_grp_ct, pg_prop_ct;
+    bool pg_has_sel, pg_no_grid, pg_no_table, pg_no_scroll;
+    bool pg_grp_ec_ok, pg_grp_sel_ok, pg_grp_scroll_ok;
+    bool pg_prop_sel_ok, pg_prop_scroll_ok, pg_prop_val_ok, pg_prop_no_ec;
+    /* DockSpace & Graph */
+    CONTROLTYPEID dock_ct, graph_ct;
+};
+
+static DWORD WINAPI ki2112_uia_client_thread(LPVOID param)
+{
+    Ki2112ClientArgs *a = static_cast<Ki2112ClientArgs *>(param);
+    bool init_ok = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    IUIAutomation *uia = nullptr;
+    IUIAutomationElement *root = nullptr;
+
+    a->last_hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation,
+                                  reinterpret_cast<void **>(&uia));
+    if (SUCCEEDED(a->last_hr) && uia != nullptr) a->last_hr = uia->ElementFromHandle(a->hwnd, &root);
+    if (FAILED(a->last_hr) || root == nullptr) goto done;
+
+    /* 1. Scrollable single-select TreeView */
+    if (IUIAutomationElement *tv = ki2112_find_by_name(uia, root, L"MainTree")) {
+        (void)tv->get_CurrentControlType(&a->tree_ct);
+        a->tree_has_sel = ki2112_has_pattern(tv, UIA_SelectionPatternId);
+        a->tree_has_scroll = ki2112_has_pattern(tv, UIA_ScrollPatternId);
+        IUIAutomationSelectionPattern *sp = nullptr;
+        if (SUCCEEDED(tv->GetCurrentPatternAs(UIA_SelectionPatternId, IID_IUIAutomationSelectionPattern,
+                                              reinterpret_cast<void **>(&sp))) &&
+            sp != nullptr) {
+            BOOL multi = TRUE;
+            (void)sp->get_CurrentCanSelectMultiple(&multi);
+            a->tree_multi = (multi != FALSE);
+            sp->Release();
+        }
+        IUIAutomationScrollPattern *scp = nullptr;
+        if (SUCCEEDED(tv->GetCurrentPatternAs(UIA_ScrollPatternId, IID_IUIAutomationScrollPattern,
+                                              reinterpret_cast<void **>(&scp))) &&
+            scp != nullptr) {
+            BOOL vs = FALSE;
+            (void)scp->get_CurrentVerticallyScrollable(&vs);
+            a->tree_vscroll = (vs != FALSE);
+            scp->Release();
+        }
+        if (IUIAutomationElement *br = ki2112_find_by_name(uia, tv, L"Node 1")) {
+            (void)br->get_CurrentControlType(&a->branch_ct);
+            VARIANT lv = {};
+            if (SUCCEEDED(br->GetCurrentPropertyValue(UIA_LevelPropertyId, &lv)) && lv.vt == VT_I4) {
+                a->branch_level = static_cast<int>(lv.lVal);
+            }
+            VariantClear(&lv);
+            IUIAutomationSelectionItemPattern *si = nullptr;
+            if (SUCCEEDED(br->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                                  reinterpret_cast<void **>(&si))) &&
+                si != nullptr) {
+                BOOL sel = FALSE;
+                a->branch_sel_ok = SUCCEEDED(si->Select());
+                if (SUCCEEDED(si->get_CurrentIsSelected(&sel))) a->branch_selected = (sel != FALSE);
+                si->Release();
+            }
+            if (SUCCEEDED(tv->GetCurrentPatternAs(UIA_SelectionPatternId, IID_IUIAutomationSelectionPattern,
+                                                  reinterpret_cast<void **>(&sp))) &&
+                sp != nullptr) {
+                IUIAutomationElementArray *arr = nullptr;
+                int len = 0;
+                if (SUCCEEDED(sp->GetCurrentSelection(&arr)) && arr != nullptr) {
+                    (void)arr->get_Length(&len);
+                    a->tree_get_sel_ok = (len == 1);
+                    arr->Release();
+                }
+                sp->Release();
+            }
+            IUIAutomationScrollItemPattern *sci = nullptr;
+            if (SUCCEEDED(br->GetCurrentPatternAs(UIA_ScrollItemPatternId, IID_IUIAutomationScrollItemPattern,
+                                                  reinterpret_cast<void **>(&sci))) &&
+                sci != nullptr) {
+                a->branch_scroll_ok = SUCCEEDED(sci->ScrollIntoView());
+                sci->Release();
+            }
+            IUIAutomationExpandCollapsePattern *ec = nullptr;
+            if (SUCCEEDED(br->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, IID_IUIAutomationExpandCollapsePattern,
+                                                  reinterpret_cast<void **>(&ec))) &&
+                ec != nullptr) {
+                ExpandCollapseState s0 = ExpandCollapseState_LeafNode, s1 = ExpandCollapseState_LeafNode,
+                                    s2 = ExpandCollapseState_LeafNode;
+                bool exp_ok = SUCCEEDED(ec->get_CurrentExpandCollapseState(&s0)) &&
+                              s0 == ExpandCollapseState_Collapsed && SUCCEEDED(ec->Expand()) &&
+                              SUCCEEDED(ec->get_CurrentExpandCollapseState(&s1)) &&
+                              s1 == ExpandCollapseState_Expanded;
+                a->branch_ec_idempotent = SUCCEEDED(ec->Expand());
+                if (IUIAutomationElement *ch = ki2112_find_by_name(uia, tv, L"Child 1.1")) {
+                    VARIANT clv = {};
+                    if (SUCCEEDED(ch->GetCurrentPropertyValue(UIA_LevelPropertyId, &clv)) && clv.vt == VT_I4) {
+                        a->child_level = static_cast<int>(clv.lVal);
+                    }
+                    VariantClear(&clv);
+                    ch->Release();
+                }
+                bool col_ok = SUCCEEDED(ec->Collapse()) &&
+                              SUCCEEDED(ec->get_CurrentExpandCollapseState(&s2)) &&
+                              s2 == ExpandCollapseState_Collapsed;
+                a->branch_ec_ok = exp_ok && col_ok;
+                ec->Release();
+            }
+            br->Release();
+        }
+        if (IUIAutomationElement *lf = ki2112_find_by_name(uia, tv, L"Node 2")) {
+            (void)lf->get_CurrentControlType(&a->leaf_ct);
+            a->leaf_no_ec = !ki2112_has_pattern(lf, UIA_ExpandCollapsePatternId);
+            lf->Release();
+        }
+        tv->Release();
+    }
+
+    /* 2. Non-scrollable TreeView with selectionMode=none */
+    if (IUIAutomationElement *tv2 = ki2112_find_by_name(uia, root, L"PlainTree")) {
+        (void)tv2->get_CurrentControlType(&a->tree_none_ct);
+        a->tree_none_no_sel = !ki2112_has_pattern(tv2, UIA_SelectionPatternId);
+        a->tree_none_no_scroll = !ki2112_has_pattern(tv2, UIA_ScrollPatternId);
+        if (IUIAutomationElement *pl = ki2112_find_by_name(uia, tv2, L"PlainLeaf 2")) {
+            (void)pl->get_CurrentControlType(&a->plain_leaf_ct);
+            a->plain_leaf_no_sel_item = !ki2112_has_pattern(pl, UIA_SelectionItemPatternId);
+            a->plain_leaf_no_ec = !ki2112_has_pattern(pl, UIA_ExpandCollapsePatternId);
+            pl->Release();
+        }
+        tv2->Release();
+    }
+
+    /* 3. Virtualized 100x2 TableView with headers and multiple selection */
+    if (IUIAutomationElement *tb = ki2112_find_by_name(uia, root, L"MainTable")) {
+        (void)tb->get_CurrentControlType(&a->table_ct);
+        a->table_has_grid = ki2112_has_pattern(tb, UIA_GridPatternId);
+        a->table_has_table = ki2112_has_pattern(tb, UIA_TablePatternId);
+        a->table_has_sel = ki2112_has_pattern(tb, UIA_SelectionPatternId);
+        a->table_has_scroll = ki2112_has_pattern(tb, UIA_ScrollPatternId);
+        IUIAutomationSelectionPattern *sp = nullptr;
+        if (SUCCEEDED(tb->GetCurrentPatternAs(UIA_SelectionPatternId, IID_IUIAutomationSelectionPattern,
+                                              reinterpret_cast<void **>(&sp))) &&
+            sp != nullptr) {
+            BOOL multi = FALSE;
+            (void)sp->get_CurrentCanSelectMultiple(&multi);
+            a->table_multi = (multi != FALSE);
+            sp->Release();
+        }
+        IUIAutomationScrollPattern *scp = nullptr;
+        if (SUCCEEDED(tb->GetCurrentPatternAs(UIA_ScrollPatternId, IID_IUIAutomationScrollPattern,
+                                              reinterpret_cast<void **>(&scp))) &&
+            scp != nullptr) {
+            BOOL vs = FALSE;
+            (void)scp->get_CurrentVerticallyScrollable(&vs);
+            a->table_vscroll = (vs != FALSE);
+            scp->Release();
+        }
+        IUIAutomationTablePattern *tp = nullptr;
+        if (SUCCEEDED(tb->GetCurrentPatternAs(UIA_TablePatternId, IID_IUIAutomationTablePattern,
+                                              reinterpret_cast<void **>(&tp))) &&
+            tp != nullptr) {
+            RowOrColumnMajor maj = RowOrColumnMajor_Indeterminate;
+            if (SUCCEEDED(tp->get_CurrentRowOrColumnMajor(&maj))) a->table_row_major = (maj == RowOrColumnMajor_RowMajor);
+            IUIAutomationElementArray *ch = nullptr, *rh = nullptr;
+            if (SUCCEEDED(tp->GetCurrentColumnHeaders(&ch)) && ch != nullptr) {
+                (void)ch->get_Length(&a->table_col_hdr_cnt);
+                if (a->table_col_hdr_cnt == 2) {
+                    IUIAutomationElement *h0 = nullptr, *h1 = nullptr;
+                    BSTR n0 = nullptr, n1 = nullptr;
+                    (void)ch->GetElement(0, &h0);
+                    (void)ch->GetElement(1, &h1);
+                    if (h0 != nullptr && h1 != nullptr && SUCCEEDED(h0->get_CurrentName(&n0)) &&
+                        SUCCEEDED(h1->get_CurrentName(&n1)) && n0 != nullptr && n1 != nullptr) {
+                        a->table_hdr_names_ok = (wcscmp(n0, L"Name") == 0 && wcscmp(n1, L"Size") == 0);
+                    }
+                    if (n0 != nullptr) SysFreeString(n0);
+                    if (n1 != nullptr) SysFreeString(n1);
+                    if (h0 != nullptr) h0->Release();
+                    if (h1 != nullptr) h1->Release();
+                }
+                ch->Release();
+            }
+            if (SUCCEEDED(tp->GetCurrentRowHeaders(&rh)) && rh != nullptr) {
+                (void)rh->get_Length(&a->table_row_hdr_cnt);
+                rh->Release();
+            }
+            tp->Release();
+        }
+        IUIAutomationGridPattern *gp = nullptr;
+        if (SUCCEEDED(tb->GetCurrentPatternAs(UIA_GridPatternId, IID_IUIAutomationGridPattern,
+                                              reinterpret_cast<void **>(&gp))) &&
+            gp != nullptr) {
+            (void)gp->get_CurrentRowCount(&a->table_rows);
+            (void)gp->get_CurrentColumnCount(&a->table_cols);
+
+            IUIAutomationElement *c00 = nullptr;
+            if (SUCCEEDED(gp->GetItem(0, 0, &c00)) && c00 != nullptr) {
+                BSTR nm = nullptr;
+                if (SUCCEEDED(c00->get_CurrentName(&nm)) && nm != nullptr) {
+                    a->c00_ok = (wcscmp(nm, L"R1C10") == 0);
+                    SysFreeString(nm);
+                }
+                a->c00_scroll_item_ok = ki2112_has_pattern(c00, UIA_ScrollItemPatternId);
+                IUIAutomationGridItemPattern *gip = nullptr;
+                if (SUCCEEDED(c00->GetCurrentPatternAs(UIA_GridItemPatternId, IID_IUIAutomationGridItemPattern,
+                                                       reinterpret_cast<void **>(&gip))) &&
+                    gip != nullptr) {
+                    int r = -1, col = -1, rs = 0, cs = 0;
+                    IUIAutomationElement *cg = nullptr;
+                    BSTR cgn = nullptr;
+                    (void)gip->get_CurrentRow(&r);
+                    (void)gip->get_CurrentColumn(&col);
+                    (void)gip->get_CurrentRowSpan(&rs);
+                    (void)gip->get_CurrentColumnSpan(&cs);
+                    if (SUCCEEDED(gip->get_CurrentContainingGrid(&cg)) && cg != nullptr) {
+                        (void)cg->get_CurrentName(&cgn);
+                        cg->Release();
+                    }
+                    a->c00_grid_item_ok =
+                        (r == 0 && col == 0 && rs == 1 && cs == 1 && cgn != nullptr && wcscmp(cgn, L"MainTable") == 0);
+                    if (cgn != nullptr) SysFreeString(cgn);
+                    gip->Release();
+                }
+                IUIAutomationTableItemPattern *tip = nullptr;
+                if (SUCCEEDED(c00->GetCurrentPatternAs(UIA_TableItemPatternId, IID_IUIAutomationTableItemPattern,
+                                                       reinterpret_cast<void **>(&tip))) &&
+                    tip != nullptr) {
+                    IUIAutomationElementArray *hdrs = nullptr;
+                    int hlen = 0;
+                    if (SUCCEEDED(tip->GetCurrentColumnHeaderItems(&hdrs)) && hdrs != nullptr) {
+                        (void)hdrs->get_Length(&hlen);
+                        if (hlen == 1) {
+                            IUIAutomationElement *h0 = nullptr;
+                            BSTR hn = nullptr;
+                            if (SUCCEEDED(hdrs->GetElement(0, &h0)) && h0 != nullptr) {
+                                if (SUCCEEDED(h0->get_CurrentName(&hn)) && hn != nullptr) {
+                                    a->c00_table_item_ok = (wcscmp(hn, L"Name") == 0);
+                                    SysFreeString(hn);
+                                }
+                                h0->Release();
+                            }
+                        }
+                        hdrs->Release();
+                    }
+                    tip->Release();
+                }
+                c00->Release();
+            }
+
+            IUIAutomationElement *c01 = nullptr;
+            if (SUCCEEDED(gp->GetItem(0, 1, &c01)) && c01 != nullptr) {
+                (void)c01->get_CurrentControlType(&a->cell_row_ct);
+                a->c01_ok = true;
+                IUIAutomationGridItemPattern *gip = nullptr;
+                if (SUCCEEDED(c01->GetCurrentPatternAs(UIA_GridItemPatternId, IID_IUIAutomationGridItemPattern,
+                                                       reinterpret_cast<void **>(&gip))) &&
+                    gip != nullptr) {
+                    int r = -1, col = -1;
+                    (void)gip->get_CurrentRow(&r);
+                    (void)gip->get_CurrentColumn(&col);
+                    a->c01_grid_item_ok = (r == 0 && col == 1);
+                    gip->Release();
+                }
+                IUIAutomationTableItemPattern *tip = nullptr;
+                if (SUCCEEDED(c01->GetCurrentPatternAs(UIA_TableItemPatternId, IID_IUIAutomationTableItemPattern,
+                                                       reinterpret_cast<void **>(&tip))) &&
+                    tip != nullptr) {
+                    IUIAutomationElementArray *hdrs = nullptr;
+                    int hlen = 0;
+                    if (SUCCEEDED(tip->GetCurrentColumnHeaderItems(&hdrs)) && hdrs != nullptr) {
+                        (void)hdrs->get_Length(&hlen);
+                        if (hlen == 1) {
+                            IUIAutomationElement *h0 = nullptr;
+                            BSTR hn = nullptr;
+                            if (SUCCEEDED(hdrs->GetElement(0, &h0)) && h0 != nullptr) {
+                                if (SUCCEEDED(h0->get_CurrentName(&hn)) && hn != nullptr) {
+                                    a->c01_table_item_ok = (wcscmp(hn, L"Size") == 0);
+                                    SysFreeString(hn);
+                                }
+                                h0->Release();
+                            }
+                        }
+                        hdrs->Release();
+                    }
+                    tip->Release();
+                }
+                c01->Release();
+            }
+
+            /* Virtualized row 95 is not realized: GetItem must return S_OK with NULL without realizing it. */
+            IUIAutomationElement *c95 = nullptr;
+            HRESULT hr95 = gp->GetItem(95, 0, &c95);
+            a->virtual_c95_null = (SUCCEEDED(hr95) && c95 == nullptr);
+            if (c95 != nullptr) c95->Release();
+
+            /* Out-of-bounds indices must fail with E_INVALIDARG. */
+            IUIAutomationElement *oob = nullptr;
+            HRESULT h1 = gp->GetItem(100, 0, &oob);
+            HRESULT h2 = gp->GetItem(-1, 0, &oob);
+            HRESULT h3 = gp->GetItem(0, 2, &oob);
+            a->oob_rejected = (FAILED(h1) && FAILED(h2) && FAILED(h3));
+            if (oob != nullptr) oob->Release();
+            gp->Release();
+        }
+        /* Virtual row 0: DataItem + SelectionItem (Select + RemoveFromSelection) + ScrollItem */
+        if (IUIAutomationElement *rw0 = ki2112_find_by_name(uia, tb, L"R1C10, R1C30")) {
+            (void)rw0->get_CurrentControlType(&a->row_ct);
+            IUIAutomationSelectionItemPattern *si = nullptr;
+            if (SUCCEEDED(rw0->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                                   reinterpret_cast<void **>(&si))) &&
+                si != nullptr) {
+                BOOL sel1 = FALSE, sel2 = TRUE;
+                a->row_sel_ok = SUCCEEDED(si->Select()) && SUCCEEDED(si->get_CurrentIsSelected(&sel1)) && (sel1 != FALSE);
+                a->row_desel_ok = SUCCEEDED(si->RemoveFromSelection()) &&
+                                  SUCCEEDED(si->get_CurrentIsSelected(&sel2)) && (sel2 == FALSE);
+                si->Release();
+            }
+            IUIAutomationScrollItemPattern *sci = nullptr;
+            if (SUCCEEDED(rw0->GetCurrentPatternAs(UIA_ScrollItemPatternId, IID_IUIAutomationScrollItemPattern,
+                                                   reinterpret_cast<void **>(&sci))) &&
+                sci != nullptr) {
+                a->row_scroll_ok = SUCCEEDED(sci->ScrollIntoView());
+                sci->Release();
+            }
+            rw0->Release();
+        }
+        tb->Release();
+    }
+
+    /* 4. Headerless non-scrollable TableView with selectionMode=none */
+    if (IUIAutomationElement *tb2 = ki2112_find_by_name(uia, root, L"PlainTable")) {
+        (void)tb2->get_CurrentControlType(&a->plain_table_ct);
+        a->plain_table_has_grid = ki2112_has_pattern(tb2, UIA_GridPatternId);
+        a->plain_table_no_table = !ki2112_has_pattern(tb2, UIA_TablePatternId);
+        a->plain_table_no_sel = !ki2112_has_pattern(tb2, UIA_SelectionPatternId);
+        a->plain_table_no_scroll = !ki2112_has_pattern(tb2, UIA_ScrollPatternId);
+        IUIAutomationGridPattern *gp = nullptr;
+        if (SUCCEEDED(tb2->GetCurrentPatternAs(UIA_GridPatternId, IID_IUIAutomationGridPattern,
+                                               reinterpret_cast<void **>(&gp))) &&
+            gp != nullptr) {
+            IUIAutomationElement *c0 = nullptr;
+            if (SUCCEEDED(gp->GetItem(0, 0, &c0)) && c0 != nullptr) {
+                a->plain_cell_has_grid_item = ki2112_has_pattern(c0, UIA_GridItemPatternId);
+                a->plain_cell_no_table_item = !ki2112_has_pattern(c0, UIA_TableItemPatternId);
+                c0->Release();
+            }
+            gp->Release();
+        }
+        IUIAutomationCondition *c_di = nullptr;
+        VARIANT v = {};
+        v.vt = VT_I4;
+        v.lVal = UIA_DataItemControlTypeId;
+        if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, v, &c_di)) && c_di != nullptr) {
+            IUIAutomationElement *r0 = nullptr;
+            if (SUCCEEDED(tb2->FindFirst(TreeScope_Children, c_di, &r0)) && r0 != nullptr) {
+                a->plain_row_no_sel_item = !ki2112_has_pattern(r0, UIA_SelectionItemPatternId);
+                r0->Release();
+            }
+            c_di->Release();
+        }
+        tb2->Release();
+    }
+
+    /* 5. PropertyGrid */
+    if (IUIAutomationElement *pg = ki2112_find_by_name(uia, root, L"MainPropGrid")) {
+        (void)pg->get_CurrentControlType(&a->pg_ct);
+        a->pg_has_sel = ki2112_has_pattern(pg, UIA_SelectionPatternId);
+        a->pg_no_grid = !ki2112_has_pattern(pg, UIA_GridPatternId);
+        a->pg_no_table = !ki2112_has_pattern(pg, UIA_TablePatternId);
+        a->pg_no_scroll = !ki2112_has_pattern(pg, UIA_ScrollPatternId);
+        if (IUIAutomationElement *grp = ki2112_find_by_name(uia, pg, L"General")) {
+            (void)grp->get_CurrentControlType(&a->pg_grp_ct);
+            a->pg_grp_sel_ok = ki2112_has_pattern(grp, UIA_SelectionItemPatternId);
+            a->pg_grp_scroll_ok = ki2112_has_pattern(grp, UIA_ScrollItemPatternId);
+            IUIAutomationExpandCollapsePattern *ec = nullptr;
+            if (SUCCEEDED(grp->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, IID_IUIAutomationExpandCollapsePattern,
+                                                   reinterpret_cast<void **>(&ec))) &&
+                ec != nullptr) {
+                ExpandCollapseState s0 = ExpandCollapseState_LeafNode, s1 = ExpandCollapseState_LeafNode,
+                                    s2 = ExpandCollapseState_LeafNode;
+                a->pg_grp_ec_ok = SUCCEEDED(ec->get_CurrentExpandCollapseState(&s0)) &&
+                                  s0 == ExpandCollapseState_Expanded && SUCCEEDED(ec->Collapse()) &&
+                                  SUCCEEDED(ec->get_CurrentExpandCollapseState(&s1)) &&
+                                  s1 == ExpandCollapseState_Collapsed && SUCCEEDED(ec->Expand()) &&
+                                  SUCCEEDED(ec->get_CurrentExpandCollapseState(&s2)) &&
+                                  s2 == ExpandCollapseState_Expanded;
+                ec->Release();
+            }
+            grp->Release();
+        }
+        if (IUIAutomationElement *pr = ki2112_find_by_name(uia, pg, L"enabled")) {
+            (void)pr->get_CurrentControlType(&a->pg_prop_ct);
+            a->pg_prop_scroll_ok = ki2112_has_pattern(pr, UIA_ScrollItemPatternId);
+            a->pg_prop_no_ec = !ki2112_has_pattern(pr, UIA_ExpandCollapsePatternId);
+            IUIAutomationSelectionItemPattern *si = nullptr;
+            if (SUCCEEDED(pr->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                                  reinterpret_cast<void **>(&si))) &&
+                si != nullptr) {
+                BOOL sel = FALSE;
+                a->pg_prop_sel_ok = SUCCEEDED(si->Select()) && SUCCEEDED(si->get_CurrentIsSelected(&sel)) && (sel != FALSE);
+                si->Release();
+            }
+            IUIAutomationValuePattern *vp = nullptr;
+            if (SUCCEEDED(pr->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
+                                                  reinterpret_cast<void **>(&vp))) &&
+                vp != nullptr) {
+                BSTR val = nullptr;
+                BOOL ro = FALSE;
+                if (SUCCEEDED(vp->get_CurrentValue(&val)) && val != nullptr &&
+                    SUCCEEDED(vp->get_CurrentIsReadOnly(&ro))) {
+                    a->pg_prop_val_ok = (wcscmp(val, L"false") == 0 && ro != FALSE);
+                }
+                if (val != nullptr) SysFreeString(val);
+                vp->Release();
+            }
+            pr->Release();
+        }
+        pg->Release();
+    }
+
+    /* 6. DockSpace & Graph roles */
+    if (IUIAutomationElement *dk = ki2112_find_by_name(uia, root, L"Workspace")) {
+        (void)dk->get_CurrentControlType(&a->dock_ct);
+        dk->Release();
+    }
+    if (IUIAutomationElement *gr = ki2112_find_by_name(uia, root, L"SceneGraph")) {
+        (void)gr->get_CurrentControlType(&a->graph_ct);
+        gr->Release();
+    }
+
+done:
+    if (root != nullptr) root->Release();
+    if (uia != nullptr) uia->Release();
+    if (init_ok) CoUninitialize();
+    SetEvent(a->done_event);
+    return 0u;
+}
+
+static void test_a11y_tree_table_property_grid(void)
+{
+    ensure_uia_outer_sta();
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_PRO) == LNV_OK);
+
+    LnvWidgetCallbacks gcb = lnv_widget_callbacks_init();
+    gcb.semantics = ki2112_graph_semantics;
+    LnvWidgetClassDesc gd = lnv_widget_class_desc_default();
+    gd.name = "Ki2112Graph";
+    gd.callbacks = &gcb;
+    LnvWidgetClassId graph_cls = 0u;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &gd, &graph_cls) == LNV_OK);
+
+    HWND hwnd = create_test_hwnd(20, 20, 640, 560, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvNode col = {0u}, tv = {0u}, tv2 = {0u}, tb = {0u}, tb2 = {0u}, pg = {0u}, dock = {0u}, graph = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+
+    /* TreeView 1: scrollable, single-select */
+    Ki2112TreeModel tm1 = {{&g_ki2112_tree_vtbl}, 30u};
+    LnvTreeViewDelegate td1 = lnv_tree_view_delegate_default();
+    td1.create_item = ki2112_tree_create_item;
+    td1.bind_item = ki2112_tree_bind_item;
+    td1.user = const_cast<char *>("Node");
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tv, LNV_PROP_ACCESSIBLE_NAME, "MainTree"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(280.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, tv, &td1));
+    LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, &tm1.base));
+
+    /* TreeView 2: non-scrollable, selectionMode=none */
+    Ki2112TreeModel tm2 = {{&g_ki2112_tree_vtbl}, 1u};
+    LnvTreeViewDelegate td2 = lnv_tree_view_delegate_default();
+    td2.create_item = ki2112_tree_create_item;
+    td2.bind_item = ki2112_tree_bind_item;
+    td2.user = const_cast<char *>("PlainLeaf");
+    /* Use leaf-only model for tm2 by making root_count=2 and picking node 2, or use plain vtbl */
+    tm2.root_count = 2u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tv2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tv2, LNV_PROP_ACCESSIBLE_NAME, "PlainTree"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tv2, LNV_PROP_SELECTION_MODE, 0u));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv2, LNV_PROP_WIDTH, lnv_length_dp(280.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv2, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, tv2, &td2));
+    LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv2, &tm2.base));
+
+    /* TableView 1: virtualized 100 rows, 3 cols (col 1 hidden), headers, multiselect */
+    DemoListModel lm1 = {{&g_demo_list_vtbl}, 100u};
+    LnvTableCellDelegate tcd = lnv_table_cell_delegate_default();
+    tcd.create_cell = ki2112_table_create_cell;
+    tcd.bind_cell = ki2112_table_bind_cell;
+    LnvTableColumnDesc cols1[3] = {lnv_table_column_desc_default(), lnv_table_column_desc_default(),
+                                   lnv_table_column_desc_default()};
+    cols1[0].column_id = 10u;
+    cols1[0].title_utf8 = "Name";
+    cols1[0].width_dip = 120.0f;
+    cols1[0].sortable = true;
+    cols1[1].column_id = 20u;
+    cols1[1].title_utf8 = "Hidden";
+    cols1[1].hidden = true;
+    cols1[2].column_id = 30u;
+    cols1[2].title_utf8 = "Size";
+    cols1[2].width_dip = 120.0f;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tb, LNV_PROP_ACCESSIBLE_NAME, "MainTable"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tb, LNV_PROP_SELECTION_MODE, 2u));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tb, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tb, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_table_view_set_columns(ui, tb, cols1, 3u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(ui, tb, &tcd));
+    LNV_CHECK_OK(lnv_table_view_set_model(ui, tb, &lm1.base));
+
+    /* TableView 2: headerless, non-scrollable, selectionMode=none, 2 rows, 1 col */
+    DemoListModel lm2 = {{&g_demo_list_vtbl}, 2u};
+    LnvTableColumnDesc cols2[1] = {lnv_table_column_desc_default()};
+    cols2[0].column_id = 10u;
+    cols2[0].title_utf8 = "Col";
+    cols2[0].width_dip = 120.0f;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &tb2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tb2, LNV_PROP_ACCESSIBLE_NAME, "PlainTable"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tb2, LNV_PROP_SHOW_HEADER, false));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tb2, LNV_PROP_SELECTION_MODE, 0u));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tb2, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tb2, LNV_PROP_HEIGHT, lnv_length_dp(90.0f)));
+    LNV_CHECK_OK(lnv_table_view_set_columns(ui, tb2, cols2, 1u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(ui, tb2, &tcd));
+    LNV_CHECK_OK(lnv_table_view_set_model(ui, tb2, &lm2.base));
+
+    /* PropertyGrid: fits in viewport */
+    Ki2112PropSource ps = {{&g_ki2112_pg_vtbl}, false};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, pg, LNV_PROP_ACCESSIBLE_NAME, "MainPropGrid"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pg, LNV_PROP_SHOW_DESCRIPTIONS, false));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, &ps.base));
+
+    /* DockSpace & Graph */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, dock, LNV_PROP_ACCESSIBLE_NAME, "Workspace"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dock, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+
+    LNV_REQUIRE(lnv_node_create(ui, graph_cls, &graph) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, graph, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, graph, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+
+    LNV_CHECK_OK(lnv_node_append(ui, col, tv));
+    LNV_CHECK_OK(lnv_node_append(ui, col, tv2));
+    LNV_CHECK_OK(lnv_node_append(ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(ui, col, tb2));
+    LNV_CHECK_OK(lnv_node_append(ui, col, pg));
+    LNV_CHECK_OK(lnv_node_append(ui, col, dock));
+    LNV_CHECK_OK(lnv_node_append(ui, col, graph));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+
+    int64_t t = 16000000LL;
+    prI_step_frame(ui, 640.0f, 800.0f, t);
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(bridge));
+
+    Ki2112ClientArgs a = {};
+    a.hwnd = hwnd;
+    a.done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    LNV_REQUIRE(a.done_event != nullptr);
+    HANDLE th = CreateThread(nullptr, 0, ki2112_uia_client_thread, &a, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+    HANDLE both[2] = {a.done_event, th};
+    bool finished = false;
+    for (ULONGLONG start = GetTickCount64(); GetTickCount64() - start < 30000u;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        t += 16000000LL;
+        prI_step_frame(ui, 640.0f, 800.0f, t);
+        if (WaitForMultipleObjects(2u, both, TRUE, 0u) == WAIT_OBJECT_0) {
+            finished = true;
+            break;
+        }
+        (void)MsgWaitForMultipleObjects(1u, &th, FALSE, 20u, QS_ALLINPUT);
+    }
+    LNV_REQUIRE(finished);
+    CloseHandle(th);
+    CloseHandle(a.done_event);
+    LNV_CHECK(SUCCEEDED(a.last_hr));
+
+    /* TreeView 1 */
+    LNV_CHECK_EQ_INT(static_cast<int>(a.tree_ct), UIA_TreeControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.branch_ct), UIA_TreeItemControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.leaf_ct), UIA_TreeItemControlTypeId);
+    LNV_CHECK(a.tree_has_sel);
+    LNV_CHECK(!a.tree_multi);
+    LNV_CHECK(a.tree_has_scroll);
+    LNV_CHECK(a.tree_vscroll);
+    LNV_CHECK_EQ_INT(a.branch_level, 1);
+    LNV_CHECK_EQ_INT(a.child_level, 2);
+    LNV_CHECK(a.branch_sel_ok);
+    LNV_CHECK(a.branch_selected);
+    LNV_CHECK(a.tree_get_sel_ok);
+    LNV_CHECK(a.branch_scroll_ok);
+    LNV_CHECK(a.branch_ec_ok);
+    LNV_CHECK(a.branch_ec_idempotent);
+    LNV_CHECK(a.leaf_no_ec);
+
+    /* TreeView 2 (selectionMode=none, non-scrollable) */
+    LNV_CHECK_EQ_INT(static_cast<int>(a.tree_none_ct), UIA_TreeControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.plain_leaf_ct), UIA_TreeItemControlTypeId);
+    LNV_CHECK(a.tree_none_no_sel);
+    LNV_CHECK(a.tree_none_no_scroll);
+    LNV_CHECK(a.plain_leaf_no_sel_item);
+    LNV_CHECK(a.plain_leaf_no_ec);
+
+    /* TableView 1 (virtualized 100x2, headers, multiselect) */
+    LNV_CHECK_EQ_INT(static_cast<int>(a.table_ct), UIA_DataGridControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.row_ct), UIA_DataItemControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.cell_row_ct), UIA_DataItemControlTypeId);
+    LNV_CHECK(a.table_has_grid);
+    LNV_CHECK(a.table_has_table);
+    LNV_CHECK(a.table_has_sel);
+    LNV_CHECK(a.table_multi);
+    LNV_CHECK(a.table_has_scroll);
+    LNV_CHECK(a.table_vscroll);
+    LNV_CHECK_EQ_INT(a.table_rows, 100);
+    LNV_CHECK_EQ_INT(a.table_cols, 2);
+    LNV_CHECK_EQ_INT(a.table_col_hdr_cnt, 2);
+    LNV_CHECK_EQ_INT(a.table_row_hdr_cnt, 0);
+    LNV_CHECK(a.table_row_major);
+    LNV_CHECK(a.table_hdr_names_ok);
+    LNV_CHECK(a.c00_ok);
+    LNV_CHECK(a.c00_grid_item_ok);
+    LNV_CHECK(a.c00_table_item_ok);
+    LNV_CHECK(a.c00_scroll_item_ok);
+    LNV_CHECK(a.c01_ok);
+    LNV_CHECK(a.c01_grid_item_ok);
+    LNV_CHECK(a.c01_table_item_ok);
+    LNV_CHECK(a.virtual_c95_null);
+    LNV_CHECK(a.oob_rejected);
+    LNV_CHECK(a.row_sel_ok);
+    LNV_CHECK(a.row_desel_ok);
+    LNV_CHECK(a.row_scroll_ok);
+    /* Verify GetItem(95, 0) did not materialize 100 rows in the TableView child pool. */
+    LNV_CHECK(lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), nullptr, 0u) < 40u);
+
+    /* TableView 2 (headerless, non-scrollable, selectionMode=none) */
+    LNV_CHECK_EQ_INT(static_cast<int>(a.plain_table_ct), UIA_DataGridControlTypeId);
+    LNV_CHECK(a.plain_table_has_grid);
+    LNV_CHECK(a.plain_table_no_table);
+    LNV_CHECK(a.plain_table_no_sel);
+    LNV_CHECK(a.plain_table_no_scroll);
+    LNV_CHECK(a.plain_row_no_sel_item);
+    LNV_CHECK(a.plain_cell_has_grid_item);
+    LNV_CHECK(a.plain_cell_no_table_item);
+
+    /* PropertyGrid */
+    LNV_CHECK_EQ_INT(static_cast<int>(a.pg_ct), UIA_DataGridControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.pg_grp_ct), UIA_TreeItemControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.pg_prop_ct), UIA_DataItemControlTypeId);
+    LNV_CHECK(a.pg_has_sel);
+    LNV_CHECK(a.pg_no_grid);
+    LNV_CHECK(a.pg_no_table);
+    LNV_CHECK(a.pg_no_scroll);
+    LNV_CHECK(a.pg_grp_ec_ok);
+    LNV_CHECK(a.pg_grp_sel_ok);
+    LNV_CHECK(a.pg_grp_scroll_ok);
+    LNV_CHECK(a.pg_prop_sel_ok);
+    LNV_CHECK(a.pg_prop_scroll_ok);
+    LNV_CHECK(a.pg_prop_val_ok);
+    LNV_CHECK(a.pg_prop_no_ec);
+
+    /* DockSpace & Graph */
+    LNV_CHECK_EQ_INT(static_cast<int>(a.dock_ct), UIA_PaneControlTypeId);
+    LNV_CHECK_EQ_INT(static_cast<int>(a.graph_ct), UIA_ImageControlTypeId);
+
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    lnv_a11y_win32_destroy(bridge);
+    (void)lnv_tree_view_set_model(ui, tv, nullptr);
+    (void)lnv_tree_view_set_model(ui, tv2, nullptr);
+    (void)lnv_table_view_set_model(ui, tb, nullptr);
+    (void)lnv_table_view_set_model(ui, tb2, nullptr);
+    (void)lnv_property_grid_set_source(ui, pg, nullptr);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+}
+
+/* KI-351: unchecked checkable ToolBar button, overflow MenuItem, MenuItem, and custom button expose UIA_TogglePatternId. */
+static void ki351_win_toggle_cmd(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    bool *state = static_cast<bool *>(user);
+    if (state != nullptr) {
+        *state = !(*state);
+        (void)lnv_ui_command_set_checked(ui, cmd, *state);
+    }
+}
+
+static LnvResult ki351_win_custom_sem(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self);
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    io_info->base.role = LNV_ROLE_BUTTON;
+    io_info->base.name = "Custom Pin";
+    io_info->flags |= LNV_SEM_FLAG_CHECKABLE;
+    return LNV_OK;
+}
+
+static void ki351_check_toggle_provider(IRawElementProviderFragment *frag, bool expect_toggle,
+                                        ToggleState expect_state, bool do_toggle, ToggleState expect_after)
+{
+    LNV_REQUIRE(frag != nullptr);
+    IRawElementProviderSimple *s = nullptr;
+    LNV_REQUIRE(SUCCEEDED(frag->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s))));
+    IUnknown *unk = nullptr;
+    LNV_CHECK(SUCCEEDED(s->GetPatternProvider(UIA_TogglePatternId, &unk)));
+    if (!expect_toggle) {
+        LNV_CHECK(unk == nullptr);
+    } else {
+        LNV_CHECK(unk != nullptr);
+        if (unk != nullptr) {
+            IToggleProvider *tog = nullptr;
+            LNV_CHECK(SUCCEEDED(unk->QueryInterface(IID_IToggleProvider, reinterpret_cast<void **>(&tog))));
+            if (tog != nullptr) {
+                ToggleState ts = ToggleState_Indeterminate;
+                LNV_CHECK(SUCCEEDED(tog->get_ToggleState(&ts)));
+                LNV_CHECK_EQ_INT(static_cast<int>(ts), static_cast<int>(expect_state));
+                if (do_toggle) {
+                    LNV_CHECK(SUCCEEDED(tog->Toggle()));
+                    ts = ToggleState_Indeterminate;
+                    LNV_CHECK(SUCCEEDED(tog->get_ToggleState(&ts)));
+                    LNV_CHECK_EQ_INT(static_cast<int>(ts), static_cast<int>(expect_after));
+                }
+                tog->Release();
+            }
+            unk->Release();
+        }
+    }
+    s->Release();
+}
+
+static void test_a11y_checkable_toggle_pattern(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 480, 240, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    bool wrap_on = false, over_on = false;
+    LnvCommand c_save = {0u}, c_wrap = {0u}, c_over = {0u};
+    LnvCommandDesc cd = lnv_command_desc_default();
+    cd.name = "ki351.win.save";
+    cd.label = "Save";
+    cd.execute = ki351_win_toggle_cmd;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_save));
+
+    cd = lnv_command_desc_default();
+    cd.name = "ki351.win.wrap";
+    cd.label = "Word Wrap";
+    cd.checkable = true;
+    cd.checked = false;
+    cd.execute = ki351_win_toggle_cmd;
+    cd.user = &wrap_on;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_wrap));
+
+    cd = lnv_command_desc_default();
+    cd.name = "ki351.win.over";
+    cd.label = "Overflow Opt";
+    cd.checkable = true;
+    cd.checked = false;
+    cd.execute = ki351_win_toggle_cmd;
+    cd.user = &over_on;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_over));
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode col = {0u}, tb = {0u}, custom_btn = {0u}, menu = {0u}, mi_plain = {0u}, mi_chk = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tb, LNV_PROP_WIDTH, lnv_length_dp(190.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, col, tb));
+
+    LnvToolBarItemDesc tbi[3];
+    tbi[0] = lnv_tool_bar_item_desc_default();
+    tbi[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[0].command_name = "ki351.win.save";
+    tbi[1] = lnv_tool_bar_item_desc_default();
+    tbi[1].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[1].command_name = "ki351.win.wrap";
+    tbi[2] = lnv_tool_bar_item_desc_default();
+    tbi[2].kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi[2].command_name = "ki351.win.over";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(ui, tb, tbi, 3u));
+
+    {
+        static LnvWidgetCallbacks cb_tbl;
+        LnvWidgetClassDesc wcd;
+        LnvWidgetClassId cid = 0u;
+        memset(&cb_tbl, 0, sizeof(cb_tbl));
+        cb_tbl.size = (uint32_t)sizeof(cb_tbl);
+        cb_tbl.semantic_info = ki351_win_custom_sem;
+        memset(&wcd, 0, sizeof(wcd));
+        wcd.size = (uint32_t)sizeof(wcd);
+        wcd.name = "Ki351WinToggleBtn";
+        wcd.semantic_role = LNV_ROLE_BUTTON;
+        wcd.callbacks = &cb_tbl;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wcd, &cid) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, cid, &custom_btn) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, col, custom_btn));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+    prI_step_frame(ui, 480.0f, 240.0f, 16000000LL);
+
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    IRawElementProviderFragmentRoot *root_p = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
+    IRawElementProviderFragment *root_f = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
+
+    IRawElementProviderFragment *tb_f = wb_find_child_by_type(root_f, UIA_ToolBarControlTypeId);
+    LNV_REQUIRE(tb_f != nullptr);
+
+    IRawElementProviderFragment *b_save = prI_find_child_by_name(tb_f, L"Save");
+    ki351_check_toggle_provider(b_save, false, ToggleState_Off, false, ToggleState_Off);
+    b_save->Release();
+
+    IRawElementProviderFragment *b_wrap = prI_find_child_by_name(tb_f, L"Word Wrap");
+    ki351_check_toggle_provider(b_wrap, true, ToggleState_Off, true, ToggleState_On);
+    LNV_CHECK(wrap_on);
+    b_wrap->Release();
+
+    IRawElementProviderFragment *b_custom = prI_find_child_by_name(root_f, L"Custom Pin");
+    ki351_check_toggle_provider(b_custom, true, ToggleState_Off, false, ToggleState_Off);
+    b_custom->Release();
+
+    /* Open ToolBar overflow menu and verify overflowed checkable MenuItem exposes TogglePattern Off. */
+    {
+        LnvSemanticId kids[8];
+        uint32_t nk = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(tb), kids, 8u);
+        bool opened = false;
+        for (uint32_t i = 0u; i < nk; ++i) {
+            if (kids[i].sub_id == LNV_TOOLBAR_MAX_ITEMS + 1u) {
+                LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, kids[i], LNV_SEM_ACTION_CLICK, nullptr));
+                opened = true;
+            }
+        }
+        LNV_CHECK(opened);
+    }
+    prI_step_frame(ui, 480.0f, 240.0f, 32000000LL);
+    IRawElementProviderFragment *omenu_f = wb_find_child_by_type(root_f, UIA_MenuControlTypeId);
+    LNV_REQUIRE(omenu_f != nullptr);
+    IRawElementProviderFragment *b_over = prI_find_child_by_name(omenu_f, L"Overflow Opt");
+    ki351_check_toggle_provider(b_over, true, ToggleState_Off, false, ToggleState_Off);
+    b_over->Release();
+    omenu_f->Release();
+
+    /* Standalone Menu with plain and unchecked checkable MenuItem. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &menu) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi_plain) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, mi_plain, LNV_PROP_TEXT, "Plain Item"));
+    LNV_CHECK_OK(lnv_node_append(ui, menu, mi_plain));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi_chk) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, mi_chk, LNV_PROP_TEXT, "Show Grid"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, mi_chk, LNV_PROP_CHECKABLE, true));
+    LNV_CHECK_OK(lnv_node_append(ui, menu, mi_chk));
+    LNV_CHECK_OK(lnv_menu_open(ui, menu, tb, LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)));
+    prI_step_frame(ui, 480.0f, 240.0f, 48000000LL);
+
+    IRawElementProviderFragment *menu_f = nullptr;
+    {
+        /* Find the menu containing Show Grid. */
+        IRawElementProviderFragment *cur = nullptr;
+        if (SUCCEEDED(root_f->Navigate(NavigateDirection_FirstChild, &cur))) {
+            while (cur != nullptr) {
+                IRawElementProviderFragment *hit = prI_find_child_by_name(cur, L"Show Grid");
+                if (hit != nullptr) {
+                    hit->Release();
+                    menu_f = cur;
+                    break;
+                }
+                IRawElementProviderFragment *nxt = nullptr;
+                if (FAILED(cur->Navigate(NavigateDirection_NextSibling, &nxt))) nxt = nullptr;
+                cur->Release();
+                cur = nxt;
+            }
+        }
+    }
+    LNV_REQUIRE(menu_f != nullptr);
+    IRawElementProviderFragment *f_plain = prI_find_child_by_name(menu_f, L"Plain Item");
+    ki351_check_toggle_provider(f_plain, false, ToggleState_Off, false, ToggleState_Off);
+    f_plain->Release();
+    IRawElementProviderFragment *f_chk = prI_find_child_by_name(menu_f, L"Show Grid");
+    ki351_check_toggle_provider(f_chk, true, ToggleState_Off, true, ToggleState_On);
+    f_chk->Release();
+    menu_f->Release();
+
+    tb_f->Release();
+    root_f->Release();
+    root_p->Release();
+    lnv_menu_close(ui, menu);
+    lnv_node_destroy(ui, menu);
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -4347,6 +5449,8 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.own_widget", test_a11y_own_widget},
     {"a11y.win32.names_and_headings", test_a11y_names_and_headings},
     {"a11y.win32.table_header", test_a11y_table_header},
+    {"a11y.win32.tree_table_property_grid", test_a11y_tree_table_property_grid},
+    {"a11y.win32.checkable_toggle_pattern", test_a11y_checkable_toggle_pattern},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 
