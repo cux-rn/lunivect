@@ -74,6 +74,9 @@ jobs:
             targets+=("${words[0]}")
           done
           cmake --build --preset "$LNV_PRESET" --target "${targets[@]}" -- -k 0
+      - name: Wait for the debug layers
+        if: contains(inputs.some, 'd3d') || contains(inputs.some, 'golden') || contains(inputs.some, 'render') || contains(inputs.some, 'gpu')
+        run: ./.github/actions/windows-arm64/wait-for-layers.ps1
       - name: Run
         shell: bash
         env:
@@ -139,6 +142,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} -- -k 0
+      - name: Wait for the debug layers
+        run: ./.github/actions/windows-arm64/wait-for-layers.ps1
       - name: Test
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"

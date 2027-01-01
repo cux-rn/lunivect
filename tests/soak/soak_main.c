@@ -219,6 +219,7 @@ static void windows_frame(Soak *s, uint32_t frame)
         d.height = 240;
         d.ui = true;
         soak_must(s, lnv_window_create(s->app, &d, &s->second), "the second window");
+        if (s->second != NULL) soak_must(s, lnv_ui_register_builtin_widgets(lnv_window_ui(s->second), LNV_WIDGETS_BASIC), "the controls");
         for (i = 0u; i < 8u && s->second != NULL; ++i) {
             LnvUi *ui = lnv_window_ui(s->second);
             LnvNode n = { 0u };
@@ -465,6 +466,7 @@ static bool soak_setup(Soak *s, bool software)
     soak_must(s, lnv_window_create(s->app, &wd, &s->window), "the window");
     if (s->failed != NULL) return false;
     s->ui = lnv_window_ui(s->window);
+    soak_must(s, lnv_ui_register_builtin_widgets(s->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO), "the controls");
     s->column = soak_add(s, lnv_ui_root(s->ui), LNV_WIDGET_COLUMN, 0.0f);
     s->field = soak_add(s, s->column, LNV_WIDGET_TEXT_FIELD, 32.0f);
     s->area = soak_add(s, s->column, LNV_WIDGET_TEXT_AREA, 180.0f);

@@ -110,6 +110,7 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_jobs.c
     ${_amal_tests}/unit/test_pak.c
     ${_amal_tests}/unit/test_undo.c
+    ${_amal_tests}/unit/test_order.c
     ${_amal_tests}/unit/test_settings.c
     ${_amal_tests}/unit/test_fx01_core.c
     ${_amal_tests}/unit/test_path_ops.c
