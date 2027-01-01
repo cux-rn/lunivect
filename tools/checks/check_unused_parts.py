@@ -100,6 +100,8 @@ WIDGET_GROUPS = widget_groups((pathlib.Path(__file__).resolve().parents[2] / "in
 # has: only a build that leaves out single functions is without them (--functions=1). `prepare` is for classes that a program registers
 # itself, and for Viewport3D. The two halves of a layout are one file each as well: what a layout has only with a state machine goes
 # with lnv_layout_enable_machines, and what checks its text is not in a program with only compiled ones (RFC-0058 section 10).
+# lnv_canvas_draw_text_layout and lnv_canvas_draw_text_decorations bring it in, which widgets with plain text do not call (KI-2241).
+WAVES = {"waves under text": r"\b_?lnv_r2d_(?:wave_strips|kept_wave)_\b"}
 FUNCTION_PARTS = {
     "ui": {"prepare": r"\b_?lnv_ui_prepare_use_\b"},
     "layout": {
@@ -108,8 +110,8 @@ FUNCTION_PARTS = {
         "state machines in a compiled layout": r"\b_?lnvl_binary_machines_\b",
     },
     # Which groups a program asks for is known when it is compiled, but only an optimizing compiler leaves out the calls for the others.
-    "ui_layout_only": {g: p for g, p in WIDGET_GROUPS.items() if g != "LNV_WIDGETS_LAYOUT"},
-    "ui_basic_only": {g: p for g, p in WIDGET_GROUPS.items() if g not in ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC")},
+    "ui_layout_only": {g: p for g, p in WIDGET_GROUPS.items() if g != "LNV_WIDGETS_LAYOUT"} | WAVES,
+    "ui_basic_only": {g: p for g, p in WIDGET_GROUPS.items() if g not in ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC")} | WAVES,
     "layout_binary": {"the checker of layouts": r"\b_?(?:lnvl_sema_analyze_with_|sema_parse_(?:machine|typed_value|style_block)_|lnvl_bind_compile)\b"},
 }
 # What the bridges of iOS, macOS and Android share has no place in a program for Windows or Linux (RFC-0059 section 2).

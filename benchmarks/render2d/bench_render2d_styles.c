@@ -31,7 +31,7 @@
 #define PATH_PIECES 6000u
 #define MAX_WIRES 10000u
 
-enum { CHART, LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES, TEXT };
+enum { CHART, LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES, TEXT, WAVES };
 
 typedef struct Scene {
     const char *name;
@@ -99,6 +99,12 @@ static const Scene g_scenes[] = {
     {"text_growing_outline", TEXT, 7, 0u, "text_plain"},
     {"text_plain_5000", TEXT, 10, 0u, "text_plain_5000"},
     {"text_moved_5000", TEXT, 12, 0u, "text_plain_5000"},
+    /* Only the lines under 1 000 words (KI-2241): straight ones; waves that stay; that move by whole pixels, by parts of one; that are turned. */
+    {"marks_straight", WAVES, 0, 0u, "marks_straight"},
+    {"marks_still", WAVES, 1, 0u, "marks_straight"},
+    {"marks_scrolled", WAVES, 2, 0u, "marks_straight"},
+    {"marks_gliding", WAVES, 3, 0u, "marks_straight"},
+    {"marks_turned", WAVES, 4, 0u, "marks_straight"},
 #endif
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
@@ -205,7 +211,7 @@ static void draw_wires(LnvCanvas *c, const Scene *s)
 
 #if defined(LNV_BENCH_FONT_PATH)
 static uint32_t g_frame;
-static LnvTextLayout *g_text[2];   /* 200 letters in five lines; 5000 in one */
+static LnvTextLayout *g_text[4];   /* 200 letters in five lines; 5000 in one; 1000 words with a line, with a wave */
 
 static LnvResult setup_text(LnvContext *ctx, LnvTextEngine **out_engine, LnvFontCollection **out_fonts)
 {
@@ -243,7 +249,47 @@ static LnvResult setup_text(LnvContext *ctx, LnvTextEngine **out_engine, LnvFont
         d.wrap = LNV_TEXT_WRAP_NONE;
         r = lnv_text_layout_create(*out_engine, &d, &g_text[i]);
     }
+    for (; i < 4u && r == LNV_OK; ++i) {
+        static LnvTextStyleRun runs[2000];
+        LnvTextStyle two[2];
+        uint32_t k, letters;
+        style.size = 15.0f;
+        two[0] = two[1] = style;
+        two[1].decoration = LNV_TEXT_UNDERLINE;
+        two[1].decoration_style = i == 2u ? LNV_TEXT_DECORATION_SOLID : LNV_TEXT_DECORATION_WAVY;
+        two[1].decoration_color = lnv_color8(220u, 40u, 40u, 255u);
+        for (k = n = 0u; k < 1000u; ++k) {
+            runs[2u * k].start = n;
+            for (letters = 0u; letters < 3u + k % 4u; ++letters) many[n] = (char)('a' + (n * 7u) % 26u), ++n;
+            runs[2u * k].end = runs[2u * k + 1u].start = n;
+            many[n++] = ' ';
+            runs[2u * k + 1u].end = n;
+            runs[2u * k].style = 1u;
+            runs[2u * k + 1u].style = 0u;
+        }
+        many[n] = '\0';
+        d.text_len = n;
+        d.styles = two;
+        d.style_count = 2u;
+        d.runs = runs;
+        d.run_count = 2000u;
+        d.max_width = 1800.0f;
+        d.wrap = LNV_TEXT_WRAP_WORD;
+        r = lnv_text_layout_create(*out_engine, &d, &g_text[i]);
+    }
     return r;
+}
+
+static void draw_waves(LnvCanvas *c, const Scene *s)
+{
+    const LnvMat3 turn = lnv_mat3_rotate(0.02f);
+    LnvVec2 at = lnv_vec2(40.0f, 40.0f);
+    g_frame++;
+    if (s->variant == 2) at.y -= (float)(g_frame % 32u) * 3.0f;
+    if (s->variant == 3) at.y -= (float)(g_frame % 32u) * 3.37f;
+    if (s->variant == 4) lnv_canvas_push_transform(c, &turn);
+    lnv_canvas_draw_text_decorations(c, g_text[s->variant == 0 ? 2 : 3], at, lnv_color8(0u, 0u, 0u, 0u));
+    if (s->variant == 4) lnv_canvas_pop(c);
 }
 
 static void move_letter(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io)
@@ -384,6 +430,11 @@ static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
     case TEXT:
 #if defined(LNV_BENCH_FONT_PATH)
         draw_text(c, s);
+#endif
+        break;
+    case WAVES:
+#if defined(LNV_BENCH_FONT_PATH)
+        draw_waves(c, s);
 #endif
         break;
     default:
@@ -575,6 +626,8 @@ int main(int argc, char **argv)
 #if defined(LNV_BENCH_FONT_PATH)
     lnv_text_layout_destroy(g_text[0]);
     lnv_text_layout_destroy(g_text[1]);
+    lnv_text_layout_destroy(g_text[2]);
+    lnv_text_layout_destroy(g_text[3]);
     lnv_font_collection_release(fonts);
     lnv_text_engine_destroy(engine);
 #endif

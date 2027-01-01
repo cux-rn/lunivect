@@ -164,11 +164,12 @@ class TestCheckUnusedParts(unittest.TestCase):
         layout, basic = guard.FUNCTION_PARTS["ui_layout_only"], guard.FUNCTION_PARTS["ui_basic_only"]
         without = MSVC_UNUSED + line("lnv_ui_register_widget_row") + line("lnv_ui_register_widget_scroll_view")
         with_basic = without + line("lnv_ui_register_widget_check_box")
-        every = with_basic + line("lnv_ui_register_widget_split_view") + line("lnv_ui_register_widget_table_view")
+        every = with_basic + line("lnv_ui_register_widget_split_view") + line("lnv_ui_register_widget_table_view") + line("lnv_r2d_wave_strips_")
         self.assertEqual(guard.check(without, every, layout), [])
         self.assertEqual(guard.check(with_basic, every, basic), [])
         self.assertEqual(len(guard.check(with_basic, every, layout)), 1)
-        self.assertEqual(len(guard.check(every, every, basic)), 2)
+        self.assertEqual(len(guard.check(every, every, basic)), 3)
+        self.assertEqual(len(guard.check(with_basic + line("lnv_r2d_kept_wave_"), every, basic)), 1)
         self.assertEqual(len(guard.check(without + line("lnv_ui_register_pro_widgets"), every, basic)), 1)
 
     def test_parts_of_3d(self) -> None:
