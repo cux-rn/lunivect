@@ -174,7 +174,7 @@ static void test_opened_files(void)
         LNV_CHECK_EQ_U64(ev.window_id, 0u);
         LNV_CHECK_EQ_INT(ev.timestamp_ns, 2);
         LNV_REQUIRE(ev.u.open_files.count == 2u);
-        LNV_CHECK(strcmp(ev.u.open_files.working_dir, "") == 0);
+        LNV_CHECK(ev.u.open_files.working_dir == NULL && ev.u.open_files.activation_token == NULL);
         LNV_CHECK(strcmp(ev.u.open_files.paths[0], url.absoluteString.UTF8String) == 0);
         LNV_CHECK(strcmp(ev.u.open_files.paths[1], "lunivect-test://open/7") == 0);
         (void)snprintf(uri, sizeof(uri), "%s", ev.u.open_files.paths[0]);

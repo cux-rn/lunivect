@@ -145,7 +145,7 @@
         { ScrollView; id = "page4"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 4, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 14;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
-              text = "从上往下按一遍，结果写在按钮下面。不想做的跳过。看什么：窗口弹出来和关掉以后，这一页还在原处，不黑、不闪。"; };
+              text = bind "if(ui.computer, '从上往下按一遍，结果写在按钮下面。不想做的跳过。看什么：窗口弹出来和关掉以后，这一页还在原处，不黑、不闪。', '从上往下按一遍，结果写在按钮下面。不想做的跳过。看什么：窗口弹出来和关掉以后，这一页还在原处，不黑、不闪。还有一件在外面做：到“文件”里找一个 .txt，用“打开方式”或“共享”交给 Lunivect Test，“打开文件”下面会写读到多少字节；先把这个程序划掉再做一次。')"; };
             { Column; width = "fill"; gap = 4;
                 { Button; id = "sys0"; text = "复制一段文字"; onClick = "onSystem"; };
                 { Text; text = "不会弹出什么"; width = "fill"; textWrap = "word"; fontSize = 13; foreground = theme "color.textMuted"; };

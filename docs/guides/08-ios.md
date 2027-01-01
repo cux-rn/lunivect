@@ -176,6 +176,28 @@ static void on_file_dialog(LnvPlatform *platform, const LnvEvent *event, LnvStrB
 - 同时只能有一个对话框，第二个返回 `LNV_ERR_BUSY`；选文件夹返回 `LNV_ERR_UNSUPPORTED`。
 - Android 上是同一套函数，区别见 [10.5](10-android-app.md)。
 
+**在别的程序里选“用它打开”**（“文件”App、邮件的附件）：`Info.plist` 里写明能打开什么，来的是 `LNV_EVENT_OPEN_FILES`。
+
+```xml
+<key>CFBundleDocumentTypes</key>
+<array>
+    <dict>
+        <key>CFBundleTypeName</key>          <string>Text</string>
+        <key>CFBundleTypeRole</key>          <string>Editor</string>
+        <key>LSHandlerRank</key>             <string>Alternate</string>
+        <key>LSItemContentTypes</key>
+        <array><string>public.plain-text</string></array>
+    </dict>
+</array>
+<key>LSSupportsOpeningDocumentsInPlace</key>
+<true/>
+```
+
+- `event->u.open_files.paths` 里的和用户选的文件一样，是一段不能拆的文字：用上面的 `read_chosen`、`write_chosen` 读写，要记住就用 `lnv_platform_file_persist_uri`。
+- 程序没有在跑时，是这个文件把它启动的：平台对象建好以后，事件就在队列里。
+- `LSSupportsOpeningDocumentsInPlace` 打开的就是用户的那一份；不写的话，系统先拷一份到程序自己的 `Documents/Inbox`，改的是拷贝。
+- 自己的网址（`CFBundleURLTypes` 里登记的，比如 `myapp://item/7`）走同一个事件，`paths` 里就是那个网址。它谁都能写，当成不可信的输入来读。
+
 ## 8.9 方向、全屏、震动、不许熄屏
 
 ```c
