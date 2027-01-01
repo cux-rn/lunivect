@@ -1545,7 +1545,6 @@ void lnv_x11_drag_pump_(LnvPlatform *p, void *state)
         }
     }
     if (lnv_drag_shell_take_pending_complete_(st->active_shell, &drag_id, &action, &res, &accepted)) {
-        if (accepted && p->own_drag_moves) action = LNV_DRAG_ACTION_MOVE;
         p->own_drag_moves = false;
         lnv_x11_clear_active_(st, true);
         lnv_platform_drag_finish_(p, drag_id, action, res, accepted);
@@ -1751,9 +1750,9 @@ void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab)
     if (st != NULL) st->no_grab_for_test = no_grab;
 }
 
-unsigned long lnv_x11_drag_owner_window_for_test_(void *state)
+unsigned long lnv_x11_drag_owner_window_(const void *state)
 {
-    LnvX11DragState_ *st = (LnvX11DragState_ *)state;
+    const LnvX11DragState_ *st = (const LnvX11DragState_ *)state;
     return st != NULL ? (unsigned long)st->owner_win : 0ul;
 }
 

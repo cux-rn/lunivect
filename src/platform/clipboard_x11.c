@@ -29,6 +29,7 @@ typedef struct LnvX11ClipSync_ {
     bool active;
     bool done;
     bool in_incr;
+    LnvX11CAtom_ target;
     LnvX11CAtom_ prop;
     LnvX11CAtom_ actual_type;
     int actual_format;
@@ -56,8 +57,6 @@ typedef struct LnvX11Clip_ {
     LnvX11CAtom_ a_text;
     LnvX11CAtom_ a_clip_mgr;
     LnvX11CAtom_ a_save_targets;
-    LnvX11CAtom_ a_prop_sync;
-    LnvX11CAtom_ a_prop_async;
     LnvX11CAtom_ a_prop_save;
 
     LnvX11ClipItem_ *items;
@@ -66,6 +65,7 @@ typedef struct LnvX11Clip_ {
 
     LnvX11CIncrOut_ *incr_out;
     LnvX11ClipSync_ sync_req;
+    uint32_t sync_turn;
 
     bool save_waiting;
     bool save_done;
@@ -73,6 +73,11 @@ typedef struct LnvX11Clip_ {
 
     LnvX11ClipHooks_ hooks;
 } LnvX11Clip_;
+
+static bool lnv_x11_clip_we_own_(const LnvX11Clip_ *c)
+{
+    return c->api->get_selection_owner(c->dpy, c->a_clip) == c->win;
+}
 
 static void lnv_x11_clip_free_eager_(LnvX11Clip_ *c)
 {
@@ -347,6 +352,10 @@ static void lnv_x11_clip_sync_read_prop_(LnvX11Clip_ *c, LnvX11ClipSync_ *sr, in
         size_t elem_sz = (af == 32) ? sizeof(unsigned long) : ((af == 16) ? 2u : 1u);
         size_t bytes = (size_t)nitems * elem_sz;
         if (sr->in_incr) {
+            if (at == 0ul) {                                  /* it is gone already: the end has a type and no length */
+                if (data != NULL) c->api->xfree(data);
+                return;
+            }
             if (nitems == 0ul) {
                 if (data != NULL) c->api->xfree(data);
                 sr->actual_type = at;
@@ -388,6 +397,8 @@ static bool lnv_x11_clip_hook_(void *user, const void *xevent)
     if (ev->type == LNV_X11C_SELECTION_CLEAR_ &&
         ev->xselectionclear.window == c->win &&
         ev->xselectionclear.selection == c->a_clip) {
+        /* It may have waited in the queue since before the last thing we copied, and anybody may send one. */
+        if (lnv_x11_clip_we_own_(c)) return false;
         lnv_x11_clip_free_eager_(c);
         if (c->hooks.on_clear != NULL) c->hooks.on_clear(c->p);
         return false;
@@ -408,7 +419,8 @@ static bool lnv_x11_clip_hook_(void *user, const void *xevent)
             return false;
         }
         if (c->sync_req.active && !c->sync_req.done && ev->xselection.selection == c->a_clip &&
-            (ev->xselection.property == c->sync_req.prop || ev->xselection.property == 0ul)) {
+            (ev->xselection.property == c->sync_req.prop ||
+             (ev->xselection.property == 0ul && ev->xselection.target == c->sync_req.target))) {
             if (ev->xselection.property == 0ul) {
                 c->sync_req.result = LNV_ERR_NOT_FOUND;
                 c->sync_req.done = true;
@@ -471,8 +483,6 @@ static LnvX11Clip_ *lnv_x11_clip_ensure_(LnvPlatform *p)
     c->a_text = api->intern_atom(dpy, "TEXT", 0);
     c->a_clip_mgr = api->intern_atom(dpy, "CLIPBOARD_MANAGER", 0);
     c->a_save_targets = api->intern_atom(dpy, "SAVE_TARGETS", 0);
-    c->a_prop_sync = api->intern_atom(dpy, "LNV_CLIP_SYNC", 0);
-    c->a_prop_async = api->intern_atom(dpy, "LNV_CLIP_ASYNC", 0);
     c->a_prop_save = api->intern_atom(dpy, "LNV_CLIP_SAVE", 0);
     c->win = lnv_x11c_create_helper_win_(api, dpy, LNV_X11C_PROP_CHANGE_MASK_);
     if (c->win == 0ul || c->a_clip == 0ul || c->a_targets == 0ul || c->a_incr == 0ul) {
@@ -483,11 +493,6 @@ static LnvX11Clip_ *lnv_x11_clip_ensure_(LnvPlatform *p)
     p->x11_clip = c;
     lnv_x11_hook_set_(LNV_X11_HOOK_CLIP_, lnv_x11_clip_hook_, c);
     return c;
-}
-
-static bool lnv_x11_clip_we_own_(const LnvX11Clip_ *c)
-{
-    return c->api->get_selection_owner(c->dpy, c->a_clip) == c->win;
 }
 
 /* Synchronous request on our private window, never stealing CLIPBOARD on timeout (KI-2061). */
@@ -509,7 +514,8 @@ static LnvResult lnv_x11_clip_request_sync_(LnvX11Clip_ *c, LnvX11CAtom_ target,
 
     memset(sr, 0, sizeof(*sr));
     sr->active = true;
-    sr->prop = c->a_prop_sync;
+    sr->target = target;
+    sr->prop = lnv_x11c_answer_prop_(c->api, c->dpy, 'S', &c->sync_turn);
     lnv_unix_recv_init_(&sr->buf, c->p->allocator, now, LNV_UNIX_IDLE_TIMEOUT_NS_, LNV_UNIX_TOTAL_TIMEOUT_NS_);
 
     (void)c->api->delete_property(c->dpy, c->win, sr->prop);
@@ -886,11 +892,17 @@ LnvResult lnv_x11_clip_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separate
 LnvResult lnv_x11_clip_clear_(LnvPlatform *p)
 {
     LnvX11Clip_ *c = lnv_x11_clip_ensure_(p);
+    LnvEvent ev;
     if (c == NULL) return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_clipboard_clear: X11 display unavailable");
     (void)c->api->set_selection_owner(c->dpy, c->a_clip, 0ul, LNV_X11C_CURRENT_TIME_);
     (void)c->api->sync(c->dpy, 0);
     lnv_x11_clip_free_eager_(c);
     if (c->hooks.on_clear != NULL) c->hooks.on_clear(p);
+    /* SDL tells the other changes. This one it does not: nobody is left to answer it what is on the clipboard now. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_CLIPBOARD_CHANGED;
+    ev.timestamp_ns = lnv_time_now_ns();
+    (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
     return LNV_OK;
 }
 
@@ -976,8 +988,7 @@ void lnv_x11_clip_destroy_(LnvPlatform *p)
 
 bool lnv_x11_clip_ensure_bridge_(LnvPlatform *p, const LnvX11ClipHooks_ *hooks, const LnvX11CApi_ **out_api,
                                  void **out_dpy, LnvX11Xid_ *out_win, LnvX11CAtom_ *out_clip_atom,
-                                 LnvX11CAtom_ *out_targets_atom, LnvX11CAtom_ *out_incr_atom,
-                                 LnvX11CAtom_ *out_async_prop)
+                                 LnvX11CAtom_ *out_targets_atom, LnvX11CAtom_ *out_incr_atom)
 {
     LnvX11Clip_ *c = lnv_x11_clip_ensure_(p);
     if (c == NULL) return false;
@@ -988,7 +999,6 @@ bool lnv_x11_clip_ensure_bridge_(LnvPlatform *p, const LnvX11ClipHooks_ *hooks, 
     if (out_clip_atom != NULL) *out_clip_atom = c->a_clip;
     if (out_targets_atom != NULL) *out_targets_atom = c->a_targets;
     if (out_incr_atom != NULL) *out_incr_atom = c->a_incr;
-    if (out_async_prop != NULL) *out_async_prop = c->a_prop_async;
     return true;
 }
 

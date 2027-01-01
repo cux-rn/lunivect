@@ -1947,6 +1947,636 @@ static void test_x11_drop_untrusted_peers(void)
     tx11_destroy_platform_(&tr, ctx, p);
 }
 
+/* ---- Test 9: a SelectionClear that is older than what we have just copied ------------------- */
+
+/* Puts a SelectionClear for our own CLIPBOARD window into the queue, as it waits there when somebody else has owned the
+ * clipboard for a moment since we last asked for events. */
+static void tx11_send_old_clear_(const TX11Api *api, void *dpy, TX11Atom clip, TX11Xid our_win)
+{
+    TX11Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.xselectionclear.type = T_X11_SELECTION_CLEAR_;
+    ev.xselectionclear.display = dpy;
+    ev.xselectionclear.window = our_win;
+    ev.xselectionclear.selection = clip;
+    api->send_event(dpy, our_win, 0, T_X11_NO_EVENT_MASK_, &ev);
+    api->sync(dpy, 0);
+}
+
+static void tx11_check_peer_reads_(const TX11Api *api, void *peer_dpy, TX11Xid peer_win, LnvPlatform *p, const char *want)
+{
+    uint8_t *got = NULL;
+    size_t gl = 0u;
+    TX11Atom a_utf8 = api->intern_atom(peer_dpy, "UTF8_STRING", 0);
+    LNV_CHECK(tx11_peer_request_clip_(api, peer_dpy, peer_win, p, a_utf8, &got, &gl, NULL, NULL));
+    LNV_CHECK_EQ_U64(gl, strlen(want));
+    LNV_CHECK(got != NULL && gl == strlen(want) && memcmp(got, want, gl) == 0);
+    free(got);
+}
+
+static void test_x11_clip_old_clear(void)
+{
+    static const char *const types[1] = {"text/plain"};
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    TX11Api api;
+    void *peer_dpy;
+    TX11Xid peer_win, root, our_win;
+    TX11Atom a_clip;
+    TX11OfferState first, second;
+    LnvDataOffer off = lnv_data_offer_default();
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_load_(&api));
+    peer_dpy = api.open_display(NULL);
+    LNV_REQUIRE(peer_dpy != NULL);
+    root = api.root_window(peer_dpy, api.default_screen(peer_dpy));
+    peer_win = api.create_window(peer_dpy, root, -40, -40, 1u, 1u, 0u, 0, T_X11_INPUT_ONLY_, NULL, 0ul, NULL);
+    api.select_input(peer_dpy, peer_win, T_X11_PROP_CHANGE_MASK_);
+    a_clip = api.intern_atom(peer_dpy, "CLIPBOARD", 0);
+
+    /* A. Our own clear() tells us later that we have lost the clipboard: what was copied since then stays. */
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "one"));
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "two"));
+    tx11_pump_platform_(p, 60);
+    tx11_check_peer_reads_(&api, peer_dpy, peer_win, p, "two");
+
+    /* B. Another program copies, and we copy again before we have asked for events. */
+    api.set_selection_owner(peer_dpy, a_clip, peer_win, T_X11_CURRENT_TIME_);
+    api.sync(peer_dpy, 0);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "three"));
+    tx11_pump_platform_(p, 60);
+    tx11_check_peer_reads_(&api, peer_dpy, peer_win, p, "three");
+
+    /* C. The same with content that is made when it is pasted: only the one that was replaced is released. */
+    memset(&first, 0, sizeof(first));
+    memset(&second, 0, sizeof(second));
+    off.types = types;
+    off.type_count = 1u;
+    off.provide = tx11_offer_provide_;
+    off.release = tx11_offer_release_;
+    off.user = &first;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &off));
+    api.set_selection_owner(peer_dpy, a_clip, peer_win, T_X11_CURRENT_TIME_);
+    api.sync(peer_dpy, 0);
+    off.user = &second;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &off));
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK_EQ_U64(first.release_calls, 1u);
+    LNV_CHECK_EQ_U64(second.release_calls, 0u);
+    tx11_check_peer_reads_(&api, peer_dpy, peer_win, p, "lazy-x11-text");
+
+    /* D. Anybody may send such an event: it takes nothing away while we own the clipboard. */
+    our_win = api.get_selection_owner(peer_dpy, a_clip);
+    LNV_REQUIRE(our_win != 0ul && our_win != peer_win);
+    tx11_send_old_clear_(&api, peer_dpy, a_clip, our_win);
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK_EQ_U64(second.release_calls, 0u);
+    tx11_check_peer_reads_(&api, peer_dpy, peer_win, p, "lazy-x11-text");
+
+    /* E. A real one still does. */
+    api.set_selection_owner(peer_dpy, a_clip, peer_win, T_X11_CURRENT_TIME_);
+    api.sync(peer_dpy, 0);
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK_EQ_U64(second.release_calls, 1u);
+
+    api.destroy_window(peer_dpy, peer_win);
+    api.close_display(peer_dpy);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
+/* ---- Test 10: each change of the clipboard is told once, also when we make it ourselves ------ */
+static uint32_t tx11_count_clip_changed_(LnvPlatform *p, int ms)
+{
+    LnvEvent ev;
+    uint32_t n = 0u;
+    int64_t end = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end) {
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_CLIPBOARD_CHANGED) ++n;
+        }
+        lnv_sleep_ns(2LL * LNV_NS_PER_MS);
+    }
+    return n;
+}
+
+static void test_x11_clip_changed_event(void)
+{
+    static const char *const types[1] = {"text/plain"};
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    TX11PeerServer srv;
+    TX11OfferState ost;
+    LnvDataOffer off = lnv_data_offer_default();
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    (void)tx11_count_clip_changed_(p, 60);
+
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "told once"));
+    LNV_CHECK_EQ_U64(tx11_count_clip_changed_(p, 120), 1u);
+
+    memset(&ost, 0, sizeof(ost));
+    off.types = types;
+    off.type_count = 1u;
+    off.provide = tx11_offer_provide_;
+    off.release = tx11_offer_release_;
+    off.user = &ost;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(p, &off));
+    LNV_CHECK_EQ_U64(tx11_count_clip_changed_(p, 120), 1u);
+    LNV_CHECK_EQ_U64(ost.provide_calls, 0u);    /* to tell it nobody asks for the content */
+
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK_EQ_U64(tx11_count_clip_changed_(p, 120), 1u);
+    LNV_CHECK_EQ_U64(ost.release_calls, 1u);
+
+    LNV_REQUIRE(tx11_peer_start_(&srv, T_PEER_NORMAL, NULL, 0u, 0u));
+    LNV_CHECK_EQ_U64(tx11_count_clip_changed_(p, 200), 1u);
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-peer"));
+    tx11_peer_stop_(&srv);
+
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
+/* ---- Test 11: answers that come too late, or that belong to another question ----------------- */
+typedef struct TX11Manual {          /* the owner of a selection that answers only when the test says so */
+    TX11Api api;
+    void *dpy;
+    TX11Xid win;
+    TX11Atom selection, a_targets, a_utf8, a_custom, a_incr, a_sdl;
+    TX11SelectionRequestEvent req[16];
+    uint32_t count;
+} TX11Manual;
+
+static bool tx11_manual_start_(TX11Manual *m, const char *selection)
+{
+    TX11Xid root;
+    memset(m, 0, sizeof(*m));
+    if (!tx11_load_(&m->api)) return false;
+    m->dpy = m->api.open_display(NULL);
+    if (m->dpy == NULL) return false;
+    root = m->api.root_window(m->dpy, m->api.default_screen(m->dpy));
+    m->win = m->api.create_window(m->dpy, root, -50, -50, 1u, 1u, 0u, 0, T_X11_INPUT_ONLY_, NULL, 0ul, NULL);
+    m->selection = m->api.intern_atom(m->dpy, selection, 0);
+    m->a_targets = m->api.intern_atom(m->dpy, "TARGETS", 0);
+    m->a_utf8 = m->api.intern_atom(m->dpy, "UTF8_STRING", 0);
+    m->a_custom = m->api.intern_atom(m->dpy, "application/x-peer", 0);
+    m->a_incr = m->api.intern_atom(m->dpy, "INCR", 0);
+    m->a_sdl = m->api.intern_atom(m->dpy, "SDL_FORMATS", 0);
+    m->api.set_selection_owner(m->dpy, m->selection, m->win, T_X11_CURRENT_TIME_);
+    m->api.sync(m->dpy, 0);
+    return true;
+}
+
+static void tx11_manual_stop_(TX11Manual *m)
+{
+    m->api.destroy_window(m->dpy, m->win);
+    m->api.close_display(m->dpy);
+}
+
+/* Waits for the next question for `target`. SDL asks for TARGETS, too, after each change: that is left without an answer. */
+static const TX11SelectionRequestEvent *tx11_manual_wait_(TX11Manual *m, LnvPlatform *p, TX11Atom target)
+{
+    int64_t deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    LnvEvent ev;
+    while (lnv_time_now_ns() < deadline) {
+        while (lnv_platform_poll_event(p, &ev)) {}
+        while (m->api.pending(m->dpy) > 0) {
+            TX11Event xev;
+            m->api.next_event(m->dpy, &xev);
+            if (xev.type == T_X11_SELECTION_REQUEST_ && xev.xselectionrequest.target == target &&
+                xev.xselectionrequest.property != m->a_sdl && m->count < 16u) {
+                m->req[m->count] = xev.xselectionrequest;
+                return &m->req[m->count++];
+            }
+        }
+        lnv_sleep_ns(2LL * LNV_NS_PER_MS);
+    }
+    return NULL;
+}
+
+/* `bytes` NULL: refused. */
+static void tx11_manual_answer_(TX11Manual *m, const TX11SelectionRequestEvent *r, TX11Atom type, int fmt,
+                                const void *bytes, int items)
+{
+    TX11Event rep;
+    if (bytes != NULL) {
+        m->api.change_property(m->dpy, r->requestor, r->property, type, fmt, T_X11_PROP_REPLACE_,
+                               (const unsigned char *)bytes, items);
+    }
+    memset(&rep, 0, sizeof(rep));
+    rep.xselection.type = T_X11_SELECTION_NOTIFY_;
+    rep.xselection.display = m->dpy;
+    rep.xselection.requestor = r->requestor;
+    rep.xselection.selection = r->selection;
+    rep.xselection.target = r->target;
+    rep.xselection.property = bytes != NULL ? r->property : 0ul;
+    rep.xselection.time = r->time;
+    m->api.send_event(m->dpy, r->requestor, 0, T_X11_NO_EVENT_MASK_, &rep);
+    m->api.sync(m->dpy, 0);
+}
+
+static void tx11_manual_answer_targets_(TX11Manual *m, const TX11SelectionRequestEvent *r)
+{
+    TX11Atom list[3];
+    list[0] = m->a_targets;
+    list[1] = m->a_utf8;
+    list[2] = m->a_custom;
+    tx11_manual_answer_(m, r, T_X11_XA_ATOM_, 32, list, 3);
+}
+
+static void tx11_wait_called_(LnvPlatform *p, const TX11AsyncCap *cap, int ms)
+{
+    int64_t deadline = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    LnvEvent ev;
+    while (!cap->called && lnv_time_now_ns() < deadline) (void)lnv_platform_wait_event(p, 10LL * LNV_NS_PER_MS, &ev);
+}
+
+/* One read that is given up before the list of types comes (`*late`), and after it another one that waits for its content
+ * (`*now`). */
+static bool tx11_late_(TX11Manual *m, LnvPlatform *p, TX11AsyncCap *cap, const TX11SelectionRequestEvent **late,
+                       const TX11SelectionRequestEvent **now)
+{
+    uint64_t rid = 0u;
+    *now = NULL;
+    memset(cap, 0, sizeof(*cap));
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "text/plain", tx11_async_cb_, cap, &rid));
+    *late = tx11_manual_wait_(m, p, m->a_targets);
+    if (*late == NULL) return false;
+    LNV_CHECK_OK(lnv_platform_clipboard_cancel_read(p, rid));
+    tx11_wait_called_(p, cap, 500);
+    LNV_CHECK(cap->called && cap->result == LNV_ERR_CANCELLED);
+    free(cap->data);
+    memset(cap, 0, sizeof(*cap));
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "application/x-peer", tx11_async_cb_, cap, NULL));
+    *now = tx11_manual_wait_(m, p, m->a_targets);
+    if (*now == NULL) return false;
+    tx11_manual_answer_targets_(m, *now);
+    *now = tx11_manual_wait_(m, p, m->a_custom);
+    return *now != NULL;
+}
+
+static void tx11_check_got_(LnvPlatform *p, TX11AsyncCap *cap, const char *want)
+{
+    tx11_wait_called_(p, cap, 1000);
+    LNV_CHECK(cap->called && cap->result == LNV_OK);
+    LNV_CHECK_EQ_U64(cap->size, strlen(want));
+    LNV_CHECK(cap->data != NULL && cap->size == strlen(want) && memcmp(cap->data, want, cap->size) == 0);
+    free(cap->data);
+    cap->data = NULL;
+}
+
+static void test_x11_clip_late_answers(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    TX11Manual m;
+    TX11AsyncCap cap;
+    const TX11SelectionRequestEvent *late, *now;
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_manual_start_(&m, "CLIPBOARD"));
+
+    /* A. The list of types for the question that was given up is not the content of the next one. */
+    LNV_REQUIRE(tx11_late_(&m, p, &cap, &late, &now));
+    tx11_manual_answer_targets_(&m, late);
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK(!cap.called);
+    tx11_manual_answer_(&m, now, m.a_custom, 8, "right", 5);
+    tx11_check_got_(p, &cap, "right");
+
+    /* B. Nor when it comes right after that content, before we have looked at it. */
+    LNV_REQUIRE(tx11_late_(&m, p, &cap, &late, &now));
+    tx11_manual_answer_(&m, now, m.a_custom, 8, "first", 5);
+    tx11_manual_answer_targets_(&m, late);
+    tx11_check_got_(p, &cap, "first");
+
+    /* C. A late refusal is not that of the next question either. */
+    LNV_REQUIRE(tx11_late_(&m, p, &cap, &late, &now));
+    tx11_manual_answer_(&m, late, 0ul, 0, NULL, 0);
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK(!cap.called);
+    tx11_manual_answer_(&m, now, m.a_custom, 8, "again", 5);
+    tx11_check_got_(p, &cap, "again");
+
+    /* D. In pieces: to be told of a property that is not there any more does not end it. */
+    LNV_REQUIRE(tx11_late_(&m, p, &cap, &late, &now));
+    {
+        static const char *const pieces[3] = {"abc", "def", ""};
+        long hint = 6L;
+        int i;
+        tx11_manual_answer_(&m, now, m.a_incr, 32, &hint, 1);
+        tx11_pump_platform_(p, 40);
+        /* Written and taken away at once: the event for the new value comes, the value is not there. */
+        m.api.change_property(m.dpy, now->requestor, now->property, m.a_custom, 8, T_X11_PROP_REPLACE_,
+                              (const unsigned char *)"xxx", 3);
+        m.api.delete_property(m.dpy, now->requestor, now->property);
+        m.api.sync(m.dpy, 0);
+        tx11_pump_platform_(p, 60);
+        LNV_CHECK(!cap.called);
+        for (i = 0; i < 3; ++i) {
+            m.api.change_property(m.dpy, now->requestor, now->property, m.a_custom, 8, T_X11_PROP_REPLACE_,
+                                  (const unsigned char *)pieces[i], (int)strlen(pieces[i]));
+            m.api.sync(m.dpy, 0);
+            tx11_pump_platform_(p, 40);
+        }
+    }
+    tx11_check_got_(p, &cap, "abcdef");
+
+    tx11_manual_stop_(&m);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
+/* ---- Test 12: a program that asks for large content again and again and takes none of it ------ */
+static void test_x11_clip_incr_limit(void)
+{
+    enum { ASKED = 40 };
+    LnvTrackingAllocator tr;
+    LnvAllocStats before, after;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    TX11Api api;
+    void *peer_dpy;
+    TX11Xid hoarder, peer_win, root;
+    TX11Atom a_bin, a_clip, a_prop, left_type = 0ul;
+    const size_t big_len = 1024u * 1024u;
+    uint8_t *big, *got = NULL;
+    unsigned char *left = NULL;
+    unsigned long left_items = 0ul, left_after = 0ul;
+    int left_fmt = 0;
+    size_t gl = 0u;
+    bool saw_incr = false;
+    LnvClipboardItem item;
+    int i;
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_load_(&api));
+    big = (uint8_t *)malloc(big_len);
+    LNV_REQUIRE(big != NULL);
+    for (i = 0; i < (int)big_len; ++i) big[i] = (uint8_t)(i * 7 + (i >> 9));
+    peer_dpy = api.open_display(NULL);
+    LNV_REQUIRE(peer_dpy != NULL);
+    root = api.root_window(peer_dpy, api.default_screen(peer_dpy));
+    hoarder = api.create_window(peer_dpy, root, -40, -40, 1u, 1u, 0u, 0, T_X11_INPUT_ONLY_, NULL, 0ul, NULL);
+    peer_win = api.create_window(peer_dpy, root, -40, -40, 1u, 1u, 0u, 0, T_X11_INPUT_ONLY_, NULL, 0ul, NULL);
+    api.select_input(peer_dpy, peer_win, T_X11_PROP_CHANGE_MASK_);
+    a_bin = api.intern_atom(peer_dpy, "application/x-bin", 0);
+    a_clip = api.intern_atom(peer_dpy, "CLIPBOARD", 0);
+    a_prop = api.intern_atom(peer_dpy, "LNV_TEST_PEER_PROP", 0);
+
+    item.mime_type = "application/x-bin";
+    item.data = big;
+    item.size = big_len;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &item, 1u));
+    tx11_pump_platform_(p, 40);
+    lnv_tracking_allocator_stats(&tr, &before);
+    for (i = 0; i < ASKED; ++i) {
+        char name[32];
+        (void)snprintf(name, sizeof(name), "LNV_TEST_HOARD_%d", i);
+        api.convert_selection(peer_dpy, a_clip, a_bin, api.intern_atom(peer_dpy, name, 0), hoarder, T_X11_CURRENT_TIME_);
+    }
+    api.sync(peer_dpy, 0);
+    tx11_pump_platform_(p, 200);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK(after.live_bytes - before.live_bytes >= 4u * big_len);
+    LNV_CHECK(after.live_bytes - before.live_bytes <= 17u * big_len);
+
+    /* Another program still gets the whole of it, also when it asks again for the same property before it has taken the first:
+     * that one is over then, and writes nothing there afterwards. */
+    api.convert_selection(peer_dpy, a_clip, a_bin, a_prop, peer_win, T_X11_CURRENT_TIME_);
+    api.sync(peer_dpy, 0);
+    tx11_pump_platform_(p, 40);
+    while (api.pending(peer_dpy) > 0) {
+        TX11Event xev;
+        api.next_event(peer_dpy, &xev);
+    }
+    LNV_CHECK(tx11_peer_request_clip_(&api, peer_dpy, peer_win, p, a_bin, &got, &gl, NULL, &saw_incr));
+    LNV_CHECK(saw_incr && gl == big_len && got != NULL && memcmp(got, big, big_len) == 0);
+    free(got);
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK_EQ_INT(api.get_window_property(peer_dpy, peer_win, a_prop, 0L, 1L, 0, 0ul, &left_type, &left_fmt, &left_items,
+                                             &left_after, &left), 0);
+    LNV_CHECK_EQ_U64(left_type, 0u);
+    if (left != NULL) api.xfree(left);
+
+    api.destroy_window(peer_dpy, hoarder);
+    api.destroy_window(peer_dpy, peer_win);
+    api.close_display(peer_dpy);
+    free(big);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
+/* ---- Test 13: files that the other program only wants to move -------------------------------- */
+static void test_x11_drop_move_only_files(void)
+{
+    static const char uris[] = "file:///tmp/only%20moved.txt\r\n";
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TX11Api api;
+    TX11XdndAtoms a;
+    TX11DropServeCfg sc;
+    void *peer_dpy;
+    TX11Xid root, peer_win, target_win;
+    TX11DropCap cap;
+    int rx = 0, ry = 0;
+    TX11Xid child = 0ul;
+    long status_l[5];
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_load_(&api));
+    wd.title = "x11-drop-move-only";
+    wd.width = 240;
+    wd.height = 180;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    target_win = (TX11Xid)w->surface.window_id;
+    tx11_pump_platform_(p, 30);
+    peer_dpy = api.open_display(NULL);
+    LNV_REQUIRE(peer_dpy != NULL);
+    tx11_xdnd_atoms_init_(&api, peer_dpy, &a);
+    root = api.root_window(peer_dpy, api.default_screen(peer_dpy));
+    peer_win = api.create_window(peer_dpy, root, -40, -40, 1u, 1u, 0u, 0, T_X11_INPUT_ONLY_, NULL, 0ul, NULL);
+    LNV_REQUIRE(api.translate_coords(peer_dpy, target_win, root, 40, 40, &rx, &ry, &child) != 0);
+
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, tx11_drop_cb_, &cap));
+    /* Shift held in a file manager: no XdndActionList, and the only action in XdndPosition is to move. */
+    tx11_send_cm_(&api, peer_dpy, target_win, a.enter, 32, (long)peer_win, (long)(5ul << 24), (long)a.uri_list, 0L, 0L);
+    tx11_send_cm_(&api, peer_dpy, target_win, a.position, 32, (long)peer_win, 0L,
+                  (long)(((uint32_t)(uint16_t)rx << 16) | (uint32_t)(uint16_t)ry), 0L, (long)a.act_move);
+    LNV_REQUIRE(tx11_wait_xdnd_cm_(&api, peer_dpy, p, a.status, 1500, status_l));
+    LNV_CHECK_EQ_U64(cap.over_count, 1u);
+    LNV_CHECK_EQ_U64(cap.last_allowed, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK_EQ_U64(cap.last_proposed, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK((status_l[1] & 1L) != 0L);
+    LNV_CHECK_EQ_U64((TX11Atom)status_l[4], a.act_copy);
+
+    memset(&sc, 0, sizeof(sc));
+    sc.mode = T_DROP_SERVE_SINGLE;
+    sc.payload = (const uint8_t *)uris;
+    sc.payload_len = sizeof(uris) - 1u;
+    tx11_xdnd_run_drop_(&api, peer_dpy, peer_win, p, target_win, &a, &sc);
+    LNV_CHECK(sc.got_finished && sc.finished_accepted && sc.finished_action == a.act_copy);
+    LNV_CHECK_EQ_U64(cap.file_count, 1u);
+    LNV_CHECK(strcmp(cap.file_paths[0], "/tmp/only moved.txt") == 0);
+
+    tx11_drop_cap_reset_(&cap);
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    api.destroy_window(peer_dpy, peer_win);
+    api.close_display(peer_dpy);
+    lnv_platform_window_destroy(w);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
+/* ---- Test 14: a drop takes only the answer to its own question ------------------------------ */
+static void test_x11_drop_foreign_answers(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TX11Manual m;
+    TX11XdndAtoms a;
+    TX11Xid root, target_win;
+    TX11DropCap cap;
+    const TX11SelectionRequestEvent *ask;
+    TX11SelectionRequestEvent other;
+    int rx = 0, ry = 0;
+    TX11Xid child = 0ul;
+    long l[5];
+    long hint = 6L;
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    wd.title = "x11-drop-foreign";
+    wd.width = 240;
+    wd.height = 180;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    target_win = (TX11Xid)w->surface.window_id;
+    tx11_pump_platform_(p, 30);
+    LNV_REQUIRE(tx11_manual_start_(&m, "XdndSelection"));
+    tx11_xdnd_atoms_init_(&m.api, m.dpy, &a);
+    root = m.api.root_window(m.dpy, m.api.default_screen(m.dpy));
+    LNV_REQUIRE(m.api.translate_coords(m.dpy, target_win, root, 40, 40, &rx, &ry, &child) != 0);
+
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, tx11_drop_cb_, &cap));
+    tx11_send_cm_(&m.api, m.dpy, target_win, a.enter, 32, (long)m.win, (long)(5ul << 24), (long)a.bin, 0L, 0L);
+    tx11_send_cm_(&m.api, m.dpy, target_win, a.position, 32, (long)m.win, 0L,
+                  (long)(((uint32_t)(uint16_t)rx << 16) | (uint32_t)(uint16_t)ry), 0L, (long)a.act_copy);
+    LNV_REQUIRE(tx11_wait_xdnd_cm_(&m.api, m.dpy, p, a.status, 1500, l));
+    tx11_send_cm_(&m.api, m.dpy, target_win, a.drop, 32, (long)m.win, 0L, 0L, 0L, 0L);
+    ask = tx11_manual_wait_(&m, p, a.bin);
+    LNV_REQUIRE(ask != NULL);
+
+    /* It names another property of our window, which is not what was dropped. */
+    other = *ask;
+    other.property = m.api.intern_atom(m.dpy, "LNV_TEST_NOT_DROPPED", 0);
+    tx11_manual_answer_(&m, &other, a.bin, 8, "wrong", 5);
+    tx11_pump_platform_(p, 50);
+    LNV_CHECK_EQ_U64(cap.drop_count, 0u);
+    /* It answers for another type. */
+    other = *ask;
+    other.target = a.utf8;
+    tx11_manual_answer_(&m, &other, 0ul, 0, NULL, 0);
+    tx11_pump_platform_(p, 50);
+    LNV_CHECK_EQ_U64(cap.drop_count, 0u);
+    /* In pieces, and one of them is gone before we look. */
+    tx11_manual_answer_(&m, ask, a.incr, 32, &hint, 1);
+    tx11_pump_platform_(p, 40);
+    m.api.change_property(m.dpy, ask->requestor, ask->property, a.bin, 8, T_X11_PROP_REPLACE_, (const unsigned char *)"xxx", 3);
+    m.api.delete_property(m.dpy, ask->requestor, ask->property);
+    m.api.sync(m.dpy, 0);
+    tx11_pump_platform_(p, 50);
+    LNV_CHECK_EQ_U64(cap.drop_count, 0u);
+    m.api.change_property(m.dpy, ask->requestor, ask->property, a.bin, 8, T_X11_PROP_REPLACE_, (const unsigned char *)"abcdef", 6);
+    m.api.sync(m.dpy, 0);
+    tx11_pump_platform_(p, 40);
+    m.api.change_property(m.dpy, ask->requestor, ask->property, a.bin, 8, T_X11_PROP_REPLACE_, (const unsigned char *)"", 0);
+    m.api.sync(m.dpy, 0);
+    LNV_CHECK(tx11_wait_xdnd_cm_(&m.api, m.dpy, p, a.finished, 1500, l));
+    LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+    LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+    LNV_CHECK(cap.drop_len == 6u && cap.drop_data != NULL && memcmp(cap.drop_data, "abcdef", 6u) == 0);
+
+    tx11_drop_cap_reset_(&cap);
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    tx11_manual_stop_(&m);
+    lnv_platform_window_destroy(w);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
+/* ---- Test 15: our own drag that our own window takes as a move ------------------------------ */
+static void test_x11_own_drag_moved(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvDragDesc dd = lnv_drag_desc_default();
+    TX11Api api;
+    TX11DropCap cap;
+    void *peer_dpy, *xstate;
+    TX11Xid root, child = 0ul;
+    uint64_t did = 0u;
+    int session = 7, rx = 0, ry = 0;
+    bool over = false;
+    LnvEvent ev;
+    int64_t deadline;
+
+    if (!tx11_init_platform_(&tr, &ctx, &p)) return;
+    LNV_REQUIRE(tx11_load_(&api));
+    wd.title = "x11-own-drag";
+    wd.width = 240;
+    wd.height = 180;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    tx11_pump_platform_(p, 50);
+    peer_dpy = api.open_display(NULL);
+    LNV_REQUIRE(peer_dpy != NULL);
+    root = api.root_window(peer_dpy, api.default_screen(peer_dpy));
+    LNV_REQUIRE(api.translate_coords(peer_dpy, (TX11Xid)w->surface.window_id, root, 50, 50, &rx, &ry, &child) != 0);
+    xstate = lnv_sdl_drag_state_for_test_(p);
+    LNV_REQUIRE(xstate != NULL);
+    lnv_x11_drag_set_no_grab_for_test_(xstate, true);
+
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_MOVE;             /* although other programs may only copy */
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, tx11_drop_cb_, &cap));
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+    dd.text_utf8 = "own";
+    LNV_REQUIRE(lnv_platform_start_drag(p, w, &dd, &did) == LNV_OK && p->active_drag_payload != NULL);
+    p->active_drag_payload->session = &session;
+    lnv_x11_drag_dispatch_motion_for_test_(xstate, rx, ry, 1000ul);
+    tx11_pump_platform_(p, 60);
+    LNV_CHECK(cap.over_count > 0u && cap.last_session == (void *)&session);
+    lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 1050ul);
+    deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    memset(&ev, 0, sizeof(ev));
+    while (!over && lnv_time_now_ns() < deadline) {
+        over = lnv_platform_wait_event(p, 20LL * LNV_NS_PER_MS, &ev) && ev.type == LNV_EVENT_DRAG_OUT_COMPLETE;
+    }
+    LNV_REQUIRE(over);
+    LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+    LNV_CHECK(ev.u.drag_out.accepted);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.action, LNV_DRAG_ACTION_COPY);   /* platform.h: one of `allowed`, ... */
+    LNV_CHECK(!ev.u.drag_out.remove_source);                        /* ... and the handler says itself that it has moved it */
+
+    lnv_x11_drag_set_no_grab_for_test_(xstate, false);
+    tx11_drop_cap_reset_(&cap);
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+    api.close_display(peer_dpy);
+    lnv_platform_window_destroy(w);
+    tx11_destroy_platform_(&tr, ctx, p);
+}
+
 LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.clip_basic_and_lazy", test_x11_clip_basic_and_lazy},
     {"conformance.platform.x11_transfer.clip_incr_and_ki2062", test_x11_clip_incr_and_ki2062},
@@ -1956,6 +2586,13 @@ LNV_TEST_SUITE(x11_transfer) = {
     {"conformance.platform.x11_transfer.drop_basic_and_incr", test_x11_drop_basic_and_incr},
     {"conformance.platform.x11_transfer.drop_files_and_legacy", test_x11_drop_files_and_legacy},
     {"conformance.platform.x11_transfer.drop_untrusted_peers", test_x11_drop_untrusted_peers},
+    {"conformance.platform.x11_transfer.clip_old_clear", test_x11_clip_old_clear},
+    {"conformance.platform.x11_transfer.clip_changed_event", test_x11_clip_changed_event},
+    {"conformance.platform.x11_transfer.clip_late_answers", test_x11_clip_late_answers},
+    {"conformance.platform.x11_transfer.clip_incr_limit", test_x11_clip_incr_limit},
+    {"conformance.platform.x11_transfer.drop_move_only_files", test_x11_drop_move_only_files},
+    {"conformance.platform.x11_transfer.drop_foreign_answers", test_x11_drop_foreign_answers},
+    {"conformance.platform.x11_transfer.own_drag_moved", test_x11_own_drag_moved},
 };
 LNV_TEST_SUITE_COUNT(x11_transfer);
 

@@ -31,6 +31,8 @@ static const IID k_iid_dwrite_factory2 = {
 static const IID k_iid_dwrite_font_face5 = {
     0x98eff3a5u, 0xb667u, 0x479au, {0xb1u, 0x45u, 0xe2u, 0xfau, 0x5bu, 0x9fu, 0xdcu, 0x29u}};
 #endif
+static const IID k_iid_dwrite_local_loader = {
+    0xb2d9f3ecu, 0xc9feu, 0x4a11u, {0xa2u, 0xecu, 0xd8u, 0x62u, 0x08u, 0xf7u, 0xc0u, 0xa2u}};
 static const IID k_iid_dwrite_text_analysis_source = {
     0x688e1a58u, 0x5094u, 0x47c8u, {0xadu, 0xc8u, 0xfbu, 0xceu, 0xa6u, 0x0au, 0xe9u, 0x2bu}};
 static const IID k_iid_dwrite_text_analysis_sink = {
@@ -397,8 +399,7 @@ static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAll
         IDWriteFontFileStream *stream = nullptr;
         if (SUCCEEDED(dw_file->GetLoader(&loader)) && loader != nullptr) {
             IDWriteLocalFontFileLoader *local_loader = nullptr;
-            if (SUCCEEDED(loader->QueryInterface(__uuidof(IDWriteLocalFontFileLoader),
-                                                 reinterpret_cast<void **>(&local_loader))) &&
+            if (SUCCEEDED(loader->QueryInterface(k_iid_dwrite_local_loader, reinterpret_cast<void **>(&local_loader))) &&
                 local_loader != nullptr) {
                 UINT32 path_len = 0u;
                 if (SUCCEEDED(local_loader->GetFilePathLengthFromKey(ref_key, ref_key_size, &path_len)) &&

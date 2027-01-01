@@ -133,11 +133,43 @@ LnvX11Xid_ lnv_x11c_create_helper_win_(const LnvX11CApi_ *api, void *dpy, long e
     return w;
 }
 
+LnvX11CAtom_ lnv_x11c_answer_prop_(const LnvX11CApi_ *api, void *dpy, char who, uint32_t *turn)
+{
+    char name[] = "_LNV_SEL_A0";
+    name[9] = who;
+    name[10] = (char)('0' + (char)(*turn % 8u));
+    ++*turn;
+    return api->intern_atom(dpy, name, 0);
+}
+
 static void lnv_x11c_incr_free_node_(const LnvAllocator *alloc, LnvX11CIncrOut_ *tx)
 {
     if (tx == NULL) return;
     if (tx->bytes != NULL) lnv_free(alloc, tx->bytes, tx->len, 1u);
     lnv_free(alloc, tx, sizeof(*tx), LNV_ALIGNOF(LnvX11CIncrOut_));
+}
+
+/* Removes the transfer that `requestor` has for `prop` already, and when there are as many as may be at a time, the one that has
+ * stood still for the longest time. */
+static void lnv_x11c_incr_make_room_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head, LnvX11Xid_ requestor, LnvX11CAtom_ prop)
+{
+    LnvX11CIncrOut_ **pp = head, **oldest = NULL;
+    LnvX11CIncrOut_ *tx;
+    uint32_t count = 0u;
+    while ((tx = *pp) != NULL) {
+        if (tx->requestor == requestor && tx->property == prop) {
+            *pp = tx->next;
+            lnv_x11c_incr_free_node_(alloc, tx);
+            continue;
+        }
+        if (oldest == NULL || tx->deadline_ns <= (*oldest)->deadline_ns) oldest = pp;
+        ++count;
+        pp = &tx->next;
+    }
+    if (count < LNV_X11C_INCR_MOST_) return;
+    tx = *oldest;
+    *oldest = tx->next;
+    lnv_x11c_incr_free_node_(alloc, tx);
 }
 
 bool lnv_x11c_incr_start_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head, const LnvX11CApi_ *api, void *dpy,
@@ -153,6 +185,7 @@ bool lnv_x11c_incr_start_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head, con
     bool err;
 
     if (len == 0u || bytes == NULL || req->requestor == 0ul || prop == 0ul) return false;
+    lnv_x11c_incr_make_room_(alloc, head, req->requestor, prop);
     tx = (LnvX11CIncrOut_ *)lnv_alloc(alloc, sizeof(*tx), LNV_ALIGNOF(LnvX11CIncrOut_));
     if (tx == NULL) return false;
     memset(tx, 0, sizeof(*tx));

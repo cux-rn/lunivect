@@ -1340,7 +1340,9 @@ static void lnv_fsw_lin_check_mountinfo_(LnvFsWatch *w, LnvFswLinState_ *st)
                                 LnvFswRoot_ *root = &w->roots[ri];
                                 LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
                                 if (lr == NULL || lr->fd < 0 || lr->top == NULL) continue;
-                                if (mp_len == lr->path_len && memcmp(mp, lr->path, mp_len) == 0) {
+                                /* The root itself, or a directory above it, which covers the root as well. */
+                                if (mp_len <= lr->path_len && memcmp(mp, lr->path, mp_len) == 0 &&
+                                    (mp_len == lr->path_len || mp_len == 1u || lr->path[mp_len] == '/')) {
                                     if (!lnv_fsw_lin_root_still_same_(lr)) {
                                         lnv_fsw_lin_root_gone_(w, root);
                                     }

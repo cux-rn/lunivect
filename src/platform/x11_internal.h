@@ -237,7 +237,8 @@ typedef struct LnvX11CApi_ {
     long (*extended_max_request_size)(void *dpy);
 } LnvX11CApi_;
 
-/* Shared INCR outgoing transfer list (clipboard_x11.c). */
+/* Shared INCR outgoing transfer list (clipboard_x11.c). Each has its own copy of the content. */
+#define LNV_X11C_INCR_MOST_ 16u
 typedef struct LnvX11CIncrOut_ {
     LnvX11Xid_ requestor;
     LnvX11CAtom_ property;
@@ -264,6 +265,9 @@ bool lnv_x11c_incr_start_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head, con
                           int64_t now_ns, bool send_notify);
 bool lnv_x11c_incr_on_prop_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head, const LnvX11CApi_ *api, void *dpy,
                             const LnvX11CPropertyEvent_ *ev, int64_t now_ns);
+/* A name for the property that the next answer is written to, another one each time: an answer that comes too late cannot take
+ * the place of the one we are waiting for. `who`: a letter for the one that asks. */
+LnvX11CAtom_ lnv_x11c_answer_prop_(const LnvX11CApi_ *api, void *dpy, char who, uint32_t *turn);
 void lnv_x11c_incr_pump_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head, int64_t now_ns);
 void lnv_x11c_incr_clear_(const LnvAllocator *alloc, LnvX11CIncrOut_ **head);
 
@@ -293,8 +297,7 @@ void lnv_x11_clip_destroy_(LnvPlatform *p);
 /* Internal bridge used ONLY by clipboard_offer_x11.c (never referenced by hello-ui). */
 bool lnv_x11_clip_ensure_bridge_(LnvPlatform *p, const LnvX11ClipHooks_ *hooks, const LnvX11CApi_ **out_api,
                                  void **out_dpy, LnvX11Xid_ *out_win, LnvX11CAtom_ *out_clip_atom,
-                                 LnvX11CAtom_ *out_targets_atom, LnvX11CAtom_ *out_incr_atom,
-                                 LnvX11CAtom_ *out_async_prop);
+                                 LnvX11CAtom_ *out_targets_atom, LnvX11CAtom_ *out_incr_atom);
 LnvResult lnv_x11_clip_take_owner_(LnvPlatform *p, const char *fn);
 LnvResult lnv_x11_clip_save_targets_(LnvPlatform *p, uint32_t timeout_ms, const char *fn);
 

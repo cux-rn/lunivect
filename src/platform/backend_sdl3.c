@@ -187,7 +187,7 @@ unsigned long lnv_sdl_x11_drag_owner_win_(const LnvPlatform *p)
     const LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p) : NULL;
     const char *drv = SDL_GetCurrentVideoDriver();
     return (s != NULL && s->drag_state != NULL && drv != NULL && strcmp(drv, "x11") == 0)
-               ? lnv_x11_drag_owner_window_for_test_(s->drag_state)
+               ? lnv_x11_drag_owner_window_(s->drag_state)
                : 0ul;
 }
 
