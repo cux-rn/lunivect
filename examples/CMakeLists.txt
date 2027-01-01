@@ -171,6 +171,13 @@ if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     lnv_apply_defaults(material-demo)
 endif()
 
+# dock-demo: the tabs of a DockSpace, which are dragged (RFC-0023 §2.7). For looking at; not a test.
+if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    add_executable(dock-demo dock-demo/main.c)
+    target_link_libraries(dock-demo PRIVATE Lunivect::App)
+    lnv_apply_defaults(dock-demo)
+endif()
+
 # color-demo: a window with the colours and the light of its display (RFC-0055). For looking at; not a test.
 if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     add_executable(color-demo color-demo/main.c)
