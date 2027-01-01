@@ -3099,7 +3099,11 @@ static void test_linux_mount_inside_root(void)
             _exit(77);
         }
         fd = open("/proc/self/setgroups", O_WRONLY);
-        if (fd >= 0) { (void)write(fd, "deny", 4u); close(fd); }
+        if (fd >= 0) {
+            ssize_t wr = write(fd, "deny", 4u);
+            LNV_UNUSED(wr);
+            close(fd);
+        }
         fd = open("/proc/self/uid_map", O_WRONLY);
         if (fd < 0) _exit(77);
         snprintf(map, sizeof(map), "0 %u 1\n", (unsigned)uid);

@@ -2,6 +2,9 @@
  * Lunivect Text - engine, font blobs, SFNT metadata/metrics and font collections (RFC-0008).
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE) && !defined(_DARWIN_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "text_internal.h"
 
 #include <ft2build.h>
@@ -218,7 +221,12 @@ LnvResult lnv_text_blob_map_or_read_file_(const LnvAllocator *alloc, const char 
 
     *out_blob = NULL;
     if (path == NULL || path[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
+#ifdef O_CLOEXEC
     fd = open(path, O_RDONLY | O_CLOEXEC);
+#else
+    fd = open(path, O_RDONLY);
+    if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
     if (fd < 0) return LNV_ERR_IO;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
         (void)close(fd);
