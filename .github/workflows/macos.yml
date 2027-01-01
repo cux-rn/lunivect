@@ -61,6 +61,7 @@ jobs:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
           LNV_TEST_HOTKEYS: "1"
+          LNV_TEST_MOUSE: "1"
           LNV_GOLDEN_KEEP: "1"
         run: |
           mkdir -p facts
@@ -130,6 +131,7 @@ jobs:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
           LNV_TEST_HOTKEYS: "1"   # the tests register real global hotkeys only where this is set
+          LNV_TEST_MOUSE: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -L conformance
       - name: Metal swapchain feedback verbose log (RFC-0033 / T5-OPUS-M)
         env:
@@ -185,6 +187,7 @@ jobs:
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
           LNV_GOLDEN_KEEP: "1"
           LNV_TEST_HOTKEYS: "1"
+          LNV_TEST_MOUSE: "1"
         run: ctest --preset macos-clang-release --output-on-failure
       - name: Upload Golden images
         if: always()

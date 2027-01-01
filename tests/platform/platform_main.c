@@ -29,6 +29,9 @@ LNV_DECLARE_SUITE(ios_files)
 LNV_DECLARE_SUITE(platform_sdl3)
 LNV_DECLARE_SUITE(platform_hotkeys_sdl3)
 #endif
+#if defined(LNV_TEST_PLATFORM_COCOA)
+LNV_DECLARE_SUITE(window_cocoa)
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_host),
@@ -53,6 +56,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_PLATFORM_SDL3)
     LNV_SUITE_REF(platform_sdl3),
     LNV_SUITE_REF(platform_hotkeys_sdl3),
+#endif
+#if defined(LNV_TEST_PLATFORM_COCOA)
+    LNV_SUITE_REF(window_cocoa),
 #endif
 };
 

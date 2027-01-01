@@ -297,6 +297,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO)
                 "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
                 "${_amal_full}/backends/lunivect_platform_media_controls_apple.m"
                 "${_amal_full}/backends/lunivect_platform_window_color_apple.m"
+                "${_amal_full}/backends/lunivect_platform_window_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"

@@ -34,6 +34,7 @@
 #include <math.h>
 #include <string.h>
 #if defined(__APPLE__)
+#  include "window_cocoa.h"
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <TargetConditionals.h>
 #  if defined(TARGET_OS_OSX) && TARGET_OS_OSX
@@ -55,6 +56,10 @@ static LnvAtomicU32 lnv_sdl_in_use_;
 typedef struct LnvSdlWindow_ {
     SDL_Window *win;
     SDL_MetalView metal_view;          /* macOS */
+#if defined(__APPLE__)
+    void *nswindow;
+    LnvCocoaGround_ ground;            /* of a window that is seen through (RFC-0030, RFC-0054) */
+#endif
 #if defined(_WIN32)
     HWND hwnd;
     HWND owned_hwnd;                   /* non-NULL when Platform created the HWND (SDL_WINDOW_EXTERNAL) */
@@ -945,6 +950,13 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
     }
     if (p->mc_pump != NULL) p->mc_pump(p);
 #elif defined(__APPLE__)
+    {
+        LnvPlatformWindow *w;
+        for (w = p->windows; w != NULL; w = w->next) {
+            const LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+            if (sw != NULL && sw->win != NULL) lnv_cocoa_ground_keep_(&sw->ground, w->click_through);
+        }
+    }
     lnv_cocoa_app_menu_end_pump_(s->app_menu_state);
     lnv_cocoa_drag_pump_(p, s->drag_state);
     dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
@@ -1384,6 +1396,14 @@ static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Po
 }
 #endif
 
+#if defined(__APPLE__)
+static bool lnv_sdl_is_cocoa_driver_(void)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    return drv != NULL && strcmp(drv, "cocoa") == 0;
+}
+#endif
+
 #if defined(_WIN32)
 #  include "../core/win32_overlay_bridge.h"
 
@@ -1482,8 +1502,14 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
                                   "lnv_platform_window_create: LNV_PLATFORM_WINDOW_TRANSPARENT is unsupported on this SDL3 video driver");
     }
     if (want_no_activate && !cx.window_no_activate) {
+#if defined(__APPLE__)
+        /* A click on a window brings its program to the front unless the window is an NSPanel, and SDL makes none: an NSWindow takes the
+         * style of one and behaves as before (RFC-0030 section 4.3). */
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_create: LNV_PLATFORM_WINDOW_NO_ACTIVATE is unsupported on macOS");
+#else
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_create: LNV_PLATFORM_WINDOW_NO_ACTIVATE is unsupported on this SDL3 video driver");
+#endif
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
     if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) flags |= SDL_WINDOW_BORDERLESS;
@@ -1494,6 +1520,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
 #endif
 #if defined(__APPLE__)
     flags |= SDL_WINDOW_METAL;
+    if (want_transparent) flags |= SDL_WINDOW_TRANSPARENT;
 #endif
     sw = (LnvSdlWindow_ *)lnv_alloc(p->allocator, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     if (sw == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
@@ -1609,7 +1636,8 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     }
 #elif defined(__APPLE__)
-    LNV_UNUSED(props);
+    props = SDL_GetWindowProperties(sw->win);
+    sw->nswindow = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
     if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     if (want_custom_chrome) {
         if (SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
@@ -1634,6 +1662,12 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
         w->surface.window = sw->metal_view;
         w->surface.layer = metal_layer;
+    }
+    if (want_transparent && sw->nswindow != NULL) {
+        lnv_cocoa_ground_init_(&sw->ground, sw->nswindow,
+                               sw->custom_chrome                                         ? LNV_COCOA_FRAME_OWN_
+                               : (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u ? LNV_COCOA_FRAME_BARE_
+                                                                                        : LNV_COCOA_FRAME_SYSTEM_);
     }
 #else
     if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
@@ -2691,7 +2725,14 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_display_color = win_drv;
     }
 #elif defined(__APPLE__)
-    out->window_display_color = true;
+    {
+        const bool cocoa = lnv_sdl_is_cocoa_driver_();
+        out->window_transparent = cocoa;
+        out->window_click_through = cocoa;
+        out->window_opacity = cocoa;
+        out->window_materials = cocoa ? LNV_COCOA_MATERIALS_ : 0u;
+        out->window_display_color = true;
+    }
 #endif
 }
 
@@ -2731,6 +2772,13 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
     /* Refresh frame/hit-testing without activating or resizing. */
     (void)SetWindowPos(sw->hwnd, NULL, 0, 0, 0, 0,
                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return LNV_OK;
+#elif defined(__APPLE__)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (!lnv_sdl_is_cocoa_driver_() || sw == NULL || sw->nswindow == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_click_through: the window has no NSWindow");
+    }
+    lnv_cocoa_click_through_(sw->nswindow, enabled);
     return LNV_OK;
 #else
     LNV_UNUSED(w);
@@ -2788,6 +2836,13 @@ static LnvResult lnv_sdl_window_set_material(LnvPlatform *p, LnvPlatformWindow *
     hr = lnv_win32_material_set_(sw->hwnd, frame, w->material, material, dark);
     if (hr >= 0) return LNV_OK;
     return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_set_material: the system has refused (0x%08lx)", (unsigned long)hr);
+#elif defined(__APPLE__)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (sw == NULL || sw->ground.nswindow == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_material: the window has no NSWindow");
+    }
+    if (lnv_cocoa_ground_set_(&sw->ground, material, dark)) return LNV_OK;
+    return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_set_material: out of memory");
 #else
     LNV_UNUSED(w);
     LNV_UNUSED(material);
@@ -2866,6 +2921,13 @@ static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w
         }
         return LNV_OK;
     }
+#elif defined(__APPLE__)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (!lnv_sdl_is_cocoa_driver_() || sw == NULL || sw->win == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_opacity: the window has no NSWindow");
+    }
+    if (!SDL_SetWindowOpacity(sw->win, opacity)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetWindowOpacity");
+    return LNV_OK;
 #else
     LNV_UNUSED(w);
     LNV_UNUSED(opacity);

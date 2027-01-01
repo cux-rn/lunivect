@@ -5818,6 +5818,14 @@ static void test_overlay_window_sdl3(void)
             lnv_platform_window_destroy(fg_win);
         }
     }
+#elif defined(__APPLE__)
+    /* What it looks like is in test_window_cocoa.m. */
+    LNV_CHECK(cx.window_transparent && cx.window_click_through && cx.window_opacity);
+    LNV_CHECK_EQ_U64(cx.window_materials, 0xEu);
+    LNV_CHECK(!cx.window_no_activate);
+    wd.flags = LNV_PLATFORM_WINDOW_NO_ACTIVATE;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &wd, &w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(w == NULL && strstr(lnv_context_last_error(f.ctx), "macOS") != NULL);
 #else
     LNV_CHECK(!cx.window_transparent);
     LNV_CHECK(!cx.window_click_through);

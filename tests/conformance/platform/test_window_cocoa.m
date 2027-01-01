@@ -1,0 +1,396 @@
+/*
+ * Lunivect Platform - tests: windows of a Mac that are seen through, and the material under them (RFC-0030, RFC-0054 section 4).
+ * SPDX-License-Identifier: MIT
+ *
+ * They look at the screen, where the system lets them without asking (GitHub's Macs do). The mouse moves only with LNV_TEST_MOUSE=1.
+ */
+#include "lnv_test.h"
+
+#include "lunivect/core/time.h"
+#include "lunivect/gpu.h"
+#include "lunivect/platform.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../platform/mac_screen.h"
+
+#import <QuartzCore/QuartzCore.h>
+
+typedef struct CocoaFx {
+    LnvContext *ctx;
+    LnvPlatform *p;
+    LnvGpuDevice *dev;
+    NSWindow *below;             /* blue on the left, white on the right */
+    uint32_t pressed;            /* in windows of Lunivect */
+} CocoaFx;
+
+@interface LnvTestBelow_ : NSView {
+@public
+    uint32_t pressed;
+}
+@end
+
+@implementation LnvTestBelow_
+- (void)drawRect:(NSRect)r
+{
+    NSRect half = self.bounds;
+    (void)r;
+    [NSColor.whiteColor setFill];
+    NSRectFill(half);
+    half.size.width /= 2.0;
+    [[NSColor colorWithSRGBRed:0 green:0 blue:1 alpha:1] setFill];
+    NSRectFill(half);
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)e
+{
+    (void)e;
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)e
+{
+    (void)e;
+    pressed += 1u;
+}
+@end
+
+static bool on_(const char *name)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] == '1';
+}
+
+static void fx_run(CocoaFx *f, int ms)
+{
+    const int64_t end = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent e;
+        @autoreleasepool {
+            if (lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e) && e.type == LNV_EVENT_POINTER_DOWN) f->pressed += 1u;
+        }
+    }
+}
+
+static bool fx_init(CocoaFx *f)
+{
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    memset(f, 0, sizeof(*f));
+    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    pd.app_name = "Lunivect windows";
+    gd.backend = LNV_GPU_BACKEND_METAL;
+    if (lnv_platform_create(f->ctx, &pd, &f->p) != LNV_OK || lnv_gpu_device_create(f->ctx, &gd, &f->dev) != LNV_OK) {
+        printf("  %s\n", lnv_context_last_error(f->ctx));
+        return false;
+    }
+    f->below = [[NSWindow alloc] initWithContentRect:NSMakeRect(160, 260, 380, 320) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    f->below.releasedWhenClosed = NO;
+    f->below.contentView = [[[LnvTestBelow_ alloc] initWithFrame:NSMakeRect(0, 0, 380, 320)] autorelease];
+    [f->below orderFrontRegardless];
+    return true;
+}
+
+static void fx_done(CocoaFx *f)
+{
+    [f->below close];
+    [f->below release];
+    lnv_gpu_device_destroy(f->dev);
+    lnv_platform_destroy(f->p);
+    lnv_context_destroy(f->ctx);
+}
+
+/* A window of 300 x 200 in the middle of the one below, 40 from its left and 60 from its bottom. */
+static LnvPlatformWindow *fx_window(CocoaFx *f, LnvPlatformWindowFlags flags, NSWindow **ns)
+{
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvNativeSurface s;
+    d.title = "Seen through";
+    d.width = 300;
+    d.height = 200;
+    d.flags = flags;
+    *ns = nil;
+    if (lnv_platform_window_create(f->p, &d, &w) != LNV_OK || lnv_platform_window_native_surface(w, &s) != LNV_OK) {
+        printf("  %s\n", lnv_context_last_error(f->ctx));
+        return NULL;
+    }
+    *ns = ((NSView *)s.window).window;
+    [*ns setFrameOrigin:NSMakePoint(200, 320)];
+    [*ns orderFrontRegardless];
+    fx_run(f, 100);
+    return w;
+}
+
+static LnvGpuSwapchain *fx_swapchain(CocoaFx *f, LnvPlatformWindow *w, LnvGpuAlphaMode alpha)
+{
+    LnvGpuSwapchainDesc d = lnv_gpu_swapchain_desc_default();
+    LnvGpuSwapchain *sc = NULL;
+    int32_t pw = 0, ph = 0;
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK_OK(lnv_platform_window_native_surface(w, &d.surface));
+    d.width = (uint32_t)pw;
+    d.height = (uint32_t)ph;
+    d.alpha_mode = alpha;
+    if (lnv_gpu_swapchain_create(f->dev, &d, &sc) != LNV_OK) printf("  %s\n", lnv_context_last_error(f->ctx));
+    return sc;
+}
+
+/* The same colour everywhere, premultiplied, often enough to be on the screen. */
+static void fx_fill(CocoaFx *f, LnvGpuSwapchain *sc, float r, float g, float b, float a)
+{
+    int i;
+    for (i = 0; i < 3; ++i) {
+        LnvGpuTexture back = {0};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2 * LNV_NS_PER_SEC));
+        LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = back;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        att.clear[0] = r;
+        att.clear[1] = g;
+        att.clear[2] = b;
+        att.clear[3] = a;
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    }
+    fx_run(f, 400);
+}
+
+/* On the screen, where the window is: `x` and `y` from its left and its top, a negative one from the other side. */
+static MacPixel fx_see(const CocoaFx *f, NSWindow *w, double x, double y)
+{
+    const NSRect b = f->below.frame, r = w.frame;
+    MacPixel p = {-1, -1, -1, -1};
+    CGImageRef img = mac_look(b);
+    if (img == NULL) return p;
+    x = (x < 0.0 ? NSMaxX(r) + x : NSMinX(r) + x) - NSMinX(b);
+    y = NSMaxY(b) - (y < 0.0 ? NSMinY(r) - y : NSMaxY(r) - y);
+    p = mac_pixel(img, (x + 0.5) / b.size.width, (y + 0.5) / b.size.height);
+    CGImageRelease(img);
+    return p;
+}
+
+static bool near_(MacPixel p, int r, int g, int b, int by)
+{
+    if (abs(p.r - r) <= by && abs(p.g - g) <= by && abs(p.b - b) <= by) return true;
+    printf("  (%d %d %d) is not (%d %d %d)\n", p.r, p.g, p.b, r, g, b);
+    return false;
+}
+
+static void test_cocoa_transparent(void)
+{
+    CocoaFx f;
+    LnvPlatformWindow *w;
+    LnvGpuSwapchain *sc;
+    NSWindow *ns;
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_BORDERLESS, &ns);
+    LNV_REQUIRE(w != NULL);
+    LNV_CHECK(!ns.opaque && !ns.hasShadow);
+    sc = fx_swapchain(&f, w, LNV_GPU_ALPHA_PREMULTIPLIED);
+    LNV_REQUIRE(sc != NULL);
+    if (!mac_may_look()) {
+        printf("  skip: this system does not let a program look at the screen\n");
+    } else {
+        fx_fill(&f, sc, 0.0f, 0.0f, 0.0f, 0.0f);
+        LNV_CHECK(near_(fx_see(&f, ns, 20, 100), 0, 0, 255, 3));
+        LNV_CHECK(near_(fx_see(&f, ns, -20, 100), 255, 255, 255, 3));
+        fx_fill(&f, sc, 0.0f, 0.5f, 0.0f, 0.5f);
+        LNV_CHECK(near_(fx_see(&f, ns, 20, 100), 0, 128, 127, 4));
+        LNV_CHECK(near_(fx_see(&f, ns, -20, 100), 127, 255, 127, 4));
+        LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 0.5f));
+        fx_run(&f, 300);
+        LNV_CHECK(near_(fx_see(&f, ns, 20, 100), 0, 64, 191, 5));
+        LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 1.0f));
+    }
+    lnv_gpu_swapchain_destroy(sc);
+
+    /* The window can be seen through, what is drawn into it says that it cannot. */
+    sc = fx_swapchain(&f, w, LNV_GPU_ALPHA_OPAQUE);
+    LNV_REQUIRE(sc != NULL);
+    if (mac_may_look()) {
+        fx_fill(&f, sc, 0.0f, 0.5f, 0.0f, 0.5f);
+        LNV_CHECK(near_(fx_see(&f, ns, 20, 100), 0, 128, 0, 4));
+    }
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_platform_window_destroy(w);
+
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_RESIZABLE, &ns);
+    LNV_REQUIRE(w != NULL);
+    LNV_CHECK(ns.opaque && ns.hasShadow);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_material(f.p, w, LNV_WINDOW_MATERIAL_MAIN, false), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_platform_window_set_opacity(f.p, w, 0.25f));
+    LNV_CHECK(fabs(ns.alphaValue - 0.25) < 0.01);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
+static int light_(MacPixel p)
+{
+    return (299 * p.r + 587 * p.g + 114 * p.b) / 1000;
+}
+
+static bool fx_front(CocoaFx *f, LnvPlatformWindow *w, NSWindow *ns)
+{
+    int i;
+    (void)lnv_platform_window_raise(f->p, w, NULL);
+    for (i = 0; i < 20 && !(NSApp.active && ns.keyWindow); ++i) fx_run(f, 100);
+    return NSApp.active && ns.keyWindow;
+}
+
+static void test_cocoa_material(void)
+{
+    static const LnvPlatformWindowFlags k_frames[] = {LNV_PLATFORM_WINDOW_RESIZABLE, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME,
+                                                      LNV_PLATFORM_WINDOW_BORDERLESS};
+    static const char *const k_names[] = {"with a title bar", "with its own title bar", "bare"};
+    const bool plain = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency, look = mac_may_look();
+    CocoaFx f;
+    size_t i;
+    LNV_REQUIRE(fx_init(&f));
+    printf("  transparency is %s, %s\n", plain ? "off" : "on", look ? "the screen can be seen" : "the screen cannot be seen");
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_frames); ++i) {
+        NSWindow *ns;
+        LnvPlatformWindow *w = fx_window(&f, k_frames[i] | LNV_PLATFORM_WINDOW_TRANSPARENT, &ns);
+        LnvGpuSwapchain *sc;
+        NSView *content;
+        LnvWindowMaterial m;
+        bool front;
+        int dark;
+        LNV_REQUIRE(w != NULL);
+        content = ns.contentView;
+        sc = fx_swapchain(&f, w, LNV_GPU_ALPHA_PREMULTIPLIED);
+        LNV_REQUIRE(sc != NULL);
+        fx_fill(&f, sc, 0.0f, 0.0f, 0.0f, 0.0f);
+        front = fx_front(&f, w, ns);
+        LNV_CHECK_EQ_U64(content.subviews.count, 1u);      /* that of Metal */
+        for (m = LNV_WINDOW_MATERIAL_MAIN; m <= LNV_WINDOW_MATERIAL_TRANSIENT; ++m) {
+            for (dark = 0; dark < 2; ++dark) {
+                LNV_CHECK_OK(lnv_platform_window_set_material(f.p, w, m, dark != 0));
+                LNV_CHECK_EQ_U64(content.subviews.count, 2u);
+                LNV_CHECK([content.subviews.lastObject.layer isKindOfClass:[CAMetalLayer class]]);      /* still on top */
+                LNV_CHECK([content hitTest:NSMakePoint(50, 50)] == content);
+                LNV_CHECK([ns.effectiveAppearance.name isEqualToString:dark != 0 ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]);
+                LNV_CHECK(ns.hasShadow == (i != 2u));
+                if (look) {
+                    MacPixel blue, white;
+                    fx_run(&f, 600);
+                    blue = fx_see(&f, ns, 30, 100);
+                    white = fx_see(&f, ns, -30, 100);
+                    printf("  %s, material %u, %s: over blue (%d %d %d), over white (%d %d %d)\n", k_names[i], (unsigned)m, dark != 0 ? "dark" : "light", blue.r,
+                           blue.g, blue.b, white.r, white.g, white.b);
+                    LNV_CHECK(abs(white.r - white.g) <= 4 && abs(white.b - white.g) <= 12);
+                    if (front && !plain) LNV_CHECK(blue.b - blue.r > 15);
+                    if (front) LNV_CHECK(dark != 0 ? light_(white) < 140 : light_(white) > 200);
+                    if (i == 0u) {
+                        const MacPixel bar = fx_see(&f, ns, 130, 4);       /* under the title bar it goes on */
+                        if (front && m != LNV_WINDOW_MATERIAL_TRANSIENT) LNV_CHECK(near_(bar, blue.r, blue.g, blue.b, 12));
+                    }
+                    if (i == 1u) LNV_CHECK(near_(fx_see(&f, ns, 0, 0), 0, 0, 255, 60));      /* a round corner: outside */
+                    if (i == 2u) LNV_CHECK(fx_see(&f, ns, 1, 1).r == blue.r);
+                }
+            }
+        }
+        if (look && front) {
+            /* What is drawn lies on it. */
+            LNV_CHECK_OK(lnv_platform_window_set_material(f.p, w, LNV_WINDOW_MATERIAL_MAIN, false));
+            fx_fill(&f, sc, 1.0f, 0.0f, 0.0f, 1.0f);
+            LNV_CHECK(near_(fx_see(&f, ns, 30, 100), 255, 0, 0, 3));
+            if (i == 1u) LNV_CHECK(near_(fx_see(&f, ns, 0, 0), 0, 0, 255, 60));
+            fx_fill(&f, sc, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        /* Larger: it goes along. */
+        [ns setContentSize:NSMakeSize(320, 220)];
+        fx_run(&f, 200);
+        LNV_CHECK(NSMaxX(content.subviews.firstObject.frame) == 320.0);
+        LNV_CHECK(content.subviews.firstObject.frame.size.height == ns.frame.size.height);
+        LNV_CHECK_OK(lnv_platform_window_set_material(f.p, w, LNV_WINDOW_MATERIAL_NONE, false));
+        LNV_CHECK_EQ_U64(content.subviews.count, 1u);
+        LNV_CHECK(ns.appearance == nil);
+        if (look) {
+            fx_run(&f, 400);
+            LNV_CHECK(near_(fx_see(&f, ns, 30, 100), 0, 0, 255, 3));
+        }
+        lnv_gpu_swapchain_destroy(sc);
+        lnv_platform_window_destroy(w);
+    }
+    fx_done(&f);
+}
+
+static void fx_click(CocoaFx *f, double x, double y)
+{
+    mac_mouse(kCGEventMouseMoved, x, y);
+    fx_run(f, 100);
+    mac_mouse(kCGEventLeftMouseDown, x, y);
+    fx_run(f, 50);
+    mac_mouse(kCGEventLeftMouseUp, x, y);
+    fx_run(f, 200);
+}
+
+static void test_cocoa_click_through(void)
+{
+    static const LnvPlatformWindowFlags k_flags[] = {LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_BORDERLESS, LNV_PLATFORM_WINDOW_BORDERLESS};
+    CocoaFx f;
+    size_t i;
+    LNV_REQUIRE(fx_init(&f));
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_flags); ++i) {
+        LnvTestBelow_ *below = (LnvTestBelow_ *)f.below.contentView;
+        NSWindow *ns;
+        LnvPlatformWindow *w = fx_window(&f, k_flags[i], &ns);
+        LnvGpuSwapchain *sc;
+        LNV_REQUIRE(w != NULL);
+        sc = fx_swapchain(&f, w, i == 0u ? LNV_GPU_ALPHA_PREMULTIPLIED : LNV_GPU_ALPHA_OPAQUE);
+        LNV_REQUIRE(sc != NULL);
+        fx_fill(&f, sc, 0.0f, 0.0f, 0.0f, 0.0f);
+        LNV_CHECK(!ns.ignoresMouseEvents);
+        LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, true));
+        LNV_CHECK(ns.ignoresMouseEvents);
+        if (!on_("LNV_TEST_MOUSE")) {
+            printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        } else {
+            const double x = NSMidX(ns.frame), y = NSMidY(ns.frame);
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, false));
+            (void)fx_front(&f, w, ns);
+            f.pressed = below->pressed = 0u;
+            fx_click(&f, x, y);
+            LNV_CHECK_EQ_U64(f.pressed, 1u);               /* although nothing is drawn there */
+            LNV_CHECK_EQ_U64(below->pressed, 0u);
+            /* SDL thinks about it again with every move over the window that has the keyboard. */
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, true));
+            mac_mouse(kCGEventMouseMoved, x + 5, y);
+            fx_run(&f, 50);
+            mac_mouse(kCGEventMouseMoved, x - 5, y);
+            fx_run(&f, 50);
+            LNV_CHECK(ns.ignoresMouseEvents);
+            fx_click(&f, x, y);
+            LNV_CHECK_EQ_U64(f.pressed, 1u);
+            LNV_CHECK_EQ_U64(below->pressed, 1u);
+            LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, w, false));
+            [ns orderFrontRegardless];
+            fx_click(&f, x, y);
+            LNV_CHECK_EQ_U64(f.pressed, 2u);
+            LNV_CHECK_EQ_U64(below->pressed, 1u);
+        }
+        lnv_gpu_swapchain_destroy(sc);
+        lnv_platform_window_destroy(w);
+    }
+    fx_done(&f);
+}
+
+LNV_TEST_SUITE(window_cocoa) = {
+    {"conformance.platform.cocoa.transparent", test_cocoa_transparent},
+    {"conformance.platform.cocoa.material", test_cocoa_material},
+    {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
+};
+LNV_TEST_SUITE_COUNT(window_cocoa);

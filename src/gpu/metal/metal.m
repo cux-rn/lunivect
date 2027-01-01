@@ -300,6 +300,7 @@ typedef struct LnvMtlSwapchain_ {
     LnvGpuPresentMode present_mode;
     uint32_t width, height;
     bool owns_layer;                /* true when created and attached to NSView by us */
+    bool layer_opaque;              /* what it was before the swapchain */
     LnvGpuColorSpace color_space;
     bool with_layer;                /* the next picture comes together with what was changed at the layer */
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
@@ -770,7 +771,7 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_STORAGE_TEXTURES;
 #endif
     if (!d->imported) {
-        c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+        c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN | LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
         if (@available(macOS 10.15, iOS 10.3, *)) c->features |= LNV_GPU_FEAT_FRAME_TIMING;
         if (@available(macOS 10.15, iOS 16.0, *)) c->hdr_output = true;
     }
@@ -2402,6 +2403,8 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         memset(s, 0, sizeof(*s));
         s->display_box = box;
         s->layer = layer;
+        s->layer_opaque = layer.opaque ? true : false;
+        layer.opaque = desc->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED ? NO : YES;      /* YES: the alpha that is drawn means nothing */
         s->format = chosen;
         s->present_mode = desc->present_mode;
         s->width = desc->width;
@@ -2438,6 +2441,7 @@ static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
         if (s->with_layer) s->layer.presentsWithTransaction = NO;
         if (s->color_space != LNV_GPU_COLOR_SPACE_SRGB) (void)lnv_mtl_layer_color_(s->layer, LNV_GPU_COLOR_SPACE_SRGB);   /* the next one begins with it */
         s->feedback_enabled = false;
+        s->layer.opaque = s->layer_opaque ? YES : NO;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         if (s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer) {
             [s->attached_view setLayer:nil];

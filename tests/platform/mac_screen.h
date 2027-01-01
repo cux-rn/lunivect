@@ -1,0 +1,65 @@
+/*
+ * For tests on a Mac without a person: what the screen shows, and a mouse of our own.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_TESTS_PLATFORM_MAC_SCREEN_H
+#define LUNIVECT_TESTS_PLATFORM_MAC_SCREEN_H
+
+#import <AppKit/AppKit.h>
+
+#include <dlfcn.h>
+#include <math.h>
+
+typedef struct MacPixel { int r, g, b, a; } MacPixel;
+
+/* Where the y of a window starts at the bottom, that of a picture and of the mouse starts at the top. */
+static inline double mac_flip(double y)
+{
+    return NSMaxY(NSScreen.screens.firstObject.frame) - y;
+}
+
+/* Without the permission the picture would be the wallpaper, and asking for it opens a dialog. */
+static inline bool mac_may_look(void)
+{
+    bool (*ask)(void) = (bool (*)(void))dlsym(RTLD_DEFAULT, "CGPreflightScreenCaptureAccess");
+    return ask != NULL && ask() && dlsym(RTLD_DEFAULT, "CGWindowListCreateImage") != NULL;
+}
+
+/* What is on the screen in `r`, NULL if it cannot be had. The SDK does not declare the function any more; the system has it. */
+static inline CGImageRef mac_look(NSRect r)
+{
+    typedef CGImageRef (*Look)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+    Look look = (Look)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    if (look == NULL) return NULL;
+    return look(CGRectMake(r.origin.x, mac_flip(NSMaxY(r)), r.size.width, r.size.height), kCGWindowListOptionOnScreenOnly, kCGNullWindowID,
+                kCGWindowImageDefault);
+}
+
+/* A pixel of the picture; x and y go from 0 to 1, from the left and from the top. */
+static inline MacPixel mac_pixel(CGImageRef img, double x, double y)
+{
+    unsigned char px[4] = {0};
+    const double w = (double)CGImageGetWidth(img), h = (double)CGImageGetHeight(img);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(px, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    MacPixel p;
+    CGContextDrawImage(c, CGRectMake(-floor(x * w), -(h - 1.0 - floor(y * h)), w, h), img);
+    CGContextRelease(c);
+    CGColorSpaceRelease(cs);
+    p.r = px[0];
+    p.g = px[1];
+    p.b = px[2];
+    p.a = px[3];
+    return p;
+}
+
+/* x and y as a window has them. */
+static inline void mac_mouse(CGEventType type, double x, double y)
+{
+    CGEventRef e = CGEventCreateMouseEvent(NULL, type, CGPointMake(x, mac_flip(y)), kCGMouseButtonLeft);
+    if (type != kCGEventMouseMoved) CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+}
+
+#endif
