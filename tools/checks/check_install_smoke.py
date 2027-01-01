@@ -135,9 +135,9 @@ def run_pkgconfig(sdk_dir, work_dir, cache):
     folder.mkdir()
     exe = folder / ("smoke.exe" if os.name == "nt" else "smoke")
     words = shlex.split(flags.stdout.replace("\\", "/"))
-    # The header that run_consumer has had svgc make.
-    pictures = next((work_dir / "consumer-shared").rglob("smoke_pictures.h")).parent
-    source = [str(SMOKE_SRC / "smoke_consumer.c"), "-DLNV_SMOKE_SHARED=1", f"-I{pictures}"]
+    # The header and the source that run_consumer has had svgc make.
+    pictures = next((work_dir / "consumer-shared").rglob("smoke_pictures.h"))
+    source = [str(SMOKE_SRC / "smoke_consumer.c"), str(pictures.with_suffix(".c")), "-DLNV_SMOKE_SHARED=1", f"-I{pictures.parent}"]
     if msvc:
         compile_only = [w for w in words if not w.lower().startswith("/libpath") and not w.lower().endswith(".lib")]
         link = [w for w in words if w not in compile_only]
