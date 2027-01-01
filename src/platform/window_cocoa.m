@@ -143,7 +143,7 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
 
 @interface LnvCocoaBack_ : NSObject {
   @public
-    NSRect frame;
+    NSRect content;    /* not the frame: SDL has given the window another one by now, with a title bar */
     BOOL known;
 }
 @end
@@ -151,7 +151,8 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
 @implementation LnvCocoaBack_
 - (void)enters:(NSNotification *)note
 {
-    frame = ((NSWindow *)note.object).frame;
+    NSWindow *w = (NSWindow *)note.object;
+    content = [w contentRectForFrameRect:w.frame];
     known = YES;
 }
 
@@ -159,12 +160,12 @@ bool lnv_cocoa_ground_set_(LnvCocoaGround_ *g, LnvWindowMaterial material, bool 
 - (void)left:(NSNotification *)note
 {
     NSWindow *w = (NSWindow *)note.object;
-    const BOOL put = known && !NSEqualRects(w.frame, frame);
+    const BOOL put = known && !NSEqualRects([w contentRectForFrameRect:w.frame], content);
     known = NO;
     if (!put) return;
     for (NSScreen *s in NSScreen.screens) {
-        if (!NSIntersectsRect(s.visibleFrame, frame)) continue;       /* that screen may have gone */
-        [w setFrame:frame display:YES];
+        if (!NSIntersectsRect(s.visibleFrame, content)) continue;     /* that screen may have gone */
+        [w setFrame:[w frameRectForContentRect:content] display:YES];
         return;
     }
 }

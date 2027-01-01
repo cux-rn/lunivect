@@ -418,7 +418,6 @@ static void test_cocoa_fullscreen(void)
             const bool full = turn == 0;
             if (i == 1u && !full) LNV_CHECK_OK(lnv_platform_window_set_size(w, 360, 250));      /* this one counts */
             was = full ? ns.frame.origin : was;
-            size_log(w, ns, full ? "before full screen" : "before it goes back");
             LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, full));
             for (k = 0; k < 50 && (((ns.styleMask & NSWindowStyleMaskFullScreen) != 0) != full || (full && ns.frame.size.width < 800.0)); ++k) fx_run(&f, 100);
             fx_run(&f, 1000);
@@ -426,7 +425,7 @@ static void test_cocoa_fullscreen(void)
                 printf("  the system does not go %s full screen\n", full ? "into" : "out of");
                 break;
             }
-            size_log(w, ns, full ? "full screen" : "back");
+            size_log(w, ns, full ? "full screen" : "back");      /* KI-2303 */
             LNV_CHECK(full || (ns.contentView.bounds.size.width == (i == 0u ? 340.0 : 360.0) && ns.contentView.bounds.size.height == (i == 0u ? 230.0 : 250.0)));
             LNV_CHECK(full || i == 1u || NSEqualPoints(ns.frame.origin, was));
             LNV_CHECK(ns.hasShadow == !full);
@@ -893,22 +892,15 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_set_size(w, 320, 220));
         fx_run(&f, 200);
         LNV_CHECK(!fx_in_front() && !ns.keyWindow);
-        size_log(w, ns, "before full screen");
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
-        size_log(w, ns, "told to go full screen");
         fx_run(&f, 1500);
         fx_who(&f, &o, ns, "full screen");
         LNV_CHECK(NSEqualSizes(ns.frame.size, ns.screen.frame.size));
-        size_log(w, ns, "before it goes back");
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, false));
-        size_log(w, ns, "told to go back");
-        for (wait = 0; wait < 50 && ns.contentView.bounds.size.width != 320.0; ++wait) {
-            fx_run(&f, 100);
-            if (wait < 20 && wait % 2 == 0) size_log(w, ns, "going back");
-        }
+        for (wait = 0; wait < 50 && ns.contentView.bounds.size.width != 320.0; ++wait) fx_run(&f, 100);
         fx_run(&f, 500);
         fx_who(&f, &o, ns, "and back");
-        LNV_CHECK(ns.contentView.bounds.size.width == 320.0 && ns.contentView.bounds.size.height == 220.0);
+        LNV_CHECK(ns.contentView.bounds.size.width == 320.0 && ns.contentView.bounds.size.height == 220.0);      /* KI-2303 */
         LNV_CHECK((ns.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0u);
         LNV_CHECK(((ns.styleMask & NSWindowStyleMaskTitled) != 0u) == (i == 1u));
         if (i == 1u) {
