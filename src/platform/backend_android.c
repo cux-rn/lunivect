@@ -2665,6 +2665,23 @@ void lnv_android_jni_leave_(LnvPlatform *p, bool attached)
     LNV_UNUSED(p);
     LNV_UNUSED(attached);
 }
+
+/* Android without the AGDK (the single file of everything): no activity, so nothing of android_system.c is ever asked. */
+jobject lnv_and_activity_(LnvPlatform *p, uint64_t *out_bridge)
+{
+    LNV_UNUSED(p);
+    if (out_bridge != NULL) *out_bridge = 0u;
+    return NULL;
+}
+
+void lnv_and_post_(uint64_t bridge, int32_t what, int32_t value, const void *text, size_t size)
+{
+    LNV_UNUSED(bridge);
+    LNV_UNUSED(what);
+    LNV_UNUSED(value);
+    LNV_UNUSED(text);
+    LNV_UNUSED(size);
+}
 #endif
 
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns)
