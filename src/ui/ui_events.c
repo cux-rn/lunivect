@@ -316,7 +316,7 @@ static bool lnv_uiev_node_is_focusable_(const LnvUi *ui, const LnvUiNode_ *n)
     const LnvUiPropEntry_ *pf;
     LnvValue v;
     if (n == NULL || !lnv_uiev_node_is_interactable_(ui, n)) return false;
-    if (n->widget_id == LNV_WIDGET_TOOL_BAR && !lnv_w_tool_bar_has_focus_stop_(ui, n)) return false;
+    if (n->widget_id == LNV_WIDGET_TOOL_BAR && !ui->kind.tool_bar->has_focus_stop(ui, n)) return false;
     pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUSABLE);
     if (pf == NULL) return false;
     (void)lnv_uiprop_eval_(ui, n, pf, &v);
@@ -897,15 +897,15 @@ static LnvNode lnv_uiev_find_tooltip_target_(const LnvUi *ui, LnvNode start_h, L
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
         if (cn == NULL) break;
-        if (cn->widget_id == LNV_WIDGET_TOOL_BAR || cn->widget_id == LNV_WIDGET_STATUS_BAR) {
+        const LnvUiBarHooks_ *bar = cn->widget_id == LNV_WIDGET_TOOL_BAR ? ui->kind.tool_bar
+                                  : cn->widget_id == LNV_WIDGET_STATUS_BAR ? ui->kind.status_bar : NULL;
+        if (bar != NULL) {
             uint64_t sk = 0u;
             const char *stxt = NULL;
             LnvRect sr;
             bool ok;
             memset(&sr, 0, sizeof(sr));
-            ok = (cn->widget_id == LNV_WIDGET_TOOL_BAR)
-                     ? lnv_w_tool_bar_tooltip_(ui, cn, win_pt, &sk, &stxt, &sr)
-                     : lnv_w_status_bar_tooltip_(ui, cn, win_pt, &sk, &stxt, &sr);
+            ok = bar->tooltip(ui, cn, win_pt, &sk, &stxt, &sr);
             if (ok && stxt != NULL && stxt[0] != '\0') {
                 if (out_text != NULL) *out_text = stxt;
                 if (out_sub_key != NULL) *out_sub_key = sk;
@@ -1672,9 +1672,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     ui->host.set_text_input_ex != NULL &&
                     (fn->widget_id == LNV_WIDGET_TEXT_FIELD || fn->widget_id == LNV_WIDGET_TEXT_AREA)) {
                     if (fn->widget_id == LNV_WIDGET_TEXT_FIELD) {
-                        lnv_wtf_resync_ime_(ui, ui->focused_node);
+                        ui->kind.text_field->resync_ime(ui, ui->focused_node);
                     } else {
-                        lnv_wta_resync_ime_(ui, ui->focused_node);
+                        ui->kind.text_area->resync_ime(ui, ui->focused_node);
                     }
                 } else {
                     lnv_ui_viewport_set_ime_state_(ui, viewport, true, lnv_uiev_seen_caret_(ui, ui->focused_node, viewport, wanted_caret));
@@ -1695,7 +1695,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         uint32_t i;
         bool vp_ime_active = false;
         lnv_uiev_pointer_left_(ui, viewport);
-        lnv_w_menu_bar_window_blurred_(ui, viewport);   /* first: the focus may go back to a text control */
+        if (ui->kind.menu_bar != NULL) ui->kind.menu_bar->window_blurred(ui, viewport);   /* first: the focus may go back to a text control */
         ui->ime_session_gen++;
         ui->focus_edit_version++;
         if (viewport == LNV_VIEWPORT_MAIN) {
@@ -2133,7 +2133,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
         if (ui->chord_pending) {
             if (lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
-                lnv_w_menu_bar_key_consumed_(ui, ev->u.key.mods);
+                if (ui->kind.menu_bar != NULL) ui->kind.menu_bar->key_consumed(ui, ev->u.key.mods);
                 break;
             }
             target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
@@ -2209,9 +2209,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         if (ev->type == LNV_EVENT_TEXT_REPLACE) {
             const LnvUiNode_ *tn = lnv_ui_get_node_(ui, target);
             if (tn != NULL && tn->widget_id == LNV_WIDGET_TEXT_FIELD) {
-                lnv_wtf_handle_text_replace_(ui, target, ev);
+                ui->kind.text_field->replace(ui, target, ev);
             } else if (tn != NULL && tn->widget_id == LNV_WIDGET_TEXT_AREA) {
-                lnv_wta_handle_text_replace_(ui, target, ev);
+                ui->kind.text_area->replace(ui, target, ev);
             }
             break;
         }

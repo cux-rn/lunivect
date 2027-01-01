@@ -1738,12 +1738,17 @@ static bool lnv_wtf_leave_(const LnvWidgetSelf *self)
 
 static const LnvUiClassHooks_ lnv_hooks_text_field_ = LNV_UI_LEAVE_HOOKS_(lnv_wtf_leave_);
 
+static void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
+static void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+static const LnvUiTextEditHooks_ lnv_kind_text_field_ = {lnv_wtf_handle_text_replace_, lnv_wtf_resync_ime_};
+
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_field_, &lnv_cb_text_field_,
                                                     sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
     if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TEXT_FIELD, lnv_uitouch_part_x_); /* it selects */
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TEXT_FIELD, &lnv_hooks_text_field_);
+    if (r == LNV_OK) ui->kind.text_field = &lnv_kind_text_field_;
     return r;
 }
 
@@ -1807,7 +1812,7 @@ LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange ran
     return LNV_OK;
 }
 
-void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
+static void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
 {
     const LnvTextReplaceEventData *tr;
     LnvUiNode_ *n;
@@ -1950,7 +1955,7 @@ bool lnv_ui_text_select_for_app_(LnvUi *ui, LnvNode node, size_t from, size_t to
     return lnv_ui_text_set_selection(ui, node, range) == LNV_OK;
 }
 
-void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
+static void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvWidgetSelf self;

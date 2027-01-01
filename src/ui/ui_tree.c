@@ -169,7 +169,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     n->next_sibling.id = 0u;
     n->flags &= (uint16_t)(0xFFFFu ^ (LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT | LNV_UI_NODE_FLAG_PART));
     if (notify_tab_view && p != NULL) {
-        lnv_w_tab_view_on_child_removed_(ui, p, removed_idx, n->self_handle);
+        ui->kind.tab_view->child_removed(ui, p, removed_idx, n->self_handle);
     }
 }
 
@@ -1137,7 +1137,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     lnv_ui_run_late_(ui, true);
 
     /* 1d. Flush batched ListView model-change notifications before input & style reconcile (RFC-0014 §2). */
-    lnv_w_list_view_flush_models_(ui);
+    if (ui->kind.list_view != NULL) ui->kind.list_view->flush_models(ui);
 
     /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
     lnv_uiev_process_queue_(ui);
@@ -1244,7 +1244,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         ui->tree_dirty |= LNV_UI_DIRTY_RENDER; /* who hears of an error does not draw, so there has to be another frame */
         bound = LNV_ERR_OUT_OF_MEMORY;
     }
-    if (r == LNV_OK && ui->has_split_resized) lnv_w_split_view_flush_resize_(ui);
+    if (r == LNV_OK && ui->has_split_resized) ui->kind.split_flush_resize(ui);
 
     /* 6. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
     if (r == LNV_OK && ui->style_gc_needed) {
@@ -1282,7 +1282,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
     if (ui->tree_dirty != 0u || has_posted || ui->less_motion != lnv_ui_less_motion_(ui) || lnv_uibind_needs_frame_(ui) ||
-        lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
+        (ui->kind.list_view != NULL && ui->kind.list_view->needs_frame(ui)) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
     }
     {
@@ -1680,7 +1680,7 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
     r = lnv_uitree_check_insert_(ui, parent, child, before, part, fn, &pn, &cn, &bn, &noop);
     if (r != LNV_OK || noop) return r;
 
-    if (cn->parent.id == parent.id && lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW) return lnv_w_tab_view_move_page_(ui, parent, child, before);
+    if (cn->parent.id == parent.id && lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW) return ui->kind.tab_view->move_page(ui, parent, child, before);
     if (cn->parent.id != 0u) {
         /* Unlinking may notify a TabView and move focus out of `child`: user code that may destroy or move any
            of the three nodes. Hold callback_depth so nothing is reclaimed, then validate again from the handles
@@ -1735,7 +1735,7 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     if (lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW && (pn->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) {
         ui->callback_depth++;
-        lnv_w_tab_view_on_child_inserted_(ui, parent, child);
+        ui->kind.tab_view->child_inserted(ui, parent, child);
         ui->callback_depth--;
     }
     if (lnv_uisem_child_had_hidden_focus_(ui, parent, child)) lnv_uisem_notify_structure_forced_(ui, parent);

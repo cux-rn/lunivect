@@ -375,7 +375,7 @@ static void dt_on_drop_move_(LnvUi *ui, LnvUiEvent *ev, void *user)
         }
     }
     if (dc->dragged.id != 0u) {
-        (void)lnv_w_tab_view_move_page_(ui, dc->tv, dc->dragged, before);
+        (void)ui->kind.tab_view->move_page(ui, dc->tv, dc->dragged, before);
     }
 }
 
@@ -1550,12 +1550,12 @@ static void test_doc_tabs_tab_view_randomized_oracle(void)
                 last_sel = next_sel;
             }
         } else if (op == 2u && o.count >= 2u) {
-            /* Move page via lnv_w_tab_view_move_page_: follows `in_view` (ui.tabs.move_and_a_disabled_page). */
+            /* Move page via LnvUiTabHooks_.move_page: follows `in_view` (ui.tabs.move_and_a_disabled_page). */
             uint32_t from = dt_rng_(&seed) % o.count;
             uint32_t before_i = dt_rng_(&seed) % (o.count + 1u);
             LnvNode before = before_i < o.count ? o.pages[before_i].handle : (LnvNode){0u};
             LnvNode moved = o.pages[from].handle;
-            LNV_CHECK_OK(lnv_w_tab_view_move_page_(f.ui, tv, moved, before));
+            LNV_CHECK_OK(f.ui->kind.tab_view->move_page(f.ui, tv, moved, before));
             if (before_i != from && before_i != from + 1u) {
                 DtOraclePage_ tmp = o.pages[from];
                 uint32_t dst = before_i > from ? before_i - 1u : before_i;

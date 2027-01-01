@@ -243,7 +243,7 @@ static bool lnv_uidrag_catch_up_(LnvUi *ui)
     ui->bind_flushing = true;
     ok = lnv_uibind_flush_(ui) == LNV_OK;
     ui->bind_flushing = false;
-    lnv_w_list_view_flush_models_(ui);
+    if (ui->kind.list_view != NULL) ui->kind.list_view->flush_models(ui);
     ui->callback_depth--;
     lnv_ui_flush_deferred_destroys_(ui);
     return ok;
