@@ -2169,6 +2169,10 @@ static LnvResult lnv_sdl_show(LnvPlatform *p, LnvPlatformWindow *w, bool show)
     bool ok = show ? SDL_ShowWindow(sw->win) : SDL_HideWindow(sw->win);
 #if defined(__linux__) && !defined(__ANDROID__)
     if (x11_no_act && ok) lnv_x11_window_after_show_no_activate_(w, prev_focus, prev_revert);
+    if (show && ok && w->click_through && lnv_sdl_(p)->is_wayland) {
+        /* Re-apply empty wl_region after hide->show in case the shell recreated role state. */
+        (void)lnv_wl_window_set_click_through_(p, lnv_sdl_(p)->drag_state, w, true);
+    }
 #endif
 #if defined(__APPLE__)
     if (show && ok && sw->panel != NULL) lnv_cocoa_panel_show_(sw->panel);       /* SDL puts it under the windows of the program in front */
@@ -3055,6 +3059,13 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_opacity = cm;
         out->window_no_activate = true;
         out->window_materials = 0u; /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
+    } else if (!is_headless && is_wayland) {
+        const void *wds = lnv_sdl_const_(p)->drag_state;
+        out->window_transparent = true;
+        out->window_click_through = lnv_wl_has_compositor_(wds);
+        out->window_opacity = lnv_wl_has_alpha_modifier_(wds);
+        out->window_no_activate = false; /* RFC-0030 §4.2: requires wlr-layer-shell (not in 1.0) */
+        out->window_materials = 0u;      /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
     }
 #endif
 }
@@ -3106,6 +3117,9 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
 #elif defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) {
         return lnv_x11_window_set_click_through_(p, w, enabled);
+    }
+    if (lnv_sdl_is_wayland_()) {
+        return lnv_wl_window_set_click_through_(p, lnv_sdl_(p)->drag_state, w, enabled);
     }
     LNV_UNUSED(w);
     LNV_UNUSED(enabled);
@@ -3269,6 +3283,25 @@ static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w
 #elif defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) {
         return lnv_x11_window_set_opacity_(p, w, opacity);
+    }
+    if (lnv_sdl_is_wayland_()) {
+        LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+        void *wds = lnv_sdl_(p)->drag_state;
+        if (!lnv_wl_has_alpha_modifier_(wds)) {
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_set_opacity: Wayland compositor lacks wp_alpha_modifier_v1");
+        }
+        if (sw == NULL || sw->win == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "lnv_platform_window_set_opacity: dead window");
+        }
+        if (!SDL_SetWindowOpacity(sw->win, opacity)) {
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_set_opacity: SDL_SetWindowOpacity unsupported (%s)",
+                                      SDL_GetError());
+        }
+        /* wp_alpha_modifier_surface_v1.set_multiplier is double-buffered; SDL3 does not commit. */
+        lnv_wl_window_commit_(wds, w);
+        return LNV_OK;
     }
     LNV_UNUSED(w);
     LNV_UNUSED(opacity);

@@ -265,6 +265,8 @@ struct LnvWlDragState_ {
     uint32_t shm_name;
     void *activation;
     uint32_t activation_name;
+    bool has_alpha_modifier;
+    uint32_t alpha_modifier_name;
 
     /* Platform-thread-only offers, clipboard sends, and unified incoming DnD state. */
     LnvWlOffer_ *pending_offers;
@@ -340,6 +342,7 @@ static bool lnv_wl_load_api_(void *lib, LnvWlApi_ *api)
     api->do_iface = (const struct wl_interface *)dlsym(lib, "wl_data_offer_interface");
     api->compositor_iface = (const struct wl_interface *)dlsym(lib, "wl_compositor_interface");
     api->surface_iface = (const struct wl_interface *)dlsym(lib, "wl_surface_interface");
+    api->region_iface = (const struct wl_interface *)dlsym(lib, "wl_region_interface");
     api->shm_iface = (const struct wl_interface *)dlsym(lib, "wl_shm_interface");
     api->shm_pool_iface = (const struct wl_interface *)dlsym(lib, "wl_shm_pool_interface");
     api->buffer_iface = (const struct wl_interface *)dlsym(lib, "wl_buffer_interface");
@@ -1515,6 +1518,10 @@ static void lnv_wl_reg_global_(void *data, struct wl_registry *reg, uint32_t nam
                 st->activation_name = name;
             }
         }
+    } else if (strcmp(iface, "wp_alpha_modifier_v1") == 0) {
+        /* SDL3 binds wp_alpha_modifier_v1 itself; we track availability for honest caps/errors. */
+        st->has_alpha_modifier = true;
+        st->alpha_modifier_name = name;
     }
 }
 
@@ -1605,6 +1612,9 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
         lnv_wl_destroy_proxy_(&st->api, st->activation, LNV_WL_XDG_ACT_DESTROY_, 1u);
         st->activation = NULL;
         st->activation_name = 0u;
+    } else if (st->has_alpha_modifier && name == st->alpha_modifier_name) {
+        st->has_alpha_modifier = false;
+        st->alpha_modifier_name = 0u;
     }
 }
 
@@ -2682,6 +2692,76 @@ LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_raise: SDL_RaiseWindow failed");
     }
     return LNV_OK;
+}
+
+bool lnv_wl_has_compositor_(const void *state)
+{
+    const LnvWlDragState_ *st = (const LnvWlDragState_ *)state;
+    return st != NULL && st->dpy != NULL && st->compositor != NULL && st->api.region_iface != NULL;
+}
+
+bool lnv_wl_has_alpha_modifier_(const void *state)
+{
+    const LnvWlDragState_ *st = (const LnvWlDragState_ *)state;
+    return st != NULL && st->has_alpha_modifier;
+}
+
+LnvResult lnv_wl_window_set_click_through_(LnvPlatform *p, void *state, LnvPlatformWindow *w, bool enabled)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)state;
+    SDL_Window *sdlWin = (w != NULL) ? (SDL_Window *)lnv_sdl_window_handle_(w) : NULL;
+    struct wl_surface *surf;
+
+    if (!lnv_wl_has_compositor_(st)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_click_through: Wayland compositor unavailable");
+    }
+    if (sdlWin == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_window_set_click_through: dead window");
+    }
+    surf = (struct wl_surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlWin),
+                                                       SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER,
+                                                       NULL);
+    if (surf == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_window_set_click_through: Wayland wl_surface unavailable");
+    }
+    if (enabled) {
+        struct wl_proxy *reg = (st->api.proxy_marshal_flags != NULL)
+                                   ? st->api.proxy_marshal_flags((struct wl_proxy *)st->compositor,
+                                                                 LNV_WL_COMPOSITOR_CREATE_REGION_,
+                                                                 st->api.region_iface, 1u, 0u, NULL)
+                                   : st->api.proxy_marshal_constructor_versioned((struct wl_proxy *)st->compositor,
+                                                                                 LNV_WL_COMPOSITOR_CREATE_REGION_,
+                                                                                 st->api.region_iface, 1u, NULL);
+        if (reg == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY,
+                                      "lnv_platform_window_set_click_through: wl_compositor.create_region failed");
+        }
+        st->api.proxy_marshal((struct wl_proxy *)surf, LNV_WL_SURFACE_SET_INPUT_REGION_, reg);
+        st->api.proxy_marshal((struct wl_proxy *)surf, LNV_WL_SURFACE_COMMIT_);
+        lnv_wl_destroy_proxy_(&st->api, reg, LNV_WL_REGION_DESTROY_, 1u);
+    } else {
+        st->api.proxy_marshal((struct wl_proxy *)surf, LNV_WL_SURFACE_SET_INPUT_REGION_, (void *)NULL);
+        st->api.proxy_marshal((struct wl_proxy *)surf, LNV_WL_SURFACE_COMMIT_);
+    }
+    (void)st->api.display_flush(st->dpy);
+    return LNV_OK;
+}
+
+void lnv_wl_window_commit_(void *state, LnvPlatformWindow *w)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)state;
+    SDL_Window *sdlWin = (w != NULL) ? (SDL_Window *)lnv_sdl_window_handle_(w) : NULL;
+    struct wl_surface *surf;
+    if (st == NULL || st->dpy == NULL || sdlWin == NULL) return;
+    surf = (struct wl_surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlWin),
+                                                       SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER,
+                                                       NULL);
+    if (surf == NULL) return;
+    st->api.proxy_marshal((struct wl_proxy *)surf, LNV_WL_SURFACE_COMMIT_);
+    (void)st->api.display_flush(st->dpy);
 }
 
 #endif /* __linux__ && !__ANDROID__ && LNV_PLATFORM_HAS_SDL3 */
