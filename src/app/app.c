@@ -219,7 +219,6 @@ struct LnvApp {
     bool has_sys_prefs;
     bool platform_has_bg;              /* LnvPlatformCapsEx::window_background */
     bool platform_has_window_position; /* LnvPlatformCapsEx::window_position */
-    bool platform_has_back_intercept;  /* LnvPlatformCapsEx::back_intercept */
     LnvAppCallbacks cb;
     LnvWindow *windows;
     uint32_t focused_window_id;  /* last known focused window ID (0 = none; RFC-0026 §7.1) */
@@ -714,10 +713,11 @@ static void lnv_app_sync_window_insets_(LnvWindow *w)
 
 static void lnv_app_sync_back_intercept_(LnvApp *app)
 {
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvWindow *main_w = NULL;
     LnvWindow *it;
     bool want;
-    if (app == NULL || app->platform == NULL || !app->platform_has_back_intercept) return;
+    if (app == NULL || app->platform == NULL) return;
     for (it = app->windows; it != NULL; it = it->next) {
         if (!it->dead && !it->is_floating_aux && it->pw != NULL) {
             main_w = it;
@@ -726,10 +726,12 @@ static void lnv_app_sync_back_intercept_(LnvApp *app)
     }
     if (main_w == NULL) return;
     want = app->has_back_stack || (main_w->ui != NULL && lnv_ui_has_open_popup_for_app_(main_w->ui));
-    if (want != app->back_intercept_applied) {
-        app->back_intercept_applied = want;
-        (void)lnv_platform_window_set_back_intercept(main_w->pw, want);
-    }
+    if (want == app->back_intercept_applied) return;
+    /* Only query caps_ex on actual state transitions (zero per-frame round-trips) so runtime mock backends work too. */
+    (void)lnv_platform_caps_ex(app->platform, &cx);
+    if (!cx.back_intercept) return;
+    app->back_intercept_applied = want;
+    (void)lnv_platform_window_set_back_intercept(main_w->pw, want);
 }
 
 static void lnv_window_free_(LnvWindow *w);
@@ -3527,7 +3529,6 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         (void)lnv_platform_caps_ex(app->platform, &cx);
         app->platform_has_bg = cx.window_background;
         app->platform_has_window_position = cx.window_position;
-        app->platform_has_back_intercept = cx.back_intercept;
         /* Only DXGI swapchains can be larger than their window; the others follow its real size. */
         if (cx.resize_ahead && lnv_gpu_device_caps(app->device, &gc) == LNV_OK &&
             (gc.backend == LNV_GPU_BACKEND_D3D11 || gc.backend == LNV_GPU_BACKEND_D3D12)) {

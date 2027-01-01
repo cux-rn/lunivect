@@ -493,6 +493,17 @@ uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain,
 
 #if defined(LNV_PLATFORM_LINUX)
 typedef int (*LnvGpuX11ErrFn_)(void *dpy, void *ev);
+typedef struct LnvGpuXWinAttr_ {
+    int x, y, width, height, border_width, depth;
+    void *visual;
+    unsigned char pad[256];
+} LnvGpuXWinAttr_;
+typedef void *(*LnvGpuXOpenFn_)(const char *);
+typedef int (*LnvGpuXCloseFn_)(void *);
+typedef int (*LnvGpuXAttrsFn_)(void *, unsigned long, LnvGpuXWinAttr_ *);
+typedef unsigned long (*LnvGpuXVisIdFn_)(void *);
+typedef int (*LnvGpuXSyncFn_)(void *, int);
+typedef LnvGpuX11ErrFn_ (*LnvGpuXSetErrFn_)(LnvGpuX11ErrFn_);
 
 static LnvAtomicPtr g_lnv_gpu_x11_trap_dpy_;
 static LnvAtomicU32 g_lnv_gpu_x11_trap_err_;
@@ -526,24 +537,13 @@ static int lnv_gpu_x11_trap_(void *dpy, void *ev)
 
 bool lnv_gpu_x11_window_visual_depth32_(void *dpy, uint64_t win_id, unsigned long *out_visual_id)
 {
-    typedef struct LnvGpuXWinAttr_ {
-        int x, y, width, height, border_width, depth;
-        void *visual;
-        unsigned char pad[256];
-    } LnvGpuXWinAttr_;
-    typedef void *(*PfnXOpen)(const char *);
-    typedef int (*PfnXClose)(void *);
-    typedef int (*PfnXAttrs)(void *, unsigned long, LnvGpuXWinAttr_ *);
-    typedef unsigned long (*PfnXVisId)(void *);
-    typedef int (*PfnXSync)(void *, int);
-    typedef LnvGpuX11ErrFn_ (*PfnXSetErr)(LnvGpuX11ErrFn_);
     static bool probed = false;
-    static PfnXOpen p_open = NULL;
-    static PfnXClose p_close = NULL;
-    static PfnXAttrs p_attrs = NULL;
-    static PfnXVisId p_vid = NULL;
-    static PfnXSync p_sync = NULL;
-    static PfnXSetErr p_set_err = NULL;
+    static LnvGpuXOpenFn_ p_open = NULL;
+    static LnvGpuXCloseFn_ p_close = NULL;
+    static LnvGpuXAttrsFn_ p_attrs = NULL;
+    static LnvGpuXVisIdFn_ p_vid = NULL;
+    static LnvGpuXSyncFn_ p_sync = NULL;
+    static LnvGpuXSetErrFn_ p_set_err = NULL;
     void *use_dpy = dpy;
     bool own_dpy = false;
     LnvGpuXWinAttr_ wa;
