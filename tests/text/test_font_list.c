@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#  include <unistd.h>
+#endif
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_FONTCONFIG)
 #  include "test_font_folder.h"
@@ -1597,8 +1600,15 @@ static void test_font_list_mapped_system_fonts(void)
     ld.style_count = 1u;
     LNV_REQUIRE(lnv_text_layout_create(f.engine, &ld, &lay) == LNV_OK);
     after_sys = lnv_text_mapped_bytes_();
-#if defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__)
+#if defined(_WIN32) || defined(__APPLE__)
     LNV_CHECK(after_sys > before_mapped);
+#elif defined(__ANDROID__)
+    /* Nothing is mapped for root, who can write every file. An app never is; adb on a rooted phone can be. */
+    if (geteuid() == 0) {
+        LNV_CHECK_EQ_U64(after_sys, before_mapped);
+    } else {
+        LNV_CHECK(after_sys > before_mapped);
+    }
 #else
     /* Linux CI may run as root or without non-writable system fonts; still check zero leak on close. */
     LNV_UNUSED(after_sys);
