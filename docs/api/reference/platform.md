@@ -3417,9 +3417,14 @@ into bounded IPC batches (<= 64 args, <= 64 KiB payload each) sent over internal
 set `*out_is_primary = false` with `*out_handle = NULL`, and return LNV_OK so main() can
 exit within milliseconds. Forwarded entries in LNV_EVENT_OPEN_FILES are raw CLI arguments
 after `argv[0]` (may contain flags/options; the app parses them).
-Each batch is delivered as an independent LNV_EVENT_OPEN_FILES event without a cross-batch
-correlation ID, so batches from concurrent secondaries may interleave; before attach_platform,
-the 16-event inbox drops excess batches (after ACK) with a warning log (KI-1101).
+Multi-batch forwards (2..64 chunks, up to 4096 arguments) use the v2 batched wire header
+carrying `(batch_id, batch_index, batch_count)` so the primary reassembles each forwarding
+invocation into ONE LNV_EVENT_OPEN_FILES event without interleaving concurrent secondaries
+(KI-1101). Single-batch launches (<= 64 args) and mixed-version peers interoperate without
+data loss: a v2 primary accepts incoming v1 frames directly, and a v2 secondary whose first
+v2 chunk is rejected by an older v1 primary automatically falls back to v1 chunks for that
+forward. Before attach_platform, the 16-event inbox drops excess complete events (after ACK)
+with a warning log.
 On Windows, if the primary runs elevated and a secondary runs unelevated, OpenProcessToken
 denies SID inspection and acquire returns LNV_ERR_ACCESS_DENIED (fail-closed, KI-1100).
 If a primary is exiting and releases its lock while a secondary retries forwarding, the
