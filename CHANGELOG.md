@@ -50,7 +50,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Sound: `lnv_platform_set_audio_session` says what the sound is for. A call or an alarm stops an `LnvAudioOutput` and it goes on by itself afterwards; unplugged headphones stop it for good. `LNV_EVENT_AUDIO_INTERRUPTION`, `LNV_EVENT_AUDIO_ROUTE_CHANGED` and `lnv_app_set_audio_suspend_hook` tell the application. Behind a locked screen it goes on if `Info.plist` has the background mode `audio`.
   - Video with the hardware's decoder, also HEVC with 10 bits, into Metal textures without the CPU. When the system takes the decoder away in the background, it is made again.
   - VoiceOver: see "Screen readers" below.
-  - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
+  - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet, and on a Mac (`T7-MAC-01`) with what somebody does there by hand.
 - Added `lunivect/media_controls.h` on macOS and iOS: title, cover, position and buttons in the control centre and on the lock screen (RFC-0031).
 - `lnv_gpu_set_timing` works with Metal and OpenGL (ES 3, 3.3) too, where a new bit of `LnvGpuCaps::features`, `LNV_GPU_FEAT_FRAME_TIMING`, says so: the GPU time of whole frames, without scopes (KI-038). `LnvAppFrameStats` has the GPU time there from now on.
 - Layers with filters are much cheaper where there are several of them (`T6-REF-02`): what does not need each other is drawn side by side in one render pass. A page of 24 cards with a shadow takes 6 render passes instead of 121. The new `LnvRender2DStats::render_passes` counts them; `layers` and `filter_passes` count the steps, as before.
