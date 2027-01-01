@@ -419,7 +419,7 @@ static void audio_frame(Soak *s, uint32_t frame)
 
 static void lost_frame(Soak *s, uint32_t frame)
 {
-    if (frame % 40u != 20u) return;
+    if (frame % 20u != 5u) return;                       /* also where a round has only some twenty pictures */
     soak_must(s, lnv_gpu_device_simulate_loss(lnv_app_device(s->app)), "losing the device");
     ++s->losses;
 }
@@ -664,8 +664,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "lnv_soak: no desktop of its own here\n");
         return 2;
     }
-    /* Ten seconds for a round, and longer ones when there would be more than 120. */
-    rounds = (uint32_t)(minutes * 60.0 / 10.0);
+    /* Five seconds for a round, and longer ones when there would be more than 120. */
+    rounds = (uint32_t)(minutes * 60.0 / 5.0);
     rounds = rounds < SOAK_ROUNDS_LEAST ? SOAK_ROUNDS_LEAST : rounds > 120u ? 120u : rounds;
     before = soak_rounds_before_loss(rounds, lost, loads > 1u);
     slice = (int64_t)((minutes * 60e9 - 0.6e9 * (double)rounds) / ((double)rounds * (double)loads - (lost ? (double)before : 0.0)));
@@ -673,7 +673,7 @@ int main(int argc, char **argv)
 
     /* A short run shows the same text in each round, so that the caches of text are full after the first ones and then nothing may grow at all.
      * A long run has time to fill them (4 MiB, about ten rounds) and shows something new all the time. */
-    s.varied = rounds >= 60u;
+    s.varied = minutes >= 10.0;
     s.random = 12345u;
     if (!soak_setup(&s, software)) {
         fprintf(stderr, "lnv_soak: %s: %s\n", s.failed, lnv_result_name(s.why));
