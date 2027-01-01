@@ -233,6 +233,10 @@ bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on)
 {
     return YES;                        /* only while SDL has the window moved by its ground */
 }
+- (BOOL)needsPanelToBecomeKey
+{
+    return NO;                         /* with becomesKeyOnlyIfNeeded: a click is no wish for the keyboard */
+}
 - (void)rightMouseDown:(NSEvent *)e
 {
     [self.nextResponder rightMouseDown:e];
@@ -289,6 +293,7 @@ void *lnv_cocoa_panel_create_(const char *title, int32_t width, int32_t height, 
         [NSNotificationCenter.defaultCenter addObserver:w selector:@selector(keyLost:) name:NSWindowDidResignKeyNotification object:w];
         w.releasedWhenClosed = NO;
         w.hidesOnDeactivate = NO;
+        w.becomesKeyOnlyIfNeeded = YES;
         w.colorSpace = NSColorSpace.sRGBColorSpace;
         w.tabbingMode = NSWindowTabbingModeDisallowed;
         w.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;

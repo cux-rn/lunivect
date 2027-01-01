@@ -264,6 +264,16 @@ static void test_menu_macos_system(void)
     LNV_CHECK([NSApp windowsMenu] != nil && [NSApp windowsMenu] == mm_at(@"Window").submenu);
     LNV_CHECK(strstr(titles, "paper one") != NULL && strstr(titles, "paper two") != NULL);
     LNV_CHECK([NSApp helpMenu] != nil && [NSApp helpMenu] == mm_at(@"Help").submenu);
+    {
+        NSMenu *fresh = [[NSMenu alloc] initWithTitle:@"Services"], *old = [[NSApp servicesMenu] retain];
+        bool taken;
+        [NSApp setServicesMenu:fresh];
+        taken = [NSApp servicesMenu] == fresh;
+        [NSApp setServicesMenu:old];
+        printf("  a fresh menu for the services is %s, and the old one %s\n", taken ? "taken" : "not taken", [NSApp servicesMenu] == old ? "back" : "not back");
+        [fresh release];
+        [old release];
+    }
     mm_titles([NSApp mainMenu].itemArray.firstObject.submenu, titles, sizeof(titles));
     printf("  application menu: %s; services %p, in the menu %p\n", titles, (const void *)[NSApp servicesMenu], (const void *)mm_at(@"Services").submenu);
     LNV_CHECK([NSApp servicesMenu] != nil && mm_at(@"Services").submenu == [NSApp servicesMenu]);

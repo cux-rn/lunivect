@@ -392,8 +392,10 @@ static bool lnv_cocoa_populate_menu_(LnvCocoaAppMenu_ *st,
                     [item release];
                     return false;
                 }
-                [sub setAutoenablesItems:NO];
-                [sub setDelegate:st->delegate];
+                if (node->role != LNV_APP_MENU_ROLE_SERVICES) {      /* AppKit fills that one, and wants to be its delegate */
+                    [sub setAutoenablesItems:NO];
+                    [sub setDelegate:st->delegate];
+                }
                 [build->allMenus addObject:sub];
                 if (node->child_count > 0u) {
                     if (!lnv_cocoa_populate_menu_(st, build, sub, mirror,

@@ -739,6 +739,15 @@ static LnvPlatformWindow *fx_quiet(CocoaFx *f, LnvPlatformWindowFlags flags, Lnv
     return w;
 }
 
+/* A window comes and goes a moment after the call. */
+static bool fx_is_top(CocoaFx *f, double x, double y, NSInteger number, bool yes)
+{
+    int i;
+    for (i = 0; i < 20 && (fx_top_at(x, y) == number) != yes; ++i) fx_run(f, 100);
+    if (i == 20) mac_say_who(yes ? "it is not on top; at" : "it is still on top; at", x, y);
+    return i < 20;
+}
+
 /* NSApp.active says yes as soon as a window of ours has the keyboard, also such a one. This is the program that the menu bar belongs to. */
 static bool fx_in_front(void)
 {
@@ -749,7 +758,7 @@ static void fx_who(const CocoaFx *f, Other *o, NSWindow *ns, const char *when)
 {
     const char *c;
     other_hear(o);
-    printf("  %s: active %d, key %d, can be %d, style 0x%lx, in front %s, gained %u, lost %u, pressed %u, keys %u, the other one: ", when, NSApp.active, ns.keyWindow, ns.canBecomeKeyWindow,
+    printf("  %s: %.0f x %.0f, active %d, key %d, can be %d, style 0x%lx, in front %s, gained %u, lost %u, pressed %u, keys %u, the other one: ", when, ns.contentView.bounds.size.width, ns.contentView.bounds.size.height, NSApp.active, ns.keyWindow, ns.canBecomeKeyWindow,
            (unsigned long)ns.styleMask, NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String, f->gained, f->lost, f->pressed, f->keys);
     for (c = o->said; *c != '\0'; ++c) (void)putchar(*c == '\n' ? '|' : *c);
     (void)putchar('\n');
@@ -799,7 +808,7 @@ static void test_cocoa_no_activate(void)
         /* Shown: it lies on top, and the keyboard stays where it is. */
         LNV_CHECK_OK(lnv_platform_window_show(w));
         fx_run(&f, 200);
-        LNV_CHECK(ns.visible && fx_top_at(x, y) == ns.windowNumber);
+        LNV_CHECK(ns.visible && fx_is_top(&f, x, y, ns.windowNumber, true));
         LNV_CHECK(!fx_in_front() && !ns.keyWindow);
 
         /* The mouse: moves and clicks arrive, the first one as well. */
@@ -850,6 +859,7 @@ static void test_cocoa_no_activate(void)
         LNV_CHECK_OK(lnv_platform_window_hide(w));
         fx_run(&f, 100);
         LNV_CHECK(!ns.visible);
+        fx_who(&f, &o, ns, "larger, and hidden");
         LNV_CHECK_OK(lnv_platform_window_set_fullscreen(w, true));
         LNV_CHECK_OK(lnv_platform_window_show(w));
         fx_run(&f, 1500);
@@ -897,7 +907,7 @@ static void test_cocoa_no_activate(void)
             const NSInteger number = ns2.windowNumber;
             lnv_platform_window_destroy(w);
             fx_run(&f, 100);
-            LNV_CHECK(fx_top_at(350, 420) != number);
+            LNV_CHECK(fx_is_top(&f, 350, 420, number, false));
         }
         lnv_platform_window_destroy(q);
         lnv_platform_window_destroy(q2);
