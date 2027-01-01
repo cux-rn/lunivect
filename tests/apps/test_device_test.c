@@ -838,7 +838,7 @@ static void desk_begin(Fix *f, DeskHost *h, bool draws)
     LnvUiDragHost drag = lnv_ui_drag_host_default();
     fix_begin(f, draws);
     memset(h, 0, sizeof(*h));
-    (void)snprintf(h->file, sizeof(h->file), "%s", files_in(&f->folder, "out.txt"));
+    (void)snprintf(h->file, sizeof(h->file), "%s", files_in(&f->folder, "out 文.txt"));
     h->host.user = h;
     h->host.act = desk_act;
     h->host.answer = desk_answer;
@@ -1026,6 +1026,16 @@ static void mouse(Fix *f, LnvEventType type, float x, float y)
     fix_frame(f);
 }
 
+static uint32_t times_in(const char *text, const char *what)
+{
+    uint32_t n = 0u;
+    while ((text = strstr(text, what)) != NULL) {
+        text += strlen(what);
+        n += 1u;
+    }
+    return n;
+}
+
 static void test_desk_steps(void)
 {
     Fix f;
@@ -1048,6 +1058,7 @@ static void test_desk_steps(void)
     LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "还差：用键盘按了") != NULL);
     click(&f, "good0");
     LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "还差：用键盘按了") != NULL);
+    dt_desk_done(&f.pages, DT_DESK_MENU, DT_DESK_SECOND);
     dt_desk_done(&f.pages, DT_DESK_MENU, DT_DESK_SECOND);
     LNV_CHECK(strstr(desk_says(&f, DT_DESK_MENU), "✓  1. ") != NULL);
     click(&f, "bad0");
@@ -1109,7 +1120,7 @@ static void test_desk_steps(void)
     LNV_REQUIRE(h.offer.type_count == 1u && h.offer.make_files != NULL);
     lnv_strbuf_init(&list, lnv_default_allocator());
     LNV_CHECK_OK(h.offer.provide(h.offer.user, h.offer.types[0], &list));
-    LNV_CHECK(strncmp(lnv_strbuf_cstr(&list), "file://", 7u) == 0 && strstr(lnv_strbuf_cstr(&list), "out.txt") != NULL);
+    LNV_CHECK(strncmp(lnv_strbuf_cstr(&list), "file://", 7u) == 0 && strstr(lnv_strbuf_cstr(&list), "/out%20%E6%96%87.txt") != NULL);
     LNV_CHECK(strchr(lnv_strbuf_cstr(&list), ' ') == NULL && strchr(lnv_strbuf_cstr(&list), '\\') == NULL);
     lnv_strbuf_destroy(&list);
     LNV_CHECK(!files_exists(h.file));
@@ -1148,6 +1159,8 @@ static void test_desk_steps(void)
     LNV_CHECK(strstr(text, "收到 2 个，其中文件夹 1 个，打不开的 0 个") != NULL);
     LNV_CHECK(strstr(text, "全屏：做不了：LNV_ERR_UNSUPPORTED") != NULL);
     LNV_CHECK(strstr(text, "secret") == NULL);
+    LNV_CHECK_EQ_U64(times_in(text, "菜单：用键盘按了"), 1u);
+    LNV_CHECK_EQ_U64(times_in(text, "菜单：看起来对"), 2u);           /* before "wrong", and after it */
     desk_end(&f, &h);
 }
 
