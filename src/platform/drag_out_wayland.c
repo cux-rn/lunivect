@@ -42,6 +42,7 @@
 #define LNV_WL_UNACKED_RELEASE_MS_              150LL
 #define LNV_WL_DROP_FINISH_TIMEOUT_MS_          5000LL
 #define LNV_WL_SEND_IDLE_TIMEOUT_MS_            5000LL
+#define LNV_WL_PORTAL_TIMEOUT_MS_               1000LL
 #define LNV_WL_WORKER_POLL_MS_                  10
 #define LNV_WL_MAX_PENDING_OFFERS_              16u
 
@@ -1294,7 +1295,7 @@ static uint32_t lnv_wl_legacy_emit_portal_(LnvPlatform *p, uint32_t wid, float x
 
     api = lnv_dbus_client_api_();
     if (api == NULL || !lnv_dbus_client_session_addr_(addr, sizeof(addr))) return 0u;
-    deadline_ns = lnv_time_now_ns() + (int64_t)(LNV_DBUS_TIMEOUT_MS_) * LNV_NS_PER_MS;
+    deadline_ns = lnv_time_now_ns() + LNV_WL_PORTAL_TIMEOUT_MS_ * LNV_NS_PER_MS;
     conn = lnv_dbus_client_connect_(api, addr, deadline_ns, NULL, NULL);
     if (conn == NULL) return 0u;
 
@@ -1324,7 +1325,7 @@ static uint32_t lnv_wl_legacy_emit_portal_(LnvPlatform *p, uint32_t wid, float x
                    api->msg_iter_get_arg_type(&arr) == LNV_DBUS_TYPE_STRING_) {
                 const char *path = NULL;
                 api->msg_iter_get_basic(&arr, &path);
-                if (path != NULL && path[0] != '\0') {
+                if (path != NULL && path[0] == '/') {
                     lnv_wl_queue_legacy_ev_(p, LNV_EVENT_DROP_FILE, wid, x, y, path);
                     emitted++;
                 }
