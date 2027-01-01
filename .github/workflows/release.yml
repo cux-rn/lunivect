@@ -1,0 +1,620 @@
+# Release workflow (TR-DIST-01, ADR-0024 §6).
+# Manual dispatch only. Default (`publish: false`) is a full dry-run: builds every release
+# artifact (Windows x64/ARM64, Linux x64, macOS arm64 SDKs with lunivect.pc, Android AAR,
+# iOS XCFramework, amalgamation profiles, source archive), runs two-build reproducibility checks
+# on all three desktop OSes, smoke-tests every unpacked package, computes SHA256SUMS.txt, and
+# uploads workflow artifacts only (no tag, no GitHub Release, no Artifact Attestations).
+# Setting `publish: true` with an existing release tag additionally creates a draft GitHub
+# Release and generates Artifact Attestations.
+# SPDX-License-Identifier: MIT
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Dry-run when false (artifacts only). When true, create a draft GitHub Release and Artifact Attestations."
+        type: boolean
+        default: false
+      tag:
+        description: "Existing release tag (only used when publish=true, e.g. v1.0.0)"
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  sdk-windows-x64:
+    name: SDK Windows x64 + repro
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up MSVC developer environment
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+      - name: Ensure Ninja and pkg-config
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          ninja --version
+          "pkgconf==3.0.7.post0 --hash=sha256:3716a2a2b2dca3466589b371e5bfa88bb5a4e84e4e7a3771ce14b112a0965f05" | Set-Content -Path "$env:RUNNER_TEMP\pkgconf.txt" -Encoding ascii
+          python -m pip install -q --require-hashes -r "$env:RUNNER_TEMP\pkgconf.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build 1, install, package, and smoke-test unpacked SDK
+        shell: pwsh
+        run: |
+          cmake --preset win-msvc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON `
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset win-msvc-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build/win-msvc-release --prefix stage/prefix-a
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform windows-x64 --check-reproducible
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build 2 (clean) and byte-compare reproducibility
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force build/win-msvc-release
+          Start-Sleep -Seconds 2
+          cmake --preset win-msvc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON `
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset win-msvc-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build/win-msvc-release --prefix stage/prefix-b
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/sdk/package_sdk.py --prefix stage/prefix-b --out stage/repro-b --platform windows-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $arcA = (Get-ChildItem dist/lunivect-*.zip | Select-Object -First 1).FullName
+          $arcB = (Get-ChildItem stage/repro-b/lunivect-*.zip | Select-Object -First 1).FullName
+          python tools/sdk/compare_repro.py --label windows-x64 "$arcA" "$arcB" `
+            --md-out repro/repro-windows-x64.md --json-out repro/repro-windows-x64.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content repro/repro-windows-x64.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Upload Windows x64 SDK and reproducibility report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-windows-x64
+          path: |
+            dist/lunivect-*.zip
+            repro/repro-windows-x64.md
+            repro/repro-windows-x64.json
+          retention-days: 14
+          if-no-files-found: error
+
+  sdk-windows-arm64:
+    name: SDK Windows ARM64
+    permissions:
+      contents: read
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-arm64
+        with:
+          clang: "no"
+      - name: Install pkg-config
+        shell: bash
+        run: |
+          echo "pkgconf==3.0.7.post0 --hash=sha256:3716a2a2b2dca3466589b371e5bfa88bb5a4e84e4e7a3771ce14b112a0965f05" > "$RUNNER_TEMP/pkgconf.txt"
+          python -m pip install -q --require-hashes -r "$RUNNER_TEMP/pkgconf.txt"
+          python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
+      - name: Build, install, package, and smoke-test unpacked SDK
+        shell: pwsh
+        run: |
+          cmake --preset win-msvc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON `
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset win-msvc-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build/win-msvc-release --prefix stage/prefix-a
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform windows-arm64 --check-reproducible
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows ARM64 SDK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-windows-arm64
+          path: dist/lunivect-*.zip
+          retention-days: 14
+          if-no-files-found: error
+
+  sdk-linux-x64:
+    name: SDK Linux x64 + repro
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools and system headers
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin \
+            libegl-dev libdecor-0-dev libdbus-1-dev libibus-1.0-dev libfontconfig-dev
+      - name: Build 1, install, package, and smoke-test unpacked SDK
+        run: |
+          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON \
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          cmake --build --preset linux-gcc-release
+          cmake --install build/linux-gcc-release --prefix stage/prefix-a
+          python3 tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform linux-x64 --check-reproducible
+          python3 tools/checks/check_install_smoke.py --build-dir build/linux-gcc-release --require-shared
+      - name: Build 2 (clean) and byte-compare reproducibility
+        run: |
+          rm -rf build/linux-gcc-release
+          sleep 2
+          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON \
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          cmake --build --preset linux-gcc-release
+          cmake --install build/linux-gcc-release --prefix stage/prefix-b
+          python3 tools/sdk/package_sdk.py --prefix stage/prefix-b --out stage/repro-b --platform linux-x64
+          arc_a=$(ls dist/lunivect-*.tar.gz | head -n 1)
+          arc_b=$(ls stage/repro-b/lunivect-*.tar.gz | head -n 1)
+          python3 tools/sdk/compare_repro.py --label linux-x64 "$arc_a" "$arc_b" \
+            --md-out repro/repro-linux-x64.md --json-out repro/repro-linux-x64.json
+          cat repro/repro-linux-x64.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Linux x64 SDK and reproducibility report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-linux-x64
+          path: |
+            dist/lunivect-*.tar.gz
+            repro/repro-linux-x64.md
+            repro/repro-linux-x64.json
+          retention-days: 14
+          if-no-files-found: error
+
+  sdk-macos-arm64:
+    name: SDK macOS arm64 + repro
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          command -v pkg-config >/dev/null 2>&1 || command -v pkgconf >/dev/null 2>&1 || brew install pkgconf
+      - name: Build 1, install, package, and smoke-test unpacked SDK
+        run: |
+          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON \
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          cmake --build --preset macos-clang-release
+          cmake --install build/macos-clang-release --prefix stage/prefix-a
+          python3 tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform macos-arm64 --check-reproducible
+          python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-release --require-shared
+      - name: Build 2 (clean) and byte-compare reproducibility
+        run: |
+          rm -rf build/macos-clang-release
+          sleep 2
+          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_INSTALL_PKGCONFIG=ON \
+            -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          cmake --build --preset macos-clang-release
+          cmake --install build/macos-clang-release --prefix stage/prefix-b
+          python3 tools/sdk/package_sdk.py --prefix stage/prefix-b --out stage/repro-b --platform macos-arm64
+          arc_a=$(ls dist/lunivect-*.tar.gz | head -n 1)
+          arc_b=$(ls stage/repro-b/lunivect-*.tar.gz | head -n 1)
+          python3 tools/sdk/compare_repro.py --label macos-arm64 "$arc_a" "$arc_b" \
+            --md-out repro/repro-macos-arm64.md --json-out repro/repro-macos-arm64.json
+          cat repro/repro-macos-arm64.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload macOS arm64 SDK and reproducibility report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/lunivect-*.tar.gz
+            repro/repro-macos-arm64.md
+            repro/repro-macos-arm64.json
+          retention-days: 14
+          if-no-files-found: error
+
+  android-aar:
+    name: Android Prefab AAR
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: 30.0.16248370
+      GRADLE_VERSION: "8.9"
+      GRADLE_SHA256: d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Android NDK r30, platform 34, CMake 3.22.1, and Gradle 8.9
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build unzip
+          if [ -n "${JAVA_HOME_17_X64:-}" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" > /dev/null
+          test -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
+          echo "${GRADLE_SHA256}  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle"
+          echo "$RUNNER_TEMP/gradle/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+      - name: Build Android arm64-v8a and x86_64 native libraries
+        run: |
+          for p in android-package-arm64 android-package-x86_64; do
+            cmake --preset "$p" -DLNV_WARNINGS_AS_ERRORS=ON
+            cmake --build --preset "$p"
+          done
+      - name: Populate AndroidX Gradle cache and package Prefab v2 AAR
+        run: |
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
+          cp -R examples/android-app "$RUNNER_TEMP/android-smoke"
+          sed -i "/lunivect\.aar/d" "$RUNNER_TEMP/android-smoke/hello/build.gradle"
+          cat > "$RUNNER_TEMP/resolve.gradle" <<'EOF'
+          allprojects {
+            afterEvaluate { p ->
+              if (p.name == 'hello') {
+                p.tasks.register('resolveAndroidX') {
+                  doLast {
+                    p.configurations.getByName('releaseCompileClasspath').resolve().each { f ->
+                      println "RESOLVED_DEP=${f.absolutePath}"
+                    }
+                  }
+                }
+              }
+            }
+          }
+          EOF
+          (cd "$RUNNER_TEMP/android-smoke" && gradle --no-daemon -I "$RUNNER_TEMP/resolve.gradle" :hello:resolveAndroidX | tee "$RUNNER_TEMP/deps.log")
+          CP=$(grep '^RESOLVED_DEP=' "$RUNNER_TEMP/deps.log" | sed 's/^RESOLVED_DEP=//' | paste -sd: -)
+          test -n "$CP"
+          mkdir -p dist
+          python3 tools/android/package_aar.py \
+            --arm64 build/android-package-arm64 \
+            --x86-64 build/android-package-x86_64 \
+            --java-classpath "$CP" \
+            --out "dist/lunivect-${VERSION}-android.aar"
+      - name: Smoke-build examples/android-app :hello against packaged AAR and check 16 KB alignment
+        run: |
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
+          rm -rf "$RUNNER_TEMP/android-smoke"
+          cp -R examples/android-app "$RUNNER_TEMP/android-smoke"
+          mkdir -p "$RUNNER_TEMP/android-smoke/libs"
+          cp "dist/lunivect-${VERSION}-android.aar" "$RUNNER_TEMP/android-smoke/libs/lunivect.aar"
+          (cd "$RUNNER_TEMP/android-smoke" && gradle --no-daemon :hello:assembleRelease)
+          python3 tools/android/check_16k_alignment.py "$RUNNER_TEMP/android-smoke/hello/build/outputs/apk/release/hello-release.apk"
+      - name: Upload Android AAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-android-aar
+          path: dist/lunivect-*-android.aar
+          retention-days: 14
+          if-no-files-found: error
+
+  ios-xcframework:
+    name: iOS XCFrameworks + Swift package
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          swift --version
+      - name: Build iOS device and simulator libraries
+        run: |
+          for preset in ios-package-device ios-package-sim-arm64 ios-package-sim-x86_64; do
+            cmake --preset "$preset" -DLNV_WARNINGS_AS_ERRORS=ON
+            cmake --build --preset "$preset"
+          done
+      - name: Package XCFrameworks and create deterministic archive
+        run: |
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
+          python3 tools/ios/make_package.py \
+            --device build/ios-package-device/sdk \
+            --simulator build/ios-package-sim-arm64/sdk \
+            --simulator build/ios-package-sim-x86_64/sdk \
+            --out dist/ios \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
+          python3 tools/ios/check_package.py dist/ios/Lunivect --sizes dist/ios/sizes.txt
+          swift package --package-path dist/ios/Lunivect describe
+          python3 tools/ios/resolve_package.py dist/ios/release
+          python3 - "$VERSION" <<'PY'
+          import os, pathlib, sys, zipfile
+          ver = sys.argv[1]
+          src = pathlib.Path("dist/ios/Lunivect")
+          out = pathlib.Path(f"dist/lunivect-{ver}-ios-xcframework.zip")
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(src.rglob("*")):
+                  if p.is_file():
+                      rel = "Lunivect/" + p.relative_to(src).as_posix()
+                      zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                      zi.compress_type = zipfile.ZIP_DEFLATED
+                      mode = 0o755 if os.access(p, os.X_OK) else 0o644
+                      zi.external_attr = (0o100000 | mode) << 16
+                      zf.writestr(zi, p.read_bytes())
+          print(f"wrote {out} ({out.stat().st_size} bytes)")
+          PY
+      - name: Unpack iOS archive, build HelloC/HelloSwift, check privacy manifests, and run in simulator
+        run: |
+          set -o pipefail
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
+          mkdir -p "$RUNNER_TEMP/ios-smoke"
+          cp -R examples/ios-app "$RUNNER_TEMP/ios-smoke/ios-app"
+          unzip -q "dist/lunivect-${VERSION}-ios-xcframework.zip" -d "$RUNNER_TEMP/ios-smoke/ios-app"
+          for scheme in HelloC HelloSwift; do
+            xcodebuild -project "$RUNNER_TEMP/ios-smoke/ios-app/HelloLunivect.xcodeproj" -scheme "$scheme" \
+              -configuration Debug -derivedDataPath "$RUNNER_TEMP/ios-smoke/build" \
+              -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tail -n 25
+            xcodebuild -project "$RUNNER_TEMP/ios-smoke/ios-app/HelloLunivect.xcodeproj" -scheme "$scheme" \
+              -configuration Release -derivedDataPath "$RUNNER_TEMP/ios-smoke/build" \
+              -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tail -n 25
+            app="$RUNNER_TEMP/ios-smoke/build/Build/Products/Release-iphoneos/$scheme.app"
+            manifests=()
+            while IFS= read -r file; do manifests+=(--manifest "$file"); done < <(find "$app" -name PrivacyInfo.xcprivacy)
+            python3 tools/ios/privacy.py "${manifests[@]}" "$app/$scheme"
+          done
+          eval "export $(python3 tools/ios/simulators.py boot iphone)"
+          for scheme in HelloC HelloSwift; do
+            python3 tools/ios/hello_test.py \
+              --app "$RUNNER_TEMP/ios-smoke/build/Build/Products/Debug-iphonesimulator/$scheme.app" \
+              --out "$RUNNER_TEMP/ios-smoke/$scheme.bmp"
+          done
+      - name: Upload iOS XCFramework archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-ios-xcframework
+          path: |
+            dist/lunivect-*-ios-xcframework.zip
+            dist/ios/sizes.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  amalgamation-and-source:
+    name: Amalgamations and source archive
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libfontconfig-dev
+      - name: Generate and smoke-test amalgamation profiles (core, render2d, ui, full)
+        run: |
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
+          mkdir -p dist stage/amal
+          for p in core render2d ui full; do
+            python3 tools/amalgamate/amalgamate.py --profile "$p" --check-reproducible
+            python3 tools/amalgamate/amalgamate.py --profile "$p" --out stage/amal --commit "${GITHUB_SHA}"
+            python3 - "$VERSION" "$p" <<'PY'
+          import gzip, io, pathlib, sys, tarfile
+          ver, prof = sys.argv[1], sys.argv[2]
+          src = pathlib.Path(f"stage/amal/lunivect-{ver}-{prof}")
+          out = pathlib.Path(f"dist/lunivect-{ver}-amalgamation-{prof}.tar.gz")
+          with out.open("wb") as raw:
+              with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as gz:
+                  with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                      for f in sorted(src.rglob("*")):
+                          if not f.is_file():
+                              continue
+                          data = f.read_bytes()
+                          ti = tarfile.TarInfo(name=f"lunivect-{ver}-{prof}/" + f.relative_to(src).as_posix())
+                          ti.size = len(data)
+                          ti.mtime = 0
+                          ti.uid = 0
+                          ti.gid = 0
+                          ti.uname = ""
+                          ti.gname = ""
+                          ti.mode = 0o644
+                          ti.pax_headers = {}
+                          tf.addfile(ti, io.BytesIO(data))
+          print(f"wrote {out} ({out.stat().st_size} bytes)")
+          PY
+          done
+
+          # Unpack core and render2d amalgamations, compile a consumer program, and run it.
+          cat > "$RUNNER_TEMP/amal_smoke.c" <<'EOF'
+          #include "lunivect.h"
+          #include <stdio.h>
+          int main(void) {
+              LnvContext *ctx = NULL;
+              if (lnv_version() == 0u) return 1;
+              if (lnv_context_create(NULL, &ctx) != LNV_OK) return 2;
+              lnv_context_destroy(ctx);
+              printf("amal ok\n");
+              return 0;
+          }
+          EOF
+          for p in core render2d; do
+            mkdir -p "$RUNNER_TEMP/amal-$p"
+            tar -xzf "dist/lunivect-${VERSION}-amalgamation-${p}.tar.gz" -C "$RUNNER_TEMP/amal-$p"
+            d="$RUNNER_TEMP/amal-$p/lunivect-${VERSION}-${p}"
+            cc -std=c17 -O2 -I"$d" "$d/lunivect.c" "$RUNNER_TEMP/amal_smoke.c" -lpthread -lm -ldl -o "$RUNNER_TEMP/amal_smoke_$p"
+            "$RUNNER_TEMP/amal_smoke_$p"
+          done
+          # Unpack ui and full amalgamations and verify layout + compile of lunivect.c with third_party headers.
+          for p in ui full; do
+            mkdir -p "$RUNNER_TEMP/amal-$p"
+            tar -xzf "dist/lunivect-${VERSION}-amalgamation-${p}.tar.gz" -C "$RUNNER_TEMP/amal-$p"
+            d="$RUNNER_TEMP/amal-$p/lunivect-${VERSION}-${p}"
+            test -f "$d/lunivect.h" && test -f "$d/lunivect.c" && test -f "$d/THIRD_PARTY_NOTICES.txt"
+            extra_inc=()
+            if [ "$p" = "full" ]; then
+              extra_inc+=(-isystem "$d/third_party/miniaudio" -isystem "$d/third_party/speexdsp/include" \
+                -isystem "$d/third_party/speexdsp/libspeexdsp" -isystem "$d/third_party/lnv_speexdsp_compat" \
+                -isystem "$d/third_party/lnv_speexdsp_compat/speex" -isystem "$d/third_party/kissfft")
+            fi
+            cc -std=c17 -O2 -ffp-contract=off -fsyntax-only -I"$d" \
+              -DFT_CONFIG_OPTIONS_H='<lnv_ftoption.h>' -DFT_CONFIG_MODULES_H='<lnv_ftmodule.h>' \
+              -isystem "$d/third_party" -isystem "$d/third_party/wuffs/release/c" \
+              -isystem "$d/third_party/freetype/include" -isystem "$d/third_party/harfbuzz/src" \
+              -isystem "$d/third_party/sheenbidi/Headers" -isystem "$d/third_party/libunibreak/src" \
+              "${extra_inc[@]}" "$d/lunivect.c"
+          done
+      - name: Create deterministic source archive and smoke-build Core tests from it
+        run: |
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
+          git archive --format=tar --prefix="lunivect-${VERSION}/" HEAD | gzip -n -9 > "dist/lunivect-${VERSION}-src.tar.gz"
+          mkdir -p "$RUNNER_TEMP/src-smoke"
+          tar -xzf "dist/lunivect-${VERSION}-src.tar.gz" -C "$RUNNER_TEMP/src-smoke"
+          cmake -S "$RUNNER_TEMP/src-smoke/lunivect-${VERSION}" -B "$RUNNER_TEMP/src-smoke/build" \
+            -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLNV_ENABLE_GPU=OFF -DLNV_ENABLE_PLATFORM=OFF -DLNV_ENABLE_RENDER2D=OFF \
+            -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF \
+            -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_INSPECT=OFF -DLNV_ENABLE_LAYOUT=OFF \
+            -DLNV_ENABLE_APP=OFF -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF \
+            -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF \
+            -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_SVG=OFF \
+            -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_TESTS=ON
+          cmake --build "$RUNNER_TEMP/src-smoke/build" --target lnv_core_tests
+          ctest --test-dir "$RUNNER_TEMP/src-smoke/build" -R '^base$' --output-on-failure
+      - name: Upload amalgamations and source archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-amalgamation-and-source
+          path: |
+            dist/lunivect-*-amalgamation-*.tar.gz
+            dist/lunivect-*-src.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  assemble:
+    name: Assemble bundle and SHA256SUMS.txt
+    needs:
+      - sdk-windows-x64
+      - sdk-windows-arm64
+      - sdk-linux-x64
+      - sdk-macos-arm64
+      - android-aar
+      - ios-xcframework
+      - amalgamation-and-source
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download all built release artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          pattern: release-*
+          path: collected
+      - name: Assemble release directory, SBOM, and SHA256SUMS.txt
+        run: |
+          mkdir -p bundle repro-summary
+          find collected -maxdepth 2 -type f \( -name 'lunivect-*.zip' -o -name 'lunivect-*.tar.gz' -o -name 'lunivect-*.aar' \) -exec cp {} bundle/ \;
+          find collected -type f \( -name 'repro-*.md' -o -name 'repro-*.json' -o -name 'sizes.txt' \) -exec cp {} repro-summary/ \;
+          cp LICENSE TRADEMARK.md THIRD_PARTY_NOTICES.txt bundle/
+          python3 tools/deps/deps.py sbom --modules all --out bundle/SBOM.spdx.json
+          python3 - <<'PY'
+          import hashlib, pathlib
+          b = pathlib.Path("bundle")
+          files = sorted(p for p in b.iterdir() if p.is_file() and p.name != "SHA256SUMS.txt")
+          lines = []
+          md = ["## Release Bundle Inventory", "", "| File | Size (bytes) | SHA-256 |", "|---|---:|---|"]
+          for p in files:
+              raw = p.read_bytes()
+              h = hashlib.sha256(raw).hexdigest()
+              lines.append(f"{h}  {p.name}")
+              md.append(f"| `{p.name}` | {len(raw):,} | `{h}` |")
+          (b / "SHA256SUMS.txt").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+          md.append("")
+          pathlib.Path("repro-summary/inventory.md").write_bytes(("\n".join(md)).encode("utf-8"))
+          print("\n".join(md))
+          PY
+          (cd bundle && sha256sum -c SHA256SUMS.txt)
+          cat repro-summary/inventory.md >> "$GITHUB_STEP_SUMMARY"
+          for r in repro-summary/repro-*.md; do
+            [ -f "$r" ] && cat "$r" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Upload assembled release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-bundle
+          path: |
+            bundle/
+            repro-summary/
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Create draft release and Artifact Attestations
+    needs: [assemble]
+    if: inputs.publish == true
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate release tag input
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "publish=true requires a valid semver tag (e.g. v1.0.0), got: '$TAG'" >&2
+            exit 1
+          fi
+      - name: Download assembled release bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          name: release-bundle
+          path: release-bundle
+      - name: Generate Artifact Attestations
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: |
+            release-bundle/bundle/lunivect-*
+            release-bundle/bundle/SHA256SUMS.txt
+            release-bundle/bundle/SBOM.spdx.json
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Lunivect $TAG" \
+            --notes "Draft release generated by .github/workflows/release.yml. Verify with \`gh attestation verify <file> -R $GITHUB_REPOSITORY\` and \`sha256sum -c SHA256SUMS.txt\`." \
+            release-bundle/bundle/*

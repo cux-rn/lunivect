@@ -2409,6 +2409,11 @@ if(NOT ANDROID AND NOT IOS AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_pack
         add_test(NAME sdk.package.self_test
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
         set_tests_properties(sdk.package.self_test PROPERTIES TIMEOUT 60 LABELS "unit")
+        if(EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_compare_repro.py")
+            add_test(NAME sdk.compare_repro.self_test
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/sdk/test_compare_repro.py")
+            set_tests_properties(sdk.compare_repro.self_test PROPERTIES TIMEOUT 60 LABELS "unit")
+        endif()
     endif()
 endif()
 foreach(t ${LNV_FUZZ_TARGETS})
