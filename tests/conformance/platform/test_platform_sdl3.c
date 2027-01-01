@@ -1572,7 +1572,11 @@ static void test_window_background(void)
     LNV_CHECK_OK(lnv_platform_set_resize_ahead(f.p, false));
     w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_HIDDEN);
     LNV_REQUIRE(w != NULL);
+#  if defined(__APPLE__)
+    LNV_CHECK_OK(lnv_platform_window_set_background(w, teal));            /* what is seen of it: conformance.platform.cocoa.ground */
+#  else
     LNV_CHECK_EQ_INT(lnv_platform_window_set_background(w, teal), LNV_ERR_UNSUPPORTED);   /* KI-301 */
+#  endif
     lnv_platform_window_destroy(w);
 #endif
     LNV_CHECK_EQ_INT(lnv_platform_window_set_background(NULL, teal), LNV_ERR_INVALID_ARGUMENT);

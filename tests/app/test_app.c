@@ -2479,12 +2479,14 @@ static void test_dock_space_floating_window_lifecycle(void)
 
     poll_n(&f, 2);
 
-    /* 1. OOM during native floating window creation rolls back cleanly with zero leaks. */
+    /* 1. OOM during native floating window creation rolls back cleanly with zero leaks. The first round leaves the list of floating
+     * windows, which the DockSpace keeps for the next one; the second leaves nothing more. */
     wd_step_("OOM rollback during float_panel");
-    lnv_tracking_allocator_stats(&tr, &st_before);
-    for (attempt = 0; attempt < 3; ++attempt) {
+    memset(&st_before, 0, sizeof(st_before));
+    for (attempt = 0; attempt < 6; ++attempt) {
         LnvResult fr;
-        lnv_tracking_allocator_fail_after(&tr, attempt);
+        if (attempt == 3) lnv_tracking_allocator_stats(&tr, &st_before);
+        lnv_tracking_allocator_fail_after(&tr, attempt % 3);
         fr = lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(60.0f, 60.0f, 320.0f, 220.0f));
         lnv_tracking_allocator_fail_after(&tr, -1);
         LNV_CHECK_EQ_INT(fr, LNV_ERR_OUT_OF_MEMORY);
