@@ -299,6 +299,20 @@ class CheckRepoTest(unittest.TestCase):
         # Missing corpus -> flagged
         (self.t.root / "tests/fuzz/corpus/beta/seed.bin").unlink()
         self.assertFlags("tests/fuzz/fuzz_beta.c: missing non-empty corpus directory tests/fuzz/corpus/beta/")
+        self.t.write("tests/fuzz/corpus/beta/seed.bin", "b")
+        # Stale run_campaign.py TARGETS -> flagged
+        self.t.write("tools/fuzz/run_campaign.py", "# SPDX-License-Identifier: MIT\nTARGETS = [\n    \"alpha\",\n]\n")
+        self.assertFlags("tools/fuzz/run_campaign.py: fuzz target 'beta' is missing from TARGETS")
+        self.t.write("tools/fuzz/run_campaign.py", "# SPDX-License-Identifier: MIT\nTARGETS = [\n    \"alpha\",\n    \"beta\",\n]\n")
+        self.assertEqual(self.t.errors(), [])
+        # Hardcoded stale count in fuzz-extended.yml -> flagged
+        self.t.write(".github/workflows/fuzz-extended.yml",
+                     "jobs:\n  build:\n    name: Build 27 Linux ASan+UBSan fuzzers\n    steps:\n      - run: import run_campaign as rc; list(rc.TARGETS)\n")
+        self.assertFlags(".github/workflows/fuzz-extended.yml: hardcoded fuzz target count 27 does not match tests/fuzz/ (2)")
+        # Clean fuzz-extended.yml using run_campaign.TARGETS -> passes
+        self.t.write(".github/workflows/fuzz-extended.yml",
+                     "jobs:\n  build:\n    name: Build Linux ASan+UBSan fuzzers\n    steps:\n      - run: import run_campaign as rc; list(rc.TARGETS)\n")
+        self.assertEqual(self.t.errors(), [])
 
     # ---- check 11: RFC-0021 versioned struct size must not compare against sizeof(T) ----------
 
