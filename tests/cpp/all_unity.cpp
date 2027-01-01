@@ -54,6 +54,7 @@
 #include "../../src/platform/drag_out.c"
 #include "../../src/platform/app_menu.c"
 #include "../../src/platform/clipboard_bmp.c"
+#include "../../src/platform/transfer_unix.c"
 #include "../../src/platform/fs_watch.c"
 #include "../../src/platform/folders.c"
 #include "../../src/platform/trash.c"
@@ -75,6 +76,10 @@
 #if defined(LNV_UNITY_SDL3)
 #  include "../../src/platform/backend_sdl3.c"
 #  if defined(__linux__) && !defined(__ANDROID__)
+#    include "../../src/platform/x11_common.c"
+#    include "../../src/platform/clipboard_x11.c"
+#    include "../../src/platform/clipboard_offer_x11.c"
+#    include "../../src/platform/drop_in_x11.c"
 #    include "../../src/platform/drag_out_x11.c"
 #    include "../../src/platform/drag_out_wayland.c"
 #  endif

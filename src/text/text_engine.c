@@ -2,6 +2,9 @@
  * Lunivect Text - engine, font blobs, SFNT metadata/metrics and font collections (RFC-0008).
  * SPDX-License-Identifier: MIT
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1 /* O_CLOEXEC */
+#endif
 #include "text_internal.h"
 
 #include <ft2build.h>
@@ -13,11 +16,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <errno.h>
 #  include <fcntl.h>
 #  include <sys/mman.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
+#  if defined(__APPLE__)
+#    include <TargetConditionals.h>
+#  endif
 #endif
 
 /* ---- Common helpers -------------------------------------------------------------------------- */
@@ -131,32 +146,107 @@ LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, 
     return r;
 }
 
-#if defined(__APPLE__)
 static LnvAtomicU64 g_lnv_text_mapped_;
 
 uint64_t lnv_text_mapped_bytes_(void) { return lnv_atomic_load_u64(&g_lnv_text_mapped_, LNV_ORDER_RELAXED); }
 
-LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob)
+#if defined(_WIN32)
+LnvResult lnv_text_blob_map_file_w_(const LnvAllocator *alloc, const wchar_t *wpath, LnvTextBlob_ **out_blob)
+{
+    HANDLE h, hm;
+    LARGE_INTEGER fsize;
+    void *data;
+    size_t sz, head;
+    LnvResult r;
+
+    *out_blob = NULL;
+    if (wpath == NULL || wpath[0] == L'\0') return LNV_ERR_INVALID_ARGUMENT;
+    h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return LNV_ERR_IO;
+    if (!GetFileSizeEx(h, &fsize) || fsize.QuadPart <= 0) {
+        CloseHandle(h);
+        return LNV_ERR_IO;
+    }
+    if ((uint64_t)fsize.QuadPart > LNV_TEXT_MAX_FONT_BYTES) {
+        CloseHandle(h);
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    sz = (size_t)fsize.QuadPart;
+    hm = CreateFileMappingW(h, NULL, PAGE_READONLY, 0u, 0u, NULL);
+    CloseHandle(h);
+    if (hm == NULL) return LNV_ERR_IO;
+    data = MapViewOfFile(hm, FILE_MAP_READ, 0u, 0u, 0u);
+    CloseHandle(hm);
+    if (data == NULL) return LNV_ERR_IO;
+    /* Hash only the leading table directory / checksums so large CJK TTCs do not fault every page at open. */
+    head = sz < 65536u ? sz : 65536u;
+    r = text_blob_create_common(alloc, (const uint8_t *)data, sz, 0u, 0u, true,
+                                lnv_hash_bytes(data, head, (uint64_t)sz) | 1u, out_blob);
+    if (r != LNV_OK) {
+        (void)UnmapViewOfFile(data);
+        return r;
+    }
+    (*out_blob)->mapped = true;
+    (void)lnv_atomic_fetch_add_u64(&g_lnv_text_mapped_, (uint64_t)sz, LNV_ORDER_RELAXED);
+    return LNV_OK;
+}
+#else
+static bool text_file_can_mmap_(const char *path, const struct stat *st)
+{
+    if (!S_ISREG(st->st_mode)) return false;
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    LNV_UNUSED(path);
+    return true;
+#else
+    if (geteuid() == 0) {
+#if defined(__APPLE__)
+        if (strncmp(path, "/System/", 8u) == 0) return true;
+#endif
+        return (st->st_mode & 0222u) == 0u;
+    }
+    if (st->st_uid == geteuid()) return false;
+    if (access(path, W_OK) == 0) return false;
+    return errno == EACCES || errno == EROFS;
+#endif
+}
+
+LnvResult lnv_text_blob_map_or_read_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob)
 {
     struct stat st;
     void *data;
     size_t head;
     LnvResult r;
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd;
+
     *out_blob = NULL;
+    if (path == NULL || path[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
+#ifdef O_CLOEXEC
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+#else
+    fd = open(path, O_RDONLY);
+    if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
     if (fd < 0) return LNV_ERR_IO;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
         (void)close(fd);
-        return LNV_ERR_IO;
+        return lnv_text_blob_from_file_(alloc, path, out_blob);
     }
     if ((uint64_t)st.st_size > LNV_TEXT_MAX_FONT_BYTES) {
         (void)close(fd);
         return LNV_ERR_LIMIT_EXCEEDED;
     }
+    if (!text_file_can_mmap_(path, &st)) {
+        (void)close(fd);
+        return lnv_text_blob_from_file_(alloc, path, out_blob);
+    }
     data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     (void)close(fd);
-    if (data == MAP_FAILED) return LNV_ERR_IO;
-    /* The beginning of a font has a checksum of each of its tables: enough to tell one from another, without reading 200 MB of emoji. */
+    if (data == MAP_FAILED) {
+        /* Mapping failed: fall back to reading the file into memory without error (KI-2113). */
+        return lnv_text_blob_from_file_(alloc, path, out_blob);
+    }
+    /* Hash only the leading table directory / checksums so large TTCs do not fault every page at open. */
     head = (size_t)st.st_size < 65536u ? (size_t)st.st_size : 65536u;
     r = text_blob_create_common(alloc, (const uint8_t *)data, (size_t)st.st_size, 0u, 0u, true,
                                 lnv_hash_bytes(data, head, (uint64_t)st.st_size) | 1u, out_blob);
@@ -185,12 +275,14 @@ void lnv_text_blob_release_(LnvTextBlob_ *blob)
 
     alloc = blob->alloc;
     if (blob->hb_blob != NULL) hb_blob_destroy(blob->hb_blob);
-#if defined(__APPLE__)
     if (blob->mapped) {
+#if defined(_WIN32)
+        (void)UnmapViewOfFile((LPCVOID)blob->data);
+#else
         (void)munmap((void *)(uintptr_t)blob->data, blob->size);
+#endif
         (void)lnv_atomic_fetch_sub_u64(&g_lnv_text_mapped_, (uint64_t)blob->size, LNV_ORDER_RELAXED);
     }
-#endif
     if (blob->owned && blob->data != NULL && blob->alloc_size > 0u) {
         lnv_free(alloc, (void *)(uintptr_t)blob->data, blob->alloc_size, blob->alloc_align);
     }

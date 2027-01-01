@@ -28,6 +28,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #ifndef PATH_MAX
 #  define PATH_MAX 4096
@@ -46,6 +47,12 @@
                                       IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | \
                                       IN_DELETE_SELF | IN_MOVE_SELF | \
                                       IN_DONT_FOLLOW | IN_EXCL_UNLINK | IN_ONLYDIR)
+#define LNV_FSW_LIN_PARENT_MASK_     (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | \
+                                      IN_DELETE_SELF | IN_MOVE_SELF | \
+                                      IN_DONT_FOLLOW | IN_ONLYDIR | IN_MASK_ADD)
+#define LNV_FSW_LIN_ANC_MASK_        (IN_DELETE_SELF | IN_MOVE_SELF | \
+                                      IN_DONT_FOLLOW | IN_ONLYDIR | IN_MASK_ADD)
+#define LNV_FSW_LIN_RECENT_MOVES_    4u
 #define LNV_FSW_LIN_BUF_BYTES_       (64u * 1024u)
 /* IN_MOVED_TO is queued right after IN_MOVED_FROM by the same system call. */
 #define LNV_FSW_LIN_MOVE_WAIT_NS_    (50ll * LNV_NS_PER_MS)
@@ -63,6 +70,9 @@ typedef struct LnvFswLinDir_ {
     char *name;                          /* "" for the root */
     size_t name_len;
     int wd;                              /* -1 = not watched (yet) */
+    dev_t dev;                           /* stat identity when watched, for mount detection (KI-371) */
+    ino_t ino;
+    bool has_id;
     uint32_t round;                      /* value of LnvFswLinRoot_.round when it was watched */
     uint32_t lost;                       /* round in which a directory in it was found somewhere else */
     uint32_t tried;                      /* value of LnvFswLinRoot_.pass when watching it last failed */
@@ -97,20 +107,43 @@ typedef struct LnvFswLinRoot_ {
     bool move_open;
     bool move_is_dir;
     bool move_known;                     /* the application may know the old name */
+    bool move_after_moved_to;            /* immediately followed an IN_MOVED_TO on the same path (KI-390 #1) */
     uint32_t move_cookie;
     int64_t move_ns;
     LnvFswLinDir_ *move_dir;
     size_t move_len;
     char move_path[LNV_FSW_MAX_PATH_BYTES_ + 1u];
 
-    /* The last rename inside the root, see lnv_fsw_lin_is_exchange_(). The names are hashes. */
-    uint64_t last_from, last_to;
-    bool last_is_dir;
-    bool last_replaced;                  /* there was a directory at the new name */
+    /* Recent renames inside the root, see lnv_fsw_lin_is_exchange_() (KI-390 #2). */
+    struct {
+        uint64_t from;
+        uint64_t to;
+        bool is_dir;
+        bool replaced;                   /* there was a directory at the new name */
+    } recent_moves[LNV_FSW_LIN_RECENT_MOVES_];
+    uint32_t recent_move_count;
+    uint32_t recent_move_next;
+
+    /* Last unpaired IN_MOVED_TO inside the root to catch outside RENAME_EXCHANGE (KI-390 #1). */
+    uint64_t last_moved_to_hash;
+    bool has_last_moved_to;
+
+    /* Root identity and best-effort parent/ancestor watches on lr->fd (KI-371). */
+    dev_t root_dev;
+    ino_t root_ino;
+    bool has_root_id;
+    int parent_wd;                       /* immediate parent (-1 if none or unavailable) */
+    const char *root_base;               /* points into lr->path after last '/' */
+    size_t root_base_len;
+    int *anc_wds;                        /* higher ancestors (not immediate parent) */
+    uint32_t anc_count;
+    uint32_t anc_cap;
 } LnvFswLinRoot_;
 
 typedef struct LnvFswLinState_ {
     int wake_efd;
+    int mountinfo_fd;                    /* /proc/self/mountinfo polled with POLLPRI (KI-371), -1 if unavailable */
+    bool mountinfo_dirty;
     LnvThread *thread;
     bool thread_started;
     uint8_t *buf;                        /* worker only: events, or names while it lists a directory */
@@ -457,6 +490,124 @@ static bool lnv_fsw_lin_same_dir_(const char *a, const char *b)
     return lstat(a, &sa) == 0 && lstat(b, &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
 
+static bool lnv_fsw_lin_root_still_same_(const LnvFswLinRoot_ *lr)
+{
+    struct stat sb;
+    if (!lr->has_root_id) return true;
+    return lstat(lr->path, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+           sb.st_dev == lr->root_dev && sb.st_ino == lr->root_ino;
+}
+
+static bool lnv_fsw_lin_is_anc_wd_(const LnvFswLinRoot_ *lr, int wd)
+{
+    uint32_t i;
+    if (wd < 0) return false;
+    for (i = 0u; i < lr->anc_count; ++i) {
+        if (lr->anc_wds[i] == wd) return true;
+    }
+    return false;
+}
+
+/* Best-effort parent and ancestor watches on lr->fd (KI-371). Failure due to permissions or watch
+ * quota is never an error and falls back silently to watching only the root subtree. */
+static void lnv_fsw_lin_watch_ancestors_(LnvFsWatch *w, LnvFswLinRoot_ *lr)
+{
+    char buf[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    const char *slash;
+    size_t cut;
+    int wd;
+
+    lr->parent_wd = -1;
+    lr->anc_count = 0u;
+    lr->root_base = NULL;
+    lr->root_base_len = 0u;
+    if (lr->fd < 0 || lr->top == NULL || lr->path_len <= 1u) return;
+    if (lr->top->has_id) {
+        lr->root_dev = lr->top->dev;
+        lr->root_ino = lr->top->ino;
+        lr->has_root_id = true;
+    } else {
+        struct stat sb;
+        if (lstat(lr->path, &sb) == 0 && S_ISDIR(sb.st_mode)) {
+            lr->root_dev = sb.st_dev;
+            lr->root_ino = sb.st_ino;
+            lr->has_root_id = true;
+        }
+    }
+    slash = strrchr(lr->path, '/');
+    if (slash == NULL || slash[1] == '\0') return;
+    lr->root_base = slash + 1;
+    lr->root_base_len = strlen(lr->root_base);
+
+    /* Do not consume test watch_quota; simply skip best-effort ancestor watches if quota is already exhausted. */
+    if (lnv_atomic_load_u32(&w->test.watch_quota, LNV_ORDER_RELAXED) == 1u) return;
+
+    cut = (size_t)(slash - lr->path);
+    if (cut == 0u) {
+        buf[0] = '/';
+        buf[1] = '\0';
+    } else {
+        memcpy(buf, lr->path, cut);
+        buf[cut] = '\0';
+    }
+    wd = inotify_add_watch(lr->fd, buf, LNV_FSW_LIN_PARENT_MASK_);
+    if (wd >= 0 && lnv_fsw_lin_find_wd_(lr, wd) == NULL) {
+        lr->parent_wd = wd;
+    }
+
+    while (cut > 0u) {
+        char *prev_slash = strrchr(buf, '/');
+        if (prev_slash == NULL || prev_slash == buf) break; /* "/" itself cannot be renamed or deleted */
+        *prev_slash = '\0';
+        cut = (size_t)(prev_slash - buf);
+        if (lnv_atomic_load_u32(&w->test.watch_quota, LNV_ORDER_RELAXED) == 1u) break;
+        wd = inotify_add_watch(lr->fd, buf, LNV_FSW_LIN_ANC_MASK_);
+        if (wd < 0) continue;
+        if (wd == lr->parent_wd || lnv_fsw_lin_find_wd_(lr, wd) != NULL || lnv_fsw_lin_is_anc_wd_(lr, wd)) continue;
+        if (lr->anc_count == lr->anc_cap) {
+            uint32_t ncap = lr->anc_cap == 0u ? 8u : lr->anc_cap * 2u;
+            int *nw = (int *)lnv_realloc(w->alloc, lr->anc_wds, (size_t)lr->anc_cap * sizeof(int),
+                                         (size_t)ncap * sizeof(int), LNV_ALIGNOF(int));
+            if (nw == NULL) break;
+            lr->anc_wds = nw;
+            lr->anc_cap = ncap;
+        }
+        lr->anc_wds[lr->anc_count++] = wd;
+    }
+}
+
+static size_t lnv_fsw_lin_unescape_mount_(const char *src, size_t len, char *dst, size_t dst_cap)
+{
+    size_t i = 0u, out = 0u;
+    while (i < len && out + 1u < dst_cap) {
+        if (src[i] == '\\' && i + 3u < len &&
+            src[i + 1u] >= '0' && src[i + 1u] <= '7' &&
+            src[i + 2u] >= '0' && src[i + 2u] <= '7' &&
+            src[i + 3u] >= '0' && src[i + 3u] <= '7') {
+            unsigned v = (unsigned)(src[i + 1u] - '0') * 64u +
+                         (unsigned)(src[i + 2u] - '0') * 8u +
+                         (unsigned)(src[i + 3u] - '0');
+            dst[out++] = (char)(unsigned char)v;
+            i += 4u;
+        } else {
+            dst[out++] = src[i++];
+        }
+    }
+    dst[out] = '\0';
+    return out;
+}
+
+static void lnv_fsw_lin_drain_mountinfo_(int fd)
+{
+    char tmp[4096];
+    ssize_t n;
+    if (fd < 0) return;
+    if (lseek(fd, 0, SEEK_SET) < 0) return;
+    do {
+        n = read(fd, tmp, sizeof(tmp));
+    } while (n > 0 || (n < 0 && errno == EINTR));
+}
+
 /* The directory is not where the tree has it (an event about that is still to come, or will never come because it
  * went through a directory that was not watched yet): forget it there. */
 static void lnv_fsw_lin_forget_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_ *d, bool report, int64_t now_ns)
@@ -574,6 +725,8 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
     const bool empty = d->child == NULL;
     LnvFswLinDir_ *known;
     DIR *dir = NULL;
+    struct stat sb;
+    bool got_stat = false;
     int wd, err = 0, read_err = 0;
     bool more = false;
 
@@ -583,12 +736,15 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
     wd = lnv_fsw_lin_add_watch_(w, fd, full);
     if (wd < 0) {
         err = errno;
-    } else if (list) {
-        if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
-        dir = opendir(full);
-        err = dir == NULL ? errno : 0;
-        if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used, &read_err);
-        if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
+    } else {
+        got_stat = (lstat(full, &sb) == 0 && S_ISDIR(sb.st_mode));
+        if (list) {
+            if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
+            dir = opendir(full);
+            err = dir == NULL ? errno : 0;
+            if (dir != NULL) more = lnv_fsw_lin_read_names_(w, dir, full, names, &used, &read_err);
+            if (shared && w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
+        }
     }
     if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {
         if (dir != NULL) closedir(dir);
@@ -614,6 +770,11 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
         return LNV_OK;
     }
     d->wd = wd;
+    if (got_stat) {
+        d->dev = sb.st_dev;
+        d->ino = sb.st_ino;
+        d->has_id = true;
+    }
     d->round = lr->round;
     lr->opened = lr->round;
     if (known == NULL && !lnv_fsw_lin_hash_wd_(w, lr, d)) {
@@ -730,9 +891,16 @@ static void lnv_fsw_lin_clear_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLin
         }
     }
     lr->fd = -1;
+    lr->parent_wd = -1;
+    lr->anc_count = 0u;
+    lr->has_root_id = false;
+    lr->has_last_moved_to = false;
+    lr->recent_move_count = 0u;
+    lr->recent_move_next = 0u;
     if (lr->top != NULL) lnv_fsw_lin_drop_(w, lr, lr->top, true);
     lr->top = NULL;
     lr->move_open = false;
+    lr->move_after_moved_to = false;
     lr->todo_ready = false;
     lr->readable = false;
     lr->reads = 0u;
@@ -741,6 +909,9 @@ static void lnv_fsw_lin_clear_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLin
 static void lnv_fsw_lin_free_root_(LnvFsWatch *w, LnvFswLinRoot_ *lr)
 {
     lnv_fsw_lin_clear_root_(w, lr, NULL);
+    if (lr->anc_wds != NULL) {
+        lnv_free(w->alloc, lr->anc_wds, (size_t)lr->anc_cap * sizeof(int), LNV_ALIGNOF(int));
+    }
     if (lr->buckets != NULL) {
         lnv_free(w->alloc, lr->buckets, (size_t)lr->bucket_count * sizeof(*lr->buckets), LNV_ALIGNOF(LnvFswLinDir_ *));
     }
@@ -794,8 +965,9 @@ static void lnv_fsw_lin_restart_(LnvFsWatch *w, LnvFswLinRoot_ *lr, int64_t now_
 {
     lr->retry_ns = 0;
     lr->skipped = false;
-    lr->last_from = 0u;
-    lr->last_to = 0u;
+    lr->recent_move_count = 0u;
+    lr->recent_move_next = 0u;
+    lr->has_last_moved_to = false;
     if (lnv_fsw_lin_start_root_(w, lr) != LNV_OK) {
         lnv_fsw_lin_clear_root_(w, lr, (LnvFswLinState_ *)w->be);
         lr->retry_ns = now_ns + LNV_FSW_LIN_RETRY_NS_;
@@ -819,17 +991,35 @@ static void lnv_fsw_lin_fail_(LnvFsWatch *w, LnvFswRoot_ *root, LnvResult res, i
 
 /* ==== Process inotify events ================================================================ */
 
-/* The IN_MOVED_FROM stays alone: moved out of the root, or into a directory that is not watched yet. */
-static void lnv_fsw_lin_close_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, int64_t now_ns)
+/* The IN_MOVED_FROM stays alone: moved out of the root, or into a directory that is not watched yet.
+ * Returns false if an outside RENAME_EXCHANGE was detected and the root is rebuilding (KI-390 #1). */
+static bool lnv_fsw_lin_close_move_(LnvFsWatch *w, LnvFswRoot_ *root, LnvFswLinRoot_ *lr, int64_t now_ns)
 {
-    if (!lr->move_open) return;
+    bool after_to;
+    if (!lr->move_open) return true;
     lr->move_open = false;
+    after_to = lr->move_after_moved_to;
+    lr->move_after_moved_to = false;
+    if (after_to) {
+        char full[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+        size_t len = lr->path_len;
+        struct stat sb;
+        memcpy(full, lr->path, len + 1u);
+        if (lnv_fsw_lin_append_name_(full, &len, lr->move_path, lr->move_len) && lstat(full, &sb) == 0) {
+            /* IN_MOVED_TO x followed by unpaired IN_MOVED_FROM x while x still exists on disk:
+             * kernel reported outside RENAME_EXCHANGE in reverse order; rebuild and signal OVERFLOW. */
+            lr->move_dir = NULL;
+            lnv_fsw_lin_rebuild_(w, root, now_ns);
+            return false;
+        }
+    }
     if (lr->move_known) {
         (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, lr->move_is_dir ? 1u : 0u, false,
                                          lr->move_path, lr->move_len, NULL, 0u, now_ns);
     }
     if (lr->move_dir != NULL) lnv_fsw_lin_drop_(w, lr, lr->move_dir, true);
     lr->move_dir = NULL;
+    return true;
 }
 
 /* Something arrived at the name of `d`: is that history, because `d` was listed after it, or will be? If `d` was listed
@@ -862,21 +1052,33 @@ static bool lnv_fsw_lin_arrive_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLinDir_
 }
 
 /* renameat2(RENAME_EXCHANGE), "mv --exchange", comes as two renames, "a to b" and "b to a", as if nothing had happened
- * in the end. They come right after each other, but other programs may change something at the same time, so any other
- * events in between do not count. */
+ * in the end. Keeping a small window of recent renames also catches exchanges separated by an unrelated rename (KI-390 #2). */
 static bool lnv_fsw_lin_is_exchange_(LnvFswLinRoot_ *lr, const LnvFswLinDir_ *there, const char *rel, size_t rel_len)
 {
     const uint64_t from = lnv_hash_bytes(lr->move_path, lr->move_len, 1u), to = lnv_hash_bytes(rel, rel_len, 1u);
-    const bool back = from == lr->last_to && to == lr->last_from;
-    /* Going there and back does not change the type, and a directory cannot replace another one with contents. */
-    const bool certain = lr->last_is_dir != lr->move_is_dir || lr->last_replaced;
+    bool back = false, certain = false;
+    uint32_t i, slot;
     char full[LNV_FSW_MAX_PATH_BYTES_ + 1u];
     size_t len = lr->path_len;
     struct stat sb;
-    lr->last_from = from;
-    lr->last_to = to;
-    lr->last_is_dir = lr->move_is_dir;
-    lr->last_replaced = lr->move_is_dir && there != NULL;
+
+    for (i = 0u; i < lr->recent_move_count; ++i) {
+        if (from == lr->recent_moves[i].to && to == lr->recent_moves[i].from) {
+            back = true;
+            if (lr->recent_moves[i].is_dir != lr->move_is_dir || lr->recent_moves[i].replaced) {
+                certain = true;
+            }
+            break;
+        }
+    }
+    slot = lr->recent_move_next;
+    lr->recent_moves[slot].from = from;
+    lr->recent_moves[slot].to = to;
+    lr->recent_moves[slot].is_dir = lr->move_is_dir;
+    lr->recent_moves[slot].replaced = lr->move_is_dir && there != NULL;
+    lr->recent_move_next = (slot + 1u) % LNV_FSW_LIN_RECENT_MOVES_;
+    if (lr->recent_move_count < LNV_FSW_LIN_RECENT_MOVES_) lr->recent_move_count++;
+
     if (!back || certain) return back;
     /* Otherwise the old name is still in use. If it is not any more, the next events say what became of it. */
     memcpy(full, lr->path, len + 1u);
@@ -894,6 +1096,7 @@ static bool lnv_fsw_lin_finish_move_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFswLi
     bool sure;
 
     lr->move_open = false;
+    lr->move_after_moved_to = false;
     lr->move_dir = NULL;
     if (lnv_fsw_lin_is_exchange_(lr, there, rel, rel_len)) return false;
     /* Not possible on a disk, so the tree would be wrong. Nodes below `d`, or `d` itself, are freed from here on. */
@@ -954,11 +1157,33 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
         lnv_fsw_lin_rebuild_(w, root, now_ns);
         return false;
     }
+    /* Ancestor and immediate-parent watches (KI-371) are handled before subtree move/wd checks. */
+    if (lr->parent_wd >= 0 && ev->wd == lr->parent_wd) {
+        bool check_root = (mask & (IN_MOVE_SELF | IN_DELETE_SELF | IN_UNMOUNT | IN_IGNORED)) != 0u;
+        if (!check_root && (mask & (IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE)) != 0u &&
+            ev->len > 0u && lr->root_base != NULL) {
+            size_t nlen = strnlen(ev->name, (size_t)ev->len);
+            if (nlen == lr->root_base_len && memcmp(ev->name, lr->root_base, nlen) == 0) check_root = true;
+        }
+        if (check_root && !lnv_fsw_lin_root_still_same_(lr)) {
+            lnv_fsw_lin_root_gone_(w, root);
+            return false;
+        }
+        return true;
+    }
+    if (lnv_fsw_lin_is_anc_wd_(lr, ev->wd)) {
+        if ((mask & (IN_MOVE_SELF | IN_DELETE_SELF | IN_UNMOUNT | IN_IGNORED)) != 0u &&
+            !lnv_fsw_lin_root_still_same_(lr)) {
+            lnv_fsw_lin_root_gone_(w, root);
+            return false;
+        }
+        return true;
+    }
     if (lnv_fsw_lin_find_wd_(lr, ev->wd) == NULL) return true;
 
     /* What left its place without arriving anywhere is gone before anything else happens. */
     pair = lr->move_open && (mask & IN_MOVED_TO) != 0u && ev->cookie == lr->move_cookie;
-    if (!pair) lnv_fsw_lin_close_move_(w, lr, now_ns);
+    if (!pair && !lnv_fsw_lin_close_move_(w, root, lr, now_ns)) return false;
     dir = lnv_fsw_lin_find_wd_(lr, ev->wd);
     if (dir == NULL) return true;
 
@@ -993,7 +1218,7 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
     if (!lnv_utf8_validate(ev->name, name_len, NULL) || !lnv_fsw_lin_rel_path_(dir, rel, &rel_len) ||
         !lnv_fsw_lin_append_name_(rel, &rel_len, ev->name, name_len)) {
         lnv_fsw_note_bad_name_(w);
-        if (pair) lnv_fsw_lin_close_move_(w, lr, now_ns); /* to a name that cannot be reported */
+        if (pair && !lnv_fsw_lin_close_move_(w, root, lr, now_ns)) return false; /* to a name that cannot be reported */
         return true;
     }
     hidden = ev->name[0] == '.';
@@ -1002,6 +1227,7 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
     }
 
     if ((mask & IN_MOVED_TO) != 0u && pair) {
+        lr->has_last_moved_to = false;
         ok = lnv_fsw_lin_finish_move_(w, lr, dir, there, ev->name, name_len, rel, rel_len, hidden, now_ns);
     } else if (is_dir == 0u && there != NULL) {
         /* The name is a directory by now, which was listed after this happened. */
@@ -1009,30 +1235,51 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
             lr->move_open = true;
             lr->move_is_dir = false;
             lr->move_known = false;
+            lr->move_after_moved_to = lr->has_last_moved_to &&
+                                      lnv_hash_bytes(rel, rel_len, 1u) == lr->last_moved_to_hash;
+            lr->has_last_moved_to = false;
             lr->move_cookie = ev->cookie;
             lr->move_ns = now_ns;
             lr->move_dir = NULL;
             lr->move_len = rel_len;
             memcpy(lr->move_path, rel, rel_len + 1u);
+        } else {
+            lr->has_last_moved_to = false;
         }
     } else if ((mask & IN_MOVED_FROM) != 0u) {
         lr->move_open = true;
         lr->move_is_dir = is_dir != 0u;
         lr->move_known = true;
+        lr->move_after_moved_to = lr->has_last_moved_to &&
+                                  lnv_hash_bytes(rel, rel_len, 1u) == lr->last_moved_to_hash;
+        lr->has_last_moved_to = false;
         lr->move_cookie = ev->cookie;
         lr->move_ns = now_ns;
         lr->move_dir = there;
         lr->move_len = rel_len;
         memcpy(lr->move_path, rel, rel_len + 1u);
     } else if ((mask & (IN_CREATE | IN_MOVED_TO)) != 0u && is_dir != 0u) {
+        if ((mask & IN_MOVED_TO) != 0u) {
+            lr->last_moved_to_hash = lnv_hash_bytes(rel, rel_len, 1u);
+            lr->has_last_moved_to = true;
+        } else {
+            lr->has_last_moved_to = false;
+        }
         ok = lnv_fsw_lin_arrive_(w, lr, dir, there, ev->name, name_len, rel, rel_len, hidden, now_ns);
     } else if ((mask & IN_DELETE) != 0u) {
+        lr->has_last_moved_to = false;
         (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, is_dir, hidden, rel, rel_len, NULL, 0u,
                                          now_ns);
         if (there != NULL) lnv_fsw_lin_drop_(w, lr, there, true);
     } else {
         /* A file that was moved in may have replaced one, so it is MODIFIED. */
         LnvFsWatchKind kind = 0u;
+        if ((mask & IN_MOVED_TO) != 0u) {
+            lr->last_moved_to_hash = lnv_hash_bytes(rel, rel_len, 1u);
+            lr->has_last_moved_to = true;
+        } else {
+            lr->has_last_moved_to = false;
+        }
         if ((mask & IN_CREATE) != 0u) kind = LNV_FS_WATCH_CREATED;
         else if ((mask & (IN_MOVED_TO | IN_MODIFY | IN_CLOSE_WRITE)) != 0u) kind = LNV_FS_WATCH_MODIFIED;
         else if ((mask & IN_ATTRIB) != 0u) kind = LNV_FS_WATCH_ATTR;
@@ -1051,6 +1298,99 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
 
 /* ==== Worker thread ========================================================================= */
 
+/* Re-reads /proc/self/mountinfo to EOF (clearing POLLPRI) and re-lists any watched directory whose
+ * underlying device/inode changed due to a mount (KI-371). Called unlocked by the worker thread. */
+static void lnv_fsw_lin_check_mountinfo_(LnvFsWatch *w, LnvFswLinState_ *st)
+{
+    char chunk[4096];
+    char line[LNV_FSW_MAX_PATH_BYTES_ + 1024u];
+    size_t line_len = 0u;
+    bool line_overflow = false;
+    ssize_t n;
+    int64_t now_ns = lnv_time_now_ns();
+
+    if (st->mountinfo_fd < 0) return;
+    if (lseek(st->mountinfo_fd, 0, SEEK_SET) < 0) return;
+    for (;;) {
+        size_t ci;
+        n = read(st->mountinfo_fd, chunk, sizeof(chunk));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        for (ci = 0u; ci < (size_t)n; ++ci) {
+            char ch = chunk[ci];
+            if (ch == '\n') {
+                if (!line_overflow && line_len > 0u) {
+                    /* Field 5 (0-indexed field 4) is the mount point path. */
+                    size_t pos = 0u, f = 0u, f_start = 0u, f_end = 0u;
+                    line[line_len] = '\0';
+                    while (pos < line_len && f <= 4u) {
+                        while (pos < line_len && line[pos] == ' ') pos++;
+                        f_start = pos;
+                        while (pos < line_len && line[pos] != ' ') pos++;
+                        f_end = pos;
+                        f++;
+                    }
+                    if (f == 5u && f_end > f_start) {
+                        char mp[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+                        size_t mp_len = lnv_fsw_lin_unescape_mount_(line + f_start, f_end - f_start, mp, sizeof(mp));
+                        if (mp_len > 0u && mp[0] == '/') {
+                            uint32_t ri;
+                            lnv_mutex_lock(&w->mu);
+                            for (ri = 0u; ri < LNV_FS_WATCH_MAX_ROOTS && !w->stopping; ++ri) {
+                                LnvFswRoot_ *root = &w->roots[ri];
+                                LnvFswLinRoot_ *lr = (LnvFswLinRoot_ *)root->be_root;
+                                if (lr == NULL || lr->fd < 0 || lr->top == NULL) continue;
+                                /* The root itself, or a directory above it, which covers the root as well. */
+                                if (mp_len <= lr->path_len && memcmp(mp, lr->path, mp_len) == 0 &&
+                                    (mp_len == lr->path_len || mp_len == 1u || lr->path[mp_len] == '/')) {
+                                    if (!lnv_fsw_lin_root_still_same_(lr)) {
+                                        lnv_fsw_lin_root_gone_(w, root);
+                                    }
+                                    continue;
+                                }
+                                if ((lr->flags & LNV_FS_WATCH_RECURSIVE) == 0u) continue;
+                                if (mp_len > lr->path_len && memcmp(mp, lr->path, lr->path_len) == 0 &&
+                                    (lr->path_len == 1u || mp[lr->path_len] == '/')) {
+                                    const char *rel = mp + (lr->path_len == 1u ? 1u : lr->path_len + 1u);
+                                    size_t rel_len = strlen(rel);
+                                    LnvFswLinDir_ *d = lr->top;
+                                    const char *p = rel;
+                                    while (d != NULL && *p != '\0') {
+                                        const char *sl = strchr(p, '/');
+                                        size_t seg = sl != NULL ? (size_t)(sl - p) : strlen(p);
+                                        if (seg > 0u) d = lnv_fsw_lin_find_child_(d, p, seg);
+                                        p = sl != NULL ? sl + 1 : p + seg;
+                                    }
+                                    if (d != NULL && d != lr->top && d->has_id) {
+                                        struct stat sb;
+                                        if (lstat(mp, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+                                            (sb.st_dev != d->dev || sb.st_ino != d->ino)) {
+                                            (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, 1u, false,
+                                                                             rel, rel_len, NULL, 0u, now_ns);
+                                            lnv_fsw_lin_drop_(w, lr, d, false);
+                                            lnv_fsw_lin_unwatch_(lr, d);
+                                            d->has_id = false;
+                                            d->announce = true;
+                                            d->tried = lr->pass - 1u;
+                                            lnv_fsw_lin_todo_add_(lr, d);
+                                        }
+                                    }
+                                }
+                            }
+                            lnv_mutex_unlock(&w->mu);
+                        }
+                    }
+                }
+                line_len = 0u;
+                line_overflow = false;
+            } else if (!line_overflow) {
+                if (line_len + 1u < sizeof(line)) line[line_len++] = ch;
+                else line_overflow = true;
+            }
+        }
+    }
+}
+
 /* One step for one root: a read, a directory to be listed, or nothing to do. */
 static bool lnv_fsw_lin_step_(LnvFsWatch *w, LnvFswLinState_ *st, LnvFswRoot_ *root)
 {
@@ -1062,7 +1402,9 @@ static bool lnv_fsw_lin_step_(LnvFsWatch *w, LnvFswLinState_ *st, LnvFswRoot_ *r
         lnv_fsw_lin_restart_(w, lr, now_ns);
         return lr->retry_ns == 0;
     }
-    if (lr->move_open && now_ns - lr->move_ns >= LNV_FSW_LIN_MOVE_WAIT_NS_) lnv_fsw_lin_close_move_(w, lr, now_ns);
+    if (lr->move_open && now_ns - lr->move_ns >= LNV_FSW_LIN_MOVE_WAIT_NS_) {
+        if (!lnv_fsw_lin_close_move_(w, root, lr, now_ns)) return false;
+    }
 
     if (lr->readable && lr->reads < LNV_FSW_LIN_MAX_READS_) {
         ssize_t got = read(lr->fd, st->buf, LNV_FSW_LIN_BUF_BYTES_);
@@ -1073,6 +1415,11 @@ static bool lnv_fsw_lin_step_(LnvFsWatch *w, LnvFswLinState_ *st, LnvFswRoot_ *r
             lr->readable = false;
             lr->reads = 0u;
             lr->round++;
+            if (!lr->move_open) {
+                lr->has_last_moved_to = false;
+                lr->recent_move_count = 0u;
+                lr->recent_move_next = 0u;
+            }
             return true;
         }
         lr->reads++;
@@ -1098,6 +1445,11 @@ static bool lnv_fsw_lin_step_(LnvFsWatch *w, LnvFswLinState_ *st, LnvFswRoot_ *r
             lr->reads = 0u;
             if (lr->rebuilding) {
                 lr->rebuilding = false;
+                lnv_fsw_lin_watch_ancestors_(w, lr);
+                if (!lnv_fsw_lin_root_still_same_(lr)) {
+                    lnv_fsw_lin_root_gone_(w, root);
+                    return false;
+                }
                 lnv_fsw_mark_overflow_locked_(w, root->id);
             }
         }
@@ -1114,8 +1466,8 @@ static void lnv_fsw_lin_worker_(void *user)
 {
     LnvFsWatch *w = (LnvFsWatch *)user;
     LnvFswLinState_ *st = (LnvFswLinState_ *)w->be;
-    struct pollfd pfds[LNV_FS_WATCH_MAX_ROOTS + 1u];
-    LnvFsWatchId ids[LNV_FS_WATCH_MAX_ROOTS + 1u];
+    struct pollfd pfds[LNV_FS_WATCH_MAX_ROOTS + 2u];
+    LnvFsWatchId ids[LNV_FS_WATCH_MAX_ROOTS + 2u];
 
     for (;;) {
         int closing[LNV_FSW_LIN_MAX_CLOSING_];
@@ -1123,9 +1475,15 @@ static void lnv_fsw_lin_worker_(void *user)
         LnvFswLinRoot_ *dead;
         uint32_t i, seq = 0u;
         nfds_t n = 1u;
+        int mi_slot = -1;
         int64_t now_ns, wait_ns;
         int timeout_ms, pr;
         bool wake, barrier, wait_for_move = false;
+
+        if (st->mountinfo_dirty) {
+            st->mountinfo_dirty = false;
+            lnv_fsw_lin_check_mountinfo_(w, st);
+        }
 
         lnv_mutex_lock(&w->mu);
         barrier = lnv_fsw_barrier_wanted_locked_(w, &seq);
@@ -1151,6 +1509,15 @@ static void lnv_fsw_lin_worker_(void *user)
         pfds[0].fd = st->wake_efd;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
+        ids[0] = 0u;
+        if (st->mountinfo_fd >= 0) {
+            mi_slot = (int)n;
+            pfds[n].fd = st->mountinfo_fd;
+            pfds[n].events = POLLPRI;
+            pfds[n].revents = 0;
+            ids[n] = 0u;
+            n++;
+        }
         for (i = 0; i < LNV_FS_WATCH_MAX_ROOTS; ++i) {
             const LnvFswLinRoot_ *lr = (const LnvFswLinRoot_ *)w->roots[i].be_root;
             int64_t left = -1;
@@ -1199,9 +1566,14 @@ static void lnv_fsw_lin_worker_(void *user)
         (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
         if (pr <= 0) continue;
         if ((pfds[0].revents & POLLIN) != 0) lnv_fsw_lin_drain_efd_(st->wake_efd);
+        if (mi_slot >= 0 && (pfds[mi_slot].revents & (POLLPRI | POLLERR)) != 0) {
+            st->mountinfo_dirty = true;
+        }
         lnv_mutex_lock(&w->mu);
         for (i = 1u; i < (uint32_t)n; ++i) {
-            LnvFswRoot_ *root = lnv_fsw_find_root_locked_(w, ids[i]);
+            LnvFswRoot_ *root;
+            if (ids[i] == 0u) continue;
+            root = lnv_fsw_find_root_locked_(w, ids[i]);
             if (pfds[i].revents != 0 && root != NULL && root->be_root != NULL) {
                 ((LnvFswLinRoot_ *)root->be_root)->readable = true;
             }
@@ -1224,6 +1596,7 @@ LnvResult lnv_fsw_be_init_(LnvFsWatch *w)
     if (st == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(st, 0, sizeof(*st));
     st->wake_efd = -1;
+    st->mountinfo_fd = -1;
     w->be = st;
     w->has_renames = true;
     return LNV_OK;
@@ -1247,6 +1620,7 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
         st->dead = next;
     }
     if (st->buf != NULL) lnv_free(w->alloc, st->buf, LNV_FSW_LIN_BUF_BYTES_, 8u);
+    if (st->mountinfo_fd >= 0) close(st->mountinfo_fd);
     if (st->wake_efd >= 0) close(st->wake_efd);
     lnv_free(w->alloc, st, sizeof(LnvFswLinState_), LNV_ALIGNOF(LnvFswLinState_));
     w->be = NULL;
@@ -1303,6 +1677,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     if (lr == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(lr, 0, sizeof(*lr));
     lr->fd = -1;
+    lr->parent_wd = -1;
     lr->id = root->id;
     lr->flags = root->flags;
     lr->path = root->canon_path;
@@ -1314,7 +1689,15 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     res = names != NULL ? lnv_fsw_lin_start_root_(w, lr) : LNV_ERR_OUT_OF_MEMORY;
     while (res == LNV_OK && !done) res = lnv_fsw_lin_open_next_(w, lr, false, false, names, 0, &done);
     if (names != NULL) lnv_free(w->alloc, names, LNV_FSW_LIN_BUF_BYTES_, 8u);
+    if (res == LNV_OK) {
+        lnv_fsw_lin_watch_ancestors_(w, lr);
+        if (!lnv_fsw_lin_root_still_same_(lr)) res = LNV_ERR_NOT_FOUND;
+    }
     if (res == LNV_OK && !st->thread_started) {
+        if (st->mountinfo_fd < 0) {
+            st->mountinfo_fd = open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+            if (st->mountinfo_fd >= 0) lnv_fsw_lin_drain_mountinfo_(st->mountinfo_fd);
+        }
         res = lnv_thread_create(w->alloc, lnv_fsw_lin_worker_, w, "lnv-fs-watch", &st->thread);
         if (res == LNV_OK) st->thread_started = true;
     }

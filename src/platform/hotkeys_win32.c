@@ -20,7 +20,7 @@
 #include <string.h>
 
 /* The virtual key: for a character the one that types it with the layout of now, with Shift or not. */
-uint32_t lnv_win32_hotkey_code_(LnvKey key)
+uint32_t lnv_win32_hotkey_code_(LnvKey key, LnvKeyMods mods)
 {
     /* From Print Screen (scancode 70) to the menu key (101). VK_RETURN is also the Enter of the main block, so that of the
      * keypad (88) cannot be told apart, and 100 is the key next to the left Shift, whose place no layout says. */
@@ -32,7 +32,12 @@ uint32_t lnv_win32_hotkey_code_(LnvKey key)
         const uint32_t scancode = key & ~LNV_KEY_SCANCODE_MASK;
         if (scancode >= LNV_SCANCODE_F1 && scancode <= LNV_SCANCODE_F12) return VK_F1 + (scancode - LNV_SCANCODE_F1);
         if (scancode >= 104u && scancode <= 115u) return VK_F13 + (scancode - 104u);
-        return scancode >= 70u && scancode < 70u + LNV_ARRAY_COUNT(others) ? others[scancode - 70u] : 0u;
+        if (scancode >= 70u && scancode < 70u + LNV_ARRAY_COUNT(others)) {
+            const uint32_t vk = others[scancode - 70u];
+            /* Windows reports Ctrl+Pause as VK_CANCEL rather than VK_PAUSE (KI-2129). */
+            return vk == VK_PAUSE && (mods & LNV_MOD_CTRL) != 0u ? VK_CANCEL : vk;
+        }
+        return 0u;
     }
     switch (key) {
     case LNV_KEY_RETURN: return VK_RETURN;
@@ -68,10 +73,10 @@ static LRESULT CALLBACK lnv_win32_hotkeys_proc_(HWND window, UINT message, WPARA
     return DefWindowProcW(window, message, wp, lp);
 }
 
-static uint32_t lnv_win32_hotkeys_code_(void *state, LnvKey key)
+static uint32_t lnv_win32_hotkeys_code_(void *state, LnvKey key, LnvKeyMods mods)
 {
     LNV_UNUSED(state);
-    return lnv_win32_hotkey_code_(key);
+    return lnv_win32_hotkey_code_(key, mods);
 }
 
 static LnvResult lnv_win32_hotkeys_add_(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods)

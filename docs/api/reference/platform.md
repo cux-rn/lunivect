@@ -238,13 +238,15 @@ Differences between the systems:
   - Windows: that the watched folder itself was renamed or moved is only noticed when something changes inside it.
     While a folder is watched, the folders above it cannot be renamed. The hidden attribute only counts for the
     entry that has it, not for what is below; names that start with a dot hide everything below on all systems.
-  - Linux: every directory needs one inotify watch, every root one inotify instance (fs.inotify.max_user_watches
-    and max_user_instances). If the watches run out while watching, OVERFLOW is reported and what is new in the
-    directories without a watch is not. Changes on network file systems made by other computers are not reported.
-  - Linux says nothing in three cases, so the list does not fit any more until the root is removed and added again
-    (KI-371): a folder above the root is renamed (there is no ROOT_GONE); the root is deleted while a program has it
-    open, a terminal for example (ROOT_GONE comes when that program closes it); a volume is mounted on a directory
-    in the root while it is watched.
+  - Linux: every directory needs one inotify watch (plus best-effort watches on ancestor directories so renaming an
+    ancestor or deleting the root while held open reports ROOT_GONE), and every root needs one inotify instance
+    (fs.inotify.max_user_watches and max_user_instances). If the watches run out while watching, OVERFLOW is
+    reported and what is new in the directories without a watch is not; if an ancestor watch cannot be added
+    (permissions or watch limit), add() still succeeds without ancestor detection. Changes on network file systems
+    made by other computers are not reported.
+  - Linux monitors /proc/self/mountinfo (POLLPRI) when readable so mounting a volume onto a watched subdirectory
+    re-lists and watches the mounted volume; if /proc/self/mountinfo is unavailable, new mounts inside the root are
+    not reported until re-added.
   - Names that are not valid UTF-8 (Windows: not valid UTF-16), and paths longer than 4096 bytes, are not
     reported. This is logged once per watcher.
 
@@ -2164,12 +2166,13 @@ LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const 
 Put content on the clipboard that is made when somebody pastes it (RFC-0040 §7). Replaces the clipboard. Pasting can come
 minutes later: what `offer->user` points to has to be the content of the moment of copying, not data that is still edited.
 
-On Windows `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event / _wait_event or any
-other call that talks to Windows; that program waits for up to 30 s. While it runs, the functions of the clipboard and
-lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect afterwards. If it fails, that program
-gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody can ask any more: another program has
-copied something, the clipboard was set or cleared here, everything has been made, or the platform was destroyed;
-lnv_platform_destroy first makes what has not been asked for, as lnv_platform_clipboard_flush does. `offer->make_files` runs after
+On Windows and Linux X11 `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event /
+_wait_event (and on Windows any other call that talks to Windows); on Windows that program waits for up to 30 s. While it runs,
+the functions of the clipboard and lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect
+afterwards. If it fails, that program gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody
+can ask any more: another program has copied something, the clipboard was set or cleared here, everything has been made, or the
+platform was destroyed; lnv_platform_destroy first makes what has not been asked for (on X11 via SAVE_TARGETS for up to ~1 s
+when a CLIPBOARD_MANAGER is running; without a manager, X11 clipboard content is lost on exit). `offer->make_files` runs after
 `provide` when files are pasted; if it fails, that offer has no files any more.
 
 Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
@@ -2196,8 +2199,9 @@ Make all content of the offer on the clipboard now, so that it stays when the pr
 to somebody else. Types that fail, or pass 64 MiB together, are gone when the program ends; the others stay.
 lnv_platform_destroy does the same, so this is for programs that end in another way, or that want to have it behind them.
 @thread platform-thread (blocks while the content is made)
-@return LNV_OK, LNV_ERR_UNSUPPORTED (Linux: on Wayland nothing can keep the content, and on X11 it is not implemented yet to
-        hand it to a clipboard manager), LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+@return LNV_OK, LNV_ERR_UNSUPPORTED (Linux: on Wayland nothing can keep the content; on X11 no CLIPBOARD_MANAGER is running,
+        so the clipboard content will be lost when the program exits), LNV_ERR_TIMEOUT (X11 clipboard manager did not finish
+        SAVE_TARGETS in time), LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO,
         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
 @ownership None.
 @stability experimental
@@ -2225,7 +2229,8 @@ LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const
 Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
 lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
 destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
-Windows and iOS read on another thread; elsewhere the content is read inside that later call, which can take as long as
+Windows and iOS read on another thread, and Linux X11 reads asynchronously over X11 selection/INCR events (5 s idle timeout,
+without taking CLIPBOARD ownership); elsewhere the content is read inside that later call, which can take as long as
 lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
 paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
 @thread platform-thread
@@ -2441,14 +2446,17 @@ with one exception for drags of this platform, see below.
 With lnv_app_enable_drag_drop, App has set its own function. Do not replace it: a drag that is over a window then never leaves it for
 the control that it comes from, and LnvDataOffer.make_files is not called when the files are dropped into another program.
 
-On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. If you answer
-LNV_DRAG_ACTION_MOVE for files of another program, you move them yourself, now or later: that program is told not to delete them.
+On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. On Linux X11 the
+content is fetched asynchronously via XdndSelection (including INCR) without blocking the event loop, and external file drags
+never allow LNV_DRAG_ACTION_MOVE (only COPY and LINK) so an external file manager does not delete source files before the
+application copies them. If you answer LNV_DRAG_ACTION_MOVE for files of another program on Windows, you move them yourself, now
+or later: that program is told not to delete them.
 A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
-own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. Windows is told one of `allowed`
-then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and the cursor is a plain arrow, without the sign for copying;
+own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. The OS is told one of `allowed`
+then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and on Windows the cursor is a plain arrow, without the sign for copying;
 `remove_source` is false there, and `fn` has to say itself that it has moved it.
 @thread platform-thread
-@return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
+@return LNV_OK, LNV_ERR_UNSUPPORTED (Wayland, macOS, mobile, and the host backend: nothing is written to the log, the
         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
         LNV_ERR_WRONG_THREAD. After an error everything is as before.
 @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.

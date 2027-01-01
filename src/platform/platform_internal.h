@@ -443,6 +443,12 @@ struct LnvPlatform {
     void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
     const LnvWin32DragForTest_ *win32_drag_for_test;   /* NULL: the real ones */
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    void *x11_clip;                    /* lazy native X11 CLIPBOARD state (clipboard_x11.c) */
+    void (*drop_in_pump)(LnvPlatform *p);
+    void (*drop_in_end)(LnvPlatform *p);
+    bool (*drop_in_busy)(const LnvPlatform *p);
+#endif
 };
 
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
@@ -597,6 +603,7 @@ void lnv_si_clear_attached_platform_(LnvSingleInstance *inst, LnvPlatform *p);
 LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id, uint32_t uid,
                                              size_t sun_path_cap, char *out_path, size_t out_cap);
 bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap);
+void lnv_si_set_destroy_delay_for_test_(uint32_t delay_ms);
 /* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
 bool lnv_platform_mime_is_plain_utf8_(const char *canon);
@@ -926,7 +933,7 @@ void lnv_x11_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 /* Internal test hooks for Xvfb XDND v5 verification. */
 void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p);
 void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab);
-unsigned long lnv_x11_drag_owner_window_for_test_(void *state);
+unsigned long lnv_x11_drag_owner_window_(const void *state);
 void lnv_x11_drag_dispatch_motion_for_test_(void *state, int root_x, int root_y, unsigned long ev_time);
 void lnv_x11_drag_dispatch_release_for_test_(void *state, unsigned long ev_time);
 void lnv_x11_drag_dispatch_release_button_for_test_(void *state, unsigned int button, unsigned long ev_time);

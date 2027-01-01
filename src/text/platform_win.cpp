@@ -31,6 +31,8 @@ static const IID k_iid_dwrite_factory2 = {
 static const IID k_iid_dwrite_font_face5 = {
     0x98eff3a5u, 0xb667u, 0x479au, {0xb1u, 0x45u, 0xe2u, 0xfau, 0x5bu, 0x9fu, 0xdcu, 0x29u}};
 #endif
+static const IID k_iid_dwrite_local_loader = {
+    0xb2d9f3ecu, 0xc9feu, 0x4a11u, {0xa2u, 0xecu, 0xd8u, 0x62u, 0x08u, 0xf7u, 0xc0u, 0xa2u}};
 static const IID k_iid_dwrite_text_analysis_source = {
     0x688e1a58u, 0x5094u, 0x47c8u, {0xadu, 0xc8u, 0xfbu, 0xceu, 0xa6u, 0x0au, 0xe9u, 0x2bu}};
 static const IID k_iid_dwrite_text_analysis_sink = {
@@ -289,6 +291,49 @@ static void dw_extract_axis_values(const LnvTextPlat_ *plat, const LnvAllocator 
 }
 #endif
 
+/* Only map fonts inside %WINDIR%\Fonts on Windows: mapping a writable per-user font causes
+ * CreateFileW(CREATE_ALWAYS) updates to fail with ERROR_USER_MAPPED_FILE (1224) and allows
+ * live in-place mutation under FreeType/HarfBuzz (KI-2113). */
+static bool dw_is_in_windows_fonts_(const wchar_t *wpath)
+{
+    wchar_t win_dir[512];
+    UINT n = GetWindowsDirectoryW(win_dir, 512u);
+    if (n == 0u || n >= 500u || wpath == nullptr) return false;
+    if (wpath[0] == L'\\' && wpath[1] == L'\\' && wpath[2] == L'?' && wpath[3] == L'\\') {
+        wpath += 4;
+    }
+    static const wchar_t k_suffix[] = L"\\Fonts\\";
+    size_t wlen = static_cast<size_t>(n);
+    if (wlen > 0u && (win_dir[wlen - 1u] == L'\\' || win_dir[wlen - 1u] == L'/')) wlen--;
+    size_t pos = 0u;
+    for (size_t i = 0u; i < wlen; ++i, ++pos) {
+        wchar_t a = win_dir[i], b = wpath[pos];
+        if (b == L'\0') return false;
+        if (a == L'/') a = L'\\';
+        if (b == L'/') b = L'\\';
+        if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a + (L'a' - L'A'));
+        if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b + (L'a' - L'A'));
+        if (a != b) return false;
+    }
+    for (size_t i = 0u; k_suffix[i] != L'\0'; ++i, ++pos) {
+        wchar_t a = k_suffix[i], b = wpath[pos];
+        if (b == L'\0') return false;
+        if (b == L'/') b = L'\\';
+        if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a + (L'a' - L'A'));
+        if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b + (L'a' - L'A'));
+        if (a != b) return false;
+    }
+    if (wpath[pos] == L'\0') return false;
+    for (const wchar_t *p = wpath + pos; *p != L'\0'; ++p) {
+        if (p[0] == L'.' && p[1] == L'.' &&
+            (p == wpath + pos || p[-1] == L'\\' || p[-1] == L'/') &&
+            (p[2] == L'\0' || p[2] == L'\\' || p[2] == L'/')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
                                                 LnvTextBlob_ **out_blob, uint32_t *out_face_index,
                                                 char *out_family, size_t family_cap,
@@ -353,7 +398,24 @@ static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAll
         IDWriteFontFileLoader *loader = nullptr;
         IDWriteFontFileStream *stream = nullptr;
         if (SUCCEEDED(dw_file->GetLoader(&loader)) && loader != nullptr) {
-            if (SUCCEEDED(loader->CreateStreamFromKey(ref_key, ref_key_size, &stream)) && stream != nullptr) {
+            IDWriteLocalFontFileLoader *local_loader = nullptr;
+            if (SUCCEEDED(loader->QueryInterface(k_iid_dwrite_local_loader, reinterpret_cast<void **>(&local_loader))) &&
+                local_loader != nullptr) {
+                UINT32 path_len = 0u;
+                if (SUCCEEDED(local_loader->GetFilePathLengthFromKey(ref_key, ref_key_size, &path_len)) &&
+                    path_len > 0u && path_len < 1024u) {
+                    wchar_t wpath[1024];
+                    if (SUCCEEDED(local_loader->GetFilePathFromKey(ref_key, ref_key_size, wpath, path_len + 1u)) &&
+                        dw_is_in_windows_fonts_(wpath)) {
+                        if (lnv_text_blob_map_file_w_(alloc, wpath, &blob) != LNV_OK) {
+                            blob = nullptr; /* fall back to stream copy below without error */
+                        }
+                    }
+                }
+                local_loader->Release();
+            }
+            if (blob == nullptr && SUCCEEDED(loader->CreateStreamFromKey(ref_key, ref_key_size, &stream)) &&
+                stream != nullptr) {
                 UINT64 fsize = 0u;
                 if (SUCCEEDED(stream->GetFileSize(&fsize)) && fsize > 0u && fsize <= LNV_TEXT_MAX_FONT_BYTES) {
                     const void *frag = nullptr;

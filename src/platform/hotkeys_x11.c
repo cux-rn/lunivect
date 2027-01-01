@@ -125,7 +125,7 @@ static unsigned long lnv_x11_hotkeys_keysym_(LnvKey key)
 }
 
 /* 0 is AnyKey for XGrabKey: a key that is not there must never get to it. */
-static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
+static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key, LnvKeyMods mods)
 {
     /* The keycodes of the main block, by scancode from A (4) to / (56). They are the same on all PC keyboards. */
     static const uint8_t main_block[53] = {
@@ -134,6 +134,7 @@ static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
     };
     const LnvX11Hotkeys_ *const h = (const LnvX11Hotkeys_ *)state;
     const unsigned long keysym = lnv_x11_hotkeys_keysym_(key);
+    LNV_UNUSED(mods);
     /* A character: SDL knows on which key the layout of now has it. XKeysymToKeycode takes the first layout that the user has set
      * up, also while another one is in use, and knows many letters only by older numbers than Unicode. */
     if ((key & LNV_KEY_SCANCODE_MASK) == 0u && h->api.keysym_to_keycode(h->dpy, 0xFF0Dul) == 36 && h->api.keysym_to_keycode(h->dpy, ' ') == 65) {

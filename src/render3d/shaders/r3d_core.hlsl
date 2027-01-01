@@ -623,10 +623,24 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
     float metallic = saturate(mat_mr_params.x * mr_sample.b);
     float roughness = clamp(mat_mr_params.y * mr_sample.g, 0.045, 1.0);
 
-    float3 geom_n = normalize(i.world_normal);
-    if (!is_front_face && mat_flags.w > 0.5)
+    float3 to_cam = camera_pos_time.xyz - i.world_pos;
+    float v_len2 = dot(to_cam, to_cam);
+    float3 V = (v_len2 > 1e-12) ? (to_cam * rsqrt(v_len2)) : float3(0.0, 0.0, 1.0);
+
+    /* Guard degenerate interpolated normals (e.g. opposite vertex normals, KI-376) so normalize(0) never makes NaN. */
+    float n_len2 = dot(i.world_normal, i.world_normal);
+    float3 geom_n;
+    if (n_len2 > 1e-12)
     {
-        geom_n = -geom_n;
+        geom_n = i.world_normal * rsqrt(n_len2);
+        if (!is_front_face && mat_flags.w > 0.5)
+        {
+            geom_n = -geom_n;
+        }
+    }
+    else
+    {
+        geom_n = V;
     }
     float3 N = geom_n;
     if (mat_flags.z > 0.5)
@@ -647,7 +661,6 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
         }
     }
 
-    float3 V = normalize(camera_pos_time.xyz - i.world_pos);
     float shadow_vis = 1.0;
     int shadow_li = (int)floor(csm_params1.x + 0.5);
     if (shadow_li >= 0 && mat_uv_select1.y > 0.5)

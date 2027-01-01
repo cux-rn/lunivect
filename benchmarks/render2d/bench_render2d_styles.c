@@ -31,7 +31,7 @@
 #define PATH_PIECES 6000u
 #define MAX_WIRES 10000u
 
-enum { LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES, TEXT };
+enum { CHART, LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES, TEXT };
 
 typedef struct Scene {
     const char *name;
@@ -43,6 +43,10 @@ typedef struct Scene {
 
 /* `lines`: 1000 of them, 240 long. Variants: 1 = dashes, 2 = dashes that march, 3 = dots, 4 = a function of before this task. */
 static const Scene g_scenes[] = {
+    {"chart_spiky_solid", CHART, 0, 0u, "chart_spiky_solid"},
+    {"chart_spiky_dashed", CHART, 1, 0u, "chart_spiky_solid"},
+    {"chart_smooth_dashed", CHART, 11, 0u, "chart_spiky_solid"},
+    {"chart_dense_dashed", CHART, 21, 0u, "chart_spiky_solid"},
     {"lines_solid", LINES, 0, 0u, "lines_solid"},
     {"lines_solid_old", LINES, 4, 0u, "lines_solid"},
     {"lines_dashed", LINES, 1, 0u, "lines_solid"},
@@ -275,6 +279,33 @@ static void draw_text(LnvCanvas *c, const Scene *s)
 }
 #endif
 
+/* Ten lines of a chart, 200 values each. Tens of the variant: 0 = values that jump, 9 apart, 1 = a smooth curve, 2 = values
+ * that jump, 3 apart (KI-2220: a line that crosses itself this often costs the most when it is cut into outlines). */
+static void draw_charts(LnvCanvas *c, const Scene *s, const Bench *b)
+{
+    LnvVec2 pts[200];
+    Scene t = *s;
+    LnvCanvasPaint paint = make_paint(b, LNV_PAINT_SOLID, lnv_color8(30u, 40u, 60u, 255u));
+    const int shape = s->variant / 10, n = (int)(sizeof(pts) / sizeof(pts[0]));
+    const float step = shape == 2 ? 3.0f : 9.0f;
+    uint32_t seed = 7u;
+    LnvCanvasStroke k;
+    int i, j;
+    t.variant = s->variant % 10;
+    k = make_stroke(b, &t, 2.0f);
+    for (i = 0; i < 10; ++i) {
+        LnvCanvasShape sh;
+        for (j = 0; j < n; ++j) {
+            float y;
+            seed = seed * 1664525u + 1013904223u;
+            y = shape == 1 ? 40.0f * sinf((float)j * 0.1f) : (float)(seed >> 24) * 0.35f;
+            pts[j] = lnv_vec2(30.0f + step * (float)j, 20.0f + 100.0f * (float)i + y);
+        }
+        sh = lnv_canvas_shape_polyline(pts, (uint32_t)n, false);
+        lnv_canvas_stroke_shape(c, &sh, &k, &paint);
+    }
+}
+
 static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
 {
     LnvPaint ink = lnv_paint_solid(lnv_color8(30u, 40u, 60u, 255u));
@@ -285,6 +316,10 @@ static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
     int i;
     if (s->kind == WIRES) {
         draw_wires(c, s);
+        return;
+    }
+    if (s->kind == CHART) {
+        draw_charts(c, s, b);
         return;
     }
     switch (s->kind) {
