@@ -4785,10 +4785,11 @@ static void lnv_wdd_draw_(LnvUi *ui, LnvNode dock, const LnvUiGuideAt_ *at, LnvV
     }
 }
 
-/* In front of the tab `to`, as the user sees them. What is pinned and what is not do not mix, so the order of the others stays. */
+/* In front of the tab `to`, as the user sees them. What is pinned and what is not do not mix, so the order of the others stays. Who calls
+ * says which one is active then. */
 static void lnv_wdd_reorder_(LnvUiDockSpaceState_ *st, LnvDockTreeNode_ *g, uint32_t up, uint32_t to)
 {
-    const uint32_t active = g->panel_slots[g->active_tab], from = lnv_wds_vis_to_tab_(st, g, up), slot = g->panel_slots[from];
+    const uint32_t from = lnv_wds_vis_to_tab_(st, g, up), slot = g->panel_slots[from];
     uint32_t at = to < g->panel_count && lnv_wds_panel_is_pinned_(st, g->panel_slots[lnv_wds_vis_to_tab_(st, g, to)]) == st->panels[slot].pinned
                       ? lnv_wds_vis_to_tab_(st, g, to)
                       : lnv_wds_vis_to_tab_(st, g, to - 1u) + 1u;
@@ -4797,9 +4798,6 @@ static void lnv_wdd_reorder_(LnvUiDockSpaceState_ *st, LnvDockTreeNode_ *g, uint
     if (at > from) at--;
     for (i = g->panel_count - 1u; i > at; --i) g->panel_slots[i] = g->panel_slots[i - 1u];
     g->panel_slots[at] = slot;
-    for (i = 0u; i < g->panel_count; ++i) {
-        if (g->panel_slots[i] == active) g->active_tab = i;
-    }
 }
 
 static LnvResult lnv_wdd_drop_(LnvUi *ui, LnvNode dock, LnvUiDockSpaceState_ *st, int32_t slot, const LnvDockDrag_ *d)

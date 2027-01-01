@@ -1035,6 +1035,11 @@ static void test_drag_to_a_group(void)
     dk_just(&f, "[aB|c]", 'A');
     DK_CARRY(&f, 'B', 'C', lnv_vec2(page.x + page.w * 0.35f, page.y + page.h * 0.35f), 'd', "[a|Cb]");
 
+    /* Too low for the marks: only the place counts. */
+    dk_just(&f, "[a/[b/[c/d]]]", 'A');
+    page = dk_page(&f, 'D');
+    DK_CARRY(&f, 'A', 'D', lnv_vec2(page.x + page.w * 0.5f + 36.0f, page.y + page.h * 0.5f), 'd', "[b/[c/Da]]");
+
     /* On the tabs of another group: last there. */
     dk_just(&f, "[aB|Cd]", 'A');
     DK_CARRY(&f, 'B', 'C', dk_mid(dk_tab(&f, 'C')), 'd', "[a|CDb]");
@@ -1098,6 +1103,8 @@ static void test_drag_to_where_it_is(void)
     dk_just(&f, "[a|[b/c]]", 'A');
     DK_CARRY(&f, 'A', 'A', dk_edge(LNV_DOCK_DROP_LEFT, false), '=', "[a|[b/c]]");
     DK_CARRY(&f, 'A', 'A', dk_edge(LNV_DOCK_DROP_TOP, false), 'd', "[a/[b/c]]");
+    dk_just(&f, "[a|[b/c]]", 'A');                                              /* above its neighbour, not above everything */
+    DK_CARRY(&f, 'B', 'A', dk_edge(LNV_DOCK_DROP_TOP, false), 'd', "[b/[a|c]]");
     dk_just(&f, "a", 'A');
     DK_CARRY(&f, 'A', 'A', lnv_vec2(20.0f, 300.0f), '=', "a");
     dk_done(&f);
@@ -1224,7 +1231,7 @@ static void test_drag_and_what_is_in_front(void)
     LNV_CHECK_OK(lnv_ui_enable_drag_drop(f.ui, NULL));
     lnv_uidrag_set_covered_for_app_(f.ui, dk_covered);
     dk_just(&f, "aB + c", 'A');
-    dk_where(&f, 'C')->rect = lnv_rect(100.0f, 400.0f, 300.0f, 200.0f); /* and something else is in front on the right */
+    dk_where(&f, 'C')->rect = lnv_rect(100.0f, 400.0f, 700.0f, 300.0f); /* and something else is in front of both on the right */
     dk_frame(&f, 16);
     DK_CARRY(&f, 'B', 'A', lnv_vec2(500.0f, 500.0f), 'f', "a + c + b");
     dk_just(&f, "aB + c", 'A');
@@ -1342,6 +1349,42 @@ static void test_drag_ends_early(void)
     }
 }
 
+static void dk_count(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ++*(uint32_t *)user;
+}
+
+/* Escape is still down when the drag has ended: that is not one for the application, which might close something. */
+static void test_drag_and_a_long_escape(void)
+{
+    uint32_t heard = 0u;
+    LnvEvent ev;
+    DkUi f;
+    LNV_REQUIRE(dk_init(&f));
+    dk_just(&f, "[aB|d] + c", 'A');
+    LNV_CHECK_OK(lnv_node_on(f.ui, lnv_ui_root(f.ui), LNV_UI_EVENT_KEY_DOWN, 0u, dk_count, &heard, NULL));
+    dk_over(&f, lnv_vec2(700.0f, 300.0f));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = f.now;
+    ev.u.key.key = LNV_KEY_ESCAPE;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, DK_MAIN, &ev));
+    dk_frame(&f, 16);
+    LNV_CHECK_EQ_INT(dk_drag(&f), '\0');
+    ev.u.key.repeat = true;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, DK_MAIN, &ev));
+    dk_frame(&f, 16);
+    LNV_CHECK_EQ_U64(heard, 0u);
+    ev.type = LNV_EVENT_KEY_UP;
+    ev.u.key.repeat = false;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, DK_MAIN, &ev));
+    dk_key(&f, DK_MAIN, LNV_KEY_ESCAPE, 0u);
+    LNV_CHECK_EQ_U64(heard, 1u);
+    dk_done(&f);
+}
+
 /* The interface goes while a tab is dragged. */
 static void test_drag_and_the_end(void)
 {
@@ -1445,7 +1488,7 @@ static void test_drag_from_right_to_left(void)
     LNV_REQUIRE(w != NULL);
     b = dk_tab(&f, 'B');
     LNV_CHECK(b.x + b.w > w->rect.w - 1.0f);
-    LNV_CHECK(1100.0f - w->rect.x > b.x && 1100.0f - w->rect.x < b.x + b.w && fabsf(150.0f - w->rect.y - 12.0f) < 0.01f);
+    LNV_CHECK(1100.0f - w->rect.x > b.x + b.w * 0.8f && 1100.0f - w->rect.x < b.x + b.w && fabsf(150.0f - w->rect.y - 12.0f) < 0.01f);
     dk_done(&f);
 }
 
@@ -1514,6 +1557,11 @@ static void test_drag_starts_on_a_tab(void)
     dk_pointer(&f, DK_MAIN, LNV_EVENT_POINTER_MOVE, tab.x + 60.0f, 12.0f, LNV_BUTTON_RIGHT);
     LNV_CHECK_EQ_INT(dk_drag(&f), '\0');
     dk_pointer(&f, DK_MAIN, LNV_EVENT_POINTER_UP, tab.x + 60.0f, 12.0f, LNV_BUTTON_RIGHT);
+    dk_pointer(&f, DK_MAIN, LNV_EVENT_POINTER_MOVE, tab.x + tab.w - 12.0f, DK_BAR * 0.5f, LNV_BUTTON_NONE);     /* the cross in the tab */
+    dk_pointer(&f, DK_MAIN, LNV_EVENT_POINTER_DOWN, tab.x + tab.w - 12.0f, DK_BAR * 0.5f, LNV_BUTTON_LEFT);
+    dk_pointer(&f, DK_MAIN, LNV_EVENT_POINTER_MOVE, 300.0f, 300.0f, LNV_BUTTON_LEFT);
+    LNV_CHECK_EQ_INT(dk_drag(&f), '\0');
+    dk_pointer(&f, DK_MAIN, LNV_EVENT_POINTER_UP, 300.0f, 300.0f, LNV_BUTTON_LEFT);
     dk_frame(&f, 16);
     DK_IS(&f, "[Ab|d]");
     dk_done(&f);
@@ -1624,6 +1672,7 @@ LNV_TEST_SUITE(ui_dock) = {
     { "ui.dock.drag_back", test_drag_back },
     { "ui.dock.drag_and_what_is_in_front", test_drag_and_what_is_in_front },
     { "ui.dock.drag_ends_early", test_drag_ends_early },
+    { "ui.dock.drag_and_a_long_escape", test_drag_and_a_long_escape },
     { "ui.dock.drag_and_the_end", test_drag_and_the_end },
     { "ui.dock.drag_and_the_handlers", test_drag_and_the_handlers },
     { "ui.dock.drag_with_a_finger", test_drag_with_a_finger },
