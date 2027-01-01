@@ -68,6 +68,20 @@ static void on_audio(LnvAudioOutput *output, const LnvAudioEvent *event, void *u
     show(p);
 }
 
+static void close_sound(Player *p)
+{
+    lnv_media_controls_destroy(p->controls);
+    lnv_media_player_destroy(p->player);    /* before the source that it plays, and before the output */
+    lnv_media_source_destroy(p->source);
+    lnv_audio_output_close(p->output);
+    lnv_audio_engine_destroy(p->engine);
+    p->controls = NULL;
+    p->player = NULL;
+    p->source = NULL;
+    p->output = NULL;
+    p->engine = NULL;
+}
+
 static LnvResult open_sound(Player *p)
 {
     LnvAudioEngineDesc engine = lnv_audio_engine_desc_default();
@@ -83,20 +97,15 @@ static LnvResult open_sound(Player *p)
     if (r == LNV_OK) r = lnv_audio_output_open(p->engine, &output, &p->output);
     player.audio_output = p->output;
     if (r == LNV_OK) r = lnv_media_player_create(p->ctx, &player, &p->player);
+    if (r != LNV_OK) {
+        close_sound(p);                     /* the next file tries again from the start */
+        return r;
+    }
     controls.app_id = "org.lunivect.example.player";
     controls.display_name = "Lunivect Player";
     controls.enable_bg_audio = true;        /* with LnvMediaPlaybackService in the manifest */
-    if (r == LNV_OK && lnv_media_controls_create(p->platform, p->window, &controls, &p->controls) != LNV_OK) p->controls = NULL;
-    return r;
-}
-
-static void close_sound(Player *p)
-{
-    lnv_media_controls_destroy(p->controls);
-    lnv_media_player_destroy(p->player);    /* before the source that it plays, and before the output */
-    lnv_media_source_destroy(p->source);
-    lnv_audio_output_close(p->output);
-    lnv_audio_engine_destroy(p->engine);
+    if (lnv_media_controls_create(p->platform, p->window, &controls, &p->controls) != LNV_OK) p->controls = NULL;
+    return LNV_OK;
 }
 
 /* ==== The file ================================================================================ */

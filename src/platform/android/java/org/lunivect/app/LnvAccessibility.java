@@ -60,7 +60,7 @@ public final class LnvAccessibility {
         "android.widget.TabWidget", "android.app.Dialog", "android.view.View", "android.view.View",
     };
 
-    private static final int SEEN = 0x1, STOP = 0x2, CAN_CLICK = 0x4, CHECKABLE = 0x8, CHECKED = 0x10, SELECTED = 0x40, DISABLED = 0x80,
+    private static final int SEEN = 0x1, STOP = 0x2, CAN_CLICK = 0x4, CHECKABLE = 0x8, CHECKED = 0x10, MIXED = 0x20, SELECTED = 0x40, DISABLED = 0x80,
             CAN_FOCUS = 0x100, FOCUSED = 0x200, CAN_WRITE = 0x400, PASSWORD = 0x800, LINES = 0x1000, HEADING = 0x2000, CAN_FORWARD = 0x4000,
             CAN_BACK = 0x8000, ACROSS = 0x10000, CAN_OPEN = 0x20000, CAN_SHUT = 0x40000, CAN_MORE = 0x80000, CAN_LESS = 0x100000, CAN_UP = 0x200000,
             CAN_DOWN = 0x400000, CAN_SHOW = 0x800000, CAN_SET = 0x1000000, HAS_RANGE = 0x2000000, INVALID = 0x4000000, TREE = 0x8000000,
@@ -305,7 +305,9 @@ public final class LnvAccessibility {
             final int most = Math.min(a.length(), b.length());
             int head = 0, tail = 0;
             while (head < most && a.charAt(head) == b.charAt(head)) head++;
+            if (head > 0 && Character.isHighSurrogate(a.charAt(head - 1))) head--;         // not from the middle of an emoji
             while (tail < most - head && a.charAt(a.length() - 1 - tail) == b.charAt(b.length() - 1 - tail)) tail++;
+            if (tail > 0 && Character.isLowSurrogate(a.charAt(a.length() - tail))) tail--;
             final AccessibilityEvent e = event(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, now.number(i));
             e.setFromIndex(head);
             e.setRemovedCount(a.length() - tail - head);
@@ -449,6 +451,15 @@ public final class LnvAccessibility {
         return n;
     }
 
+    /** setChecked(CHECKED_STATE_PARTIAL): newer than the SDK that this is compiled with. Older systems have the words for it. */
+    private static void partly(AccessibilityNodeInfo n) {
+        try {
+            AccessibilityNodeInfo.class.getMethod("setChecked", int.class).invoke(n, 2);
+        } catch (ReflectiveOperationException e) {
+            // the words are there as well
+        }
+    }
+
     private static AccessibilityNodeInfo node(Shot s, int i) {
         final int number = s.number(i), kind = s.get(i, KIND), up = s.get(i, UP);
         final AccessibilityNodeInfo n = AccessibilityNodeInfo.obtain(sView, number);
@@ -483,6 +494,7 @@ public final class LnvAccessibility {
         n.setEnabled(!s.is(i, DISABLED));
         n.setCheckable(s.is(i, CHECKABLE));
         n.setChecked(s.is(i, CHECKED));
+        if (Build.VERSION.SDK_INT >= 36 && s.is(i, MIXED)) partly(n);
         n.setSelected(s.is(i, SELECTED));
         n.setClickable(s.is(i, CAN_CLICK));
         n.setFocusable(s.is(i, CAN_FOCUS));

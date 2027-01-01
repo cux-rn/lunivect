@@ -211,7 +211,7 @@ static void test_nobody_asks(void)
 static void test_walk(void)
 {
     @autoreleasepool {
-        static const char *const names[] = {"News", "Save", "Wi-Fi", "Volume", "Copying", "A cat", "Name", "Not now"};
+        static const char *const names[] = {"News", "Save", "Wi-Fi", "All songs", "Volume", "Copying", "A cat", "Name", "Not now"};
         Ax x;
         LnvNode title, save, wifi, volume, name, off;
         NSArray *all;
@@ -226,6 +226,7 @@ static void test_walk(void)
         LNV_CHECK_OK(lnv_node_on(x.ui, save, LNV_UI_EVENT_CLICK, 0u, ax_clicked, &x, NULL));
         LNV_CHECK_OK(lnv_node_set_string(x.ui, save, LNV_PROP_ACCESSIBLE_DESCRIPTION, "To this phone"));
         wifi = ax_add(&x, LNV_WIDGET_SWITCH, x.page, "Wi-Fi");
+        LNV_CHECK_OK(lnv_node_set_bool(x.ui, ax_add(&x, LNV_WIDGET_CHECK_BOX, x.page, "All songs"), LNV_PROP_INDETERMINATE, true));
         volume = ax_add(&x, LNV_WIDGET_SLIDER, x.page, "Volume");
         LNV_CHECK_OK(lnv_node_set_float(x.ui, volume, LNV_PROP_MAX, 1.0f));
         LNV_CHECK_OK(lnv_node_set_float(x.ui, volume, LNV_PROP_VALUE, 0.5f));
@@ -259,6 +260,7 @@ static void test_walk(void)
         LNV_CHECK(AX_HAS_(ax_at(&x, "A cat"), UIAccessibilityTraitImage));
         LNV_CHECK(AX_HAS_(ax_at(&x, "Copying"), UIAccessibilityTraitUpdatesFrequently));
 
+        LNV_CHECK([[ax_at(&x, "All songs") accessibilityValue] isEqualToString:@"Partly checked"]);
         e = ax_at(&x, "Wi-Fi");
         if (@available(iOS 17.0, *)) {
             LNV_CHECK(AX_HAS_(e, UIAccessibilityTraitToggleButton) && [[e accessibilityValue] isEqualToString:@"0"]);

@@ -90,6 +90,7 @@ class PackageAarTest(unittest.TestCase):
                     x86_64_entry_a=x64_a,
                     classes_jar_bytes=jar_bytes,
                     include_dir=inc_dir,
+                    entry_headers=pkg.agdk_headers(pkg.REPO_ROOT),
                     notices_path=notices,
                     out_aar=out,
                     version="1.0.0",
@@ -190,6 +191,7 @@ class PackageAarTest(unittest.TestCase):
                     x86_64_entry_a=x64_a,
                     classes_jar_bytes=make_stub_classes_jar(),
                     include_dir=inc_dir,
+                    entry_headers=pkg.agdk_headers(pkg.REPO_ROOT),
                     notices_path=notices,
                     out_aar=root / "bad.aar",
                 )
@@ -252,6 +254,17 @@ class PackageAarTest(unittest.TestCase):
         kept = re.findall(r"^-keep class (\S+) \{ \*; \}$", pkg.CONSUMER_RULES, re.M)
         for name in sorted(named):
             self.assertTrue(any(name == k or (k.endswith(".**") and name.startswith(k[:-2])) for k in kept), name)
+
+    def test_the_headers_of_the_activity_are_whole(self) -> None:
+        """Each header of AGDK that is asked for comes along: the program has no other copy."""
+        have = pkg.agdk_headers(pkg.REPO_ROOT)
+        texts = {name: path.read_text(encoding="utf-8") for name, path in have.items()}
+        for path in sorted((pkg.REPO_ROOT / "examples" / "android-app").rglob("main.c")):
+            texts[path.parent.as_posix()] = path.read_text(encoding="utf-8")
+        for where, text in texts.items():
+            for asked in re.findall(r'#include [<"]((?:common|game-activity|game-text-input)/[^>"]+)[>"]', text):
+                self.assertIn(asked, have, where)
+        self.assertIn("jobject javaGameActivity;", texts["game-activity/GameActivity.h"])
 
     def test_nothing_typed_is_logged(self) -> None:
         """KI-2287: InputConnection logs the whole text with every edit."""

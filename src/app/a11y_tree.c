@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Of the UI, for the bridges in App (declared here as in app.c). */
+LNV_EXTERN_C_BEGIN
+const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+LNV_EXTERN_C_END
+
 LNV_EXTERN_C_BEGIN
 bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);
 LNV_EXTERN_C_END
@@ -236,6 +241,7 @@ static LnvResult at_value_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, c
         return at_dots_(text, secret != NULL ? secret : "");
     }
     if (b->value_text != NULL && b->value_text[0] != '\0') return at_text_(text, b->value_text, at);
+    if ((b->states & LNV_SEM_STATE_MIXED) != 0u) return at_text_(text, lnv_ui_get_builtin_str_(ui, LNV_UI_STR_PARTLY_CHECKED), at);
     number[0] = '\0';
     if (isfinite(b->value)) {
         const double value = (double)b->value, low = (double)b->min_value, high = (double)b->max_value;

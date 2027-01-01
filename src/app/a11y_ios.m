@@ -132,7 +132,7 @@ static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n
 static NSString *ai_value_(const LnvUi *ui, const LnvA11yNode_ *n)
 {
     NSString *s = ai_string_(n->value);
-    if (n->role == LNV_ROLE_CHECKBOX || n->role == LNV_ROLE_SWITCH) {
+    if ((n->role == LNV_ROLE_CHECKBOX || n->role == LNV_ROLE_SWITCH) && (n->states & LNV_SEM_STATE_MIXED) == 0u) {
         if (@available(iOS 17.0, *)) return (n->states & LNV_SEM_STATE_CHECKED) != 0u ? @"1" : @"0";
     }
     if (n->place == 0u || n->places < n->place) return s;

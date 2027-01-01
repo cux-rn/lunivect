@@ -1218,6 +1218,7 @@ static void test_media_player_unreadable_pictures(void)
     LnvMediaPosition pos;
     LnvMediaPlayerEvent ev;
     uint32_t i;
+    memset(&ev, 0, sizeof(ev));
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     gpu = mp_create_test_gpu_(ctx, &gr, &optional);
     if (gpu == NULL) {

@@ -164,6 +164,8 @@ static void test_what_is_said(void)
     n = sh_add(&t, LNV_WIDGET_SWITCH, sh_root(&t), "Lamp");
     LNV_CHECK_OK(lnv_node_set_bool(t.f.ui, n, LNV_PROP_CHECKED, true));
     LNV_CHECK_OK(lnv_node_set_bool(t.f.ui, n, LNV_PROP_ENABLED, false));
+    n = sh_add(&t, LNV_WIDGET_CHECK_BOX, sh_root(&t), "All songs");
+    LNV_CHECK_OK(lnv_node_set_bool(t.f.ui, n, LNV_PROP_INDETERMINATE, true));
     n = sh_add(&t, LNV_WIDGET_RADIO_BUTTON, sh_root(&t), "Red");
     LNV_CHECK_OK(lnv_node_set_bool(t.f.ui, n, LNV_PROP_CHECKED, true));
     n = sh_add(&t, LNV_WIDGET_SLIDER, sh_root(&t), "Volume");
@@ -179,7 +181,7 @@ static void test_what_is_said(void)
     sh_step(&t, 16u);
     LNV_CHECK(t.tell.what == (LNV_A11Y_TELL_BLOCK_ | LNV_A11Y_TELL_TREE_));
     LNV_CHECK_EQ_U64(sh_head(&t).format, LNV_A11Y_SHOT_FORMAT_);
-    LNV_CHECK_EQ_U64(sh_head(&t).count, 7u);
+    LNV_CHECK_EQ_U64(sh_head(&t).count, 8u);
     head = sh_head(&t);
     LNV_CHECK(sh_says(&t, head.words[0], "Move up") && sh_says(&t, head.words[1], "Move down"));
     LNV_CHECK(sh_says(&t, head.words[2], "Link") && sh_says(&t, head.words[3], "Tab"));
@@ -194,6 +196,9 @@ static void test_what_is_said(void)
     LNV_CHECK(s.kind == LNV_A11Y_IS_SWITCH_);
     LNV_CHECK_EQ_U64(s.flags & (LNV_A11Y_CHECKABLE_ | LNV_A11Y_CHECKED_ | LNV_A11Y_DISABLED_ | LNV_A11Y_CAN_CLICK_ | LNV_A11Y_CAN_FOCUS_),
                      LNV_A11Y_CHECKABLE_ | LNV_A11Y_CHECKED_ | LNV_A11Y_DISABLED_);
+    s = sh_named(&t, "All songs");                                      /* Android and iOS only know yes and no: the third is said */
+    LNV_CHECK(s.kind == LNV_A11Y_IS_CHECK_BOX_ && sh_says(&t, s.value, "Partly checked"));
+    LNV_CHECK_EQ_U64(s.flags & (LNV_A11Y_CHECKABLE_ | LNV_A11Y_CHECKED_ | LNV_A11Y_MIXED_), LNV_A11Y_CHECKABLE_ | LNV_A11Y_MIXED_);
     s = sh_named(&t, "Red");
     LNV_CHECK(s.kind == LNV_A11Y_IS_RADIO_ && (s.flags & (LNV_A11Y_CHECKED_ | LNV_A11Y_SELECTED_)) == LNV_A11Y_CHECKED_);
     s = sh_named(&t, "Volume");

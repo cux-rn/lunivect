@@ -25397,6 +25397,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_PARTLY_CHECKED",
+          "header": "lunivect/ui.h",
+          "value": "39u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",

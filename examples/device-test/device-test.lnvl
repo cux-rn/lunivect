@@ -279,6 +279,7 @@
             { Slider; id = "bright"; width = "fill"; min = 0; max = 100; step = 10; value = 10; accessibleName = "亮度"; onChange = "onBright"; };
             { Text; text = bind "hear.t2"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
             { ListView; id = "songs"; width = "fill"; height = 200; itemExtent = 44; cornerRadius = 12; background = theme "color.surface"; accessibleName = "歌单"; onSelectionChange = "onSong"; };
+            { CheckBox; id = "allSongs"; text = "全部歌曲"; indeterminate = true; };
             { Text; text = bind "hear.t3"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
             { TextField; id = "name"; width = "fill"; enterKey = "done"; accessibleName = "名字"; onChange = "onName"; };
             { Text; text = bind "hear.t4"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };

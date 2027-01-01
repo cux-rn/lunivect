@@ -3655,6 +3655,12 @@ What something is, where the system does not say it itself (Android; RFC-0059 §
 The rows of a TableView are in the order of this column
 
 ```c
+#define LNV_UI_STR_PARTLY_CHECKED 39u /* "Partly checked" */
+```
+
+A CheckBox with LNV_PROP_INDETERMINATE, where the system only knows yes and no (Android, iOS)
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u

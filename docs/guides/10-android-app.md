@@ -479,6 +479,20 @@ static void want(Player *p, const char *uri)
 **二、说明声音的用途，建锁屏上的控件**，`enable_bg_audio` 设成 `true`：
 
 ```c
+static void close_sound(Player *p)
+{
+    lnv_media_controls_destroy(p->controls);
+    lnv_media_player_destroy(p->player);    /* before the source that it plays, and before the output */
+    lnv_media_source_destroy(p->source);
+    lnv_audio_output_close(p->output);
+    lnv_audio_engine_destroy(p->engine);
+    p->controls = NULL;
+    p->player = NULL;
+    p->source = NULL;
+    p->output = NULL;
+    p->engine = NULL;
+}
+
 static LnvResult open_sound(Player *p)
 {
     LnvAudioEngineDesc engine = lnv_audio_engine_desc_default();
@@ -494,11 +508,15 @@ static LnvResult open_sound(Player *p)
     if (r == LNV_OK) r = lnv_audio_output_open(p->engine, &output, &p->output);
     player.audio_output = p->output;
     if (r == LNV_OK) r = lnv_media_player_create(p->ctx, &player, &p->player);
+    if (r != LNV_OK) {
+        close_sound(p);                     /* the next file tries again from the start */
+        return r;
+    }
     controls.app_id = "org.lunivect.example.player";
     controls.display_name = "Lunivect Player";
     controls.enable_bg_audio = true;        /* with LnvMediaPlaybackService in the manifest */
-    if (r == LNV_OK && lnv_media_controls_create(p->platform, p->window, &controls, &p->controls) != LNV_OK) p->controls = NULL;
-    return r;
+    if (lnv_media_controls_create(p->platform, p->window, &controls, &p->controls) != LNV_OK) p->controls = NULL;
+    return LNV_OK;
 }
 ```
 
@@ -606,24 +624,11 @@ package org.lunivect.example.permission;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
-import android.os.Bundle;
 
 import com.google.androidgamesdk.GameActivity;
 
 /** What only Java can ask the system for. main.c calls allowed() and ask(). */
 public final class MainActivity extends GameActivity {
-    static {
-        System.loadLibrary("permission");
-    }
-
-    private native void nativeHello();
-
-    @Override
-    protected void onCreate(Bundle state) {
-        nativeHello();                      // before super: that starts lnv_android_main
-        super.onCreate(state);
-    }
-
     /** From any thread. */
     @androidx.annotation.Keep
     boolean allowed() {
@@ -638,37 +643,36 @@ public final class MainActivity extends GameActivity {
 }
 ```
 
-清单里 `android:name` 改成 `.MainActivity`，再写上 `<uses-permission android:name="android.permission.RECORD_AUDIO" />`。C 这边记住它，再叫它的两个函数：
+清单里 `android:name` 改成 `.MainActivity`，再写上 `<uses-permission android:name="android.permission.RECORD_AUDIO" />`。`lnv_android_main` 收到的 `game_activity` 就是这个 Activity，头文件 `<game-activity/GameActivity.h>` 在 AAR 里。C 这边从它叫那两个函数：
 
 ```c
-static JavaVM *g_vm;
-static jobject g_activity;
-static jmethodID g_allowed, g_ask;
+typedef struct Page {
+    const GameActivity *activity;           /* lives until lnv_android_main has returned */
+    LnvUi *ui;
+    LnvNode said;
+} Page;
 
-/* MainActivity.nativeHello, on the main thread of Java. */
-JNIEXPORT void JNICALL Java_org_lunivect_example_permission_MainActivity_nativeHello(JNIEnv *env, jobject activity)
+/* Calls a method of MainActivity, on the thread of Lunivect. */
+static bool call(const Page *p, const char *method, bool answers)
 {
-    jclass c = (*env)->GetObjectClass(env, activity);
-    (void)(*env)->GetJavaVM(env, &g_vm);
-    if (g_activity != NULL) (*env)->DeleteGlobalRef(env, g_activity);
-    g_activity = (*env)->NewGlobalRef(env, activity);
-    g_allowed = (*env)->GetMethodID(env, c, "allowed", "()Z");
-    g_ask = (*env)->GetMethodID(env, c, "ask", "()V");
-}
-
-/* Calls one of the two, on the thread of Lunivect. */
-static bool call(jmethodID method, bool answers)
-{
+    JavaVM *vm = p->activity->vm;
     JNIEnv *env = NULL;
+    const bool attach = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK;
     bool yes = false;
-    if ((*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK && (*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK) return false;
-    if (answers) yes = (*env)->CallBooleanMethod(env, g_activity, method) == JNI_TRUE;
-    else (*env)->CallVoidMethod(env, g_activity, method);
+    jclass c;
+    jmethodID m;
+    if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return false;
+    c = (*env)->GetObjectClass(env, p->activity->javaGameActivity);
+    m = (*env)->GetMethodID(env, c, method, answers ? "()Z" : "()V");
+    if (m != NULL && answers) yes = (*env)->CallBooleanMethod(env, p->activity->javaGameActivity, m) == JNI_TRUE;
+    else if (m != NULL) (*env)->CallVoidMethod(env, p->activity->javaGameActivity, m);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionDescribe(env);
         (*env)->ExceptionClear(env);
-        return false;
+        yes = false;
     }
+    (*env)->DeleteLocalRef(env, c);
+    if (attach) (void)(*vm)->DetachCurrentThread(vm);    /* a thread may not end while it is attached */
     return yes;
 }
 ```
@@ -676,32 +680,30 @@ static bool call(jmethodID method, bool answers)
 问的窗口出来时我们的窗口失去焦点，用户答完又得到焦点，那时再看一次就行，不用等回调：
 
 ```c
-static LnvNode g_said;
-
-static void show(LnvUi *ui)
+static void show(Page *p)
 {
-    (void)lnv_node_set_string(ui, g_said, LNV_PROP_TEXT, call(g_allowed, true) ? "The microphone may be used." : "The microphone may not be used.");
+    (void)lnv_node_set_string(p->ui, p->said, LNV_PROP_TEXT, call(p, "allowed", true) ? "The microphone may be used." : "The microphone may not be used.");
 }
 
 static void on_ask(LnvUi *ui, LnvUiEvent *event, void *user)
 {
     (void)ui;
     (void)event;
-    (void)user;
-    (void)call(g_ask, false);
+    (void)call((const Page *)user, "ask", false);
 }
 
 /* The question of the system takes the focus away, and gives it back with the answer. Coming back from the settings is the same. */
 static bool on_event(void *user, LnvApp *app, const LnvEvent *event)
 {
-    LnvUi **ui = (LnvUi **)user;
+    Page *p = (Page *)user;
     (void)app;
-    if (event->type == LNV_EVENT_WINDOW_FOCUS_GAINED && *ui != NULL) show(*ui);
+    if (event->type == LNV_EVENT_WINDOW_FOCUS_GAINED && p->ui != NULL) show(p);
     return false;
 }
 ```
 
-- `nativeHello` 在 Java 的主线程上，别的都在 Lunivect 的线程上。从别的线程改界面要用 `lnv_ui_post`。
+- `call` 在 Lunivect 的线程上，它平时不连着 Java：自己连上的，用完自己断开，不然线程结束时系统可以结束整个程序。不是自己连的不要断。
+- 不要把 Activity 存进全局变量：关掉又马上打开时，新的会比旧的线程结束得早。Java 里要改界面时用 `lnv_ui_post`。
 - `@Keep` 不能少：打发布包时没人叫的 Java 函数会被删掉，它看不见 C 在叫。
 - 用户说过“不再询问”以后系统不再弹窗，只能请他们去设置里改。
 

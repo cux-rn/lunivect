@@ -2708,6 +2708,8 @@ typedef uint32_t LnvUiStringId;
 /* The rows of a TableView are in the order of this column */
 #define LNV_UI_STR_SORTED_UP     37u /* "Sorted ascending" */
 #define LNV_UI_STR_SORTED_DOWN   38u /* "Sorted descending" */
+/* A CheckBox with LNV_PROP_INDETERMINATE, where the system only knows yes and no (Android, iOS) */
+#define LNV_UI_STR_PARTLY_CHECKED 39u /* "Partly checked" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

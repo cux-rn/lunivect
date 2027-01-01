@@ -98,6 +98,20 @@ def _json_bytes(obj: object) -> bytes:
     return (json.dumps(obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
+# GameActivity.h and what it needs: with it a program reaches its own Activity (examples/android-app/permission).
+AGDK_HEADERS = {
+    "common/gamesdk_common.h": "include",
+    "game-activity/GameActivity.h": "game-activity/prefab-src/modules/game-activity/include",
+    "game-activity/GameActivityEvents.h": "game-activity/prefab-src/modules/game-activity/include",
+    "game-text-input/gametextinput.h": "game-text-input/prefab-src/modules/game-text-input/include",
+}
+
+
+def agdk_headers(repo_root: pathlib.Path) -> dict[str, pathlib.Path]:
+    """Name in #include <...> -> file."""
+    return {name: repo_root / "third_party" / "agdk" / folder / name for name, folder in AGDK_HEADERS.items()}
+
+
 def default_java_sources(repo_root: pathlib.Path) -> list[pathlib.Path]:
     game_activity = (
         repo_root
@@ -373,6 +387,7 @@ def build_aar(
     x86_64_entry_a: pathlib.Path,
     classes_jar_bytes: bytes,
     include_dir: pathlib.Path,
+    entry_headers: dict[str, pathlib.Path],
     notices_path: pathlib.Path,
     out_aar: pathlib.Path,
     arm64_agdk_a: pathlib.Path | None = None,
@@ -480,6 +495,8 @@ def build_aar(
             _zip_info("prefab/modules/lunivect_android_entry/module.json"),
             _json_bytes(entry_module_json),
         )
+        for name, path in sorted(entry_headers.items()):
+            zf.writestr(_zip_info(f"prefab/modules/lunivect_android_entry/include/{name}"), path.read_bytes())
         for abi in REQUIRED_ABIS:
             entry_abi_json = {
                 "abi": abi,
@@ -581,6 +598,7 @@ def main() -> int:
         entry_stl=args.entry_stl,
         classes_jar_bytes=classes_jar_bytes,
         include_dir=include_dir,
+        entry_headers=agdk_headers(args.repo_root),
         notices_path=notices,
         out_aar=args.out,
         version=args.version or project_version(args.repo_root),

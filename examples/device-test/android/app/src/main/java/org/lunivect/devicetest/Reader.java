@@ -205,6 +205,7 @@ public final class Reader extends Instrumentation {
         lamp();
         slider();
         songs();
+        some();
         field();
         dialog();
         finger();
@@ -224,6 +225,33 @@ public final class Reader extends Instrumentation {
     private float bright() {
         final AccessibilityNodeInfo n = named("亮度");
         return n != null && n.getRangeInfo() != null ? n.getRangeInfo().getCurrent() : -1.0f;
+    }
+
+    /** The third state of a check box: in words, and from Android 16 on also as a state. */
+    private void some() throws ReflectiveOperationException {
+        final AccessibilityNodeInfo n = named("全部歌曲", "android.widget.CheckBox");
+        check(n != null && n.isCheckable() && !n.isChecked(), "全部歌曲是一个复选框");
+        if (n == null) return;
+        if (Build.VERSION.SDK_INT >= 30) check("部分选中".equals(text(n.getStateDescription())), "全部歌曲说的是部分选中");
+        if (Build.VERSION.SDK_INT >= 36) check(Integer.valueOf(2).equals(AccessibilityNodeInfo.class.getMethod("getChecked").invoke(n)), "系统知道它是部分选中");
+    }
+
+    /** Two emoji that begin with the same half: what has changed are whole characters. */
+    private void emoji(AccessibilityNodeInfo n) {
+        final Bundle one = new Bundle(), two = new Bundle();
+        one.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "a\uD83D\uDE00b");
+        two.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "a\uD83D\uDE01b");
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, one);
+        until(() -> "a\uD83D\uDE00b".equals(text(named("名字").getText())));
+        quiet();
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, two);
+        check(until(() -> {
+            synchronized (heard) {
+                for (AccessibilityEvent e : heard)
+                    if (e.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && e.getFromIndex() == 1 && e.getRemovedCount() == 2 && e.getAddedCount() == 2) return true;
+            }
+            return false;
+        }), "换一个表情，系统听到的是整个字");
     }
 
     private void slider() {
@@ -264,6 +292,7 @@ public final class Reader extends Instrumentation {
         if (n == null) return;
         check(act(n, AccessibilityNodeInfo.ACTION_CLICK) && until(() -> named("名字").isFocused()), "点一下，开始打字");
         quiet();
+        emoji(n);
         check(n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, words) && until(() -> "hello".equals(text(named("名字").getText()))), "写进去");
         check(until(() -> said(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, "hello")), "系统听到写了什么");
         check(n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, mark) && until(() -> {
