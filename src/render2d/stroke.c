@@ -8,12 +8,14 @@
  */
 #include "render2d_internal.h"
 #include "shaders/generated/render2d_stroke.h"
+#include "lunivect/core/path_ops.h"
 
 #include <float.h>
 
 #define R2D_STK_FAR 1e9f                       /* FAR in the shader */
 #define R2D_STK_TOL_PX 0.1                     /* of curves: how far a dash is off depends on it */
 #define R2D_STK_SMOOTH_COS 0.93969262          /* 20 degrees: up to here two pieces belong to a curve */
+#define R2D_STK_SHARP_COS (-0.8660254037844386) /* interior angle < 30 degrees (KI-2220) */
 #define R2D_STK_MAX_DASH 1e7
 
 /* The same numbers as in the shader. */
@@ -39,6 +41,7 @@
 typedef struct R2dStk_ {
     LnvCanvas *c;
     const LnvCanvasStroke *stroke;
+    const LnvCanvasPaint *paint;
     LnvR2dShaderRec_ *shader;
     LnvMat3 phys;
     bool snap;
@@ -578,8 +581,417 @@ static bool r2d_stk_frame_mem(R2dStk_ *k, uint64_t pieces, LnvGpuTransient *out)
     return true;
 }
 
-/* `key`: NULL if it is not worth keeping. */
-static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR2dShapeKey_ *key)
+/* ---- CPU outline avoidance for KI-2220 -------------------------------------------------------- */
+
+static float r2d_stk_outline_tol(const R2dStk_ *k)
+{
+    const float *m = k->phys.m;
+    double s = fmax(hypot((double)m[0], (double)m[1]), hypot((double)m[3], (double)m[4]));
+    double tol = 0.05 / (s > 1.0 ? s : 1.0);
+    if (tol < 1e-4) tol = 1e-4;
+    if (tol > 0.05) tol = 0.05;
+    return (float)tol;
+}
+
+/* True if adjacent segments at a vertex can drop pixels under the shader's two-neighbor owns():
+ * an acute corner (< 30 deg), a short segment (< 2 * width) at a corner, or a tight bend whose
+ * local radius of curvature is smaller than the stroke width. Smooth curves with radius >= width
+ * (such as large cached spirals) stay on the GPU shader path. */
+static bool r2d_stk_vertex_susceptible(double l0, const double d0[2], double l1, const double d1[2], double w)
+{
+    double dot = d0[0] * d1[0] + d0[1] * d1[1];
+    if (dot < R2D_STK_SHARP_COS) return true;
+    if (l0 < 2.0 * w || l1 < 2.0 * w) {
+        if (dot <= R2D_STK_SMOOTH_COS) return true;
+        {
+            double lmin = l0 < l1 ? l0 : l1;
+            if (lmin * lmin < 2.0 * w * w * (1.0 - dot)) return true;
+        }
+    }
+    return false;
+}
+
+static bool r2d_stk_needs_outline(const R2dStk_ *k, const R2dStkContour_ *list, uint32_t n)
+{
+    double w = (double)k->stroke->stroke.width;
+    uint32_t i, j;
+    if (k->period <= 0.0 && k->whole) return false;
+    for (i = 0u; i < n; ++i) {
+        const R2dStkContour_ *q = &list[i];
+        uint32_t j0;
+        if (q->pieces < 2u) continue;
+        j0 = q->closed ? 0u : 1u;
+        for (j = j0; j < q->pieces; ++j) {
+            uint32_t p = j == 0u ? q->pieces - 1u : j - 1u;
+            double d0[2], d1[2];
+            double l0 = r2d_stk_dir(q, p, d0);
+            double l1 = r2d_stk_dir(q, j, d1);
+            if (r2d_stk_vertex_susceptible(l0, d0, l1, d1, w)) return true;
+        }
+    }
+    return false;
+}
+
+/* Append arc-length sub-range [a, b] of contour `q` into verb/point arrays.
+ * When `start` is true, starts a new sub-path with MOVE_TO; otherwise continues with LINE_TO. */
+static void r2d_stk_extract_range(const R2dStkContour_ *q, double a, double b, bool start,
+                                  LnvPathVerb *verbs, uint32_t *vc, LnvVec2 *pts, uint32_t *pc)
+{
+    double s = 0.0;
+    uint32_t i;
+    for (i = 0u; i < q->pieces; ++i) {
+        const double *p0 = q->pts[i];
+        const double *p1 = q->pts[(i + 1u) == q->count ? 0u : (i + 1u)];
+        double len = hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        double lo = a > s ? a : s;
+        double hi = b < s + len ? b : s + len;
+        if (len > 1e-9 && hi > lo) {
+            if (start) {
+                double t0 = (lo - s) / len;
+                verbs[(*vc)++] = LNV_PATH_MOVE_TO;
+                pts[(*pc)++] = lnv_vec2((float)(p0[0] + (p1[0] - p0[0]) * t0), (float)(p0[1] + (p1[1] - p0[1]) * t0));
+                start = false;
+            }
+            {
+                double t1 = (hi - s) / len;
+                verbs[(*vc)++] = LNV_PATH_LINE_TO;
+                pts[(*pc)++] = lnv_vec2((float)(p0[0] + (p1[0] - p0[0]) * t1), (float)(p0[1] + (p1[1] - p0[1]) * t1));
+            }
+        }
+        s += len;
+    }
+}
+
+static LnvResult r2d_stk_union_into(const LnvAllocator *alloc, float tol, LnvPathOwned *acc, LnvPathOwned *part)
+{
+    if (part->verb_count == 0u) return LNV_OK;
+    if (acc->verb_count == 0u) {
+        LnvPathOwned sw = *acc;
+        *acc = *part;
+        *part = sw;
+        return LNV_OK;
+    }
+    {
+        LnvPathData da = lnv_path_owned_data(acc);
+        LnvPathData db = lnv_path_owned_data(part);
+        LnvPathOwned merged = lnv_path_owned_default();
+        LnvResult r = lnv_path_boolean(alloc, &da, LNV_FILL_NONZERO, &db, LNV_FILL_NONZERO, LNV_PATH_BOOL_UNION, tol, &merged);
+        if (r != LNV_OK) {
+            lnv_path_owned_free(&merged);
+            return r;
+        }
+        lnv_path_owned_free(acc);
+        *acc = merged;
+        return LNV_OK;
+    }
+}
+
+static void r2d_stk_fill_stroke_desc(const R2dStk_ *k, float width, LnvStrokeAlign align, LnvStrokeJoin join, double fit,
+                                     double extra_offset, float scaled_dashes[LNV_CANVAS_MAX_DASHES],
+                                     LnvPathStrokeDesc *sd)
+{
+    const LnvCanvasStroke *s = k->stroke;
+    memset(sd, 0, sizeof(*sd));
+    sd->size = (uint32_t)sizeof(*sd);
+    sd->width = width;
+    sd->align = align;
+    sd->cap = s->stroke.cap;
+    sd->join = join;
+    sd->miter_limit = s->stroke.miter_limit;
+    sd->tolerance = r2d_stk_outline_tol(k);
+    if (k->period > 0.0 && s->dash_count > 0u) {
+        double raw_period = 0.0, phase;
+        uint32_t dcnt = s->dash_count + (s->dash_count & 1u) * s->dash_count, i;
+        for (i = 0u; i < dcnt; ++i) raw_period += r2d_stk_dash(s, i);
+        for (i = 0u; i < s->dash_count; ++i) scaled_dashes[i] = (float)(r2d_stk_dash(s, i) * fit);
+        phase = fmod((double)s->dash_offset, raw_period);
+        if (phase < 0.0) phase += raw_period;
+        phase = fmod(phase * fit + extra_offset, raw_period * fit);
+        if (phase < 0.0) phase += raw_period * fit;
+        sd->dashes = scaled_dashes;
+        sd->dash_count = s->dash_count;
+        sd->dash_offset = (float)phase;
+    }
+}
+
+/* Build stroke outline on CPU via lnv_path_stroke_to_outline and draw it with lnv_canvas_fill_shape.
+ * Returns true if handled (drawn or fatal OOM reported), false to fall back to the GPU shader. */
+static bool r2d_stk_outline_contours(R2dStk_ *k, const R2dStkContour_ *list, uint32_t n, double total_all,
+                                     float width, LnvStrokeAlign align, LnvStrokeJoin join, const LnvPathData *clip_poly)
+{
+    LnvRender2D *r2d = k->c->r2d;
+    const LnvAllocator *alloc = r2d->alloc;
+    const float *m = k->phys.m;
+    double scale = fmax(hypot((double)m[0], (double)m[1]), hypot((double)m[3], (double)m[4]));
+    double w = (double)width;
+    double raw_period = 0.0;
+    uint32_t i, j, max_pts = 0u, total_pts = 0u;
+    LnvPathVerb *verbs;
+    LnvVec2 *pts;
+    LnvPathOwned acc = lnv_path_owned_default();
+    LnvPathOwned part = lnv_path_owned_default();
+    float scaled_dashes[LNV_CANVAS_MAX_DASHES];
+    LnvResult res = LNV_OK;
+    double before = 0.0;
+
+    if (!(w > 0.0) || w > 1e6) return false;
+    if (k->period > 0.0 && k->stroke->dash_count > 0u) {
+        uint32_t dcnt = k->stroke->dash_count + (k->stroke->dash_count & 1u) * k->stroke->dash_count;
+        for (i = 0u; i < dcnt; ++i) raw_period += r2d_stk_dash(k->stroke, i);
+        /* Let the shader draw the analytical mean when the dash period is subpixel. */
+        if (raw_period * (scale > 0.0 ? scale : 1.0) < 2.0) return false;
+    }
+    for (i = 0u; i < n; ++i) {
+        const R2dStkContour_ *q = &list[i];
+        if (q->count > max_pts) max_pts = q->count;
+        total_pts += q->count;
+        for (j = 0u; j < q->count; ++j) {
+            if (!isfinite(q->pts[j][0]) || !isfinite(q->pts[j][1]) ||
+                fabs(q->pts[j][0]) + w > (double)LNV_PATH_OPS_COORD_LIMIT ||
+                fabs(q->pts[j][1]) + w > (double)LNV_PATH_OPS_COORD_LIMIT) {
+                return false;
+            }
+        }
+    }
+    if (total_pts == 0u || total_pts + n * 2u > LNV_PATH_OPS_MAX_VERBS) return false;
+
+    /* Scratch capacity for worst-case contour extraction (single combined path or wrapped trim). */
+    {
+        size_t cap = (size_t)(total_pts > max_pts * 2u ? total_pts : max_pts * 2u) + (size_t)n * 4u + 8u;
+        verbs = (LnvPathVerb *)lnv_arena_alloc(&r2d->frame_arena, cap * sizeof(LnvPathVerb), LNV_R2D_ALIGNOF(LnvPathVerb));
+        pts = (LnvVec2 *)lnv_arena_alloc(&r2d->frame_arena, cap * sizeof(LnvVec2), LNV_R2D_ALIGNOF(LnvVec2));
+        if (verbs == NULL || pts == NULL) {
+            lnv_r2d_canvas_fail_(k->c, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", r2d_stk_fn);
+            return true;
+        }
+    }
+
+    if (k->whole && (n == 1u || (k->stroke->flags & LNV_CANVAS_STROKE_FIT_DASHES) == 0u)) {
+        uint32_t vc = 0u, pc = 0u;
+        LnvPathData pd;
+        LnvPathStrokeDesc sd;
+        double fit = n == 1u ? r2d_stk_fit(k, 1.0, list[0].length, list[0].closed) : 1.0;
+        if (k->period > 0.0 && raw_period * fit * (scale > 0.0 ? scale : 1.0) < 2.0) return false;
+        for (i = 0u; i < n; ++i) {
+            const R2dStkContour_ *q = &list[i];
+            for (j = 0u; j < q->count; ++j) {
+                verbs[vc++] = j == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+                pts[pc++] = lnv_vec2((float)q->pts[j][0], (float)q->pts[j][1]);
+            }
+            if (q->closed) verbs[vc++] = LNV_PATH_CLOSE;
+        }
+        memset(&pd, 0, sizeof(pd));
+        pd.verbs = verbs;
+        pd.verb_count = vc;
+        pd.points = pts;
+        pd.point_count = pc;
+        r2d_stk_fill_stroke_desc(k, width, align, join, fit, 0.0, scaled_dashes, &sd);
+        res = lnv_path_stroke_to_outline(alloc, &pd, &sd, &acc);
+    } else {
+        double g_lo[2], g_hi[2];
+        int ranges = 1;
+        if (k->whole) {
+            g_lo[0] = 0.0;
+            g_hi[0] = total_all;
+        } else {
+            g_lo[0] = k->from * total_all;
+            g_hi[0] = (k->to < 1.0 ? k->to : 1.0) * total_all;
+            if (k->to > 1.0) {
+                g_lo[1] = 0.0;
+                g_hi[1] = (k->to - 1.0) * total_all;
+                ranges = 2;
+            }
+        }
+        for (i = 0u; i < n && res == LNV_OK; ++i) {
+            const R2dStkContour_ *q = &list[i];
+            double fit = r2d_stk_fit(k, 1.0, q->length, q->closed);
+            double l_lo[2], l_hi[2];
+            bool active[2] = {false, false};
+            int ti;
+            if (k->period > 0.0 && raw_period * fit * (scale > 0.0 ? scale : 1.0) < 2.0) {
+                lnv_path_owned_free(&acc);
+                lnv_path_owned_free(&part);
+                return false;
+            }
+            for (ti = 0; ti < ranges; ++ti) {
+                double a = g_lo[ti] - before;
+                double b = g_hi[ti] - before;
+                if (a < 0.0) a = 0.0;
+                if (b > q->length) b = q->length;
+                if (b > a + 1e-9 || (q->length == 0.0 && g_lo[ti] <= before && g_hi[ti] >= before)) {
+                    l_lo[ti] = a;
+                    l_hi[ti] = b;
+                    active[ti] = true;
+                }
+            }
+            /* Merge wrap-around trim across the start seam of a closed contour when dash phase matches. */
+            if (ranges == 2 && q->closed && active[0] && active[1] &&
+                l_hi[0] >= q->length - 1e-9 && l_lo[1] <= 1e-9 &&
+                (k->period <= 0.0 || (k->stroke->flags & LNV_CANVAS_STROKE_FIT_DASHES) != 0u)) {
+                uint32_t vc = 0u, pc = 0u;
+                LnvPathData pd;
+                LnvPathStrokeDesc sd;
+                r2d_stk_extract_range(q, l_lo[0], q->length, true, verbs, &vc, pts, &pc);
+                r2d_stk_extract_range(q, 0.0, l_hi[1], false, verbs, &vc, pts, &pc);
+                if (pc >= 2u) {
+                    memset(&pd, 0, sizeof(pd));
+                    pd.verbs = verbs; pd.verb_count = vc; pd.points = pts; pd.point_count = pc;
+                    r2d_stk_fill_stroke_desc(k, width, align, join, fit, l_lo[0], scaled_dashes, &sd);
+                    res = lnv_path_stroke_to_outline(alloc, &pd, &sd, &part);
+                    if (res == LNV_OK) res = r2d_stk_union_into(alloc, sd.tolerance, &acc, &part);
+                }
+                before += q->length;
+                continue;
+            }
+            for (ti = 0; ti < ranges && res == LNV_OK; ++ti) {
+                uint32_t vc = 0u, pc = 0u;
+                LnvPathData pd;
+                LnvPathStrokeDesc sd;
+                if (!active[ti]) continue;
+                if (q->length == 0.0) {
+                    verbs[vc++] = LNV_PATH_MOVE_TO;
+                    pts[pc++] = lnv_vec2((float)q->pts[0][0], (float)q->pts[0][1]);
+                    verbs[vc++] = LNV_PATH_LINE_TO;
+                    pts[pc++] = lnv_vec2((float)q->pts[0][0], (float)q->pts[0][1]);
+                } else if (q->closed && l_lo[ti] <= 1e-9 && l_hi[ti] >= q->length - 1e-9) {
+                    for (j = 0u; j < q->count; ++j) {
+                        verbs[vc++] = j == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+                        pts[pc++] = lnv_vec2((float)q->pts[j][0], (float)q->pts[j][1]);
+                    }
+                    verbs[vc++] = LNV_PATH_CLOSE;
+                } else {
+                    r2d_stk_extract_range(q, l_lo[ti], l_hi[ti], true, verbs, &vc, pts, &pc);
+                }
+                if (pc >= 2u) {
+                    memset(&pd, 0, sizeof(pd));
+                    pd.verbs = verbs; pd.verb_count = vc; pd.points = pts; pd.point_count = pc;
+                    r2d_stk_fill_stroke_desc(k, width, align, join, fit, l_lo[ti], scaled_dashes, &sd);
+                    res = lnv_path_stroke_to_outline(alloc, &pd, &sd, &part);
+                    if (res == LNV_OK) res = r2d_stk_union_into(alloc, sd.tolerance, &acc, &part);
+                }
+            }
+            before += q->length;
+        }
+    }
+    lnv_path_owned_free(&part);
+
+    if (res == LNV_OK && clip_poly != NULL && acc.verb_count > 0u) {
+        LnvPathData da = lnv_path_owned_data(&acc);
+        LnvPathOwned clipped = lnv_path_owned_default();
+        res = lnv_path_boolean(alloc, &da, LNV_FILL_NONZERO, clip_poly, LNV_FILL_NONZERO, LNV_PATH_BOOL_INTERSECT,
+                               r2d_stk_outline_tol(k), &clipped);
+        lnv_path_owned_free(&acc);
+        acc = clipped;
+    }
+
+    if (res != LNV_OK) {
+        lnv_path_owned_free(&acc);
+        if (res == LNV_ERR_OUT_OF_MEMORY) {
+            lnv_r2d_canvas_fail_(k->c, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", r2d_stk_fn);
+            return true;
+        }
+        return false;   /* fall back to GPU shader on limit exceeded / degenerate input */
+    }
+    if (acc.verb_count > 0u) {
+        LnvPathData od = lnv_path_owned_data(&acc);
+        const LnvPaint *plain = lnv_r2d_fx_plain_paint_(k->paint);
+        if (plain != NULL) {
+            /* Keep triangles (not A8 atlas sprite) so repeated draws stay bit-identical across frames. */
+            lnv_r2d_fill_path_(k->c, &od, LNV_FILL_NONZERO, plain, true);
+        } else {
+            LnvCanvasShape fill_sh = lnv_canvas_shape_path(&od);
+            lnv_canvas_fill_shape(k->c, &fill_sh, k->paint);
+        }
+    }
+    lnv_path_owned_free(&acc);
+    return true;
+}
+
+static bool r2d_stk_outline_ellipse(R2dStk_ *k, LnvRect b)
+{
+    LnvCanvas *c = k->c;
+    LnvArena *arena = &c->r2d->frame_arena;
+    const float *m = k->phys.m;
+    double cx = (double)b.x + 0.5 * b.w, cy = (double)b.y + 0.5 * b.h;
+    double rx = 0.5 * (double)b.w, ry = 0.5 * (double)b.h;
+    double big = rx > ry ? rx : ry;
+    double scale = hypot(hypot((double)m[0], (double)m[1]), hypot((double)m[3], (double)m[4]));
+    double nf = ceil((double)LNV_R2D_TWO_PI * sqrt(big * (scale > 0.0 ? scale : 1.0) / (8.0 * R2D_STK_TOL_PX)));
+    uint32_t cnt, i;
+    double (*dpts)[2];
+    R2dStkContour_ q;
+    double d[2];
+    float eff_w;
+    LnvMat3 now = c->transform;
+    bool snapping = c->snapping, exact, handled;
+
+    if (!(rx > 0.0) || !(ry > 0.0)) return false;
+    if (!(nf >= 32.0)) nf = 32.0;
+    if (nf > 256.0) nf = 256.0;
+    cnt = (uint32_t)nf;
+    dpts = (double (*)[2])lnv_arena_alloc(arena, (size_t)cnt * sizeof(*dpts), LNV_R2D_ALIGNOF(double));
+    if (dpts == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", r2d_stk_fn);
+        return true;
+    }
+    for (i = 0u; i < cnt; ++i) {
+        double a = (double)LNV_R2D_TWO_PI * (double)i / (double)cnt;
+        dpts[i][0] = cx + rx * cos(a);
+        dpts[i][1] = cy + ry * sin(a);
+    }
+    q.pts = (const double (*)[2])dpts;
+    q.count = cnt;
+    q.pieces = cnt;
+    q.closed = true;
+    q.length = 0.0;
+    for (i = 0u; i < cnt; ++i) q.length += r2d_stk_dir(&q, i, d);
+
+    eff_w = lnv_minf(k->stroke->stroke.width, lnv_maxf(b.w, b.h));
+    /* Clip analytically to the ellipse (matching solid INSIDE ellipses and avoiding polygon-clip overhead). */
+    c->transform = lnv_mat3_mul(now, lnv_mat3_mul(lnv_mat3_translate(b.x + 0.5f * b.w, b.y + 0.5f * b.h),
+                                                  lnv_mat3_scale(0.5f * b.w, 0.5f * b.h)));
+    c->snapping = false;
+    exact = lnv_r2d_canvas_push_clip_or_box_(c, lnv_rect(-1.0f, -1.0f, 2.0f, 2.0f), lnv_corner_radii(1.0f));
+    c->snapping = snapping;
+    c->transform = now;
+    if (!lnv_r2d_canvas_usable_(c)) {
+        lnv_canvas_pop(c);
+        return true;
+    }
+    if (exact) {
+        handled = r2d_stk_outline_contours(k, &q, 1u, q.length, 2.0f * eff_w, LNV_STROKE_CENTER, LNV_STROKE_JOIN_ROUND, NULL);
+        lnv_canvas_pop(c);
+        return handled;
+    }
+    lnv_canvas_pop(c);
+    /* No clip layer left: fall back to CPU polygon intersection so INSIDE stays within the ellipse. */
+    {
+        LnvPathVerb *everbs = (LnvPathVerb *)lnv_arena_alloc(arena, (size_t)(cnt + 1u) * sizeof(LnvPathVerb), LNV_R2D_ALIGNOF(LnvPathVerb));
+        LnvVec2 *epts = (LnvVec2 *)lnv_arena_alloc(arena, (size_t)cnt * sizeof(LnvVec2), LNV_R2D_ALIGNOF(LnvVec2));
+        LnvPathData ep;
+        if (everbs == NULL || epts == NULL) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", r2d_stk_fn);
+            return true;
+        }
+        for (i = 0u; i < cnt; ++i) {
+            everbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            epts[i] = lnv_vec2((float)dpts[i][0], (float)dpts[i][1]);
+        }
+        everbs[cnt] = LNV_PATH_CLOSE;
+        memset(&ep, 0, sizeof(ep));
+        ep.verbs = everbs;
+        ep.verb_count = cnt + 1u;
+        ep.points = epts;
+        ep.point_count = cnt;
+        if (k->whole) {
+            return r2d_stk_outline_contours(k, &q, 1u, q.length, eff_w, LNV_STROKE_INSIDE, LNV_STROKE_JOIN_ROUND, NULL);
+        }
+        return r2d_stk_outline_contours(k, &q, 1u, q.length, 2.0f * eff_w, LNV_STROKE_CENTER, LNV_STROKE_JOIN_ROUND, &ep);
+    }
+}
+
+/* `key`: NULL if it is not worth keeping. `allow_outline`: false for non-INSIDE ellipses (KI-2220). */
+static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR2dShapeKey_ *key, bool allow_outline)
 {
     LnvCanvas *c = k->c;
     LnvRender2D *r = c->r2d;
@@ -623,6 +1035,10 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR
         n++;
     }
     if (n == 0u) return;
+    if (allow_outline && pieces < R2D_STK_KEEP_MIN_PIECES && r2d_stk_needs_outline(k, list, n) &&
+        r2d_stk_outline_contours(k, list, n, total, k->stroke->stroke.width, LNV_STROKE_CENTER, k->stroke->stroke.join, NULL)) {
+        return;
+    }
     if (pieces > LNV_CANVAS_MAX_STROKE_SEGMENTS) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "%s: the path has more than %u straight pieces", r2d_stk_fn,
                              (unsigned)LNV_CANVAS_MAX_STROKE_SEGMENTS);
@@ -740,7 +1156,7 @@ static void r2d_stk_points(R2dStk_ *k, const LnvCanvasShape *shape)
         lnv_r2d_canvas_fail_(k->c, res, "%s: the path is too large, or there is no memory for it", r2d_stk_fn);
         return;
     }
-    r2d_stk_contours(k, &flat, &key);
+    r2d_stk_contours(k, &flat, &key, true);
 }
 
 static bool r2d_stk_is_circle(LnvRect b)
@@ -784,7 +1200,7 @@ static void r2d_stk_ellipse(R2dStk_ *k, LnvRect b)
     one.closed = true;
     flat.contours = &one;
     flat.contour_count = 1u;
-    r2d_stk_contours(k, &flat, NULL);
+    r2d_stk_contours(k, &flat, NULL, false);
 }
 
 /* ---- The function ----------------------------------------------------------------------------- */
@@ -882,6 +1298,7 @@ static void r2d_stk_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCa
     if (!draw || stroke->stroke.width == 0.0f) return;
     k.c = c;
     k.stroke = stroke;
+    k.paint = paint;
 
     from = stroke->trim_start > 0.0f ? (double)stroke->trim_start : 0.0;
     to = stroke->trim_end < 1.0f ? (double)stroke->trim_end : 1.0;
@@ -904,6 +1321,18 @@ static void r2d_stk_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCa
         return;
     }
     covers = k.period <= 0.0 && k.whole && r2d_stk_covers(shape, &stroke->stroke);
+    if (shape->kind == LNV_CANVAS_SHAPE_ELLIPSE && stroke->stroke.align == LNV_STROKE_INSIDE && !covers &&
+        ((k.period > 0.0 || !k.whole) || !r2d_stk_is_circle(shape->rect)) &&
+        shape->rect.w > 0.0f && shape->rect.h > 0.0f &&
+        (double)stroke->stroke.width > 0.25 * (double)lnv_minf(shape->rect.w, shape->rect.h)) {
+        bool finite_m = true;
+        k.phys = lnv_r2d_canvas_phys_transform_(c);
+        for (i = 0u; i < 9u; ++i) {
+            if (!isfinite(k.phys.m[i])) finite_m = false;
+        }
+        if (!finite_m) return;
+        if (r2d_stk_outline_ellipse(&k, shape->rect)) return;
+    }
     if (covers || r2d_stk_comes_out(shape, &stroke->stroke)) {   /* in a clip to the ellipse: a circle that is squeezed */
         const LnvMat3 now = c->transform;
         const LnvRect b = shape->rect;
