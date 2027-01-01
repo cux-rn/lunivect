@@ -151,7 +151,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             break;
         }
         case 8u: { /* INCR chunk append */
-            uint8_t clen = *p++;
+            uint8_t clen = p < end ? *p++ : 0u;
             size_t avail = (size_t)(end - p);
             size_t n = clen < avail ? (size_t)clen : avail;
             LnvResult r = lnv_unix_recv_append_(&recv, p, n, now_ns);
@@ -164,7 +164,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             break;
         }
         case 9u: { /* Decode text (UTF-8 / Latin-1) */
-            uint8_t kind = *p++ & 1u;
+            uint8_t kind = p < end ? (uint8_t)(*p++ & 1u) : 0u;
             uint8_t slen = p < end ? *p++ : 0u;
             size_t avail = (size_t)(end - p);
             size_t n = slen < avail ? (size_t)slen : avail;
