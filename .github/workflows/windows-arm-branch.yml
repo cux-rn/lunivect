@@ -11,4 +11,4 @@ jobs:
     uses: ./.github/workflows/windows-arm.yml
     with:
       builds: win-msvc-release
-      some: 'lnv_soak --minutes 0.7 --only windows; lnv_soak --minutes 0.7 --only theme; lnv_soak --minutes 0.7 --only list; lnv_soak --minutes 0.7 --only text'
+      some: 'lnv_soak --minutes 0.7 --only images; lnv_soak --minutes 0.7 --only audio; lnv_soak --minutes 0.7 --only lost; lnv_soak --minutes 0.7 --only resize'
