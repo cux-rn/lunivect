@@ -845,15 +845,6 @@ static void lnv_si_ingest_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
 }
 #endif
 
-void lnv_si_ingest_for_test_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
-{
-#if !LNV_SI_ALWAYS_PRIMARY_
-    if (inst != NULL && msg != NULL) lnv_si_ingest_msg_(inst, msg);
-#else
-    LNV_UNUSED(inst); LNV_UNUSED(msg);
-#endif
-}
-
 void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p)
 {
     LnvSiMsg_ batch[LNV_SINGLE_INSTANCE_MAX_PENDING];
@@ -2645,23 +2636,8 @@ LnvResult lnv_single_instance_attach_platform(LnvSingleInstance *inst, LnvPlatfo
     return LNV_OK;
 }
 
-void lnv_single_instance_destroy(LnvSingleInstance *inst)
+static void lnv_si_stop_listener_(LnvSingleInstance *inst)
 {
-    const LnvAllocator *a;
-    uint32_t i;
-    if (inst == NULL) return;
-    a = inst->allocator;
-
-    lnv_mutex_lock(&inst->mu);
-    if (inst->attached_platform != NULL) {
-        inst->attached_platform->attached_si = NULL;
-        inst->attached_platform = NULL;
-    }
-#if !LNV_SI_ALWAYS_PRIMARY_
-    lnv_si_wait_wake_idle_locked_(inst);
-#endif
-    lnv_mutex_unlock(&inst->mu);
-
     lnv_atomic_store_u32(&inst->stop, 1u, LNV_ORDER_RELEASE);
 #if defined(_WIN32)
     if (inst->stop_ev != NULL) (void)SetEvent(inst->stop_ev);
@@ -2682,6 +2658,38 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
         lnv_thread_join(inst->listener);
         inst->listener = NULL;
     }
+}
+
+/* The batches belong to the listener: it ends first, and the calling thread has them from then on. */
+void lnv_si_ingest_for_test_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
+{
+#if !LNV_SI_ALWAYS_PRIMARY_
+    if (inst == NULL || msg == NULL) return;
+    lnv_si_stop_listener_(inst);
+    lnv_si_ingest_msg_(inst, msg);
+#else
+    LNV_UNUSED(inst); LNV_UNUSED(msg);
+#endif
+}
+
+void lnv_single_instance_destroy(LnvSingleInstance *inst)
+{
+    const LnvAllocator *a;
+    uint32_t i;
+    if (inst == NULL) return;
+    a = inst->allocator;
+
+    lnv_mutex_lock(&inst->mu);
+    if (inst->attached_platform != NULL) {
+        inst->attached_platform->attached_si = NULL;
+        inst->attached_platform = NULL;
+    }
+#if !LNV_SI_ALWAYS_PRIMARY_
+    lnv_si_wait_wake_idle_locked_(inst);
+#endif
+    lnv_mutex_unlock(&inst->mu);
+
+    lnv_si_stop_listener_(inst);
 #if !LNV_SI_ALWAYS_PRIMARY_
     {
         uint32_t delay_ms = lnv_atomic_load_u32(&lnv_si_test_destroy_delay_ms_, LNV_ORDER_ACQUIRE);
