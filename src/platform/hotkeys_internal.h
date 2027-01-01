@@ -37,6 +37,7 @@ void *lnv_win32_hotkeys_window_for_test_(const LnvPlatform *p);
 LnvResult lnv_macos_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state);
 #elif defined(LNV_PLATFORM_LINUX)
 LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state);
+void lnv_x11_hotkeys_disable_xi2_for_test_(bool disable);
 #endif
 #if defined(LNV_PLATFORM_HAS_SDL3) && (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_MACOS))
 uint32_t lnv_hotkeys_sdl_scancode_(LnvKey key);

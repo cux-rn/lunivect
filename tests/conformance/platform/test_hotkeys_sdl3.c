@@ -311,6 +311,7 @@ typedef struct User {
     ModifierMap *(*modifiers)(void *);
     int (*set_modifiers)(void *, ModifierMap *);
     int (*free_modifiers)(ModifierMap *);
+    int (*repeat_rate)(void *, unsigned int, unsigned int *, unsigned int *);
 } User;
 
 static int g_x_error;
@@ -337,7 +338,8 @@ static bool user_open(User *u)
         !sym(x, "XKeysymToKeycode", &u->keycode) || !sym(x, "XGrabKey", &u->grab) || !sym(x, "XUngrabKey", &u->ungrab) || !sym(x, "XSetErrorHandler", &u->on_error) ||
         !sym(x, "XChangeKeyboardMapping", &u->change) || !sym(x, "XGetKeyboardMapping", &u->mapping) || !sym(x, "XFree", &u->free_) || !sym(x, "XSendEvent", &u->send) ||
         !sym(x, "XInternAtom", &u->atom) || !sym(x, "XSetInputFocus", &u->focus) || !sym(x, "XCreateSimpleWindow", &u->window) || !sym(x, "XMapWindow", &u->map) || !sym(x, "XkbLockGroup", &u->lock_group) ||
-        !sym(x, "XGetModifierMapping", &u->modifiers) || !sym(x, "XSetModifierMapping", &u->set_modifiers) || !sym(x, "XFreeModifiermap", &u->free_modifiers) || !sym(t, "XTestFakeKeyEvent", &u->fake)) {
+        !sym(x, "XGetModifierMapping", &u->modifiers) || !sym(x, "XSetModifierMapping", &u->set_modifiers) || !sym(x, "XFreeModifiermap", &u->free_modifiers) ||
+        !sym(x, "XkbGetAutoRepeatRate", &u->repeat_rate) || !sym(t, "XTestFakeKeyEvent", &u->fake)) {
         return false;
     }
     u->dpy = u->open(NULL);
@@ -749,6 +751,129 @@ static void test_x11_focus(void)
     x11_close(&f, &u);
 }
 
+/* KI-2128: after a hotkey moves focus away, a real release and a second press landing squarely inside the server's
+ * auto-repeat delay window (~640..720 ms) must still fire via XI2 XI_RawKeyRelease; holding across the focus change
+ * still counts once; SDL's own root XI2 mask (XI_RawMotion) stays intact; and fallback works when XI2 is disabled. */
+typedef struct TestXIEventMask_ {
+    int deviceid;
+    int mask_len;
+    unsigned char *mask;
+} TestXIEventMask_;
+
+static bool test_x11_root_has_xi_bit_(void *dpy, unsigned long root, int bit)
+{
+    void *const x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    void *const xi = dlopen("libXi.so.6", RTLD_LAZY | RTLD_LOCAL);
+    TestXIEventMask_ *(*get_sel)(void *, unsigned long, int *) = NULL;
+    int (*xfree_fn)(void *) = NULL;
+    TestXIEventMask_ *masks = NULL;
+    int nmasks = 0, i;
+    bool found = false;
+    if (x11 == NULL || xi == NULL) return false;
+    if (!sym(x11, "XFree", &xfree_fn) || !sym(xi, "XIGetSelectedEvents", &get_sel)) return false;
+    masks = get_sel(dpy, root, &nmasks);
+    for (i = 0; masks != NULL && i < nmasks; ++i) {
+        if (masks[i].deviceid == 1 && masks[i].mask != NULL && masks[i].mask_len > (bit >> 3) &&
+            (masks[i].mask[bit >> 3] & (unsigned char)(1u << (bit & 7))) != 0u) {
+            found = true;
+            break;
+        }
+    }
+    if (masks != NULL) (void)xfree_fn(masks);
+    return found;
+}
+
+static void test_x11_focus_repeat_window(void)
+{
+    const LnvHotkey h = hk(1u, F(9), 0u, "toggle-repeat-win");
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *window = NULL;
+    unsigned long ours = 0ul, other;
+    void *sdl_dpy = NULL;
+    SDL_Window **list;
+    unsigned int delay_ms = 660u, interval_ms = 40u;
+    int count = 0, i;
+    bool sdl_had_raw_motion = false;
+    User u;
+    Hx f;
+    if (!x11_open(&f, &u)) return;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "toggle-repeat";
+    wd.width = wd.height = 100;
+    LNV_CHECK_OK(lnv_platform_window_create(f.p, &wd, &window));
+    list = SDL_GetWindows(&count);
+    LNV_REQUIRE(list != NULL && count == 1);
+    ours = (unsigned long)SDL_GetNumberProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    sdl_dpy = SDL_GetPointerProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    SDL_free(list);
+    LNV_REQUIRE(sdl_dpy != NULL);
+    sdl_had_raw_motion = test_x11_root_has_xi_bit_(sdl_dpy, u.root, 17); /* XI_RawMotion = 17 */
+    (void)u.repeat_rate(u.dpy, 0x100u, &delay_ms, &interval_ms);
+    if (delay_ms < 200u || delay_ms > 2000u) delay_ms = 660u;
+
+    other = u.window(u.dpy, u.root, 320, 320, 50u, 50u, 0u, 0ul, 0ul);
+    (void)u.map(u.dpy, other);
+    (void)u.focus(u.dpy, ours, 1, 0ul);
+    (void)u.sync(u.dpy, 0);
+
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 150), 0);
+    if (sdl_had_raw_motion) {
+        LNV_CHECK(test_x11_root_has_xi_bit_(sdl_dpy, u.root, 17));
+    }
+
+    /* Press -> move focus -> release -> press again right inside [delay-20, delay+60] ms. */
+    for (i = 0; i < 3; ++i) {
+        const int64_t t_press = lnv_time_now_ns();
+        int64_t target_ns, rem_ns;
+        user_key(&u, XK_F9, true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+        (void)u.focus(u.dpy, i % 2 == 0 ? other : ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+        user_key(&u, XK_F9, false);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+        target_ns = t_press + (int64_t)(delay_ms + 10u) * LNV_NS_PER_MS;
+        rem_ns = target_ns - lnv_time_now_ns();
+        if (rem_ns > 0) lnv_sleep_ns(rem_ns);
+    }
+    /* One more press at the exact repeat-delay target, then hold across focus change (must fire once). */
+    user_key(&u, XK_F9, true);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+    (void)u.focus(u.dpy, other, 1, 0ul);
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, (int)delay_ms + 300), 0);
+    user_key(&u, XK_F9, false);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+    if (sdl_had_raw_motion) {
+        LNV_CHECK(test_x11_root_has_xi_bit_(sdl_dpy, u.root, 17));
+    }
+
+    /* Fallback path when XI2 is unavailable: normal press, rapid focus toggle, and held repeat still behave. */
+    lnv_x11_hotkeys_disable_xi2_for_test_(true);
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
+    user_key(&u, XK_F9, true);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+    (void)u.focus(u.dpy, ours, 1, 0ul);
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 50), 0);
+    user_key(&u, XK_F9, false);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 50), 0);
+    user_key(&u, XK_F9, true);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, (int)delay_ms + 300), 0);
+    user_key(&u, XK_F9, false);
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+    lnv_x11_hotkeys_disable_xi2_for_test_(false);
+
+    lnv_platform_window_destroy(window);
+    x11_close(&f, &u);
+}
+
 /* Two layouts at once, as with "setxkbmap us,de": Y and Z change places when the user goes to the second. And a letter that the
  * layouts write with a number from before Unicode. */
 static void test_x11_second_layout(void)
@@ -1096,6 +1221,7 @@ LNV_TEST_SUITE(platform_hotkeys_sdl3) = {
     {"conformance.platform.hotkeys_x11_keys", test_x11_keys},
     {"conformance.platform.hotkeys_x11_layout", test_x11_layout},
     {"conformance.platform.hotkeys_x11_focus", test_x11_focus},
+    {"conformance.platform.hotkeys_x11_focus_repeat_window", test_x11_focus_repeat_window},
     {"conformance.platform.hotkeys_x11_second_layout", test_x11_second_layout},
     {"conformance.platform.hotkeys_x11_num_lock_moves", test_x11_num_lock_moves},
     {"conformance.platform.hotkeys_x11_other_library", test_x11_other_library},
