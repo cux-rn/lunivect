@@ -178,8 +178,9 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
 Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
 good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
-application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
-the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
+application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap when
+org.freedesktop.portal.Trash is unavailable, declines, or cannot take the entry (such as a symbolic link, or a folder on
+Snap where O_PATH descriptors are rejected); a file or folder larger than the whole trash; what is in the trash already. Windows also: a
 user who has turned the recycle bin off; a removable drive; a name in the path that ends with '.' or ' '; on many
 volumes a path of more than 259 characters.
 Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that

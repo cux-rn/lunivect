@@ -81,6 +81,8 @@ function(lnv_platform_setup target sdl_link)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_IOS=1)
         target_link_libraries(${target} PRIVATE "-framework AVFoundation" "-framework CoreFoundation" "-framework CoreGraphics" "-framework Foundation" "-framework QuartzCore"
             "-framework UIKit" "-framework UniformTypeIdentifiers" "-lobjc")
+    elseif(UNIX AND NOT ANDROID)
+        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)
