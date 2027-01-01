@@ -3344,6 +3344,147 @@ static void test_picker_set_value_ignores_unshown(void)
     }
 }
 
+typedef struct DwClip_ {
+    const char *text;
+    LnvUi *destroy_ui;
+    LnvNode destroy_node;
+} DwClip_;
+
+static LnvResult dw_clip_get_(void *user, LnvStrBuf *io_text)
+{
+    DwClip_ *c = (DwClip_ *)user;
+    if (c->destroy_ui != NULL && c->destroy_node.id != 0u) {
+        LnvNode n = c->destroy_node;
+        c->destroy_node.id = 0u;
+        lnv_node_destroy(c->destroy_ui, n);
+    }
+    if (c->text == NULL) return LNV_ERR_UNSUPPORTED;
+    return lnv_strbuf_append(io_text, lnv_str_make(c->text, strlen(c->text)));
+}
+
+static void dw_paste(DwUi *f, DwClip_ *clip, const char *text)
+{
+    clip->text = text;
+    dw_key(f, (LnvKey)'v', LNV_MOD_PRIMARY);
+}
+
+/* KI-2119 #2: Ctrl+V / Cmd+V pastes ISO or current-style date/time; unrecognized text is a no-op. */
+static void test_picker_paste(void)
+{
+    /* 1. German style: ISO, current style (single and double space), invalid/wrong-part no-op, pending draft kept. */
+    {
+        DwUi f;
+        DwClip_ clip;
+        memset(&clip, 0, sizeof(clip));
+        if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+        f.ui->has_host = true;
+        f.ui->host.user = &clip;
+        f.ui->host.get_clipboard_text = dw_clip_get_;
+
+        dw_paste(&f, &clip, "  2027-03-15\n");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-03-15");
+        LNV_CHECK_EQ_INT(f.changes, 1);
+        LNV_CHECK_EQ_INT(f.commits, 1);
+
+        dw_paste(&f, &clip, "04.07.2028");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2028-07-04");
+        LNV_CHECK_EQ_INT(f.changes, 2);
+        LNV_CHECK_EQ_INT(f.commits, 2);
+
+        /* Start typing a partial digit, then paste invalid text: value and pending draft must stay untouched. */
+        dw_do(&f, "1");
+        DW_CHECK_STR(dw_shown(&f, f.node), "[1].07.2028");
+        dw_paste(&f, &clip, "not a date");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2028-07-04");
+        DW_CHECK_STR(dw_shown(&f, f.node), "[1].07.2028");
+        dw_paste(&f, &clip, "2028-02-30");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2028-07-04");
+        dw_paste(&f, &clip, "14:30");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2028-07-04");
+        dw_paste(&f, &clip, "3/5/2029");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2028-07-04");
+        LNV_CHECK_EQ_INT(f.changes, 2);
+        LNV_CHECK_EQ_INT(f.commits, 2);
+
+        /* Limits clamp pasted values. */
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "2028-12-31"));
+        dw_paste(&f, &clip, "2030-01-01");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2028-12-31");
+        dw_close(&f);
+    }
+
+    /* 2. English 12-hour style (M/d/yyyy, h:mm tt) and Korean prefix AM/PM (tt h:mm) and Bulgarian literals. */
+    {
+        DwUi f;
+        DwClip_ clip;
+        memset(&clip, 0, sizeof(clip));
+        if (!dw_open_picker(&f, &dw_english, DW_B, "2026-01-05T09:00")) return;
+        f.ui->has_host = true;
+        f.ui->host.user = &clip;
+        f.ui->host.get_clipboard_text = dw_clip_get_;
+
+        dw_paste(&f, &clip, "3/5/2027 2:30 PM");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-03-05T14:30");
+        dw_paste(&f, &clip, "11/9/2027  12:05 am");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-11-09T00:05");
+        dw_paste(&f, &clip, "2027-08-20T18:45");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-08-20T18:45");
+        dw_paste(&f, &clip, "3/5/2027 13:00 PM"); /* invalid 12-hour value */
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-08-20T18:45");
+        dw_close(&f);
+    }
+
+    {
+        DwUi f;
+        DwClip_ clip;
+        memset(&clip, 0, sizeof(clip));
+        if (!dw_open_picker(&f, &dw_korean, DW_B, "2026-01-05T09:00")) return;
+        f.ui->has_host = true;
+        f.ui->host.user = &clip;
+        f.ui->host.get_clipboard_text = dw_clip_get_;
+
+        dw_paste(&f, &clip, "2027. 3. 5. \xEC\x98\xA4\xED\x9B\x84 2:30");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-03-05T14:30");
+        dw_close(&f);
+    }
+
+    {
+        DwUi f;
+        DwClip_ clip;
+        memset(&clip, 0, sizeof(clip));
+        if (!dw_open_picker(&f, &dw_bulgarian, DW_B, "2026-01-05T09:00")) return;
+        f.ui->has_host = true;
+        f.ui->host.user = &clip;
+        f.ui->host.get_clipboard_text = dw_clip_get_;
+
+        dw_paste(&f, &clip, "5.03.2027 \xD0\xB3.  14:30 \xD1\x87.");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-03-05T14:30");
+        dw_close(&f);
+    }
+
+    /* 3. Time-only with seconds + node destroyed during host clipboard callback. */
+    {
+        DwUi f;
+        DwClip_ clip;
+        memset(&clip, 0, sizeof(clip));
+        if (!dw_open_picker(&f, &dw_german, DW_T, "08:00")) return;
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+        f.ui->has_host = true;
+        f.ui->host.user = &clip;
+        f.ui->host.get_clipboard_text = dw_clip_get_;
+
+        dw_paste(&f, &clip, "14:35:09");
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "14:35:09");
+        dw_paste(&f, &clip, "2027-03-15"); /* date-only rejected by time picker */
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "14:35:09");
+
+        clip.destroy_ui = f.ui;
+        clip.destroy_node = f.node;
+        dw_paste(&f, &clip, "16:20:00");
+        dw_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3401,5 +3542,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_open_denied_by_model", test_picker_open_denied_by_model},
     {"ui.widgets.date.calendar_midnight_dst_spring", test_calendar_midnight_dst_spring},
     {"ui.widgets.date.picker_set_value_ignores_unshown", test_picker_set_value_ignores_unshown},
+    {"ui.widgets.date.picker_paste", test_picker_paste},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);
