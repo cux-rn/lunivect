@@ -284,7 +284,7 @@ static void mac_type(CGKeyCode key)
 /* `id` or NULL for what was there before. Nothing of this program gets a key, just as if the user did it in another one. */
 static bool mac_layout(Hx *f, CFStringRef id, TISInputSourceRef *was)
 {
-    const void *const key = kTISPropertyInputSourceID, *const value = id;
+    const void *key = kTISPropertyInputSourceID, *value = id;
     const CFDictionaryRef filter = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     const CFArrayRef list = TISCreateInputSourceList(filter, true);
     TISInputSourceRef source = list != NULL && CFArrayGetCount(list) > 0 ? (TISInputSourceRef)(uintptr_t)CFArrayGetValueAtIndex(list, 0) : NULL;
