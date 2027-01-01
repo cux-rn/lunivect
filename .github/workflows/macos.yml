@@ -132,15 +132,17 @@ jobs:
           for name in "${programs[@]}"; do
             sizes=()
             inside=()
+            files=()
             for tree in "$RUNNER_TEMP/before" "$here"; do
               file=$(find "$tree/build/macos-clang-release" -name "$name" -type f -perm +111 | head -1)
               strip -x -o "$RUNNER_TEMP/stripped" "$file"
               sizes+=("$(stat -f %z "$RUNNER_TEMP/stripped")")
+              files+=("$file")
               size -m "$file" > "$RUNNER_TEMP/sections${#inside[@]}"
               inside+=("$(awk '$1 == "Section" && !/zero ?fill/ { all += $3 } END { print all }' "$RUNNER_TEMP/sections${#inside[@]}")")
             done
             echo "$name: ${inside[0]} -> ${inside[1]}, $((inside[1] - inside[0])) bytes; the file ${sizes[0]} -> ${sizes[1]}, $((sizes[1] - sizes[0]))"
-            diff "$RUNNER_TEMP/sections0" "$RUNNER_TEMP/sections1" | grep 'Section' || true
+            python3 tools/macos/growth.py "${files[@]}" 45
           done
 
   macos-debug:
