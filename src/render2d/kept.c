@@ -345,7 +345,7 @@ static float r2d_wave_y(float x, float width)
 
 const LnvR2dKeptShape_ *lnv_r2d_kept_wave_(LnvRender2D *r, float width, int32_t part, uint32_t at, uint32_t down)
 {
-    enum { AROUND = 128, NEAR = 8, FINE = 8 };
+    enum { WAVE_STEPS = 128, HALF_DISC = 8, PER_PIXEL = 8 };
     LnvR2dShapeKey_ key = {0xA4093822299F31D0ULL, 0x082EFA98EC4E6C89ULL};
     const int32_t top = LNV_R2D_WAVE_TOP(width), what[3] = {part, (int32_t)at, (int32_t)down};
     const uint32_t w = (uint32_t)LNV_R2D_WAVE_W, h = (uint32_t)(2 * top + 1);
@@ -353,7 +353,7 @@ const LnvR2dKeptShape_ *lnv_r2d_kept_wave_(LnvRender2D *r, float width, int32_t 
     const size_t bytes = (size_t)(w + 2u) * (h + 2u);
     LnvR2dKeptShape_ *e;
     uint64_t before;
-    float low[AROUND + 1], column[2 * (int32_t)(1.5f * LNV_R2D_WAVE_WIDTH_MOST) + 1];
+    float low[WAVE_STEPS + 1], column[2 * (int32_t)(1.5f * LNV_R2D_WAVE_WIDTH_MOST) + 1];
     uint8_t *pixels;
     uint32_t i, k, row;
     lnv_r2d_key_add_(&key, &width, sizeof(width));
@@ -368,30 +368,31 @@ const LnvR2dKeptShape_ *lnv_r2d_kept_wave_(LnvRender2D *r, float width, int32_t 
     pixels = (uint8_t *)lnv_r2d_alloc_zero_(r->alloc, bytes, 16u);
     if (pixels == NULL) return NULL;
     /* A stroke is what a disc covers that goes along the line: its lower edge over one whole wave. The upper one is the same, half a wave on. */
-    for (i = 0u; i <= AROUND; ++i) {
-        const float x = turn * (float)i / (float)AROUND;
+    for (i = 0u; i <= WAVE_STEPS; ++i) {
+        const float x = turn * (float)i / (float)WAVE_STEPS;
         low[i] = -width;
-        for (k = 0u; k <= 2u * NEAR; ++k) {
-            const float s = half * ((float)k / (float)NEAR - 1.0f), y = r2d_wave_y(x + s, width) + sqrtf(half * half - s * s);
+        for (k = 0u; k <= 2u * HALF_DISC; ++k) {
+            const float s = half * ((float)k / (float)HALF_DISC - 1.0f), y = r2d_wave_y(x + s, width) + sqrtf(half * half - s * s);
             if (y > low[i]) low[i] = y;
         }
     }
     for (i = 0u; i < w; ++i) {
         memset(column, 0, sizeof(column));
-        for (k = 0u; k < FINE; ++k) {
+        for (k = 0u; k < PER_PIXEL; ++k) {
             float y[2];
             uint32_t side;
             for (side = 0u; side < 2u; ++side) {
-                const float x = (float)(part * LNV_R2D_WAVE_W + (int32_t)i) + ((float)k + 0.5f) / (float)FINE - (float)at / (float)LNV_R2D_WAVE_FRACTIONS;
-                const float q = x / turn + 0.5f * (float)side, p = (q - floorf(q)) * (float)AROUND;
-                const uint32_t n = p < (float)(AROUND - 1) ? (uint32_t)p : AROUND - 1u;
+                const float x = (float)(part * LNV_R2D_WAVE_W + (int32_t)i) + ((float)k + 0.5f) / (float)PER_PIXEL -
+                                (float)at / (float)LNV_R2D_WAVE_FRACTIONS;
+                const float q = x / turn + 0.5f * (float)side, p = (q - floorf(q)) * (float)WAVE_STEPS;
+                const uint32_t n = p < (float)(WAVE_STEPS - 1) ? (uint32_t)p : WAVE_STEPS - 1u;
                 y[side] = low[n] + (low[n + 1u] - low[n]) * (p - (float)n);
             }
             y[0] = mid + y[0];
             y[1] = mid - y[1];
             for (row = y[1] > 0.0f ? (uint32_t)y[1] : 0u; row < h && (float)row < y[0]; ++row) {
                 const float from = y[1] > (float)row ? y[1] : (float)row, to = y[0] < (float)(row + 1u) ? y[0] : (float)(row + 1u);
-                if (to > from) column[row] += (to - from) / (float)FINE;
+                if (to > from) column[row] += (to - from) / (float)PER_PIXEL;
             }
         }
         for (row = 0u; row < h; ++row) pixels[(size_t)(row + 1u) * (w + 2u) + i + 1u] = (uint8_t)(column[row] * 255.0f + 0.5f);
