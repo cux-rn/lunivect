@@ -330,7 +330,7 @@
 | T7-MAC-01 | macOS 上缺的：不抢焦点的窗口、系统菜单栏、全局热键、从访达打开文件、全屏，给有 Mac 的人用的检查程序（`examples/device-test`）；拖放和剪贴板在 `T5-REF-01`，透明窗口和材质在 `T6-FX-09` | T5-PLAT-01 | implemented (untested on 真的 Mac)（Claude，2027-01-01，`claude/macos`；都在 GitHub 的 macOS 26 虚拟机上自动跑过；检查程序等负责人的朋友在 Mac mini 上跑一次；`docs/handoff/2027-01-01-macos.md`) |
 | T7-A11Y-01 | 非 Windows 平台无障碍桥接：macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`（Linux `AT-SPI2` 延后 1.1，`17-gaps.md` #11） | T7-RFC-01, T7-AND-01, T7-IOS-01 | in progress (Claude，2026-12-30 起；RFC-0059 的 A、B、C 步：iOS、macOS，PR #541，`docs/handoff/2026-12-30-ios.md` §7；D 步 Android 和四个系统的表头，`docs/handoff/2026-12-31-android.md` §10；自动查过，未经真人听，单子在 `docs/validation/04-screen-readers.md`) |
 | T7-WIN-01 | Windows ARM64 适配、NEON 实测、CI 接入与 SDK 打包 | T6-GPU-02 | implemented (untested on a real ARM64 computer)（Claude，2027-01-02，分支 `claude/win-arm64`；GitHub 的 Windows 11 ARM64 虚拟机；Vulkan 只编过。`docs/handoff/2027-01-02-win-arm64.md`） |
-| T7-COMPAT-01 | 低端设备兼容性探针、`tests/soak/` 长稳测试（`17-gaps.md` #25）、设备矩阵验证与匿名化报告归档 | T7-GPU-01, T7-AND-01, T7-IOS-01, T7-WIN-01, T6-VAL-01 | in progress（Claude，2027-01-02：`tests/soak/` 和低端的表 implemented，长稳在 Windows ARM64 和 Mac 的虚拟机上各跑过 4 分钟，没有更长的，未在 Linux 上测试；设备矩阵和匿名报告 not started） |
+| T7-COMPAT-01 | 低端设备兼容性探针、`tests/soak/` 长稳测试（`17-gaps.md` #25）、设备矩阵验证与匿名化报告归档 | T7-GPU-01, T7-AND-01, T7-IOS-01, T7-WIN-01, T6-VAL-01 | in progress（Claude，2027-01-02：`tests/soak/` 和低端的表 implemented，长稳在 GitHub 的 Windows ARM64、Mac、Linux 虚拟机上各跑过 4 分钟，没有更长的；设备矩阵和匿名报告 not started） |
 
 ## Phase R（1.0 发布：全范围冻结、安全审计、应用打包与上架、实机验收与 `v1.0.0`）
 
