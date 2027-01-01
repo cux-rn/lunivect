@@ -99,6 +99,8 @@ typedef struct LnvFswTestHooks_ {
     uint64_t dir_scan_steps;         /* queue entries visited while finding descendants of a dir (KI-367) */
     void (*on_list)(void *user); /* called by the worker at three points of listing a directory, without the lock */
     void *on_list_user;
+    void (*on_mount_stat)(const char *path, void *user); /* Linux: called before mountinfo lstat without lock (KI-2404) */
+    void *on_mount_stat_user;
 } LnvFswTestHooks_;
 
 struct LnvFsWatch {
@@ -210,6 +212,8 @@ void lnv_fsw_win_parse_for_test_(LnvFsWatch *w, LnvFsWatchId id, const void *rec
 #if defined(LNV_PLATFORM_LINUX)
 /* Returns the number of active inotify watches currently tracked for root `id`. */
 uint32_t lnv_fsw_lin_watched_count_for_test_(LnvFsWatch *w, LnvFsWatchId id);
+/* Triggers a mountinfo scan on the worker thread without requiring root/mount namespaces (KI-2404). */
+void lnv_fsw_lin_trigger_mountinfo_for_test_(LnvFsWatch *w);
 #endif
 
 /* Platform backend hooks implemented by fs_watch_win32.c / fs_watch_linux.c / fs_watch_macos.c / fs_watch_stub.c. */

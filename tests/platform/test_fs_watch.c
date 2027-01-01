@@ -58,6 +58,7 @@
 #  include <sys/mount.h>
 #  include <sys/syscall.h>
 #  include <sys/wait.h>
+#  include <time.h>
 #endif
 #if defined(LNV_PLATFORM_MACOS)
 #  include <spawn.h>
@@ -3361,6 +3362,123 @@ static void test_linux_mount_above_root(void)
     LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
 }
 
+/* KI-2404 #1: mountinfo lstat runs outside w->mu so a slow mount never blocks lnv_fs_watch_poll(). */
+typedef struct TfswLinSlowMount_ {
+    LnvAtomicU32 entered;
+    LnvAtomicU32 release;
+    LnvAtomicU32 calls;
+} TfswLinSlowMount_;
+
+static void tfsw_lin_slow_mount_cb_(const char *path, void *user)
+{
+    TfswLinSlowMount_ *sm = (TfswLinSlowMount_ *)user;
+    int64_t end = lnv_time_now_ns() + 600ll * LNV_NS_PER_MS;
+    LNV_UNUSED(path);
+    if (lnv_atomic_fetch_add_u32(&sm->calls, 1u, LNV_ORDER_RELAXED) > 0u) return;
+    lnv_atomic_store_u32(&sm->entered, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(&sm->release, LNV_ORDER_ACQUIRE) == 0u && lnv_time_now_ns() < end) {
+        lnv_sleep_ns(2ll * LNV_NS_PER_MS);
+    }
+}
+
+static void test_linux_mount_check_does_not_block_poll(void)
+{
+    TfswEnv_ e;
+    TfswLinSlowMount_ sm;
+    LnvFsWatchEvent evs[8];
+    uint32_t cnt = 0u;
+    int64_t wait_end, t0, t1;
+    memset(&sm, 0, sizeof(sm));
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    e.w->test.on_mount_stat = tfsw_lin_slow_mount_cb_;
+    e.w->test.on_mount_stat_user = &sm;
+    LNV_REQUIRE(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+
+    lnv_fsw_lin_trigger_mountinfo_for_test_(e.w);
+    wait_end = lnv_time_now_ns() + 2000ll * LNV_NS_PER_MS;
+    while (lnv_atomic_load_u32(&sm.entered, LNV_ORDER_ACQUIRE) == 0u && lnv_time_now_ns() < wait_end) {
+        lnv_sleep_ns(2ll * LNV_NS_PER_MS);
+    }
+    LNV_REQUIRE(lnv_atomic_load_u32(&sm.entered, LNV_ORDER_ACQUIRE) != 0u);
+
+    /* While the worker is blocked inside the slow mountinfo stat, poll() must return immediately. */
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_fs_watch_poll(e.w, evs, 8u, &cnt, NULL));
+    t1 = lnv_time_now_ns();
+    lnv_atomic_store_u32(&sm.release, 1u, LNV_ORDER_RELEASE);
+
+    LNV_CHECK((t1 - t0) < 150ll * LNV_NS_PER_MS);
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
+/* KI-2404 #2: measure worker CPU under 5,000 creates+deletes/sec for 5 s in the immediate parent dir. */
+static void test_linux_parent_churn_cpu(void)
+{
+    TfswEnv_ e;
+    char parent_dir[TFSW_PATH_], watched[TFSW_PATH_];
+    LnvFsWatchId id = 0u;
+    struct timespec cpu0, cpu1;
+    uint64_t wakes0, wakes1;
+    pid_t pid;
+    int status = 0;
+
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    if (!tfsw_join_(parent_dir, sizeof(parent_dir), e.r[0].out, "x") || !tfsw_mkdir_(parent_dir) ||
+        !tfsw_join_(watched, sizeof(watched), parent_dir, "y") || !tfsw_mkdir_(watched)) {
+        tfsw_close_(&e);
+        LNV_CHECK(false);
+        return;
+    }
+    LNV_REQUIRE(lnv_fs_watch_add(e.w, watched, LNV_FS_WATCH_RECURSIVE, &id) == LNV_OK);
+    e.r[0].id = id;
+    LNV_CHECK(tfsw_sync_(&e, 0));
+
+    wakes0 = lnv_fsw_worker_wake_count_for_test_(e.w);
+    (void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu0);
+
+    /* Run the file churn in a child process so CLOCK_PROCESS_CPUTIME_ID measures only the watcher worker. */
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) {
+        printf("  SKIP platform.fswatch.linux_parent_churn_cpu: fork failed (%d)\n", errno);
+        tfsw_close_(&e);
+        return;
+    }
+    if (pid == 0) {
+        int64_t start = lnv_time_now_ns();
+        uint32_t i;
+        for (i = 0u; i < 25000u; ++i) {
+            char fp[TFSW_PATH_ + 32u];
+            int fd;
+            (void)snprintf(fp, sizeof(fp), "%s/c_%u", parent_dir, (unsigned)(i & 63u));
+            fd = open(fp, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+            if (fd >= 0) (void)close(fd);
+            (void)unlink(fp);
+            if ((i % 250u) == 249u) {
+                int64_t target = start + ((int64_t)(i + 1u) * LNV_NS_PER_SEC) / 5000ll;
+                int64_t now = lnv_time_now_ns();
+                if (target > now) lnv_sleep_ns(target - now);
+            }
+        }
+        _exit(0);
+    }
+    LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+    LNV_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    LNV_CHECK(tfsw_sync_(&e, 0));
+    (void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu1);
+    wakes1 = lnv_fsw_worker_wake_count_for_test_(e.w);
+    {
+        double cpu_ms = (double)(cpu1.tv_sec - cpu0.tv_sec) * 1000.0 +
+                        (double)(cpu1.tv_nsec - cpu0.tv_nsec) / 1e6;
+        printf("  [KI-2404 parent churn 5000/s x 5s] worker_cpu=%.2f ms, wakes=%llu\n",
+               cpu_ms, (unsigned long long)(wakes1 - wakes0));
+    }
+    LNV_CHECK_EQ_INT(e.r[0].app.gone, 0);
+    tfsw_close_(&e);
+}
+
 /* Deeper than any recursion with a fixed limit, and up to the longest path. */
 static void test_linux_deep_directories(void)
 {
@@ -4219,6 +4337,8 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.linux_ancestor_and_open_root", test_linux_ancestor_and_open_root},
     {"platform.fswatch.linux_mount_inside_root", test_linux_mount_inside_root},
     {"platform.fswatch.linux_mount_above_root", test_linux_mount_above_root},
+    {"platform.fswatch.linux_mount_check_does_not_block_poll", test_linux_mount_check_does_not_block_poll},
+    {"platform.fswatch.linux_parent_churn_cpu", test_linux_parent_churn_cpu},
 #endif
 #if defined(_WIN32)
     {"platform.fswatch.win32_lost_events", test_win32_lost_events},
