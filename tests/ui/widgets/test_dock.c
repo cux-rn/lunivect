@@ -392,6 +392,17 @@ static DkWindow *dk_where(DkUi *f, char panel)
     return viewport != LNV_VIEWPORT_MAIN ? dk_window_of(f, viewport) : NULL;
 }
 
+/* The same where the test goes on with what it gets: a window of its own, which is none of the others, when the panel is in none. */
+static DkWindow *dk_window(DkUi *f, char panel)
+{
+    static DkWindow none;
+    DkWindow *w = dk_where(f, panel);
+    LNV_CHECK(w != NULL);
+    if (w != NULL) return w;
+    memset(&none, 0, sizeof(none));
+    return &none;
+}
+
 static void dk_pointer(DkUi *f, LnvViewportId viewport, LnvEventType type, float x, float y, LnvPointerButton button)
 {
     LnvEvent ev;
@@ -516,7 +527,7 @@ static void test_windows_anchors(void)
     LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, f.dock, "B", "E", LNV_DOCK_DROP_CENTER, 0.5f));
     DK_IS(&f, "[a|cD] + Eb + f");
     LNV_CHECK_EQ_INT(dk_active(&f), 'B');
-    LNV_CHECK(lnv_ui_active_viewport(f.ui) == dk_where(&f, 'E')->viewport);
+    LNV_CHECK(lnv_ui_active_viewport(f.ui) == dk_window(&f, 'E')->viewport);
     LNV_CHECK_EQ_U64(f.layouts, 1u);
     LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, f.dock, "D", "B", LNV_DOCK_DROP_TOP, 0.5f));
     DK_IS(&f, "[a|c] + [d/Eb] + f");
@@ -532,11 +543,11 @@ static void test_windows_anchors(void)
     /* Out of a window that has others, and not out of one where it is alone. */
     LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, f.dock, "C", where));
     DK_IS(&f, "d + [Fa/Eb] + c");
-    LNV_CHECK(dk_where(&f, 'C')->rect.x == 500.0f && dk_where(&f, 'C')->rect.w == 320.0f);
+    LNV_CHECK(dk_window(&f, 'C')->rect.x == 500.0f && dk_window(&f, 'C')->rect.w == 320.0f);
     f.layouts = 0u;
     LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, f.dock, "C", lnv_rect(0.0f, 0.0f, 400.0f, 400.0f)));
     LNV_CHECK_EQ_U64(f.layouts, 0u);
-    LNV_CHECK(dk_where(&f, 'C')->rect.x == 500.0f);
+    LNV_CHECK(dk_window(&f, 'C')->rect.x == 500.0f);
 
     /* A new one, beside one that floats. */
     LNV_CHECK_OK(dk_add(&f, 'H' - 'A', "C", LNV_DOCK_DROP_RIGHT));
@@ -582,13 +593,13 @@ static void test_windows_keys(void)
     dk_key(&f, lnv_ui_active_viewport(f.ui), LNV_KEY_TAB, LNV_MOD_CTRL);
     LNV_CHECK_EQ_INT(dk_active(&f), 'E');
     DK_IS(&f, "aB + [c/De]");
-    LNV_CHECK(lnv_ui_active_viewport(f.ui) == dk_where(&f, 'E')->viewport);
+    LNV_CHECK(lnv_ui_active_viewport(f.ui) == dk_window(&f, 'E')->viewport);
     dk_key(&f, lnv_ui_active_viewport(f.ui), LNV_KEY_TAB, LNV_MOD_CTRL);
     LNV_CHECK_EQ_INT(dk_active(&f), 'A');
     LNV_CHECK(lnv_ui_active_viewport(f.ui) == LNV_VIEWPORT_MAIN);
     dk_key(&f, LNV_VIEWPORT_MAIN, LNV_KEY_TAB, LNV_MOD_CTRL | LNV_MOD_SHIFT);
     LNV_CHECK_EQ_INT(dk_active(&f), 'E');
-    LNV_CHECK(lnv_ui_active_viewport(f.ui) == dk_where(&f, 'E')->viewport);
+    LNV_CHECK(lnv_ui_active_viewport(f.ui) == dk_window(&f, 'E')->viewport);
     /* To the default group: out of the window, into the main one. */
     dk_key(&f, lnv_ui_active_viewport(f.ui), (LnvKey)'m', LNV_MOD_CTRL | LNV_MOD_SHIFT);
     DK_IS(&f, "ABe + [c/d]");
@@ -604,7 +615,7 @@ static void test_windows_close(void)
     LNV_CHECK_OK(lnv_node_focus(f.ui, f.field['D' - 'A'], LNV_FOCUS_PROGRAM));
     LNV_CHECK_EQ_INT(dk_active(&f), 'D');
     f.layouts = f.actives = 0u;
-    dk_close(&f, dk_where(&f, 'D')->viewport);
+    dk_close(&f, dk_window(&f, 'D')->viewport);
     DK_IS(&f, "[ABdEFG|c] + h");
     LNV_CHECK_EQ_INT(dk_active(&f), 'D');
     LNV_CHECK_EQ_U64(f.layouts, 1u);
@@ -614,7 +625,7 @@ static void test_windows_close(void)
     /* Into an empty one. */
     dk_only(&f, "[aB/Cd]");
     dk_set(&f, "- + [aB/Cd]", 'D');
-    dk_close(&f, dk_where(&f, 'D')->viewport);
+    dk_close(&f, dk_window(&f, 'D')->viewport);
     DK_IS(&f, "ABCd");
     dk_done(&f);
 }
@@ -803,7 +814,7 @@ static void test_windows_out_of_memory(void)
             case 1u: r = lnv_dock_space_dock_panel(f.ui, f.dock, "A", "E", LNV_DOCK_DROP_CENTER, 0.5f); break;
             case 2u: r = lnv_dock_space_dock_panel(f.ui, f.dock, "B", "F", LNV_DOCK_DROP_TOP, 0.5f); break;
             case 3u: r = lnv_dock_space_load_layout(f.ui, f.dock, lnv_strbuf_cstr(&json), json.len); break;
-            case 4u: dk_close(&f, dk_where(&f, 'E')->viewport); r = f.windows == 1u ? LNV_OK : LNV_ERR_OUT_OF_MEMORY; break;
+            case 4u: dk_close(&f, dk_window(&f, 'E')->viewport); r = f.windows == 1u ? LNV_OK : LNV_ERR_OUT_OF_MEMORY; break;
             default: r = dk_add(&f, 'H' - 'A', "E", LNV_DOCK_DROP_LEFT); break;
             }
             lnv_tracking_allocator_fail_after(&f.tracker, -1);
@@ -1196,8 +1207,8 @@ static void test_drag_back(void)
     /* A window that floats lies over the main one, and the one that was used last over the others. */
     for (zone = 0u; zone < 2u; ++zone) {
         dk_just(&f, "aB + c + d", 'A');
-        dk_where(&f, 'C')->rect = lnv_rect(200.0f, 200.0f, 300.0f, 200.0f);
-        dk_where(&f, 'D')->rect = lnv_rect(200.0f, 200.0f, 300.0f, 200.0f);
+        dk_window(&f, 'C')->rect = lnv_rect(200.0f, 200.0f, 300.0f, 200.0f);
+        dk_window(&f, 'D')->rect = lnv_rect(200.0f, 200.0f, 300.0f, 200.0f);
         dk_frame(&f, 16);
         LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, f.dock, zone == 0u ? "C" : "D"));
         DK_CARRY(&f, 'B', 'C', dk_mid(dk_page(&f, 'C')), 'd', zone == 0u ? "a + Cb + d" : "a + c + Db");
@@ -1231,11 +1242,11 @@ static void test_drag_and_what_is_in_front(void)
     LNV_CHECK_OK(lnv_ui_enable_drag_drop(f.ui, NULL));
     lnv_uidrag_set_covered_for_app_(f.ui, dk_covered);
     dk_just(&f, "aB + c", 'A');
-    dk_where(&f, 'C')->rect = lnv_rect(100.0f, 400.0f, 700.0f, 300.0f); /* and something else is in front of both on the right */
+    dk_window(&f, 'C')->rect = lnv_rect(100.0f, 400.0f, 700.0f, 300.0f); /* and something else is in front of both on the right */
     dk_frame(&f, 16);
     DK_CARRY(&f, 'B', 'A', lnv_vec2(500.0f, 500.0f), 'f', "a + c + b");
     dk_just(&f, "aB + c", 'A');
-    dk_where(&f, 'C')->rect = lnv_rect(100.0f, 400.0f, 300.0f, 200.0f);
+    dk_window(&f, 'C')->rect = lnv_rect(100.0f, 400.0f, 300.0f, 200.0f);
     dk_frame(&f, 16);
     DK_CARRY(&f, 'B', 'A', lnv_vec2(150.0f, 420.0f), 'd', "a + Cb");
     DK_CARRY(&f, 'B', 'A', lnv_vec2(500.0f, 200.0f), 'd', "Ab + c");
