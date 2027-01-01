@@ -77,8 +77,6 @@ void lnv_cocoa_ground_init_(LnvCocoaGround_ *g, void *nswindow, LnvCocoaFrame_ f
     memset(g, 0, sizeof(*g));
     g->nswindow = nswindow;
     g->frame = frame;
-    /* Until somebody has said so, a click on a place without colour goes to the window below. */
-    lnv_cocoa_click_through_(nswindow, false);
 }
 
 void lnv_cocoa_ground_keep_(const LnvCocoaGround_ *g, bool click_through)
