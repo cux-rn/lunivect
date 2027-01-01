@@ -353,7 +353,7 @@ const LnvR2dKeptShape_ *lnv_r2d_kept_wave_(LnvRender2D *r, float width, int32_t 
     const size_t bytes = (size_t)(w + 2u) * (h + 2u);
     LnvR2dKeptShape_ *e;
     uint64_t before;
-    float low[WAVE_STEPS + 1], column[2 * (int32_t)(1.5f * LNV_R2D_WAVE_WIDTH_MOST) + 1];
+    float low[WAVE_STEPS + 1], column[LNV_R2D_WAVE_HIGH_MOST];
     uint8_t *pixels;
     uint32_t i, k, row;
     lnv_r2d_key_add_(&key, &width, sizeof(width));

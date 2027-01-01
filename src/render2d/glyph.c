@@ -1150,7 +1150,7 @@ bool lnv_r2d_wave_strips_(LnvCanvas *canvas, const LnvRect *r, double line_left,
     int32_t from, to, part, i;
     uint32_t at, down;
     if (!lnv_r2d_canvas_is_axis_aligned_positive_(&mp) || mp.m[0] != mp.m[4] || w < 0.999f ||
-        w > LNV_R2D_WAVE_WIDTH_MOST || LNV_R2D_PAINT_KIND_(paint) != LNV_PAINT_SOLID) {
+        w > (float)LNV_R2D_WAVE_WIDTH_MOST || LNV_R2D_PAINT_KIND_(paint) != LNV_PAINT_SOLID) {
         return false;
     }
     left = floor(((double)mp.m[6] + line_left * s) * n + 0.5);          /* in parts of a pixel */
