@@ -213,19 +213,21 @@ static void windows_frame(Soak *s, uint32_t frame)
     const uint32_t at = frame % 24u;
     if (at == 0u) {
         LnvWindowDesc d = lnv_window_desc_default();
+        LnvNode column = { 0u };
         uint32_t i;
         d.title = "Soak, the second";
         d.width = 360 + (int32_t)soak_random(s, 200u);
         d.height = 240;
         d.ui = true;
         soak_must(s, lnv_window_create(s->app, &d, &s->second), "the second window");
-        if (s->second != NULL) soak_must(s, lnv_ui_register_builtin_widgets(lnv_window_ui(s->second), LNV_WIDGETS_BASIC), "the controls");
-        for (i = 0u; i < 8u && s->second != NULL; ++i) {
+        if (s->second != NULL) soak_must(s, lnv_ui_register_builtin_widgets(lnv_window_ui(s->second), LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC), "the controls");
+        for (i = 0u; i < 9u && s->second != NULL; ++i) {
             LnvUi *ui = lnv_window_ui(s->second);
             LnvNode n = { 0u };
-            if (lnv_node_create(ui, i % 2u != 0u ? LNV_WIDGET_BUTTON : LNV_WIDGET_TEXT, &n) != LNV_OK) break;
-            (void)lnv_node_set_string(ui, n, LNV_PROP_TEXT, "Something to draw");
-            (void)lnv_node_append(ui, lnv_ui_root(ui), n);
+            soak_must(s, lnv_node_create(ui, i == 0u ? LNV_WIDGET_COLUMN : i % 2u != 0u ? LNV_WIDGET_BUTTON : LNV_WIDGET_TEXT, &n), "a control");
+            if (i != 0u) (void)lnv_node_set_string(ui, n, LNV_PROP_TEXT, "Something to draw");
+            soak_must(s, lnv_node_append(ui, i == 0u ? lnv_ui_root(ui) : column, n), "adding a control");
+            if (i == 0u) column = n;
         }
     } else if (at == 12u) {
         lnv_window_destroy(s->second);
@@ -479,10 +481,12 @@ static bool soak_setup(Soak *s, bool software)
     (void)lnv_node_set_float(s->ui, s->list, LNV_PROP_ITEM_EXTENT, 24.0f);
     {
         const LnvNode nowhere = { 0u };
+        LnvNode inside;
         s->dialog = soak_add(s, nowhere, LNV_WIDGET_DIALOG, 0.0f);
-        text = soak_add(s, s->dialog, LNV_WIDGET_TEXT, 0.0f);
+        inside = soak_add(s, s->dialog, LNV_WIDGET_COLUMN, 0.0f);
+        text = soak_add(s, inside, LNV_WIDGET_TEXT, 0.0f);
         (void)lnv_node_set_string(s->ui, text, LNV_PROP_TEXT, "A dialog");
-        (void)soak_add(s, s->dialog, LNV_WIDGET_BUTTON, 32.0f);
+        (void)soak_add(s, inside, LNV_WIDGET_BUTTON, 32.0f);
     }
     s->rows.base.vtbl = &g_rows;
     for (i = 0u; i < SOAK_ROWS; ++i) s->rows.keys[i] = ++s->rows.next_key;
