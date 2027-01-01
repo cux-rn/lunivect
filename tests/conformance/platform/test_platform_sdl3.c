@@ -7601,6 +7601,7 @@ typedef struct X11OvApi_ {
     int (*xfree)(void *);
     int (*sync)(void *, int);
     int (*flush)(void *);
+    int (*map_window)(void *, unsigned long);
     int (*raise_window)(void *, unsigned long);
     int (*resize_window)(void *, unsigned long, unsigned int, unsigned int);
     int (*change_window_attributes)(void *, unsigned long, unsigned long, void *);
@@ -7653,6 +7654,7 @@ static bool x11_ov_load_(X11OvApi_ *a)
         !x11_ov_sym_(lx, "XFree", &a->xfree) ||
         !x11_ov_sym_(lx, "XSync", &a->sync) ||
         !x11_ov_sym_(lx, "XFlush", &a->flush) ||
+        !x11_ov_sym_(lx, "XMapWindow", &a->map_window) ||
         !x11_ov_sym_(lx, "XRaiseWindow", &a->raise_window) ||
         !x11_ov_sym_(lx, "XResizeWindow", &a->resize_window) ||
         !x11_ov_sym_(lx, "XChangeWindowAttributes", &a->change_window_attributes) ||
@@ -8331,7 +8333,7 @@ static void test_x11_window_background_(SdlFx *f, LnvColor8 teal)
     LnvPlatformWindow *w = NULL;
     LnvNativeSurface surf;
     void *dpy2 = NULL;
-    unsigned long xwin = 0ul, root = 0ul, cm_atom = 0ul, cm_win = 0ul, px = 0ul;
+    unsigned long xwin = 0ul, root = 0ul, bg_win = 0ul, cm_atom = 0ul, cm_win = 0ul, px = 0ul, unset_px = 0ul;
     int screen = 0;
     bool already_had_cm = false;
     X11BgSetWinAttr_ swa;
@@ -8340,27 +8342,50 @@ static void test_x11_window_background_(SdlFx *f, LnvColor8 teal)
     LNV_CHECK_OK(lnv_platform_caps_ex(f->p, &cx));
     LNV_CHECK(cx.window_background);
 
-    /* 0. Visual mask pixel packing: 24-bit RGB/BGR, 16-bit RGB565, 32-bit ARGB opaque & premul. */
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(24, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(200u, 30u, 40u, 255u), false),
+    /* 0. Visual mask pixel packing: 24-bit RGB/BGR, 16-bit RGB565, 32-bit opaque ARGB. */
+    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(24, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(200u, 30u, 40u, 255u)),
                      0x00C81E28u);
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(24, 0x0000FFul, 0x00FF00ul, 0xFF0000ul, lnv_color8(200u, 30u, 40u, 255u), false),
+    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(24, 0x0000FFul, 0x00FF00ul, 0xFF0000ul, lnv_color8(200u, 30u, 40u, 255u)),
                      0x00281EC8u);
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(16, 0xF800ul, 0x07E0ul, 0x001Ful, lnv_color8(255u, 0u, 255u, 255u), false),
+    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(16, 0xF800ul, 0x07E0ul, 0x001Ful, lnv_color8(255u, 0u, 255u, 255u)),
                      0xF81Fu);
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(32, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(200u, 30u, 40u, 128u), false),
+    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(32, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(200u, 30u, 40u, 128u)),
                      0xFFC81E28u);
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(32, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(200u, 100u, 50u, 128u), true),
-                     0x80643219u);
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(32, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(1u, 2u, 3u, 0u), false),
-                     0xFF000000u);
-    LNV_CHECK_EQ_U64(lnv_x11_bg_pixel_(32, 0xFF0000ul, 0x00FF00ul, 0x0000FFul, lnv_color8(1u, 2u, 3u, 0u), true),
-                     0x00000000u);
 
     LNV_REQUIRE(x11_ov_load_(&xa));
     dpy2 = xa.open_display(NULL);
     LNV_REQUIRE(dpy2 != NULL);
     screen = xa.default_screen(dpy2);
     root = xa.root_window(dpy2, screen);
+
+    /* Non-black backdrop behind our test windows so background_pixmap = None (leaves underlying
+     * pixels) is distinguishable from background_pixel = 0 (paints black). */
+    bg_win = xa.create_simple_window(dpy2, root, 0, 0, 400u, 400u, 0u, 0ul, 0x00E0D020ul);
+    LNV_REQUIRE(bg_win != 0ul);
+    memset(&swa, 0, sizeof(swa));
+    swa.override_redirect = 1;
+    (void)xa.change_window_attributes(dpy2, bg_win, (1UL << 9) /* CWOverrideRedirect */, &swa);
+    (void)xa.map_window(dpy2, bg_win);
+    (void)xa.sync(dpy2, 0);
+
+    /* 0b. Reference unset window: enlarging over yellow backdrop leaves backdrop pixels (None). */
+    d = lnv_platform_window_desc_default();
+    d.width = 120;
+    d.height = 80;
+    d.flags = LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_RESIZABLE;
+    LNV_REQUIRE(lnv_platform_window_create(f->p, &d, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_window_set_position(w, 20, 20));
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+    xwin = (unsigned long)surf.window_id;
+    x11_ov_pump_(f->p, 60, 0u, NULL, 0u, NULL);
+    (void)xa.raise_window(dpy2, xwin);
+    (void)xa.resize_window(dpy2, xwin, 260u, 80u);
+    (void)xa.sync(dpy2, 0);
+    LNV_REQUIRE(x11_bg_read_pixel_(&xa, dpy2, xwin, 230, 40, &unset_px));
+    LNV_CHECK_EQ_U64(unset_px & 0xFFFFFFu, 0x00E0D020u);
+    lnv_platform_window_destroy(w);
+    w = NULL;
+    (void)xa.sync(dpy2, 0);
 
     /* 1. Descriptor background takes effect before first frame on a normal window. */
     d = lnv_platform_window_desc_default();
@@ -8409,31 +8434,17 @@ static void test_x11_window_background_(SdlFx *f, LnvColor8 teal)
     LNV_REQUIRE(x11_bg_read_pixel_(&xa, dpy2, xwin, 160, 40, &px));
     LNV_CHECK_EQ_U64(px & 0xFFFFFFu, 0x000A7882u);
 
-    /* 3. a == 0 removes colour -> newly exposed strip is black (0, 0, 0), not (1, 2, 3) or teal. */
+    /* 3. a == 0 restores the unset state (background_pixmap = None), matching an unset window
+     * rather than painting black or keeping teal. */
     LNV_CHECK_OK(lnv_platform_window_set_background(w, lnv_color8(1u, 2u, 3u, 0u)));
     if (surf.display != NULL) (void)xa.sync(surf.display, 0);
     (void)xa.resize_window(dpy2, xwin, 260u, 80u);
     (void)xa.sync(dpy2, 0);
     LNV_REQUIRE(x11_bg_read_pixel_(&xa, dpy2, xwin, 230, 40, &px));
-    LNV_CHECK_EQ_U64(px & 0xFFFFFFu, 0x00000000u);
+    LNV_CHECK_EQ_U64(px & 0xFFFFFFu, unset_px & 0xFFFFFFu);
     lnv_platform_window_destroy(w);
 
-    /* 4. Unset background and legacy short descriptor stay black/untouched. */
-    d = lnv_platform_window_desc_default();
-    d.width = 120;
-    d.height = 80;
-    d.flags = LNV_PLATFORM_WINDOW_BORDERLESS | LNV_PLATFORM_WINDOW_RESIZABLE;
-    LNV_REQUIRE(lnv_platform_window_create(f->p, &d, &w) == LNV_OK);
-    LNV_CHECK_OK(lnv_platform_window_set_position(w, 20, 120));
-    LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
-    xwin = (unsigned long)surf.window_id;
-    x11_ov_pump_(f->p, 60, 0u, NULL, 0u, NULL);
-    (void)xa.raise_window(dpy2, xwin);
-    (void)xa.resize_window(dpy2, xwin, 180u, 80u);
-    (void)xa.sync(dpy2, 0);
-    LNV_REQUIRE(x11_bg_read_pixel_(&xa, dpy2, xwin, 150, 40, &px));
-    LNV_CHECK_EQ_U64(px & 0xFFFFFFu, 0x00000000u);
-    lnv_platform_window_destroy(w);
+    /* 4. Legacy short descriptor ignores trailing background field. */
 
     d = lnv_platform_window_desc_default();
     d.width = 120;
@@ -8507,6 +8518,8 @@ static void test_x11_window_background_(SdlFx *f, LnvColor8 teal)
         }
     }
 
+    (void)xa.destroy_window(dpy2, bg_win);
+    (void)xa.sync(dpy2, 0);
     (void)xa.close_display(dpy2);
 }
 #endif

@@ -79,6 +79,7 @@ typedef struct LnvX11OvX11Api_ {
     int (*set_input_focus)(void *dpy, LnvX11Xid_ focus, int revert_to, unsigned long time);
     unsigned long (*visual_id_from_visual)(void *visual);
     int (*set_window_background)(void *dpy, LnvX11Xid_ w, unsigned long background_pixel);
+    int (*set_window_background_pixmap)(void *dpy, LnvX11Xid_ w, unsigned long background_pixmap);
 } LnvX11OvX11Api_;
 
 typedef struct LnvX11ShapeApi_ {
@@ -113,7 +114,8 @@ static const LnvX11OvX11Api_ *lnv_x11_ov_api_(void)
             lnv_x11_ov_sym_(lib, "XGetInputFocus", &api.get_input_focus) &&
             lnv_x11_ov_sym_(lib, "XSetInputFocus", &api.set_input_focus) &&
             lnv_x11_ov_sym_(lib, "XVisualIDFromVisual", &api.visual_id_from_visual) &&
-            lnv_x11_ov_sym_(lib, "XSetWindowBackground", &api.set_window_background)) {
+            lnv_x11_ov_sym_(lib, "XSetWindowBackground", &api.set_window_background) &&
+            lnv_x11_ov_sym_(lib, "XSetWindowBackgroundPixmap", &api.set_window_background_pixmap)) {
             ok = true;
         }
     }
@@ -492,28 +494,13 @@ static unsigned long lnv_x11_pack_chan_(uint8_t v, unsigned long mask)
 }
 
 unsigned long lnv_x11_bg_pixel_(int depth, unsigned long rmask, unsigned long gmask,
-                                unsigned long bmask, LnvColor8 color, bool premul_alpha)
+                                unsigned long bmask, LnvColor8 color)
 {
     unsigned long amask = (depth == 32) ? (0xFFFFFFFFul & ~(rmask | gmask | bmask)) : 0ul;
-    uint8_t r, g, b, a;
-    if (color.a == 0u) {
-        return premul_alpha ? 0ul : lnv_x11_pack_chan_(255u, amask);
-    }
-    if (premul_alpha && depth == 32) {
-        a = color.a;
-        r = (uint8_t)(((unsigned)color.r * (unsigned)a + 127u) / 255u);
-        g = (uint8_t)(((unsigned)color.g * (unsigned)a + 127u) / 255u);
-        b = (uint8_t)(((unsigned)color.b * (unsigned)a + 127u) / 255u);
-    } else {
-        a = 255u;
-        r = color.r;
-        g = color.g;
-        b = color.b;
-    }
-    return lnv_x11_pack_chan_(a, amask) |
-           lnv_x11_pack_chan_(r, rmask) |
-           lnv_x11_pack_chan_(g, gmask) |
-           lnv_x11_pack_chan_(b, bmask);
+    return lnv_x11_pack_chan_(255u, amask) |
+           lnv_x11_pack_chan_(color.r, rmask) |
+           lnv_x11_pack_chan_(color.g, gmask) |
+           lnv_x11_pack_chan_(color.b, bmask);
 }
 
 LnvResult lnv_x11_window_set_background_(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
@@ -542,8 +529,19 @@ LnvResult lnv_x11_window_set_background_(LnvPlatform *p, LnvPlatformWindow *w, L
     if ((w->flags & LNV_PLATFORM_WINDOW_TRANSPARENT) != 0u) {
         return LNV_OK;
     }
-    memset(&wa, 0, sizeof(wa));
     prev = lnv_x11c_trap_begin_(api);
+    if (color.a == 0u) {
+        /* Restore SDL-created X11 windows to their initial background_pixmap = None without clearing. */
+        (void)ov->set_window_background_pixmap(dpy, xwin, 0ul);
+        (void)api->flush(dpy);
+        err = lnv_x11c_trap_end_(api, dpy, prev);
+        if (err) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_background: XSetWindowBackgroundPixmap failed");
+        }
+        return LNV_OK;
+    }
+    memset(&wa, 0, sizeof(wa));
     if (api->get_window_attributes(dpy, xwin, &wa) == 0 || wa.visual == NULL) {
         (void)lnv_x11c_trap_end_(api, dpy, prev);
         return lnv_platform_fail_(p, LNV_ERR_IO,
@@ -558,7 +556,7 @@ LnvResult lnv_x11_window_set_background_(LnvPlatform *p, LnvPlatformWindow *w, L
         return lnv_platform_fail_(p, LNV_ERR_IO,
                                   "lnv_platform_window_set_background: XGetVisualInfo failed");
     }
-    pixel = lnv_x11_bg_pixel_(vi[0].depth, vi[0].red_mask, vi[0].green_mask, vi[0].blue_mask, color, false);
+    pixel = lnv_x11_bg_pixel_(vi[0].depth, vi[0].red_mask, vi[0].green_mask, vi[0].blue_mask, color);
     (void)api->xfree(vi);
     /* Only update the background_pixel attribute; do not XClearWindow so drawn content never flashes. */
     (void)ov->set_window_background(dpy, xwin, pixel);

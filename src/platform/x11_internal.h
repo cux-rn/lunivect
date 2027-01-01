@@ -318,7 +318,7 @@ bool lnv_x11_window_has_depth32_(const LnvPlatformWindow *w);
 LnvResult lnv_x11_window_set_click_through_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled);
 LnvResult lnv_x11_window_set_opacity_(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
 unsigned long lnv_x11_bg_pixel_(int depth, unsigned long rmask, unsigned long gmask,
-                                unsigned long bmask, LnvColor8 color, bool premul_alpha);
+                                unsigned long bmask, LnvColor8 color);
 LnvResult lnv_x11_window_set_background_(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color);
 void lnv_x11_window_set_no_activate_hints_(const LnvPlatformWindow *w);
 void lnv_x11_window_before_show_no_activate_(const LnvPlatformWindow *w,
