@@ -8,6 +8,7 @@
  */
 #include "lnv_test.h"
 
+#include "lunivect/core/files.h"
 #include "lunivect/core/time.h"
 #include "lunivect/core/transfer.h"
 #include "lunivect/platform.h"
@@ -448,15 +449,22 @@ static LnvResult goods_provide(void *user, const char *type, LnvStrBuf *out)
     return lnv_strbuf_append(out, lnv_str_make(s, strlen(s)));
 }
 
+static bool is_there(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0;
+}
+
 static LnvResult goods_make(void *user)
 {
     Goods *g = (Goods *)user;
+    LNV_CHECK(!is_there("/tmp/lnv-made-1.txt") && !is_there("/tmp/lnv-made-2.txt"));          /* the place is as the application knows it */
     g->made += 1u;
     g->made_before_release = g->made_before_release || (NSEvent.pressedMouseButtons & 1u) != 0u;
     usleep(200000);                    /* whoever takes them has to wait for this */
     if (g->make == LNV_OK) {
-        (void)close(open("/tmp/lnv-made-1.txt", O_CREAT | O_WRONLY, 0644));
-        (void)close(open("/tmp/lnv-made-2.txt", O_CREAT | O_WRONLY, 0644));
+        LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-1.txt", "made", 4u, 0u));
+        LNV_CHECK_OK(lnv_fs_write_all("/tmp/lnv-made-2.txt", "made", 4u, 0u));
     }
     return g->make;
 }
@@ -538,6 +546,7 @@ static void test_cocoa_drag_out(void)
         LNV_CHECK(strstr(f.other.said, "file ") == NULL);
         LNV_CHECK(!f.end.accepted && f.end.result == LNV_ERR_IO && f.end.action == LNV_DRAG_ACTION_NONE);
         LNV_CHECK_EQ_U64(g.released, 1u);
+        LNV_CHECK(!is_there("/tmp/lnv-made-1.txt") && !is_there("/tmp/lnv-made-2.txt"));
 
         /* The program gives up. */
         dfx_forget(&f);
@@ -604,8 +613,40 @@ static void test_cocoa_drag_out(void)
     dfx_drag(&f, 350, 420, 350, 250);
     LNV_CHECK(f.end.dropped && f.end.outside);
     LNV_CHECK_EQ_U64(f.leave, 1u);
-    (void)unlink("/tmp/lnv-made-1.txt");
-    (void)unlink("/tmp/lnv-made-2.txt");
+
+    /* The Finder takes files that are not there yet, and copies what they have in the end. Given up: nothing is left behind. */
+    {
+        NSString *copy = [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop/lnv-made-1.txt"];
+        NSString *got = nil;
+        int i;
+        (void)unlink("/tmp/lnv-made-1.txt");
+        (void)unlink("/tmp/lnv-made-2.txt");
+        (void)unlink(copy.fileSystemRepresentation);
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);
+        f.drag.session = NULL;
+        f.want_drag = true;
+        dfx_drag(&f, 350, 420, 350, 200);
+        for (i = 0; i < 300 && got.length == 0u; ++i) {
+            dfx_run(&f, 10);
+            got = [NSString stringWithContentsOfFile:copy encoding:NSUTF8StringEncoding error:NULL];
+        }
+        printf("  the Finder: %s, accepted %d\n", got != nil ? got.UTF8String : "nothing", f.end.accepted);
+        LNV_CHECK([got isEqualToString:@"made"]);
+        LNV_CHECK(f.end.accepted && f.end.action == LNV_DRAG_ACTION_COPY);
+        (void)unlink(copy.fileSystemRepresentation);
+        (void)unlink([NSHomeDirectory() stringByAppendingPathComponent:@"Desktop/lnv-made-2.txt"].fileSystemRepresentation);
+        (void)unlink("/tmp/lnv-made-1.txt");
+        (void)unlink("/tmp/lnv-made-2.txt");
+
+        dfx_forget(&f);
+        o = goods_offer(&g, &f, files, 1u, true);
+        f.want_drag = true;
+        f.path.esc = true;
+        dfx_drag(&f, 350, 420, 350, 200);
+        LNV_CHECK(g.made == 0u && g.released == 1u && !f.end.accepted);
+        LNV_CHECK(!is_there("/tmp/lnv-made-1.txt") && !is_there("/tmp/lnv-made-2.txt"));
+    }
     dfx_done(&f);
 }
 

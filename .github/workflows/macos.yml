@@ -87,7 +87,7 @@ jobs:
             "$program" "${words[@]:1}" || code=$?
             if [ $code -ne 0 ]; then echo "==== ${words[0]}: $code"; bad=1; fi
             if [ $code -gt 128 ]; then      # it crashed: once more, to see where
-              lldb --batch -o run -k 'bt 40' -k quit -- "$program" "${words[@]:1}" < /dev/null 2>&1 | tail -70 || true
+              lldb --batch -o 'settings set target.env-vars OS_ACTIVITY_MODE=disable' -o run -k 'bt 40' -k quit -- "$program" "${words[@]:1}" < /dev/null 2>&1 | tail -70 || true
             fi
           done
           exit $bad

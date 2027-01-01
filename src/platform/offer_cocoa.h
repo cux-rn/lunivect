@@ -22,6 +22,8 @@ typedef struct LnvCocoaDragNew_ {
     void (*released)(LnvPlatform *p, LnvDragPayload_ *payload, NSWindow *there, NSDraggingSession *session);
     /* Returns when `*ended` is true. The windows are drawn meanwhile. */
     void (*run)(LnvPlatform *p, const bool *ended);
+    /* The drag has ended, or has not begun after all. */
+    void (*over)(void);
 } LnvCocoaDragNew_;
 
 LNV_EXTERN_C_END
