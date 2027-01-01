@@ -8,6 +8,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/weekly.yml'
+      - '.github/workflows/soak.yml'
+      - 'tests/soak/**'
   workflow_dispatch:
 
 concurrency:
@@ -17,6 +19,16 @@ concurrency:
 permissions: {}
 
 jobs:
+  # Whether memory, handles or the time of a frame go up when the same work is done again and again. No Mac for a pull request.
+  soak:
+    name: Soak test, short
+    permissions:
+      contents: read
+    uses: ./.github/workflows/soak.yml
+    with:
+      minutes: '4'
+      systems: ${{ github.event_name == 'pull_request' && 'windows linux' || 'windows linux macos' }}
+
   # The official Unicode 17.0.0 test files against our grapheme and line breaking
   # (docs/text/unicode-conformance.md). Grapheme clusters and STRICT line breaking must pass every case; NORMAL
   # differs from the reference on purpose (ADR-0005).
