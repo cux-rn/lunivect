@@ -35,9 +35,10 @@ typedef struct Fake {
     LnvResult result;                       /* for the next ones, if not LNV_OK */
 } Fake;
 
-static uint32_t fake_code(void *state, LnvKey key)
+static uint32_t fake_code(void *state, LnvKey key, LnvKeyMods mods)
 {
     const Fake *f = (const Fake *)state;
+    LNV_UNUSED(mods);
     if (key == f->missing) return 0u;
     if (key == f->shifted) key = f->unshifted;
     if (key == f->swap_a) key = f->swap_b;
@@ -156,7 +157,7 @@ static LnvResult state_of(const Fx *f, uint32_t id)
 /* The user presses these keys. False: nobody of us wants them. */
 static bool press(Fx *f, LnvKey key, LnvKeyMods mods)
 {
-    const uint32_t code = fake_code(&f->fake, key);
+    const uint32_t code = fake_code(&f->fake, key, mods);
     uint32_t i;
     for (i = 0u; i < f->fake.count; ++i) {
         if (f->fake.ours[i].code == code && f->fake.ours[i].mods == mods) return lnv_hotkeys_pressed_(f->p, f->fake.ours[i].serial);
@@ -294,7 +295,7 @@ static void test_hotkeys_taken(void)
     for (i = 0u; i < LNV_ARRAY_COUNT(spelling); ++i) {
         const LnvHotkey h = hk(5u, spelling[i].from, LNV_MOD_CTRL, "x");
         LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
-        LNV_CHECK_EQ_INT(f.fake.ours[0].code, fake_code(&f.fake, spelling[i].to));
+        LNV_CHECK_EQ_INT(f.fake.ours[0].code, fake_code(&f.fake, spelling[i].to, LNV_MOD_CTRL));
     }
     fx_close(&f);
 }
@@ -324,7 +325,7 @@ static void test_hotkeys_events(void)
 
 static uint32_t serial_of(Fx *f, LnvKey key, LnvKeyMods mods)
 {
-    const uint32_t code = fake_code(&f->fake, key);
+    const uint32_t code = fake_code(&f->fake, key, mods);
     uint32_t i;
     for (i = 0u; i < f->fake.count; ++i) {
         if (f->fake.ours[i].code == code && f->fake.ours[i].mods == mods) return f->fake.ours[i].serial;
@@ -446,7 +447,7 @@ static void test_hotkeys_of_others(void)
     uint32_t adds;
     Fx f;
     if (!fx_open(&f)) return;
-    f.fake.others[0].code = fake_code(&f.fake, 'b');
+    f.fake.others[0].code = fake_code(&f.fake, 'b', CA);
     f.fake.others[0].mods = CA;
     f.fake.other_count = 1u;
     f.fake.missing = 'c';
@@ -542,7 +543,7 @@ static void test_hotkeys_layout_of_others(void)
     const LnvHotkey h = hk(1u, 'y', CA, "y");
     Fx f;
     if (!fx_open(&f)) return;
-    f.fake.others[0].code = fake_code(&f.fake, 'y');
+    f.fake.others[0].code = fake_code(&f.fake, 'y', CA);
     f.fake.others[0].mods = CA;
     f.fake.other_count = 1u;
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
@@ -694,6 +695,57 @@ static void test_hotkeys_state(void)
     LNV_CHECK(fake.count == 0u && fake.closes == 1u && fake.bad == 0u);
 }
 
+#if defined(_WIN32)
+static uint32_t fake_win32_code_(void *state, LnvKey key, LnvKeyMods mods)
+{
+    LNV_UNUSED(state);
+    return lnv_win32_hotkey_code_(key, mods);
+}
+#else
+static uint32_t fake_mod_code_(void *state, LnvKey key, LnvKeyMods mods)
+{
+    LNV_UNUSED(state);
+    if (key == LNV_KEY_FROM_SCANCODE(72u) && (mods & LNV_MOD_CTRL) != 0u) return 0x03u;
+    if (key == LNV_KEY_FROM_SCANCODE(72u)) return 0x13u;
+    return key ^ 0x5000u;
+}
+#endif
+
+/* KI-2129: Windows reports Ctrl+Pause as VK_CANCEL (0x03), not VK_PAUSE (0x13); verify via fake system without registering OS hotkeys. */
+static void test_hotkeys_ctrl_pause(void)
+{
+    static const LnvHotkeySystem_ sys = {
+#if defined(_WIN32)
+        fake_win32_code_,
+#else
+        fake_mod_code_,
+#endif
+        fake_add, fake_remove, fake_layout_changed, fake_close
+    };
+    const LnvKey k_pause = LNV_KEY_FROM_SCANCODE(72u); /* USB/SDL scancode 72 = Pause */
+    LnvHotkey list[4];
+    Fx f;
+    uint32_t i;
+    if (!fx_open(&f)) return;
+    lnv_hotkeys_use_for_test_(&sys, &f.fake);
+
+    list[0] = hk(1u, k_pause, 0u, "pause");
+    list[1] = hk(2u, k_pause, LNV_MOD_ALT, "alt_pause");
+    list[2] = hk(3u, k_pause, LNV_MOD_CTRL, "ctrl_pause");
+    list[3] = hk(4u, k_pause, LNV_MOD_CTRL | LNV_MOD_SHIFT, "ctrl_shift_pause");
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 4u));
+    LNV_CHECK_EQ_INT(f.fake.count, 4);
+    for (i = 0u; i < 4u; ++i) LNV_CHECK_EQ_INT(state_of(&f, i + 1u), LNV_OK);
+
+    /* Without Ctrl -> VK_PAUSE (0x13); with Ctrl -> VK_CANCEL (0x03). */
+    LNV_CHECK(fake_find(f.fake.ours, f.fake.count, 0x13u, 0u));
+    LNV_CHECK(fake_find(f.fake.ours, f.fake.count, 0x13u, LNV_MOD_ALT));
+    LNV_CHECK(fake_find(f.fake.ours, f.fake.count, 0x03u, LNV_MOD_CTRL));
+    LNV_CHECK(fake_find(f.fake.ours, f.fake.count, 0x03u, LNV_MOD_CTRL | LNV_MOD_SHIFT));
+    LNV_CHECK(!fake_find(f.fake.ours, f.fake.count, 0x13u, LNV_MOD_CTRL));
+    fx_close(&f);
+}
+
 LNV_TEST_SUITE(platform_hotkeys) = {
     {"platform.hotkeys.refused", test_hotkeys_refused},
     {"platform.hotkeys.taken", test_hotkeys_taken},
@@ -707,5 +759,6 @@ LNV_TEST_SUITE(platform_hotkeys) = {
     {"platform.hotkeys.no_memory", test_hotkeys_no_memory},
     {"platform.hotkeys.numbers", test_hotkeys_numbers},
     {"platform.hotkeys.state", test_hotkeys_state},
+    {"platform.hotkeys.ctrl_pause", test_hotkeys_ctrl_pause},
 };
 LNV_TEST_SUITE_COUNT(platform_hotkeys);

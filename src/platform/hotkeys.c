@@ -153,7 +153,7 @@ static void lnv_hotkeys_add_(LnvPlatform *p, LnvHotkeyEntry_ *e)
     const uint32_t serial = lnv_hotkeys_serial_(h);
     const char *why = "another program has this key";
     uint32_t i;
-    e->code = h->system->code != NULL ? h->system->code(h->state, e->key) : 0u;
+    e->code = h->system->code != NULL ? h->system->code(h->state, e->key, e->mods) : 0u;
     /* Two characters can be on one key, such as 1 and !. Not every system would mind. */
     for (i = 0u; i < h->count && (h->list[i].serial == 0u || h->list[i].code != e->code || h->list[i].mods != e->mods); ++i) {}
     if (e->code == 0u) {
@@ -217,7 +217,7 @@ static void lnv_hotkeys_layout_changed_(LnvPlatform *p)
     if (h->system->code == NULL) return;
     /* Two of them can have changed places, so all go before the first comes back. */
     for (i = 0u; i < h->count; ++i) {
-        if (!all && h->system->code(h->state, h->list[i].key) == h->list[i].code) continue;
+        if (!all && h->system->code(h->state, h->list[i].key, h->list[i].mods) == h->list[i].code) continue;
         lnv_hotkeys_remove_(h, &h->list[i]);
         moved = true;
     }

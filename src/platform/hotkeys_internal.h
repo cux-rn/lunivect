@@ -15,7 +15,7 @@ LNV_EXTERN_C_BEGIN
 
 typedef struct LnvHotkeySystem_ {
     /* The number that the system has for the key with the keyboard layout of now. 0: none. NULL: it takes no key at all. */
-    uint32_t (*code)(void *state, LnvKey key);
+    uint32_t (*code)(void *state, LnvKey key, LnvKeyMods mods);
     /* LNV_OK, or what goes into LnvHotkeyState::result. From now on `serial` comes with lnv_hotkeys_pressed_. */
     LnvResult (*add)(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods);
     void (*remove)(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods);
@@ -30,7 +30,7 @@ bool lnv_hotkeys_pressed_(LnvPlatform *p, uint32_t serial);
 /* LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_UNSUPPORTED. They have the error of lnv_context_last_error set. */
 #if defined(_WIN32)
 LnvResult lnv_win32_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state);
-uint32_t lnv_win32_hotkey_code_(LnvKey key);
+uint32_t lnv_win32_hotkey_code_(LnvKey key, LnvKeyMods mods);
 void *lnv_win32_hotkeys_window_for_test_(const LnvPlatform *p);
 #elif defined(LNV_PLATFORM_MACOS)
 #  define LNV_MACOS_HOTKEYS_SIGNATURE_ 0x4C6E766Bu   /* 'Lnvk': tells our hotkeys from those of other libraries in the program */
