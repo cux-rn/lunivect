@@ -17,7 +17,9 @@
  *   audio     four streams are mixed, and jump
  *   lost      the GPU device is lost and comes back
  *   resize    the window changes its size
- * In a run of less than twelve minutes every round does exactly the same, so nothing at all may grow once the caches are full. In a longer one
+ * The device is lost only in the last third of the rounds: a new one gives back what the driver has kept for the old one, and would hide that it
+ * grows. The two parts are judged for themselves, and both have to pass.
+ * In a run of less than ten minutes every round does exactly the same, so nothing at all may grow once the caches are full. In a longer one
  * the text is always new, and the caches throw the oldest away.
  * After a round all of it is gone again, and what is left is written down: see SoakWhat in soak.h. soak_judge.c has what counts as growing and how
  * the limits were found. The result is 0 only if nothing grows; every number of every round is in soak.csv.
@@ -623,7 +625,8 @@ int main(int argc, char **argv)
     double minutes = 3.0;
     bool software = false, own_desktop = false;
     SoakLeak leak = SOAK_LEAK_NONE;
-    uint32_t rounds, round = 0u, i, k, loads = 0u, frames_of[SOAK_LOADS] = { 0u };
+    uint32_t rounds, before, round = 0u, i, k, loads = 0u, frames_of[SOAK_LOADS] = { 0u };
+    bool lost = false;
     int64_t slice, start;
     uint64_t left;
     LnvStrBuf csv;
@@ -648,7 +651,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "lnv_soak: --minutes wants 0.5 to 1440\n");
         return 2;
     }
-    for (i = 0u; i < (uint32_t)SOAK_LOADS; ++i) loads += only == NULL || strstr(only, g_loads[i].name) != NULL ? 1u : 0u;
+    for (i = 0u; i < (uint32_t)SOAK_LOADS; ++i) {
+        if (only != NULL && strstr(only, g_loads[i].name) == NULL) continue;
+        ++loads;
+        lost = lost || g_loads[i].frame == lost_frame;
+    }
     if (loads == 0u) {
         fprintf(stderr, "lnv_soak: --only names no load\n");
         return 2;
@@ -657,10 +664,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "lnv_soak: no desktop of its own here\n");
         return 2;
     }
-    /* Twelve seconds for a round, and longer ones when there would be more than 120. */
-    rounds = (uint32_t)(minutes * 60.0 / 12.0);
-    rounds = rounds < 9u ? 9u : rounds > 120u ? 120u : rounds;
-    slice = (int64_t)(minutes * 60e9 / (double)rounds - 0.6e9) / (int64_t)loads;
+    /* Ten seconds for a round, and longer ones when there would be more than 120. */
+    rounds = (uint32_t)(minutes * 60.0 / 10.0);
+    rounds = rounds < SOAK_ROUNDS_LEAST ? SOAK_ROUNDS_LEAST : rounds > 120u ? 120u : rounds;
+    before = soak_rounds_before_loss(rounds, lost, loads > 1u);
+    slice = (int64_t)((minutes * 60e9 - 0.6e9 * (double)rounds) / ((double)rounds * (double)loads - (lost ? (double)before : 0.0)));
     if (slice < 100 * LNV_NS_PER_MS) slice = 100 * LNV_NS_PER_MS;
 
     /* A short run shows the same text in each round, so that the caches of text are full after the first ones and then nothing may grow at all.
@@ -689,6 +697,7 @@ int main(int argc, char **argv)
         memset(now, 0, sizeof(now));
         for (i = 0u; i < (uint32_t)SOAK_LOADS; ++i) {
             if (only != NULL && strstr(only, g_loads[i].name) == NULL) continue;
+            if (g_loads[i].frame == lost_frame && round < before) continue;
             if (!soak_frames(&s, &g_loads[i], slice, &frames_of[i])) {
                 fprintf(stderr, "lnv_soak: round %u, %s: %s: %s\n", (unsigned)round + 1u, g_loads[i].name, s.failed, lnv_result_name(s.why));
                 break;
@@ -723,12 +732,17 @@ int main(int argc, char **argv)
         lnv_app_counters(s.app, &c);
         printf("\nthe device was lost %llu times and came back %llu times, %llu pictures\n", (unsigned long long)s.losses,
                (unsigned long long)c.device_recoveries, (unsigned long long)s.shown);
-        printf("rounds %u to %u:\n", (unsigned)soak_rounds_left_out(rounds) + 1u, (unsigned)rounds);
-        for (k = 0u; k < (uint32_t)SOAK_WHAT_COUNT; ++k) {
-            const SoakTrend t = soak_judge((SoakWhat)k, values[k], rounds);
-            printf("  %-14s level %14.0f  each round %+12.1f  growth %+14.0f of %12.0f  rising %.2f%s\n", soak_name((SoakWhat)k), t.level, t.slope, t.growth,
-                   t.limit, t.rising, t.bad ? "  GROWS" : "");
-            if (t.bad) bad = 1;
+        for (i = 0u; i < 2u; ++i) {
+            const uint32_t from = i == 0u ? 0u : before, n = i == 0u ? before : rounds - before;
+            if (n == 0u) continue;
+            printf("rounds %u to %u, %s:\n", (unsigned)(from + soak_rounds_left_out(n)) + 1u, (unsigned)(from + n),
+                   i == 0u ? "with the same device" : "in which the device is lost");
+            for (k = 0u; k < (uint32_t)SOAK_WHAT_COUNT; ++k) {
+                const SoakTrend t = soak_judge((SoakWhat)k, values[k] + from, n);
+                printf("  %-14s level %14.0f  each round %+12.1f  growth %+14.0f of %12.0f  rising %.2f%s\n", soak_name((SoakWhat)k), t.level, t.slope,
+                       t.growth, t.limit, t.rising, t.bad ? "  GROWS" : "");
+                if (t.bad) bad = 1;
+            }
         }
     }
     left = soak_teardown(&s);
