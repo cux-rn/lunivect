@@ -414,6 +414,8 @@ typedef struct TWlSrv {
 
     struct wl_client *focused_client;
     struct wl_resource *focused_surface;
+    struct wl_resource *pointer_surface;    /* where the pointer has entered; SDL counts, so no leave without an enter */
+    bool pointer_down;
     uint32_t valid_serials[32];
     uint32_t valid_serial_count;
     bool reject_next_selection;
@@ -995,6 +997,10 @@ static void twl_srv_surf_destroy_cb_(struct wl_resource *res)
     for (i = 0u; i < g_twl_srv_->surf_count; ++i) {
         if (g_twl_srv_->surfs[i].surf_res == res) memset(&g_twl_srv_->surfs[i], 0, sizeof(g_twl_srv_->surfs[i]));
     }
+    if (g_twl_srv_->pointer_surface == res) {
+        g_twl_srv_->pointer_surface = NULL;
+        g_twl_srv_->pointer_down = false;
+    }
     if (g_twl_srv_->focused_surface == res) {
         g_twl_srv_->focused_surface = NULL;
         g_twl_srv_->focused_client = NULL;
@@ -1354,10 +1360,14 @@ static void twl_srv_run_cmd_(TWlSrv *s, const TWlSrvCmd *cmd)
                     s->api.resource_post_event(s->kbds[i], 2u /* leave */, ser, s->focused_surface);
                 }
             }
-            for (i = 0u; i < s->ptr_count; ++i) {
+            for (i = 0u; i < s->ptr_count && s->pointer_surface == s->focused_surface; ++i) {
                 if (s->ptrs[i] != NULL && s->api.resource_get_client(s->ptrs[i]) == s->focused_client) {
                     s->api.resource_post_event(s->ptrs[i], 1u /* leave */, ser, s->focused_surface);
                 }
+            }
+            if (s->pointer_surface == s->focused_surface) {
+                s->pointer_surface = NULL;
+                s->pointer_down = false;
             }
         }
         s->focused_client = NULL;
@@ -1382,10 +1392,13 @@ static void twl_srv_run_cmd_(TWlSrv *s, const TWlSrvCmd *cmd)
             twl_srv_note_serial_(s, ser2);
             for (i = 0u; i < s->ptr_count; ++i) {
                 if (s->ptrs[i] != NULL && s->api.resource_get_client(s->ptrs[i]) == cli) {
-                    s->api.resource_post_event(s->ptrs[i], 0u /* enter */, ser1, surf, 20 * 256, 20 * 256);
+                    if (s->pointer_surface != surf) s->api.resource_post_event(s->ptrs[i], 0u /* enter */, ser1, surf, 20 * 256, 20 * 256);
+                    else if (s->pointer_down) s->api.resource_post_event(s->ptrs[i], 3u /* button */, ser1, 110u, 272u, 0u /* RELEASED */);
                     s->api.resource_post_event(s->ptrs[i], 3u /* button */, ser2, 120u, 272u /* BTN_LEFT */, 1u /* PRESSED */);
                 }
             }
+            s->pointer_surface = surf;
+            s->pointer_down = true;
         }
     } else if (cmd->kind == TWL_CMD_DND_ENTER) {
         struct wl_resource *surf = twl_srv_first_toplevel_surf_(s);
@@ -2640,8 +2653,10 @@ static void test_wayland_clip_untrusted_peers(void)
         twl_srv_exec_(&srv, cmd);
         {
             uint32_t k;
+            pthread_mutex_lock(&peer.mu);
             for (k = 0u; k < peer.hang_fd_count; ++k) { close(peer.hang_fds[k]); }
             peer.hang_fd_count = 0u;
+            pthread_mutex_unlock(&peer.mu);
         }
         end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
         while (!cap.called && lnv_time_now_ns() < end) {
@@ -3332,6 +3347,7 @@ static void test_wayland_idle_wait_event(void)
     LnvPlatformDesc pd = lnv_platform_desc_default();
     LnvPlatformWindowDesc wd_desc = lnv_platform_window_desc_default();
     TWlSrvCmd cmd;
+    TWlOfferSt ost;   /* released when something else is copied, in the next part */
 
     if (!twl_srv_start_(&srv, false)) return;
     twl_env_set_(&sv, &srv);
@@ -3361,7 +3377,6 @@ static void test_wayland_idle_wait_event(void)
     /* 7b. Idle lazy clipboard read (< 1 s). */
     {
         static const char *const k_types[] = {"text/plain"};
-        TWlOfferSt ost;
         LnvDataOffer offer = lnv_data_offer_default();
         uint8_t *got = NULL;
         size_t got_len = 0u;
