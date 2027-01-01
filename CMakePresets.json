@@ -60,7 +60,7 @@
     {
       "name": "linux-clang-asan",
       "inherits": "linux-clang-debug",
-      "cacheVariables": { "LNV_SANITIZE": "address;undefined" }
+      "cacheVariables": { "LNV_SANITIZE": "address;undefined;float-cast-overflow" }
     },
     {
       "name": "linux-clang-tsan",
