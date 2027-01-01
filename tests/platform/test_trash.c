@@ -28,6 +28,7 @@
 #  include <unistd.h>
 #elif defined(LNV_PLATFORM_MACOS)
 #  include <errno.h>
+#  include <limits.h>
 #  include <pwd.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
@@ -1279,17 +1280,44 @@ static void test_macos(void)
         const LnvResult r = lnv_move_to_trash(tm_at(false, names[i]));
         if (r != LNV_OK || files_exists(tm_at(false, names[i]))) lnv_test_failf(__FILE__, __LINE__, "%s: %d", names[i], (int)r);
     }
+    /* KI-1239: an ordinary subdirectory named ".Trash" outside the real Trash must be trashable. */
+    {
+        char subdir[1024], sample[1024];
+        (void)snprintf(subdir, sizeof(subdir), "%s/.Trash", tm_folder.path);
+        (void)snprintf(sample, sizeof(sample), "%s/.Trash/%s-sub.txt", tm_folder.path, strrchr(tm_folder.path, '/') + 1);
+        LNV_CHECK(files_make_dir(subdir) && files_put(sample, "doc"));
+        LNV_CHECK_OK(lnv_move_to_trash(sample));
+        LNV_CHECK(!files_exists(sample));
+        LNV_CHECK(files_remove(subdir));
+    }
     /* A link goes there itself; what it leads to stays. */
     LNV_CHECK(files_has(files_in(&tm_folder, "stays"), "doc") && files_count(tm_folder.path) == 1);
     if (lstat(tm_at(true, "a.txt"), &st) != 0 && (errno == EPERM || errno == EACCES)) {
-        printf("NOTE: this program may not look into the trash; %s and 3 others stay there\n", tm_at(true, "a.txt"));
+        printf("NOTE: this program may not look into the trash; %s and 4 others stay there\n", tm_at(true, "a.txt"));
     } else {
+        char cwd[PATH_MAX], trash_dir[1024], lower_path[1024];
+        const struct passwd *const user = getpwuid(getuid());
         LNV_CHECK(files_has(tm_at(true, "a.txt"), "doc") && files_has(tm_at(true, "d/doc"), "doc"));
         LNV_CHECK(files_is_link(tm_at(true, "link")) && files_is_link(tm_at(true, "broken")));
         LNV_CHECK_EQ_INT(lnv_move_to_trash(tm_at(true, "a.txt")), LNV_ERR_UNSUPPORTED);
         LNV_CHECK_EQ_INT(lnv_move_to_trash(tm_at(true, "d/doc")), LNV_ERR_UNSUPPORTED);
+        /* KI-1239: relative path inside ~/.Trash and lowercase /.trash/ on case-insensitive volumes must still be refused. */
+        if (user != NULL && getcwd(cwd, sizeof(cwd)) != NULL) {
+            (void)snprintf(trash_dir, sizeof(trash_dir), "%s/.Trash", user->pw_dir);
+            if (chdir(trash_dir) == 0) {
+                char rel[256];
+                (void)snprintf(rel, sizeof(rel), "%s-a.txt", strrchr(tm_folder.path, '/') + 1);
+                LNV_CHECK_EQ_INT(lnv_move_to_trash(rel), LNV_ERR_UNSUPPORTED);
+                (void)chdir(cwd);
+            }
+            (void)snprintf(lower_path, sizeof(lower_path), "%s/.trash/%s-a.txt", user->pw_dir, strrchr(tm_folder.path, '/') + 1);
+            if (lstat(lower_path, &st) == 0) {
+                LNV_CHECK_EQ_INT(lnv_move_to_trash(lower_path), LNV_ERR_UNSUPPORTED);
+            }
+        }
         LNV_CHECK(files_has(tm_at(true, "a.txt"), "doc") && files_has(tm_at(true, "d/doc"), "doc"));
         for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) LNV_CHECK(files_remove(tm_at(true, names[i])));
+        LNV_CHECK(files_remove(tm_at(true, "sub.txt")));
     }
     files_folder_end(&tm_folder);
 }
