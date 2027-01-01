@@ -727,10 +727,11 @@ static void lnv_app_sync_back_intercept_(LnvApp *app)
     if (main_w == NULL) return;
     want = app->has_back_stack || (main_w->ui != NULL && lnv_ui_has_open_popup_for_app_(main_w->ui));
     if (want == app->back_intercept_applied) return;
-    /* Only query caps_ex on actual state transitions (zero per-frame round-trips) so runtime mock backends work too. */
+    /* Update applied state before querying caps_ex so platforms without back_intercept do not re-poll
+     * caps_ex every frame while a popup stays open, while still honoring post-create mock backends. */
+    app->back_intercept_applied = want;
     (void)lnv_platform_caps_ex(app->platform, &cx);
     if (!cx.back_intercept) return;
-    app->back_intercept_applied = want;
     (void)lnv_platform_window_set_back_intercept(main_w->pw, want);
 }
 
