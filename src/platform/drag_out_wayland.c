@@ -314,6 +314,7 @@ struct LnvWlDragState_ {
     LnvWlLazySend_ *lazy_tail;
     LnvWlSendJob_ *lazy_ready_head;
     LnvWlSendJob_ *lazy_ready_tail;
+    uint32_t lazy_providing;
     LnvAtomicU32 has_lazy_work;
     LnvAtomicU32 lazy_make_files_pending;
     bool offer_gave_files;
@@ -1977,7 +1978,7 @@ static void lnv_wl_adopt_ready_sends_(LnvWlDragState_ *st)
     }
     if (adopted) {
         lnv_mutex_lock(&st->lazy_mu);
-        if (st->lazy_head == NULL && st->lazy_ready_head == NULL &&
+        if (st->lazy_providing == 0u && st->lazy_head == NULL && st->lazy_ready_head == NULL &&
             lnv_atomic_load_u32(&st->lazy_make_files_pending, LNV_ORDER_ACQUIRE) == 0u) {
             lnv_atomic_store_u32(&st->has_lazy_work, 0u, LNV_ORDER_RELEASE);
         }
@@ -2409,10 +2410,24 @@ static void lnv_wl_drain_lazy_sends_(LnvPlatform *p, LnvWlDragState_ *st)
     list = st->lazy_head;
     st->lazy_head = NULL;
     st->lazy_tail = NULL;
+    drop_now = (lnv_atomic_exchange_u32(&st->lazy_make_files_pending, 0u, LNV_ORDER_ACQ_REL) != 0u);
+    if (list == NULL && !drop_now) {
+        lnv_mutex_unlock(&st->lazy_mu);
+        return;
+    }
+    /* Hold lazy_providing across the detached batch so the worker thread adopting an earlier
+     * payload cannot clear has_lazy_work while a later provide() is still running. */
+    st->lazy_providing++;
+    lnv_atomic_store_u32(&st->has_lazy_work, 1u, LNV_ORDER_RELEASE);
     lnv_mutex_unlock(&st->lazy_mu);
 
-    drop_now = (lnv_atomic_exchange_u32(&st->lazy_make_files_pending, 0u, LNV_ORDER_ACQ_REL) != 0u);
-    if (list == NULL && !drop_now) return;
+    if (drop_now && st->rx.hover_active && st->hover_queue != NULL) {
+        /* Re-dispatch hover_queue after taking drop_now: if wl_data_device.leave arrived together
+         * with wl_data_source.dnd_drop_performed after our earlier rx_pump, clear hover_active
+         * before checking own_target so an external drop still runs make_files. */
+        lnv_wayland_hover_pump_(p, st, 0);
+        lnv_wl_rx_pump_(p, st);
+    }
 
     is_dropped = drop_now ||
                  (st->active_src_ctx != NULL &&
@@ -2477,7 +2492,8 @@ static void lnv_wl_drain_lazy_sends_(LnvPlatform *p, LnvWlDragState_ *st)
     }
 
     lnv_mutex_lock(&st->lazy_mu);
-    if (st->lazy_head == NULL && st->lazy_ready_head == NULL &&
+    if (st->lazy_providing > 0u) st->lazy_providing--;
+    if (st->lazy_providing == 0u && st->lazy_head == NULL && st->lazy_ready_head == NULL &&
         lnv_atomic_load_u32(&st->lazy_make_files_pending, LNV_ORDER_ACQUIRE) == 0u) {
         lnv_atomic_store_u32(&st->has_lazy_work, 0u, LNV_ORDER_RELEASE);
     }
