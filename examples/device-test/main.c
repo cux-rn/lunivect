@@ -723,6 +723,7 @@ static bool dt_desk_on(void)
 #endif
 }
 
+#if defined(DT_COMPUTER)
 /* The file that says which build has looked at itself on this computer: opened again, it does not do so again. */
 #define DT_CHECKED_NAME "checked"
 static bool dt_checked(bool now)
@@ -750,6 +751,7 @@ static void dt_hide(void *user, const char *name)
 }
 
 static void dt_title(const char *title) { (void)lnv_platform_window_set_title(lnv_window_platform(dt.win), title); }
+#endif
 
 /* It has looked at itself, and now it is somebody's turn. */
 static void dt_by_hand(void)
