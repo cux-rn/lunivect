@@ -1984,6 +1984,26 @@ void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent)
     lnv_uisem_push_structure_(ui, parent);
 }
 
+/* True if `child` (or a descendant of it) holds keyboard focus inside an accessibleHidden=subtree ancestor
+ * of `parent`, so moving, detaching, or re-rooting `child` changes the semantic children at the outermost
+ * hidden ancestor's semantic parent (KI-2175). */
+bool lnv_uisem_child_had_hidden_focus_(const LnvUi *ui, LnvNode parent, LnvNode child)
+{
+    const LnvUiNode_ *pn, *cn;
+    if (!lnv_uisem_has_observer_(ui) || !ui->sem_any_hidden || ui->focused_node.id == 0u) return false;
+    pn = lnv_ui_get_node_(ui, parent);
+    cn = lnv_ui_get_node_(ui, child);
+    if (pn == NULL || cn == NULL) return false;
+    if ((pn->flags & LNV_UISEM_WINDOW_ROOT_) != 0u || lnv_uisem_hidden_by_(ui, pn, NULL) == NULL) return false;
+    return child.id == ui->focused_node.id || lnv_uisem_focus_in_(ui, cn) != NULL;
+}
+
+void lnv_uisem_notify_structure_forced_(LnvUi *ui, LnvNode parent)
+{
+    if (!lnv_uisem_has_observer_(ui) || lnv_ui_get_node_(ui, parent) == NULL) return;
+    lnv_uisem_push_structure_(ui, parent);
+}
+
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node)
 {
     const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, node) : NULL;
@@ -2083,7 +2103,9 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && old_parent.id != 0u) {
         vp = lnv_ui_node_viewport_(ui, old_parent);
     }
-    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u && lnv_uisem_is_there_(ui, n)) {
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u &&
+        (lnv_uisem_is_there_(ui, n) ||
+         (old_parent.id != 0u && lnv_uisem_child_had_hidden_focus_(ui, old_parent, n->self_handle)))) {
         if (old_parent.id != 0u) {
             sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
         } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
@@ -2141,7 +2163,9 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     ev.str_offset = UINT32_MAX;
     (void)lnv_uisem_push_ev_(ui, &ev);
 
-    if (sem_parent.node.id != 0u) lnv_uisem_notify_structure_(ui, old_parent.id != 0u ? old_parent : sem_parent.node);
+    /* `sem_parent` already bypassed any accessibleHidden=subtree ancestor when `n` was exposed or carried
+     * focus (KI-2175), so push structure change there directly instead of filtering by `old_parent`. */
+    if (sem_parent.node.id != 0u) lnv_uisem_push_structure_(ui, sem_parent.node);
 }
 
 void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,

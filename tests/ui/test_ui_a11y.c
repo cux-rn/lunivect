@@ -1543,6 +1543,130 @@ static void test_a11y_hidden_fast_path(void)
     }
 }
 
+/* KI-2175: moving, detaching, or turning into another viewport's root a focused node (or a subtree
+ * containing it) inside accessibleHidden=subtree must emit STRUCTURE_CHANGED where it used to appear. */
+static void test_a11y_hidden_focused_moved_and_viewport(void)
+{
+    /* Case 1: reparent focused node out of accessibleHidden=subtree into a visible sibling. */
+    {
+        PkUi f;
+        LnvNode outer, hidden, mid, btn, dest;
+        if (!ay_open_(&f, false)) return;
+        outer = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "outer"); /* #1 */
+        hidden = ay_add_(&f, g_ay_log.box, outer, "hidden");           /* #2 */
+        mid = ay_add_(&f, g_ay_log.box, hidden, "mid");                /* #3 */
+        btn = ay_add_(&f, LNV_WIDGET_BUTTON, mid, "btn");              /* #4 */
+        dest = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "dest");   /* #5 */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, outer, LNV_PROP_FOCUSABLE, false));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, hidden, LNV_PROP_FOCUSABLE, false));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, mid, LNV_PROP_FOCUSABLE, false));
+        ay_hide_(&f, hidden, AY_ALL);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, btn, LNV_FOCUS_PROGRAM));
+        pk_step(&f);
+        AY_TREE("0(1(4) 5)");
+        g_ay_log.text[0] = '\0';
+
+        LNV_CHECK_OK(lnv_node_append(f.ui, dest, btn));
+        pk_step(&f);
+        AY_TREE("0(1 5(4))");
+        LNV_CHECK(strstr(g_ay_log.text, "structure#1 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "structure#5 ") != NULL);
+        pk_close(&f);
+    }
+
+    /* Case 2: reparent intermediate container holding focused node out of hidden1 into hidden2. */
+    {
+        PkUi f;
+        LnvNode outer, hidden1, mid, btn, dest, hidden2;
+        if (!ay_open_(&f, false)) return;
+        outer = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "outer"); /* #1 */
+        hidden1 = ay_add_(&f, g_ay_log.box, outer, "hidden1");         /* #2 */
+        mid = ay_add_(&f, g_ay_log.box, hidden1, "mid");               /* #3 */
+        btn = ay_add_(&f, LNV_WIDGET_BUTTON, mid, "btn");              /* #4 */
+        dest = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "dest");   /* #5 */
+        hidden2 = ay_add_(&f, g_ay_log.box, dest, "hidden2");          /* #6 */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, outer, LNV_PROP_FOCUSABLE, false));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, hidden1, LNV_PROP_FOCUSABLE, false));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, mid, LNV_PROP_FOCUSABLE, false));
+        ay_hide_(&f, hidden1, AY_ALL);
+        ay_hide_(&f, hidden2, AY_ALL);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, btn, LNV_FOCUS_PROGRAM));
+        pk_step(&f);
+        AY_TREE("0(1(4) 5)");
+        g_ay_log.text[0] = '\0';
+
+        LNV_CHECK_OK(lnv_node_append(f.ui, hidden2, mid));
+        pk_step(&f);
+        AY_TREE("0(1 5)");
+        LNV_CHECK(strstr(g_ay_log.text, "structure#1 ") != NULL);
+        pk_close(&f);
+    }
+
+    /* Case 3: detach focused node directly, and detach container holding focused node. */
+    {
+        int sub;
+        for (sub = 0; sub < 2; ++sub) {
+            PkUi f;
+            LnvNode outer, hidden, mid, btn;
+            if (!ay_open_(&f, false)) return;
+            outer = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "outer"); /* #1 */
+            hidden = ay_add_(&f, g_ay_log.box, outer, "hidden");           /* #2 */
+            mid = ay_add_(&f, g_ay_log.box, hidden, "mid");                /* #3 */
+            btn = ay_add_(&f, LNV_WIDGET_BUTTON, mid, "btn");              /* #4 */
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, outer, LNV_PROP_FOCUSABLE, false));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, hidden, LNV_PROP_FOCUSABLE, false));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, mid, LNV_PROP_FOCUSABLE, false));
+            ay_hide_(&f, hidden, AY_ALL);
+            LNV_CHECK_OK(lnv_node_focus(f.ui, btn, LNV_FOCUS_PROGRAM));
+            pk_step(&f);
+            AY_TREE("0(1(4))");
+            g_ay_log.text[0] = '\0';
+
+            LNV_CHECK_OK(lnv_node_detach(f.ui, sub == 0 ? btn : mid));
+            pk_step(&f);
+            AY_TREE("0(1)");
+            LNV_CHECK(strstr(g_ay_log.text, "structure#1 ") != NULL);
+            lnv_node_destroy(f.ui, sub == 0 ? btn : mid);
+            pk_close(&f);
+        }
+    }
+
+    /* Case 4: focused node (or container holding focused node) becomes another viewport's root. */
+    {
+        int sub;
+        for (sub = 0; sub < 2; ++sub) {
+            PkUi f;
+            LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+            LnvViewportId vp = 0u;
+            LnvNode outer, hidden, mid, btn, target;
+            if (!ay_open_(&f, false)) return;
+            outer = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "outer"); /* #1 */
+            hidden = ay_add_(&f, g_ay_log.box, outer, "hidden");           /* #2 */
+            mid = ay_add_(&f, g_ay_log.box, hidden, "mid");                /* #3 */
+            btn = ay_add_(&f, LNV_WIDGET_BUTTON, mid, "btn");              /* #4 */
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, outer, LNV_PROP_FOCUSABLE, false));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, hidden, LNV_PROP_FOCUSABLE, false));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, mid, LNV_PROP_FOCUSABLE, false));
+            ay_hide_(&f, hidden, AY_ALL);
+            LNV_CHECK_OK(lnv_node_focus(f.ui, btn, LNV_FOCUS_PROGRAM));
+            pk_step(&f);
+            AY_TREE("0(1(4))");
+            g_ay_log.text[0] = '\0';
+
+            m.width = m.height = 100.0f;
+            m.content_scale = 1.0f;
+            target = (sub == 0) ? btn : mid;
+            LNV_REQUIRE(lnv_ui_viewport_create_(f.ui, target, "Win2", lnv_rect(0.0f, 0.0f, 100.0f, 100.0f), &m, &vp) == LNV_OK);
+            pk_step(&f);
+            AY_TREE("0(1)");
+            LNV_CHECK(strstr(g_ay_log.text, "structure#1 ") != NULL);
+
+            LNV_CHECK_OK(lnv_ui_viewport_destroy_(f.ui, vp, false));
+            pk_close(&f);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.told_like_the_keys", test_a11y_told_like_the_keys},
     {"ui.a11y.changes", test_a11y_changes},
@@ -1567,5 +1691,6 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.hidden_subtree_focused_container", test_a11y_hidden_subtree_focused_container},
     {"ui.a11y.text_semantics_not_before_init", test_a11y_text_semantics_not_before_init},
     {"ui.a11y.hidden_fast_path", test_a11y_hidden_fast_path},
+    {"ui.a11y.hidden_focused_moved_and_viewport", test_a11y_hidden_focused_moved_and_viewport},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);

@@ -2295,6 +2295,8 @@ void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
+bool lnv_uisem_child_had_hidden_focus_(const LnvUi *ui, LnvNode parent, LnvNode child);
+void lnv_uisem_notify_structure_forced_(LnvUi *ui, LnvNode parent);
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
 #define LNV_UI_MAX_ROW_NAME_ 512u    /* bytes; after that no more words are begun */
 LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out);
