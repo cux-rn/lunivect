@@ -5,49 +5,12 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  bench:
+  call:
     permissions:
       contents: read
-    runs-on: windows-11-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/windows-arm64
-        with:
-          clang: 'yes'
-      - shell: bash
-        env:
-          LNV_SCALAR: ZGlmZiAtLWdpdCBhL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlIGIvY21ha2UvTHVuaXZlY3RDb21waWxlck9wdGlvbnMuY21ha2UKaW5kZXggMGEwZDExZGY3Li4yM2U3ZjhjMGUgMTAwNjQ0Ci0tLSBhL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlCisrKyBiL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlCkBAIC0xMjQsNiArMTI0LDcgQEAgZW5kZnVuY3Rpb24oKQogIyBsbnZfYXBwbHlfZGVmYXVsdHMoPHRhcmdldD4pCiAjICAgQzE3IChubyBleHRlbnNpb25zKSwgQysrMTcgZm9yIEMrKyBzb3VyY2VzLCB3YXJuaW5ncywgaGlkZGVuIHZpc2liaWxpdHksIHNhbml0aXplcnMuCiBmdW5jdGlvbihsbnZfYXBwbHlfZGVmYXVsdHMgdGFyZ2V0KQorICAgIHRhcmdldF9jb21waWxlX2RlZmluaXRpb25zKCR7dGFyZ2V0fSBQUklWQVRFIFdVRkZTX0NPTkZJR19fQVZPSURfQ1BVX0FSQ0gpCiAgICAgc2V0X3RhcmdldF9wcm9wZXJ0aWVzKCR7dGFyZ2V0fSBQUk9QRVJUSUVTCiAgICAgICAgIENfU1RBTkRBUkQgMTcKICAgICAgICAgQ19TVEFOREFSRF9SRVFVSVJFRCBPTgpkaWZmIC0tZ2l0IGEvaW5jbHVkZS9sdW5pdmVjdC9jb25maWcuaCBiL2luY2x1ZGUvbHVuaXZlY3QvY29uZmlnLmgKaW5kZXggNzk3Zjk5MTVlLi5jMGVmMWY1YzEgMTAwNjQ0Ci0tLSBhL2luY2x1ZGUvbHVuaXZlY3QvY29uZmlnLmgKKysrIGIvaW5jbHVkZS9sdW5pdmVjdC9jb25maWcuaApAQCAtNjQsMTAgKzY0LDggQEAKIC8qIC0tLS0gQXJjaGl0ZWN0dXJlIC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSAqLwogI2lmIGRlZmluZWQoX01fWDY0KSB8fCBkZWZpbmVkKF9feDg2XzY0X18pCiAjICBkZWZpbmUgTE5WX0FSQ0hfWDY0IDEKLSMgIGRlZmluZSBMTlZfSEFTX1NTRTIgMQogI2VsaWYgZGVmaW5lZChfTV9BUk02NCkgfHwgZGVmaW5lZChfX2FhcmNoNjRfXykKICMgIGRlZmluZSBMTlZfQVJDSF9BUk02NCAxCi0jICBkZWZpbmUgTE5WX0hBU19ORU9OIDEKICNlbGlmIGRlZmluZWQoX01fSVg4NikgfHwgZGVmaW5lZChfX2kzODZfXykKICMgIGRlZmluZSBMTlZfQVJDSF9YODYgMQogI2VsaWYgZGVmaW5lZChfTV9BUk0pIHx8IGRlZmluZWQoX19hcm1fXykKZGlmZiAtLWdpdCBhL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYyBiL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYwppbmRleCAxYWM2OWQ1NTQuLjVjZmM1NTllNCAxMDA2NDQKLS0tIGEvc3JjL2F1ZGlvL3Jlc2FtcGxlcl9zcGVleC5jCisrKyBiL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYwpAQCAtMTUyLDEwICsxNTIsMTAgQEAgc3RhdGljIHZvaWQgbG52X3NweF9mcmVlX2hvb2tfKHZvaWQgKnB0cikKICNkZWZpbmUgc3BlZXhfd2FybmluZ19pbnQocywgdikgICAoKHZvaWQpKHMpLCAodm9pZCkodikpCiAKICNkZWZpbmUgRkxPQVRJTkdfUE9JTlQKLSNpZiBkZWZpbmVkKExOVl9BUkNIX1g2NCkgfHwgZGVmaW5lZChfX1NTRTJfXykKKyNpZiAwCiAjICBkZWZpbmUgVVNFX1NTRQogIyAgZGVmaW5lIFVTRV9TU0UyCi0jZWxpZiAoZGVmaW5lZChMTlZfQVJDSF9BUk02NCkgfHwgZGVmaW5lZChfX0FSTV9ORU9OKSkgJiYgIWRlZmluZWQoTE5WX0NPTVBJTEVSX01TVkMpCisjZWxpZiAwCiAjICBkZWZpbmUgVVNFX05FT04KICAgIC8qIFVwc3RyZWFtIHJlc2FtcGxlX25lb24uaCB1c2VzIEdOVSBgYXNtICguLi4pYCB3aGljaCBpcyBkaXNhYmxlZCB1bmRlciBzdHJpY3QgLXN0ZD1jMTcsIGFuZCBpbiBjbGFuZy1jbC4gKi8KICMgIGRlZmluZSBhc20gX19hc21fXwo=
-        run: |
-          python -m pip install -q pillow || echo "no pillow"
-          cat > $RUNNER_TEMP/pic.py <<'END'
-          import random, sys
-          from PIL import Image, ImageFilter
-          random.seed(1)
-          im = Image.effect_mandelbrot((1024, 1024), (-2, -1.5, 1, 1.5), 60).convert("RGB")
-          noise = Image.frombytes("RGB", (1024, 1024), random.Random(2).randbytes(1024 * 1024 * 3)).filter(ImageFilter.GaussianBlur(2))
-          im = Image.blend(im, noise, 0.4)
-          im.save("photo.jpg", quality=90)
-          im.save("photo.png")
-          im.convert("RGBA").save("photo_rgba.png")
-          END
-          python $RUNNER_TEMP/pic.py || true
-          pics="photo.jpg photo.png photo_rgba.png tests/golden/ref/d3d11/gallery_color_100.png"
-          build() {   # <name> <cmake arguments>
-            n=$1; shift
-            cmake --preset win-msvc-release -B out/$n "$@" > $n.log 2>&1 || { tail -30 $n.log; return; }
-            cmake --build out/$n --target bench-vector >> $n.log 2>&1 || { grep -a 'error' $n.log | head -10; return; }
-          }
-          build msvc
-          build clang "-DCMAKE_C_COMPILER=$LNV_CLANG_CL" "-DCMAKE_CXX_COMPILER=$LNV_CLANG_CL"
-          build clang-gnuc "-DCMAKE_C_COMPILER=$LNV_CLANG_CL" "-DCMAKE_CXX_COMPILER=$LNV_CLANG_CL" "-DCMAKE_C_FLAGS=-fgnuc-version=4.2.1 /DWIN32 /D_WINDOWS"
-          echo "$LNV_SCALAR" | base64 -d | git apply -
-          build msvc-scalar
-          for round in 1 2; do
-            for n in msvc msvc-scalar clang clang-gnuc; do
-              echo "==== $n, round $round"
-              out/$n/benchmarks/bench-vector.exe --ms 450 $pics || true
-            done
-          done
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      builds: win-msvc-release
+      some: 'lnv_unit_tests order.; lnv_audio_tests audio.concurrency.clock_history'
+      times: '40'
+      broken: 'ZGlmZiAtLWdpdCBhL3NyYy9hdWRpby9hdWRpb19taXhlci5jIGIvc3JjL2F1ZGlvL2F1ZGlvX21peGVyLmMKaW5kZXggZjViZTllN2Y0Li5mNGVmYWY4MzggMTAwNjQ0Ci0tLSBhL3NyYy9hdWRpby9hdWRpb19taXhlci5jCisrKyBiL3NyYy9hdWRpby9hdWRpb19taXhlci5jCkBAIC01MjMsNyArNTIzLDYgQEAgdm9pZCBsbnZfYXVkaW9faGlzdF93cml0ZV8oTG52QXVkaW9DbG9ja0VudHJ5XyAqaGlzdCwgTG52QXRvbWljVTY0ICp3cml0ZV9zZXEsIGMKIAogICAgIC8qIFdobyBzZWVzIGFueSBvZiB3aGF0IGZvbGxvd3Mgc2VlcyB3cml0ZV9zZXEgYXQgYHNlcWAgYXQgbGVhc3QsIGFuZCBzbyB0aGF0IHRoZSBlbnRyeSB3aGljaCB3YXMgaGVyZSBpcyBnb25lOiBhCiAgICAgICogc3RvcmUgd2l0aCByZWxlYXNlIG9yZGVyIGhvbGRzIGJhY2sgd2hhdCBpcyBiZWZvcmUgaXQsIG5vdCB3aGF0IGlzIGFmdGVyIGl0LiAqLwotICAgIGxudl9hdG9taWNfdGhyZWFkX2ZlbmNlKExOVl9PUkRFUl9SRUxFQVNFKTsKICAgICBsbnZfYXRvbWljX3N0b3JlX3U2NCgmZS0+ZGV2aWNlX2ZyYW1lX3N0YXJ0LCBhdC0+ZGV2aWNlX2ZyYW1lX3N0YXJ0LCBMTlZfT1JERVJfUkVMQVhFRCk7CiAgICAgbG52X2F0b21pY19zdG9yZV91NjQoJmUtPnNvdXJjZV9jb250ZW50X25zLCAodWludDY0X3QpYXQtPnNvdXJjZV9jb250ZW50X25zLCBMTlZfT1JERVJfUkVMQVhFRCk7CiAgICAgbG52X2F0b21pY19zdG9yZV91MzIoJmUtPnBsYXliYWNrX3JhdGVfYml0cywgbG52X2F1ZGlvX2YzMl90b191MzJfKGF0LT5wbGF5YmFja19yYXRlKSwgTE5WX09SREVSX1JFTEFYRUQpOwo='
