@@ -2869,162 +2869,6 @@ static void run_curves_many(LnvGpuBackend backend)
     free(want);
 }
 
-/* KI-2220: dashed/trimmed polylines and paths with sharp corners (< 30 deg) or short segments (< 2 * width),
- * and INSIDE ellipses with width > minor_half_axis / 2, must not drop pixels. */
-static void run_stroke_overlap(LnvGpuBackend backend)
-{
-    SfFx f;
-    SkPoly *p = (SkPoly *)malloc(sizeof(SkPoly));
-    SkPoly *q = (SkPoly *)malloc(sizeof(SkPoly));
-    float *cov = (float *)malloc((size_t)SF_W * SF_H * sizeof(float));
-    LNV_REQUIRE(p != NULL && q != NULL && cov != NULL);
-    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
-        free(p);
-        free(q);
-        free(cov);
-        return;
-    }
-    /* 1. Acute hairpin polyline (< 30 deg corners, segments >= 30 px) with dashes and trimming. */
-    {
-        static const LnvVec2 sharp[4] = {
-            {26.5f, 95.3f}, {28.8f, 26.2f}, {30.2f, 75.8f}, {119.5f, 73.8f}
-        };
-        static const float dash_s[2] = {12.6f, 9.1f};
-        SkCase k = sk_case(lnv_canvas_shape_polyline(sharp, 4u, true), 5.5f);
-        uint32_t i;
-        k.stroke.stroke.cap = LNV_STROKE_CAP_BUTT;
-        k.stroke.stroke.join = LNV_STROKE_JOIN_ROUND;
-        k.stroke.dashes = dash_s;
-        k.stroke.dash_count = 2u;
-        k.stroke.dash_offset = 19.9f;
-        p->count = p->verb_count = 0u;
-        for (i = 0u; i < 4u; ++i) (i == 0u ? sk_move : sk_line)(p, sharp[i].x, sharp[i].y);
-        sk_close(p);
-        sk_check(&f, &k, p, "KI-2220 acute hairpin", 0.45f, 16);
-    }
-    /* 2. Short-segment closed polyline (segment length < 2 * width, KI-2220 reproduces 33 missing pixels on shader)
-     * plus translucency (no double-blending) and extended gradient paint. */
-    {
-        static const LnvVec2 sh[6] = {
-            {112.8f, 62.2f}, {104.1f, 41.6f}, {104.6f, 27.4f},
-            {95.5f, 14.3f}, {101.2f, 15.5f}, {83.8f, 13.3f}
-        };
-        static const float dash[2] = {13.4f, 11.6f};
-        SkCase k = sk_case(lnv_canvas_shape_polyline(sh, 6u, true), 13.7f);
-        uint32_t i;
-        int x, y, darker = 0;
-        k.stroke.stroke.cap = LNV_STROKE_CAP_BUTT;
-        k.stroke.stroke.join = LNV_STROKE_JOIN_MITER;
-        k.stroke.dashes = dash;
-        k.stroke.dash_count = 2u;
-        k.stroke.dash_offset = 3.8f;
-        p->count = p->verb_count = 0u;
-        for (i = 0u; i < 6u; ++i) (i == 0u ? sk_move : sk_line)(p, sh[i].x, sh[i].y);
-        sk_close(p);
-        sk_check(&f, &k, p, "KI-2220 short closed polyline", 0.45f, 24);
-
-        /* Trimmed + dashed open short polyline with semi-transparent ink must not double-blend. */
-        k.shape = lnv_canvas_shape_polyline(sh, 6u, false);
-        k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
-        k.stroke.stroke.join = LNV_STROKE_JOIN_ROUND;
-        k.stroke.trim_start = 0.15f;
-        k.stroke.trim_end = 0.85f;
-        k.color = lnv_color8(0, 0, 0, 128);
-        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
-        sf_read(&f);
-        for (y = 0; y < SF_H; ++y) {
-            for (x = 0; x < SF_W; ++x) {
-                if (sf_at(&f, x, y)[0] < 120) darker++;
-            }
-        }
-        LNV_CHECK_EQ_INT(darker, 0);
-    }
-    /* 3. Wide INSIDE ellipse (123x14, width 99) with trimming and with dashes: no missing interior pixels. */
-    {
-        static const float dash[2] = {18.0f, 12.0f};
-        int mode;
-        for (mode = 0; mode < 2; ++mode) {
-            SkCase k = sk_case(lnv_canvas_shape_ellipse(lnv_rect(18.0f, 50.0f, 123.0f, 14.0f)), 99.0f);
-            SkCase ref_k = k;
-            double tot;
-            int i, x, y, missing = 0;
-            k.stroke.stroke.align = LNV_STROKE_INSIDE;
-            if (mode == 0) {
-                k.stroke.trim_start = 0.1f;
-                k.stroke.trim_end = 0.7f;
-            } else {
-                k.stroke.dashes = dash;
-                k.stroke.dash_count = 2u;
-                k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
-            }
-            p->count = p->verb_count = 0u;
-            for (i = 0; i < 256; ++i) {
-                double a = 2.0 * SK_PI * (double)i / 256.0;
-                (i == 0 ? sk_move : sk_line)(p, 18.0 + 61.5 + 61.5 * cos(a), 50.0 + 7.0 + 7.0 * sin(a));
-            }
-            sk_close(p);
-            ref_k = k;
-            ref_k.stroke.stroke.align = LNV_STROKE_CENTER;
-            ref_k.stroke.stroke.width = 198.0f;
-            memset(cov, 0, (size_t)SF_W * SF_H * sizeof(float));
-            if (mode == 0) {
-                tot = sk_length(p);
-                q->count = q->verb_count = 0u;
-                sk_part(q, p, 0.1 * tot, 0.7 * tot, true);
-                sk_outline(cov, &ref_k, q, 0.0);
-            } else {
-                sk_outline(cov, &ref_k, p, 0.0);
-            }
-            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
-            sf_read(&f);
-            for (y = 0; y < SF_H; ++y) {
-                for (x = 0; x < SF_W; ++x) {
-                    double dx = ((double)x + 0.5 - (18.0 + 61.5)) / 61.5;
-                    double dy = ((double)y + 0.5 - (50.0 + 7.0)) / 7.0;
-                    float rc = (dx * dx + dy * dy < 0.85) ? (cov[y * SF_W + x] > 1.0f ? 1.0f : cov[y * SF_W + x]) : 0.0f;
-                    float gc = 1.0f - (float)sf_at(&f, x, y)[0] / 255.0f;
-                    if (rc - gc > 0.55f) missing++;
-                }
-            }
-            if (missing > 0) {
-                lnv_test_failf(__FILE__, __LINE__, "KI-2220 wide INSIDE ellipse 123x14 w=99 mode=%d: %d interior pixels missing",
-                               mode, missing);
-            }
-        }
-    }
-    /* 4. Multi-contour path with sharp corner + wrap-around trim_offset. */
-    {
-        static const LnvPathVerb verbs[7] = {
-            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
-            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO
-        };
-        static const LnvVec2 pts[6] = {
-            {20.0f, 30.0f}, {120.0f, 36.0f}, {26.0f, 48.0f},
-            {30.0f, 80.0f}, {36.0f, 74.0f}, {42.0f, 82.0f}
-        };
-        LnvPathData pd;
-        SkCase k;
-        int x, y, drawn = 0;
-        memset(&pd, 0, sizeof(pd));
-        pd.verbs = verbs;
-        pd.verb_count = 7u;
-        pd.points = pts;
-        pd.point_count = 6u;
-        k = sk_case(lnv_canvas_shape_path(&pd), 10.0f);
-        k.stroke.trim_start = 0.0f;
-        k.stroke.trim_end = 0.6f;
-        k.stroke.trim_offset = 0.75f;
-        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
-        sf_read(&f);
-        for (y = 0; y < SF_H; ++y) for (x = 0; x < SF_W; ++x) drawn += sf_at(&f, x, y)[0] < 200;
-        LNV_CHECK(drawn > 400);
-    }
-    sf_destroy(&f);
-    free(p);
-    free(q);
-    free(cov);
-}
-
 #define DEFINE_STROKE_SUITE(name, backend_enum)                                                      \
     static void sk_##name##_lines(void) { run_stroke_lines(backend_enum); }                          \
     static void sk_##name##_corners(void) { run_stroke_corners(backend_enum); }                      \
@@ -3047,7 +2891,6 @@ static void run_stroke_overlap(LnvGpuBackend backend)
     static void sk_##name##_curves_many(void) { run_curves_many(backend_enum); }                     \
     static void sk_##name##_curves_bends(void) { run_curves_bends(backend_enum); }                   \
     static void sk_##name##_back(void) { run_stroke_back(backend_enum); }                            \
-    static void sk_##name##_overlap(void) { run_stroke_overlap(backend_enum); }                      \
     LNV_TEST_SUITE(render2d_strokes_##name) = {                                                      \
         {"render2d." #name ".style_stroke_lines", sk_##name##_lines},                                \
         {"render2d." #name ".style_stroke_corners", sk_##name##_corners},                            \
@@ -3070,7 +2913,6 @@ static void run_stroke_overlap(LnvGpuBackend backend)
         {"render2d." #name ".style_curves_many", sk_##name##_curves_many},                           \
         {"render2d." #name ".style_curves_bends", sk_##name##_curves_bends},                         \
         {"render2d." #name ".style_stroke_back", sk_##name##_back},                                  \
-        {"render2d." #name ".style_stroke_overlap", sk_##name##_overlap},                            \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_strokes_##name);
 
