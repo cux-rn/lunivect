@@ -5,33 +5,11 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  probe:
+  call:
     permissions:
       contents: read
-    runs-on: windows-11-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/windows-arm64
-      - shell: bash
-        run: |
-          cat > p.c <<'END'
-          #include "lunivect/core/atomic.h"
-          uint32_t add_sc(LnvAtomicU32 *a) { return lnv_atomic_fetch_add_u32(a, 1u, LNV_ORDER_SEQ_CST); }
-          void store_sc(LnvAtomicU32 *a) { lnv_atomic_store_u32(a, 1u, LNV_ORDER_SEQ_CST); }
-          bool cas(LnvAtomicU32 *a, uint32_t *e) { return lnv_atomic_cas_u32(a, e, 1u, LNV_ORDER_ACQ_REL); }
-          uint32_t load_sc(LnvAtomicU32 *a) { return lnv_atomic_load_u32(a, LNV_ORDER_SEQ_CST); }
-          uint64_t add_then_load(LnvAtomicU64 *a, LnvAtomicU64 *b) { lnv_atomic_fetch_add_u64(a, 1u, LNV_ORDER_SEQ_CST); return lnv_atomic_load_u64(b, LNV_ORDER_SEQ_CST); }
-          int to_int(float f) { return (int)f; }
-          unsigned to_uint(float f) { return (unsigned)f; }
-          unsigned char to_u8(float f) { return (unsigned char)f; }
-          float sum(const float *a, const float *b, int n) { float s = 0; for (int i = 0; i < n; ++i) s += a[i] * b[i]; return s; }
-          void scale(float *a, int n, float g) { for (int i = 0; i < n; ++i) a[i] *= g; }
-          float muladd(float a, float b, float c) { return a * b + c; }
-          END
-          cl //nologo //std:c17 //O2 //Zc:preprocessor //Iinclude //c //FAs p.c
-          cat p.asm | grep -v '^;' | grep -v '^$' | head -320
-          ls "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/Llvm/ARM64/lib/clang"/*/lib/windows || true
-          ls "$SYSTEMROOT/System32/" | grep -i 'vulkan\|d3dcompiler\|dxil\|d3d12\|opengl32\|libegl' || true
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      builds: win-msvc-release
+      some: 'lnv_unit_tests order.; lnv_audio_tests audio.concurrency.clock_history'
+      times: '300'
