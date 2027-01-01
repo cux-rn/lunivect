@@ -33,7 +33,6 @@ typedef struct LnvUiRichTextState_ {
     size_t plain_cap;
 
     LnvUiTextSel_ sel;
-    bool over_link;
 
     LnvRichTextLinkFn link_fn;
     void *link_user;
@@ -550,11 +549,6 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
     }
 
-    if (event->type == LNV_UI_EVENT_POINTER_MOVE && !st->sel.dragging) {
-        st->over_link = lnv_wrt_hit_test_link_sub_(self->ui, n, st, event->position) != 0u;
-        return false;
-    }
-
     if (lnv_text_sel_event_(self->ui, self->node, event)) {
         return true;
     }
@@ -831,8 +825,12 @@ static const LnvWidgetCallbacks lnv_cb_rich_text_ = {
 
 static LnvSystemCursor lnv_wrt_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    const LnvUiRichTextState_ *st = (const LnvUiRichTextState_ *)n->widget_state;
-    if (st->over_link && st->link_count > 0u && !st->sel.dragging) return LNV_CURSOR_POINTER;
+    LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)n->widget_state;
+    /* Asked where the pointer is now: the text may have come to it. */
+    if (st->link_count > 0u && !st->sel.dragging && (n->states & LNV_STATE_DISABLED) == 0u &&
+        lnv_wrt_hit_test_link_sub_(ui, n, st, lnv_uiev_vp_to_local_(ui, n, ui->last_pointer_pos)) != 0u) {
+        return LNV_CURSOR_POINTER;
+    }
     return lnv_text_sel_prop_selectable_(ui, n, true) ? LNV_CURSOR_TEXT : LNV_CURSOR_DEFAULT;
 }
 

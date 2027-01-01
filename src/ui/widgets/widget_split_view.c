@@ -1076,7 +1076,9 @@ static LnvSystemCursor lnv_wsv_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
     const LnvUiSplitViewState_ *st;
     if (n == NULL || n->widget_state == NULL) return LNV_CURSOR_DEFAULT;
     st = (const LnvUiSplitViewState_ *)n->widget_state;
-    if (st->hover_splitter >= 0 || st->drag_splitter >= 0) {
+    /* Asked where the pointer is now: the divider may have come to it. */
+    if (st->drag_splitter >= 0 ||
+        lnv_wsv_hit_splitter_(ui, n, lnv_uiev_vp_to_local_(ui, n, ui->last_pointer_pos), NULL) >= 0) {
         return lnv_wsv_is_vertical_(ui, n) ? LNV_CURSOR_RESIZE_NS : LNV_CURSOR_RESIZE_EW;
     }
     return LNV_CURSOR_DEFAULT;

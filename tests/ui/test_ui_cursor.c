@@ -953,6 +953,67 @@ static void test_all_of_a_link(void)
     cu_close_(&g);
 }
 
+/* The pointer rests, and a link or a divider comes to it, or goes. */
+static void test_parts_go_by(void)
+{
+    CuRig_ g;
+    LnvRichTextSpan spans[2];
+    LnvNode view, col, text, split, page[2];
+    LnvRect box;
+    uint32_t i;
+    LNV_REQUIRE(cu_open_(&g));
+    view = cu_node_(&g, g.board, LNV_WIDGET_SCROLL_VIEW, 0.0f, 0.0f, 200.0f, 60.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, view, LNV_PROP_SMOOTH_SCROLL, false));
+    col = cu_node_(&g, view, LNV_WIDGET_COLUMN, 0.0f, 0.0f, 180.0f, 0.0f);
+    (void)cu_node_(&g, col, LNV_WIDGET_PANEL, 0.0f, 0.0f, 180.0f, 100.0f);
+    text = cu_node_(&g, col, LNV_WIDGET_RICH_TEXT, 0.0f, 0.0f, 0.0f, 0.0f);
+    (void)cu_node_(&g, col, LNV_WIDGET_PANEL, 0.0f, 0.0f, 180.0f, 300.0f);
+    memset(spans, 0, sizeof(spans));
+    spans[0].text_utf8 = "a link";
+    spans[0].text_len = 6u;
+    spans[0].link_id = 3u;
+    spans[1].text_utf8 = " and more";
+    spans[1].text_len = 9u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(g.ui, text, spans, 2u));
+    cu_frame_(&g);
+    cu_frame_(&g);
+    box = lnv_node_window_bounds(g.ui, text);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, box.x + 10.0f, 20.0f), LNV_CURSOR_DEFAULT);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, view, lnv_vec2(0.0f, 100.0f + box.h * 0.5f - 20.0f), false));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_POINTER);
+    /* The same place has another text now. */
+    spans[0].link_id = 0u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(g.ui, text, spans, 2u));
+    cu_frame_(&g);
+    LNV_CHECK(g.cursor != LNV_CURSOR_POINTER);
+    spans[0].link_id = 3u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(g.ui, text, spans, 2u));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_POINTER);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, text, LNV_PROP_ENABLED, false));
+    cu_frame_(&g);
+    LNV_CHECK(g.cursor != LNV_CURSOR_POINTER);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, text, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, view, lnv_vec2(0.0f, 200.0f), false));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+
+    split = cu_node_(&g, g.board, LNV_WIDGET_SPLIT_VIEW, 0.0f, 80.0f, 200.0f, 40.0f);
+    for (i = 0u; i < 2u; ++i) page[i] = cu_node_(&g, split, LNV_WIDGET_PANEL, 0.0f, 0.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, page[0], LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, page[1], LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_fill(1.0f)));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 121.0f, 100.0f), LNV_CURSOR_DEFAULT);
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, page[0], LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_dp(120.0f)));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, CU_EW);
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, page[0], LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_dp(60.0f)));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    cu_close_(&g);
+}
+
 /* The keyboard on the screen is there, and the caret goes to a line below it: everything moves up under a mouse that rests. That is
  * neither a layout nor another style. */
 static void test_keyboard_pushes(void)
@@ -988,6 +1049,7 @@ LNV_TEST_SUITE(ui_cursor) = {
     {"ui.cursor.finger_holds", test_finger_holds},
     {"ui.cursor.drag_is_cancelled", test_drag_is_cancelled},
     {"ui.cursor.all_of_a_link", test_all_of_a_link},
+    {"ui.cursor.parts_go_by", test_parts_go_by},
     {"ui.cursor.keyboard_pushes", test_keyboard_pushes},
     {"ui.cursor.popup_goes", test_popup_goes},
     {"ui.cursor.bar_comes", test_bar_comes},
