@@ -15,6 +15,7 @@ import argparse
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -111,6 +112,44 @@ def run_example(sdk_dir, work_dir, cache, build_type):
     run(cmd)
     run(["cmake", "--build", str(bdir)])
     run(["ctest", "--test-dir", str(bdir), "--output-on-failure", "--timeout", "120"])
+
+
+def run_pkgconfig(sdk_dir, work_dir, cache):
+    """tests/install/smoke_consumer.c against the shared library, with nothing but the compiler and what pkg-config says."""
+    tool = next((t for t in ("pkg-config", "pkgconf") if shutil.which(t)), None)
+    found = list(sdk_dir.glob("lib*/pkgconfig/lunivect.pc"))
+    if not found:
+        raise RuntimeError("the SDK has no lunivect.pc, though LNV_INSTALL_PKGCONFIG is on")
+    if tool is None:
+        print("install smoke: no pkg-config on this machine; lunivect.pc is installed and was not used")
+        return
+    compiler = cache["CMAKE_C_COMPILER"]
+    msvc = pathlib.Path(compiler).stem.lower() in ("cl", "clang-cl")
+    env = dict(os.environ, PKG_CONFIG_PATH=str(found[0].parent))
+    flags = subprocess.run([tool, "--cflags", "--libs"] + (["--msvc-syntax"] if msvc else []) + ["lunivect"],
+                           env=env, capture_output=True, text=True)
+    if flags.returncode != 0:
+        raise RuntimeError(f"{tool}: {flags.stderr.strip()}")
+    print(f"install smoke: {tool} says: {flags.stdout.strip()}")
+    folder = work_dir / "pkgconfig"
+    folder.mkdir()
+    exe = folder / ("smoke.exe" if os.name == "nt" else "smoke")
+    words = shlex.split(flags.stdout.replace("\\", "/"))
+    # The header that run_consumer has had svgc make.
+    pictures = next((work_dir / "consumer-shared").rglob("smoke_pictures.h")).parent
+    source = [str(SMOKE_SRC / "smoke_consumer.c"), "-DLNV_SMOKE_SHARED=1", f"-I{pictures}"]
+    if msvc:
+        compile_only = [w for w in words if not w.lower().startswith("/libpath") and not w.lower().endswith(".lib")]
+        link = [w for w in words if w not in compile_only]
+        run([compiler, "/nologo", "/std:c17", "/utf-8", "/MD", *compile_only, *source, f"/Fe{exe}", "/link", *link], cwd=folder)
+    else:
+        run([compiler, "-std=c17", *source, *words, "-o", str(exe)], cwd=folder)
+    env = dict(os.environ)
+    where = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+    library = sdk_dir / "bin" if os.name == "nt" else found[0].parent.parent
+    env[where] = str(library) + os.pathsep + env.get(where, "")
+    run([exe], env=env)
+    print("install smoke: the program that pkg-config helped to build runs")
 
 
 def unpack_sdk(out_dir, work_dir):
@@ -278,7 +317,10 @@ def main(argv=None):
             "--out", str(sdk_out),
             "--check-reproducible",
         ])
-        run_example(unpack_sdk(sdk_out, work_dir), work_dir, cache, build_type)
+        sdk = unpack_sdk(sdk_out, work_dir)
+        run_example(sdk, work_dir, cache, build_type)
+        if has_shared and cache.get("LNV_INSTALL_PKGCONFIG") == "ON":
+            run_pkgconfig(sdk, work_dir, cache)
     except RuntimeError as e:
         print(f"install smoke: ERROR: {e}", file=sys.stderr)
         return 1

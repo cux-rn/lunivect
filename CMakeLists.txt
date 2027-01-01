@@ -294,6 +294,16 @@ if(LNV_BUILD_SHARED)
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # Everywhere from 1.0 (TR-ABI-01); until then the packages that exist stay as they are.
+    set(_lnv_pc OFF)
+    if(WIN32 AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+        set(_lnv_pc ON)
+    endif()
+    option(LNV_INSTALL_PKGCONFIG "Install lunivect.pc for the shared library" ${_lnv_pc})
+    if(LNV_INSTALL_PKGCONFIG)
+        configure_file(cmake/lunivect.pc.in "${CMAKE_CURRENT_BINARY_DIR}/lunivect.pc" @ONLY NEWLINE_STYLE LF)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/lunivect.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+    endif()
 endif()
 
 if(LNV_BUILD_TESTS)

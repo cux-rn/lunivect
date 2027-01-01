@@ -5,7 +5,7 @@
 
 It takes the commands of that build, and has clang-cl only look at each file: with the headers of MSVC and the Windows SDK, for
 arm64-pc-windows-msvc. So it knows what does not compile (an intrinsic of x64, a name that is only defined there) and what Clang warns of,
-in a few seconds for what has changed and in about a minute for everything. It does not know what does not link, nor what MSVC itself says:
+in a few seconds for what has changed and in about four minutes for everything. It does not know what does not link, nor what MSVC itself says:
 .github/workflows/windows-arm.yml does.
 
 --changed: only what is different from <commit> (origin/main) in the files themselves. With a changed header, look at everything.

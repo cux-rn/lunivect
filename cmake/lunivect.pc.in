@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/../..
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+
+Name: Lunivect
+Description: GUI framework for C and C++ (the shared library; for the static libraries use find_package of CMake)
+URL: https://github.com/cux-rn/lunivect
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir} -DLNV_SHARED
+Libs: -L${libdir} -llunivect

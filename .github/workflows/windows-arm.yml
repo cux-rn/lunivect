@@ -84,6 +84,7 @@ jobs:
           LNV_TIMES: ${{ inputs.times }}
           LNV_PRESET: ${{ inputs.builds }}
           LNV_TEST_REQUIRE_OVERLAY: "1"
+          LNV_TEST_REQUIRE_SMTC: "1"
           LNV_TEST_HOTKEYS: "1"
           LNV_GOLDEN_KEEP: "1"
         run: |
@@ -133,6 +134,13 @@ jobs:
       - uses: ./.github/actions/windows-arm64
         with:
           clang: ${{ contains(matrix.preset, 'clang') && 'yes' || 'no' }}
+      # tools/checks/check_install_smoke.py builds a program with what pkg-config says of the installed package.
+      - name: pkg-config
+        shell: bash
+        run: |
+          echo "pkgconf==3.0.7.post0 --hash=sha256:3716a2a2b2dca3466589b371e5bfa88bb5a4e84e4e7a3771ce14b112a0965f05" > "$RUNNER_TEMP/pkgconf.txt"
+          python -m pip install -q --require-hashes -r "$RUNNER_TEMP/pkgconf.txt"
+          python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
       - name: Configure
         shell: pwsh
         run: |
@@ -147,6 +155,7 @@ jobs:
       - name: Test
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
+          LNV_TEST_REQUIRE_SMTC: "1"
           LNV_TEST_HOTKEYS: "1"   # the tests register real global hotkeys only where this is set
           LNV_GOLDEN_KEEP: "1"
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
