@@ -124,6 +124,15 @@ static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
     am_run(f, 900);
 }
 
+/* SDL keeps the click for itself that brings a window to the front. */
+static void am_click(AmFx *f, double x, double y)
+{
+    mac_mouse(kCGEventMouseMoved, x, y);
+    mac_mouse(kCGEventLeftMouseDown, x, y);
+    mac_mouse(kCGEventLeftMouseUp, x, y);
+    am_run(f, 400);
+}
+
 static LnvNode am_panel(AmFx *f, LnvUi *ui, LnvColor8 color, bool box)
 {
     LnvNode n = {0u};
@@ -221,10 +230,7 @@ static void test_macos_drag(void)
     if (!am_open(&f)) return;
     if (f.w[1] != NULL) {
         /* The card lies at 200..330 x 420..540 on the screen, below the tab. */
-        mac_mouse(kCGEventMouseMoved, 370, 440);
-        mac_mouse(kCGEventLeftMouseDown, 370, 440);          /* SDL keeps the click for itself that brings a window to the front */
-        mac_mouse(kCGEventLeftMouseUp, 370, 440);
-        am_run(&f, 400);
+        am_click(&f, 370, 440);
 
         am_drag(&f, 240, 480, 490, 480);                      /* into the other window, which has a UI of its own */
         printf("  to the other window: %s; over %u, %u frames\n", f.log, f.overs, f.frames);
@@ -253,10 +259,7 @@ static void test_macos_drag(void)
                 LNV_CHECK(px.r > 180 && px.g > 80 && px.g < 120 && px.b < 80);
                 CGImageRelease(img);
             }
-            mac_mouse(kCGEventMouseMoved, NSMaxX(c) - 5, c.origin.y + 5);
-            mac_mouse(kCGEventLeftMouseDown, NSMaxX(c) - 5, c.origin.y + 5);
-            mac_mouse(kCGEventLeftMouseUp, NSMaxX(c) - 5, c.origin.y + 5);
-            am_run(&f, 400);
+            am_click(&f, NSMaxX(c) - 5, c.origin.y + 5);
             am_drag(&f, c.origin.x + 30, c.origin.y + c.size.height / 2, 360, 480);
             printf("  back: %s; over %u\n", f.log, f.overs);
             LNV_CHECK(strcmp(f.log, "start drop0(app/card move) finish(move)") == 0);
@@ -266,6 +269,7 @@ static void test_macos_drag(void)
 
         /* The window that the card comes from is quit in the middle of it: nothing waits for the mouse. */
         f.floats = false;
+        am_click(&f, 370, 440);
         {
             MacPath path = {0};
             pthread_t hand;
