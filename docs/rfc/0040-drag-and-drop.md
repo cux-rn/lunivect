@@ -987,9 +987,9 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 - **剪贴板历史、远程桌面**这类程序会在复制之后马上把常见格式都读一遍，那时延迟提供省不了时间（Win+V 读哪些格式，没有核实）。
 - **X11 不再经过 SDL**：用 `drag_out_x11.c` 的选区收发代码处理 `CLIPBOARD`，§1 的两个问题（清空别人的剪贴板、大数据不分段）随之消失。Wayland 同理。
 
-**2026-12-26 补（第 1 个 PR） / 2027-01-01 补（第 6 个 PR，X11）**：
+**2026-12-26 补（第 1 个 PR） / 2027-01-01 补（第 6、7 个 PR，X11 & Wayland）**：
 
-- **macOS、Wayland 现在仍是立即生成**，走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 Wayland 返回 `LNV_ERR_UNSUPPORTED`，在 macOS 没有要做的事。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。上表其余两行是第 7～8 个 PR 的目标。
+- **macOS 现在仍是立即生成**，走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 macOS 没有要做的事。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。**Wayland 已在第 7 个 PR 中按上表实现**：不再经过 SDL3，复用 `drag_out_wayland.c` 的私有队列、写管道引擎与 `transfer_unix.c`，自有 `wl_data_source`/`wl_data_offer` 支持按需生成、真实输入序号与焦点校验（无焦点或被合成器拒绝返回 `LNV_ERR_PRECONDITION`，无 seat/ddm 返回 `LNV_ERR_UNSUPPORTED`）、非阻塞写（防 `SIGPIPE`）与非阻塞读（5 秒空闲 / 30 秒总超时 / 64 MiB 上限 / 1 字节滴水防护）、`flush` 返回 `LNV_ERR_UNSUPPORTED`，以及入站拖放（在 SDL 之后再答 `accept`/`set_actions`/`finish`，外部文件禁 `MOVE`，零协议错误，未装处理器时旧 `LNV_EVENT_DROP_*` 不变）。上表其余一行（macOS）是第 8 个 PR 的目标。
 - **Windows 上等着打开剪贴板时要继续回答别的程序**。占着剪贴板的程序可能正在等我们生成内容：只睡眠的话两边互相等，实测 1.5 秒打不开；等的时候放行别的线程发来的消息，156 ms 就好了。
 - **读的线程要有自己的窗口。** `OpenClipboard(NULL)` 时，两个都不带窗口的程序不会互相挡住，后来的会把剪贴板抢走，前一个读到一半就失败（实测）。
 - **读的线程不用平台的任何东西**，销毁平台时也不等它：对方不回答时它要卡 30 秒。
@@ -1212,6 +1212,8 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 | 没有打开的程序（`hello-ui`） | 1 KB | 1.7 KB。新代码是 4.1 KB：列表 1.3、表格 0.9（松开时才变单选，没有键时选择跟着行走）、事件 0.6、两个属性的登记 0.4、读屏 0.3（问完控件后重新查，KI-2082）等；同时把内置控件的回调表在空的地方截断，省下 2.3 KB |
 | 打开之后，已经自己用 `lnv_ui_start_drag` 的程序 | 10 KB | 29 KB：`ui_reorder.c` 15.1，列表 4.2，表格 3.6，多行预览 1.8，投放 1.1，读屏 0.9，会话 0.8，事件 0.7，其余是展开信息和小处 |
 | 打开之后，没有用过 `lnv_ui_start_drag` 的程序 | — | 35 KB：列表自己会开始拖动，所以上一行之外再带进内容打包和 `lnv_ui_start_drag` |
+
+**第 7 个 PR（Wayland）的实测**（2027-01-01，Linux x64 GCC Release `-O3`）：`hello-ui` 增 +22.9 KiB（`text` +23.1 KiB；含 `clipboard_wayland.c.o` 15.6 KiB 与共用核心增量，经 `check_drag_zero_link` 验证未链接 `clipboard_offer_wayland.c.o` 7.2 KiB 与 `drop_in_wayland.c.o` 9.2 KiB）；启用拖放的 `lunivect-player-demo` 增 +35.7 KiB（`text` +33.0 KiB）。
 
 打开之后超出的原因：预算只算了插入线、多选、键盘和播报。实际最大的几块是应用在回调里改数据时跟着走（区间、落点、按键找回、重问）、落点的几何（网格、横向、从右到左、`both`）、请委托生成预览的行并在各种时候收回。这些是 §5.3 要求的行为，没有为体积去掉检查。只用列表的程序也会带进表格的那 3.6 KB，反过来一样；要省掉就得把函数表挂在控件类上，那样没有打开的程序会多 7 KB。
 

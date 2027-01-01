@@ -18,6 +18,7 @@
 #  define _GNU_SOURCE 1
 #endif
 #include "platform_internal.h"
+#include "wayland_internal.h"
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
 
@@ -36,72 +37,17 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Minimal stable Wayland core protocol ABI constants (frozen in libwayland-client). */
-#define LNV_WL_MARSHAL_FLAG_DESTROY_            1u
-
-#define LNV_WL_DISPLAY_SYNC_                    0u
-#define LNV_WL_DISPLAY_GET_REGISTRY_            1u
-#define LNV_WL_REGISTRY_BIND_                   0u
-#define LNV_WL_COMPOSITOR_CREATE_SURFACE_       0u
-#define LNV_WL_SHM_CREATE_POOL_                 0u
-#define LNV_WL_SHM_POOL_CREATE_BUFFER_          0u
-#define LNV_WL_SHM_POOL_DESTROY_                1u
-#define LNV_WL_BUFFER_DESTROY_                  0u
-#define LNV_WL_SURFACE_DESTROY_                 0u
-#define LNV_WL_SURFACE_ATTACH_                  1u
-#define LNV_WL_SURFACE_DAMAGE_                  2u
-#define LNV_WL_SURFACE_COMMIT_                  6u
-#define LNV_WL_SURFACE_SET_BUFFER_SCALE_        8u
-#define LNV_WL_DATA_OFFER_ACCEPT_               0u
-#define LNV_WL_DATA_OFFER_DESTROY_              2u
-#define LNV_WL_DATA_OFFER_FINISH_               3u
-#define LNV_WL_DATA_OFFER_SET_ACTIONS_          4u
-#define LNV_WL_DATA_SOURCE_OFFER_               0u
-#define LNV_WL_DATA_SOURCE_DESTROY_             1u
-#define LNV_WL_DATA_SOURCE_SET_ACTIONS_         2u
-#define LNV_WL_DATA_DEVICE_START_DRAG_          0u
-#define LNV_WL_DATA_DEVICE_RELEASE_             2u
-#define LNV_WL_DATA_DEVICE_MGR_CREATE_SOURCE_   0u
-#define LNV_WL_DATA_DEVICE_MGR_GET_DEVICE_      1u
-#define LNV_WL_SEAT_GET_POINTER_                0u
-#define LNV_WL_SEAT_GET_TOUCH_                  2u
-#define LNV_WL_SEAT_RELEASE_                    3u
-#define LNV_WL_POINTER_RELEASE_                 1u
-#define LNV_WL_TOUCH_RELEASE_                   0u
-
-#define LNV_WL_SEAT_CAP_POINTER_                1u
-#define LNV_WL_SEAT_CAP_TOUCH_                  4u
-#define LNV_WL_POINTER_BTN_PRESSED_             1u
-#define LNV_WL_SHM_FORMAT_ARGB8888_             0u
-
-#define LNV_WL_DND_ACTION_NONE_                 0u
-#define LNV_WL_DND_ACTION_COPY_                 1u
-#define LNV_WL_DND_ACTION_MOVE_                 2u
-
 #define LNV_WL_UNACKED_RELEASE_MS_              150LL
 #define LNV_WL_DROP_FINISH_TIMEOUT_MS_          5000LL
 #define LNV_WL_SEND_IDLE_TIMEOUT_MS_            5000LL
 #define LNV_WL_WORKER_POLL_MS_                  10
+#define LNV_WL_MAX_PENDING_OFFERS_              16u
 
-struct wl_proxy;
-struct wl_display;
-struct wl_event_queue;
-struct wl_interface;
-struct wl_registry;
-struct wl_seat;
-struct wl_pointer;
-struct wl_touch;
-struct wl_surface;
-struct wl_compositor;
-struct wl_shm;
-struct wl_shm_pool;
-struct wl_buffer;
-struct wl_data_device_manager;
-struct wl_data_device;
-struct wl_data_source;
-struct wl_data_offer;
-
-typedef int32_t lnv_wl_fixed_t_;
+typedef struct LnvWlArray_ {
+    size_t size;
+    size_t alloc;
+    void *data;
+} LnvWlArray_;
 
 typedef struct LnvWlRegistryListener_ {
     void (*global)(void *data, struct wl_registry *reg, uint32_t name,
@@ -133,6 +79,20 @@ typedef struct LnvWlPointerListener_ {
     void (*axis_relative_direction)(void *data, struct wl_pointer *ptr, uint32_t axis, uint32_t dir);
 } LnvWlPointerListener_;
 
+typedef struct LnvWlKeyboardListener_ {
+    void (*keymap)(void *data, struct wl_keyboard *kbd, uint32_t format, int32_t fd, uint32_t size);
+    void (*enter)(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                  struct wl_surface *surface, LnvWlArray_ *keys);
+    void (*leave)(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                  struct wl_surface *surface);
+    void (*key)(void *data, struct wl_keyboard *kbd, uint32_t serial, uint32_t time,
+                uint32_t key, uint32_t state);
+    void (*modifiers)(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                      uint32_t mods_depressed, uint32_t mods_latched,
+                      uint32_t mods_locked, uint32_t group);
+    void (*repeat_info)(void *data, struct wl_keyboard *kbd, int32_t rate, int32_t delay);
+} LnvWlKeyboardListener_;
+
 typedef struct LnvWlTouchListener_ {
     void (*down)(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
                  struct wl_surface *surface, int32_t id, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y);
@@ -155,6 +115,12 @@ typedef struct LnvWlDataSourceListener_ {
     void (*action)(void *data, struct wl_data_source *src, uint32_t dnd_action);
 } LnvWlDataSourceListener_;
 
+typedef struct LnvWlDataOfferListener_ {
+    void (*offer)(void *data, struct wl_data_offer *offer, const char *mime_type);
+    void (*source_actions)(void *data, struct wl_data_offer *offer, uint32_t source_actions);
+    void (*action)(void *data, struct wl_data_offer *offer, uint32_t dnd_action);
+} LnvWlDataOfferListener_;
+
 typedef struct LnvWlDataDeviceListener_ {
     void (*data_offer)(void *data, struct wl_data_device *dev, struct wl_data_offer *id);
     void (*enter)(void *data, struct wl_data_device *dev, uint32_t serial,
@@ -167,42 +133,24 @@ typedef struct LnvWlDataDeviceListener_ {
     void (*selection)(void *data, struct wl_data_device *dev, struct wl_data_offer *id);
 } LnvWlDataDeviceListener_;
 
-typedef struct LnvWlApi_ {
-    struct wl_event_queue *(*display_create_queue)(struct wl_display *dpy);
-    void (*event_queue_destroy)(struct wl_event_queue *q);
-    int (*display_roundtrip_queue)(struct wl_display *dpy, struct wl_event_queue *q);
-    int (*display_dispatch_queue_pending)(struct wl_display *dpy, struct wl_event_queue *q);
-    int (*display_flush)(struct wl_display *dpy);
-    int (*display_get_fd)(struct wl_display *dpy);
-    int (*display_prepare_read_queue)(struct wl_display *dpy, struct wl_event_queue *q);
-    int (*display_read_events)(struct wl_display *dpy);
-    void (*display_cancel_read)(struct wl_display *dpy);
-    void *(*proxy_create_wrapper)(void *proxy);
-    void (*proxy_wrapper_destroy)(void *proxy_wrapper);
-    void (*proxy_set_queue)(struct wl_proxy *proxy, struct wl_event_queue *q);
-    int (*proxy_add_listener)(struct wl_proxy *proxy, void (**impl)(void), void *data);
-    uint32_t (*proxy_get_version)(struct wl_proxy *proxy);
-    void (*proxy_destroy)(struct wl_proxy *proxy);
-    void (*proxy_marshal)(struct wl_proxy *p, uint32_t opcode, ...);
-    struct wl_proxy *(*proxy_marshal_constructor_versioned)(struct wl_proxy *proxy, uint32_t opcode,
-                                                            const struct wl_interface *iface,
-                                                            uint32_t version, ...);
-    struct wl_proxy *(*proxy_marshal_flags)(struct wl_proxy *proxy, uint32_t opcode,
-                                            const struct wl_interface *iface, uint32_t version,
-                                            uint32_t flags, ...);
-    const struct wl_interface *registry_iface;
-    const struct wl_interface *seat_iface;
-    const struct wl_interface *pointer_iface;
-    const struct wl_interface *touch_iface;
-    const struct wl_interface *ddm_iface;
-    const struct wl_interface *dd_iface;
-    const struct wl_interface *ds_iface;
-    const struct wl_interface *compositor_iface;
-    const struct wl_interface *surface_iface;
-    const struct wl_interface *shm_iface;
-    const struct wl_interface *shm_pool_iface;
-    const struct wl_interface *buffer_iface;
-} LnvWlApi_;
+typedef enum LnvWlDropMsgKind_ {
+    LNV_WL_DMSG_ENTER_ = 1,
+    LNV_WL_DMSG_MOTION_ = 2,
+    LNV_WL_DMSG_LEAVE_ = 3,
+    LNV_WL_DMSG_DROP_ = 4,
+    LNV_WL_DMSG_ACTION_ = 5
+} LnvWlDropMsgKind_;
+
+typedef struct LnvWlDropMsg_ {
+    LnvWlDropMsgKind_ kind;
+    uint32_t serial_or_time;
+    struct wl_surface *surface;
+    lnv_wl_fixed_t_ x;
+    lnv_wl_fixed_t_ y;
+    LnvWlOffer_ *offer;
+    uint32_t action;
+    struct LnvWlDropMsg_ *next;
+} LnvWlDropMsg_;
 
 typedef enum LnvWlSerialKind_ {
     LNV_WL_SERIAL_NONE_ = 0,
@@ -259,21 +207,28 @@ struct LnvWlDragState_ {
     uint32_t seat_name;
     uint32_t seat_ver;
     struct wl_pointer *pointer;
+    struct wl_keyboard *keyboard;
     struct wl_touch *touch;
     struct wl_data_device_manager *ddm;
     uint32_t ddm_name;
     uint32_t ddm_ver;
     struct wl_data_device *data_device;
+    uint32_t keep_dd_mask;
     struct wl_compositor *compositor;
     uint32_t compositor_name;
     struct wl_shm *shm;
     uint32_t shm_name;
-    /* Offers tracked so focused DnD offers are NOT destroyed during enter (wlroots safety). */
-    struct wl_data_offer *pending_offer;
-    struct wl_data_offer *dnd_offer;
-    struct wl_data_offer *sel_offer;
-    /* Self-drop tracking while our lazy wl_data_device is active (fixes Weston routing to the
-     * newest wl_data_device on the seat and avoids SDL's 14 ms main-thread read_pipe deadlock). */
+    /* Ref-counted offers shared by clipboard selection and incoming DnD. */
+    LnvWlOffer_ *pending_offers;
+    uint32_t pending_offer_count;
+    LnvWlOffer_ *dnd_offer;
+    LnvWlOffer_ *sel_offer;
+    void (*sel_notify)(void *user, LnvWlOffer_ *offer);
+    void *sel_notify_user;
+    LnvWlDropHooks_ drop_hooks;
+    LnvWlDropMsg_ *drop_msg_head;
+    LnvWlDropMsg_ *drop_msg_tail;
+    /* Self-drop tracking while our wl_data_device is active without a drop handler. */
     LnvWlSelfWin_ *self_wins;
     uint32_t self_win_count;
     bool self_has_files;
@@ -287,10 +242,14 @@ struct LnvWlDragState_ {
     bool self_ev_mu_ok;
     LnvWlSelfDropEv_ *self_ev_head;
     LnvWlSelfDropEv_ *self_ev_tail;
-    /* Real input press serial tracking (NEVER fabricated). */
+    /* Real input press serial (drag) and recent input serial/focus (clipboard). */
     struct wl_surface *pointer_surface;
+    struct wl_surface *kbd_surface;
     uint32_t pointer_buttons;
     uint32_t touch_count;
+    LnvKeyMods kbd_mods;
+    bool has_input_serial;
+    uint32_t last_input_serial;
     LnvWlSerialKind_ serial_kind;
     bool has_serial;
     uint32_t serial_value;
@@ -304,6 +263,7 @@ struct LnvWlDragState_ {
     struct wl_buffer *icon_buffer;
     /* Async non-blocking send() pipe jobs (independent malloc buffers). */
     LnvWlSendJob_ *send_jobs;
+    int32_t extra_pending;
     LnvAtomicU32 has_pending_work;
     /* Queue worker thread (active only while drag or async send_jobs are alive). */
     LnvThread *worker;
@@ -322,7 +282,7 @@ static bool lnv_wl_load_sym_(void *lib, const char *name, void *out_ptr)
 
 static bool lnv_wl_load_api_(void *lib, LnvWlApi_ *api)
 {
-    void *opt_flags, *opt_fd, *opt_prep, *opt_read, *opt_cancel;
+    void *opt_flags, *opt_fd, *opt_err, *opt_prep, *opt_read, *opt_cancel;
     bool ok = lnv_wl_load_sym_(lib, "wl_display_create_queue", &api->display_create_queue) &&
               lnv_wl_load_sym_(lib, "wl_event_queue_destroy", &api->event_queue_destroy) &&
               lnv_wl_load_sym_(lib, "wl_display_roundtrip_queue", &api->display_roundtrip_queue) &&
@@ -340,10 +300,12 @@ static bool lnv_wl_load_api_(void *lib, LnvWlApi_ *api)
     api->registry_iface = (const struct wl_interface *)dlsym(lib, "wl_registry_interface");
     api->seat_iface = (const struct wl_interface *)dlsym(lib, "wl_seat_interface");
     api->pointer_iface = (const struct wl_interface *)dlsym(lib, "wl_pointer_interface");
+    api->keyboard_iface = (const struct wl_interface *)dlsym(lib, "wl_keyboard_interface");
     api->touch_iface = (const struct wl_interface *)dlsym(lib, "wl_touch_interface");
     api->ddm_iface = (const struct wl_interface *)dlsym(lib, "wl_data_device_manager_interface");
     api->dd_iface = (const struct wl_interface *)dlsym(lib, "wl_data_device_interface");
     api->ds_iface = (const struct wl_interface *)dlsym(lib, "wl_data_source_interface");
+    api->do_iface = (const struct wl_interface *)dlsym(lib, "wl_data_offer_interface");
     api->compositor_iface = (const struct wl_interface *)dlsym(lib, "wl_compositor_interface");
     api->surface_iface = (const struct wl_interface *)dlsym(lib, "wl_surface_interface");
     api->shm_iface = (const struct wl_interface *)dlsym(lib, "wl_shm_interface");
@@ -353,6 +315,8 @@ static bool lnv_wl_load_api_(void *lib, LnvWlApi_ *api)
     if (opt_flags != NULL) memcpy(&api->proxy_marshal_flags, &opt_flags, sizeof(opt_flags));
     opt_fd = dlsym(lib, "wl_display_get_fd");
     if (opt_fd != NULL) memcpy(&api->display_get_fd, &opt_fd, sizeof(opt_fd));
+    opt_err = dlsym(lib, "wl_display_get_error");
+    if (opt_err != NULL) memcpy(&api->display_get_error, &opt_err, sizeof(opt_err));
     opt_prep = dlsym(lib, "wl_display_prepare_read_queue");
     if (opt_prep != NULL) memcpy(&api->display_prepare_read_queue, &opt_prep, sizeof(opt_prep));
     opt_read = dlsym(lib, "wl_display_read_events");
@@ -417,7 +381,8 @@ static void lnv_wl_complete_ctx_(LnvWlSourceCtx_ *ctx, LnvDragAction action, Lnv
 
 static void lnv_wl_refresh_pending_flag_(LnvWlDragState_ *st)
 {
-    bool busy = (st->active_src_ctx != NULL || st->send_jobs != NULL);
+    bool busy = (st->active_src_ctx != NULL || st->send_jobs != NULL ||
+                 st->extra_pending > 0 || st->drop_msg_head != NULL);
     lnv_atomic_store_u32(&st->has_pending_work, busy ? 1u : 0u, LNV_ORDER_RELEASE);
 }
 
@@ -504,10 +469,11 @@ static void lnv_wl_ptr_enter_(void *data, struct wl_pointer *ptr, uint32_t seria
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
     LNV_UNUSED(ptr);
-    LNV_UNUSED(serial);
     LNV_UNUSED(sx);
     LNV_UNUSED(sy);
     st->pointer_surface = surface;
+    st->has_input_serial = true;
+    st->last_input_serial = serial;
 }
 
 static void lnv_wl_ptr_leave_(void *data, struct wl_pointer *ptr, uint32_t serial,
@@ -547,6 +513,8 @@ static void lnv_wl_ptr_button_(void *data, struct wl_pointer *ptr, uint32_t seri
         st->serial_kind = LNV_WL_SERIAL_POINTER_;
         st->serial_value = serial;
         st->serial_surface = st->pointer_surface;
+        st->has_input_serial = true;
+        st->last_input_serial = serial;
     } else {
         if (st->pointer_buttons > 0u) st->pointer_buttons--;
         if (st->pointer_buttons == 0u && st->serial_kind == LNV_WL_SERIAL_POINTER_) {
@@ -585,6 +553,61 @@ static const LnvWlPointerListener_ lnv_wl_pointer_listener_ = {
     lnv_wl_ptr_axis_disc_, lnv_wl_ptr_axis_v120_, lnv_wl_ptr_axis_dir_
 };
 
+static void lnv_wl_kbd_keymap_(void *data, struct wl_keyboard *kbd, uint32_t fmt, int32_t fd, uint32_t sz)
+{
+    LNV_UNUSED(data); LNV_UNUSED(kbd); LNV_UNUSED(fmt); LNV_UNUSED(sz);
+    if (fd >= 0) (void)close((int)fd); /* never leak compositor keymap fd */
+}
+
+static void lnv_wl_kbd_enter_(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                              struct wl_surface *surface, LnvWlArray_ *keys)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LNV_UNUSED(kbd); LNV_UNUSED(keys);
+    st->kbd_surface = surface;
+    st->has_input_serial = true;
+    st->last_input_serial = serial;
+}
+
+static void lnv_wl_kbd_leave_(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                              struct wl_surface *surface)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LNV_UNUSED(kbd); LNV_UNUSED(serial);
+    if (st->kbd_surface == surface) st->kbd_surface = NULL;
+}
+
+static void lnv_wl_kbd_key_(void *data, struct wl_keyboard *kbd, uint32_t serial, uint32_t time,
+                            uint32_t key, uint32_t state)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LNV_UNUSED(kbd); LNV_UNUSED(time); LNV_UNUSED(key); LNV_UNUSED(state);
+    st->has_input_serial = true;
+    st->last_input_serial = serial;
+}
+
+static void lnv_wl_kbd_mods_(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                             uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LnvKeyMods m = 0u;
+    uint32_t eff = dep | lat;
+    LNV_UNUSED(kbd); LNV_UNUSED(serial); LNV_UNUSED(lock); LNV_UNUSED(grp);
+    if ((eff & 1u) != 0u) m |= LNV_MOD_SHIFT;
+    if ((eff & 4u) != 0u) m |= LNV_MOD_CTRL;
+    if ((eff & 8u) != 0u) m |= LNV_MOD_ALT;
+    if ((eff & 64u) != 0u) m |= LNV_MOD_SUPER;
+    st->kbd_mods = m;
+}
+
+static void lnv_wl_kbd_repeat_(void *d, struct wl_keyboard *k, int32_t r, int32_t dl)
+{ LNV_UNUSED(d); LNV_UNUSED(k); LNV_UNUSED(r); LNV_UNUSED(dl); }
+
+static const LnvWlKeyboardListener_ lnv_wl_keyboard_listener_ = {
+    lnv_wl_kbd_keymap_, lnv_wl_kbd_enter_, lnv_wl_kbd_leave_,
+    lnv_wl_kbd_key_, lnv_wl_kbd_mods_, lnv_wl_kbd_repeat_
+};
+
 static void lnv_wl_touch_down_(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
                                struct wl_surface *surface, int32_t id,
                                lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y)
@@ -596,6 +619,8 @@ static void lnv_wl_touch_down_(void *data, struct wl_touch *touch, uint32_t seri
     st->serial_kind = LNV_WL_SERIAL_TOUCH_;
     st->serial_value = serial;
     st->serial_surface = surface;
+    st->has_input_serial = true;
+    st->last_input_serial = serial;
 }
 
 static void lnv_wl_touch_up_(void *data, struct wl_touch *touch, uint32_t serial,
@@ -669,6 +694,24 @@ static void lnv_wl_seat_caps_(void *data, struct wl_seat *seat, uint32_t caps)
         st->pointer = NULL;
         st->pointer_surface = NULL;
         st->pointer_buttons = 0u;
+    }
+
+    if ((caps & LNV_WL_SEAT_CAP_KEYBOARD_) != 0u && st->keyboard == NULL && st->api.keyboard_iface != NULL) {
+        struct wl_proxy *p = (st->api.proxy_marshal_flags != NULL)
+                                 ? st->api.proxy_marshal_flags((struct wl_proxy *)seat,
+                                                               LNV_WL_SEAT_GET_KEYBOARD_,
+                                                               st->api.keyboard_iface, ver, 0u, NULL)
+                                 : st->api.proxy_marshal_constructor_versioned(
+                                       (struct wl_proxy *)seat, LNV_WL_SEAT_GET_KEYBOARD_,
+                                       st->api.keyboard_iface, ver, NULL);
+        if (p != NULL) {
+            st->keyboard = (struct wl_keyboard *)p;
+            (void)lnv_wl_add_listener_(&st->api, p, &lnv_wl_keyboard_listener_, st);
+        }
+    } else if ((caps & LNV_WL_SEAT_CAP_KEYBOARD_) == 0u && st->keyboard != NULL) {
+        lnv_wl_destroy_proxy_(&st->api, st->keyboard, LNV_WL_KEYBOARD_RELEASE_, 3u);
+        st->keyboard = NULL;
+        st->kbd_surface = NULL;
     }
 
     if ((caps & LNV_WL_SEAT_CAP_TOUCH_) != 0u && st->touch == NULL) {
@@ -781,12 +824,201 @@ static uint32_t lnv_wl_find_self_wid_(const LnvWlDragState_ *st, struct wl_surfa
     return 0u;
 }
 
+static void lnv_wl_offer_mime_(void *data, struct wl_data_offer *raw, const char *mime_type)
+{
+    LnvWlOffer_ *o = (LnvWlOffer_ *)data;
+    LNV_UNUSED(raw);
+    if (o == NULL || mime_type == NULL) return;
+    if (o->raw_mime_count >= LNV_UNIX_MAX_RAW_TYPES_) return;
+    o->raw_mime_count++;
+    (void)lnv_unix_types_add_(&o->types, 0ull, mime_type, false);
+}
+
+static void lnv_wl_offer_source_actions_(void *data, struct wl_data_offer *raw, uint32_t source_actions)
+{
+    LnvWlOffer_ *o = (LnvWlOffer_ *)data;
+    LNV_UNUSED(raw);
+    if (o == NULL) return;
+    o->source_actions = source_actions;
+    o->has_source_actions = true;
+}
+
+static void lnv_wl_push_drop_msg_(LnvWlDragState_ *st, LnvWlDropMsgKind_ kind, uint32_t serial_or_time,
+                                  struct wl_surface *surface, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y,
+                                  LnvWlOffer_ *offer, uint32_t action)
+{
+    LnvWlDropMsg_ *m;
+    if (st == NULL || !st->self_ev_mu_ok) return;
+    m = (LnvWlDropMsg_ *)calloc(1u, sizeof(LnvWlDropMsg_));
+    if (m == NULL) return;
+    m->kind = kind;
+    m->serial_or_time = serial_or_time;
+    m->surface = surface;
+    m->x = x;
+    m->y = y;
+    m->offer = offer;
+    m->action = action;
+    if (offer != NULL) lnv_wl_core_offer_ref_(offer);
+    lnv_mutex_lock(&st->self_ev_mu);
+    if (st->drop_msg_tail != NULL) st->drop_msg_tail->next = m;
+    else st->drop_msg_head = m;
+    st->drop_msg_tail = m;
+    lnv_mutex_unlock(&st->self_ev_mu);
+    lnv_wl_refresh_pending_flag_(st);
+    lnv_wl_push_wake_(st->wake_type);
+}
+
+static void lnv_wl_drain_drop_msgs_(LnvWlDragState_ *st)
+{
+    LnvWlDropMsg_ *list = NULL;
+    if (st == NULL || !st->self_ev_mu_ok) return;
+    lnv_mutex_lock(&st->self_ev_mu);
+    list = st->drop_msg_head;
+    st->drop_msg_head = NULL;
+    st->drop_msg_tail = NULL;
+    lnv_mutex_unlock(&st->self_ev_mu);
+    while (list != NULL) {
+        LnvWlDropMsg_ *cur = list;
+        list = cur->next;
+        if (st->drop_hooks.on_enter != NULL) {
+            switch (cur->kind) {
+            case LNV_WL_DMSG_ENTER_:
+                st->drop_hooks.on_enter(st->drop_hooks.user, cur->serial_or_time, cur->surface,
+                                        cur->x, cur->y, cur->offer);
+                break;
+            case LNV_WL_DMSG_MOTION_:
+                if (st->drop_hooks.on_motion != NULL) {
+                    st->drop_hooks.on_motion(st->drop_hooks.user, cur->serial_or_time, cur->x, cur->y);
+                }
+                break;
+            case LNV_WL_DMSG_LEAVE_:
+                if (st->drop_hooks.on_leave != NULL) st->drop_hooks.on_leave(st->drop_hooks.user);
+                break;
+            case LNV_WL_DMSG_DROP_:
+                if (st->drop_hooks.on_drop != NULL) st->drop_hooks.on_drop(st->drop_hooks.user);
+                break;
+            case LNV_WL_DMSG_ACTION_:
+                if (st->drop_hooks.on_action != NULL) {
+                    st->drop_hooks.on_action(st->drop_hooks.user, cur->offer, cur->action);
+                }
+                break;
+            }
+        }
+        if (cur->offer != NULL) lnv_wl_core_offer_unref_(cur->offer);
+        free(cur);
+    }
+    lnv_wl_refresh_pending_flag_(st);
+}
+
+static void lnv_wl_free_drop_msgs_(LnvWlDragState_ *st)
+{
+    LnvWlDropMsg_ *list = NULL;
+    if (st == NULL || !st->self_ev_mu_ok) return;
+    lnv_mutex_lock(&st->self_ev_mu);
+    list = st->drop_msg_head;
+    st->drop_msg_head = NULL;
+    st->drop_msg_tail = NULL;
+    lnv_mutex_unlock(&st->self_ev_mu);
+    while (list != NULL) {
+        LnvWlDropMsg_ *cur = list;
+        list = cur->next;
+        if (cur->offer != NULL) lnv_wl_core_offer_unref_(cur->offer);
+        free(cur);
+    }
+}
+
+static void lnv_wl_offer_action_(void *data, struct wl_data_offer *raw, uint32_t dnd_action)
+{
+    LnvWlOffer_ *o = (LnvWlOffer_ *)data;
+    LNV_UNUSED(raw);
+    if (o == NULL) return;
+    o->dnd_action = dnd_action;
+    if (o->st != NULL && o->st->drop_hooks.on_action != NULL && o == o->st->dnd_offer) {
+        if (o->st->worker_running) {
+            lnv_wl_push_drop_msg_(o->st, LNV_WL_DMSG_ACTION_, 0u, NULL, 0, 0, o, dnd_action);
+        } else {
+            o->st->drop_hooks.on_action(o->st->drop_hooks.user, o, dnd_action);
+        }
+    }
+}
+
+static const LnvWlDataOfferListener_ lnv_wl_offer_listener_ = {
+    lnv_wl_offer_mime_, lnv_wl_offer_source_actions_, lnv_wl_offer_action_
+};
+
+void lnv_wl_core_offer_ref_(LnvWlOffer_ *o)
+{
+    if (o == NULL) return;
+    if (o->st != NULL && o->st->self_ev_mu_ok) {
+        lnv_mutex_lock(&o->st->self_ev_mu);
+        o->ref_count++;
+        lnv_mutex_unlock(&o->st->self_ev_mu);
+    } else {
+        o->ref_count++;
+    }
+}
+
+void lnv_wl_core_offer_destroy_proxy_(LnvWlOffer_ *o)
+{
+    struct wl_data_offer *proxy = NULL;
+    LnvWlDragState_ *st;
+    if (o == NULL) return;
+    st = o->st;
+    if (st != NULL && st->self_ev_mu_ok) {
+        lnv_mutex_lock(&st->self_ev_mu);
+        proxy = o->proxy;
+        o->proxy = NULL;
+        lnv_mutex_unlock(&st->self_ev_mu);
+    } else {
+        proxy = o->proxy;
+        o->proxy = NULL;
+    }
+    if (proxy != NULL && st != NULL) {
+        lnv_wl_offer_destroy_(&st->api, proxy);
+    }
+}
+
+void lnv_wl_core_offer_unref_(LnvWlOffer_ *o)
+{
+    uint32_t rem = 0u;
+    if (o == NULL) return;
+    if (o->st != NULL && o->st->self_ev_mu_ok) {
+        lnv_mutex_lock(&o->st->self_ev_mu);
+        if (o->ref_count > 0u) o->ref_count--;
+        rem = o->ref_count;
+        lnv_mutex_unlock(&o->st->self_ev_mu);
+    } else {
+        if (o->ref_count > 0u) o->ref_count--;
+        rem = o->ref_count;
+    }
+    if (rem == 0u) {
+        lnv_wl_core_offer_destroy_proxy_(o);
+        free(o);
+    }
+}
+
+static LnvWlOffer_ *lnv_wl_pop_pending_offer_(LnvWlDragState_ *st, struct wl_data_offer *id)
+{
+    LnvWlOffer_ **pp;
+    if (st == NULL || id == NULL) return NULL;
+    for (pp = &st->pending_offers; *pp != NULL; pp = &(*pp)->next) {
+        if ((*pp)->proxy == id) {
+            LnvWlOffer_ *o = *pp;
+            *pp = o->next;
+            o->next = NULL;
+            if (st->pending_offer_count > 0u) st->pending_offer_count--;
+            return o;
+        }
+    }
+    return NULL;
+}
+
 static void lnv_wl_self_accept_offer_(LnvWlDragState_ *st)
 {
     const char *mime = NULL;
     uint32_t acts = st->self_wl_actions;
     uint32_t pref;
-    if (st->dnd_offer == NULL) return;
+    if (st->dnd_offer == NULL || st->dnd_offer->proxy == NULL) return;
     if (st->self_has_files) mime = "text/uri-list";
     else if (st->self_has_text) mime = "text/plain;charset=utf-8";
     if (mime == NULL) return;
@@ -795,10 +1027,10 @@ static void lnv_wl_self_accept_offer_(LnvWlDragState_ *st)
         acts = LNV_WL_DND_ACTION_COPY_;
         pref = LNV_WL_DND_ACTION_COPY_;
     }
-    st->api.proxy_marshal((struct wl_proxy *)st->dnd_offer, LNV_WL_DATA_OFFER_ACCEPT_,
+    st->api.proxy_marshal((struct wl_proxy *)st->dnd_offer->proxy, LNV_WL_DATA_OFFER_ACCEPT_,
                           st->dnd_enter_serial, mime);
-    if (st->api.proxy_get_version((struct wl_proxy *)st->dnd_offer) >= 3u) {
-        st->api.proxy_marshal((struct wl_proxy *)st->dnd_offer, LNV_WL_DATA_OFFER_SET_ACTIONS_,
+    if (st->api.proxy_get_version((struct wl_proxy *)st->dnd_offer->proxy) >= 3u) {
+        st->api.proxy_marshal((struct wl_proxy *)st->dnd_offer->proxy, LNV_WL_DATA_OFFER_SET_ACTIONS_,
                               acts, pref);
     }
     if (st->dpy != NULL) (void)st->api.display_flush(st->dpy);
@@ -807,11 +1039,36 @@ static void lnv_wl_self_accept_offer_(LnvWlDragState_ *st)
 static void lnv_wl_dd_offer_(void *data, struct wl_data_device *dev, struct wl_data_offer *id)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LnvWlOffer_ *o;
     LNV_UNUSED(dev);
-    if (st->pending_offer != NULL && st->pending_offer != id) {
-        lnv_wl_offer_destroy_(&st->api, st->pending_offer);
+    if (id == NULL) return;
+    /* Cap pending unattached offers to prevent memory exhaustion from an untrusted compositor/peer. */
+    while (st->pending_offer_count >= LNV_WL_MAX_PENDING_OFFERS_ && st->pending_offers != NULL) {
+        LnvWlOffer_ *old = st->pending_offers;
+        st->pending_offers = old->next;
+        old->next = NULL;
+        st->pending_offer_count--;
+        lnv_wl_core_offer_unref_(old);
     }
-    st->pending_offer = id;
+    o = (LnvWlOffer_ *)calloc(1u, sizeof(LnvWlOffer_));
+    if (o == NULL) {
+        lnv_wl_offer_destroy_(&st->api, id);
+        return;
+    }
+    o->proxy = id;
+    o->st = st;
+    o->ref_count = 1u;
+    lnv_unix_types_init_(&o->types);
+    (void)lnv_wl_add_listener_(&st->api, (struct wl_proxy *)id, &lnv_wl_offer_listener_, o);
+    /* Append to pending queue so oldest is evicted first if flooded. */
+    if (st->pending_offers == NULL) {
+        st->pending_offers = o;
+    } else {
+        LnvWlOffer_ *tail = st->pending_offers;
+        while (tail->next != NULL) tail = tail->next;
+        tail->next = o;
+    }
+    st->pending_offer_count++;
 }
 
 static void lnv_wl_dd_enter_(void *data, struct wl_data_device *dev, uint32_t serial,
@@ -819,16 +1076,29 @@ static void lnv_wl_dd_enter_(void *data, struct wl_data_device *dev, uint32_t se
                              struct wl_data_offer *id)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LnvWlOffer_ *o = lnv_wl_pop_pending_offer_(st, id);
     uint32_t wid;
     LNV_UNUSED(dev);
-    /* Do NOT destroy the active DnD offer on enter (destroying a focused offer can abort drags on
-     * wlroots); hold it until leave/drop/replacement. */
-    if (st->pending_offer == id) st->pending_offer = NULL;
-    if (st->dnd_offer != NULL && st->dnd_offer != id) {
-        lnv_wl_offer_destroy_(&st->api, st->dnd_offer);
+    if (o == NULL && id != NULL && st->dnd_offer != NULL && st->dnd_offer->proxy == id) {
+        o = st->dnd_offer;
+        lnv_wl_core_offer_ref_(o);
     }
-    st->dnd_offer = id;
+    if (st->dnd_offer != NULL) {
+        lnv_wl_core_offer_unref_(st->dnd_offer);
+        st->dnd_offer = NULL;
+    }
+    st->dnd_offer = o;
     st->dnd_target_wid = 0u;
+
+    if (st->drop_hooks.on_enter != NULL) {
+        if (st->worker_running) {
+            lnv_wl_push_drop_msg_(st, LNV_WL_DMSG_ENTER_, serial, surface, x, y, o, 0u);
+        } else {
+            st->drop_hooks.on_enter(st->drop_hooks.user, serial, surface, x, y, o);
+        }
+        return;
+    }
+
     wid = lnv_wl_find_self_wid_(st, surface);
     if (wid != 0u && st->active_src_ctx != NULL && (st->self_has_files || st->self_has_text)) {
         st->dnd_target_wid = wid;
@@ -845,6 +1115,18 @@ static void lnv_wl_dd_leave_(void *data, struct wl_data_device *dev)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
     LNV_UNUSED(dev);
+    if (st->drop_hooks.on_leave != NULL) {
+        if (st->worker_running) {
+            lnv_wl_push_drop_msg_(st, LNV_WL_DMSG_LEAVE_, 0u, NULL, 0, 0, NULL, 0u);
+        } else {
+            st->drop_hooks.on_leave(st->drop_hooks.user);
+        }
+        if (st->dnd_offer != NULL) {
+            lnv_wl_core_offer_unref_(st->dnd_offer);
+            st->dnd_offer = NULL;
+        }
+        return;
+    }
     if (st->dnd_target_wid != 0u) {
         lnv_wl_push_self_ev_(st, LNV_EVENT_DROP_COMPLETE, st->dnd_target_wid,
                              st->dnd_x, st->dnd_y, NULL);
@@ -852,7 +1134,7 @@ static void lnv_wl_dd_leave_(void *data, struct wl_data_device *dev)
         lnv_wl_push_wake_(st->wake_type);
     }
     if (st->dnd_offer != NULL) {
-        lnv_wl_offer_destroy_(&st->api, st->dnd_offer);
+        lnv_wl_core_offer_unref_(st->dnd_offer);
         st->dnd_offer = NULL;
     }
 }
@@ -861,8 +1143,16 @@ static void lnv_wl_dd_motion_(void *data, struct wl_data_device *dev, uint32_t t
                               lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
-    LNV_UNUSED(dev); LNV_UNUSED(t);
-    if (st->dnd_target_wid != 0u && st->dnd_offer != NULL) {
+    LNV_UNUSED(dev);
+    if (st->drop_hooks.on_motion != NULL) {
+        if (st->worker_running) {
+            lnv_wl_push_drop_msg_(st, LNV_WL_DMSG_MOTION_, t, NULL, x, y, NULL, 0u);
+        } else {
+            st->drop_hooks.on_motion(st->drop_hooks.user, t, x, y);
+        }
+        return;
+    }
+    if (st->dnd_target_wid != 0u && st->dnd_offer != NULL && st->dnd_offer->proxy != NULL) {
         st->dnd_x = (float)((double)x / 256.0);
         st->dnd_y = (float)((double)y / 256.0);
         lnv_wl_self_accept_offer_(st);
@@ -876,7 +1166,19 @@ static void lnv_wl_dd_drop_(void *data, struct wl_data_device *dev)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
     LNV_UNUSED(dev);
-    if (st->dnd_target_wid != 0u && st->dnd_offer != NULL &&
+    if (st->drop_hooks.on_drop != NULL) {
+        if (st->worker_running) {
+            lnv_wl_push_drop_msg_(st, LNV_WL_DMSG_DROP_, 0u, NULL, 0, 0, NULL, 0u);
+        } else {
+            st->drop_hooks.on_drop(st->drop_hooks.user);
+        }
+        if (st->dnd_offer != NULL) {
+            lnv_wl_core_offer_unref_(st->dnd_offer);
+            st->dnd_offer = NULL;
+        }
+        return;
+    }
+    if (st->dnd_target_wid != 0u && st->dnd_offer != NULL && st->dnd_offer->proxy != NULL &&
         st->active_src_ctx != NULL && st->active_src_ctx->shell != NULL) {
         uint32_t wid = st->dnd_target_wid;
         LnvDragShell_ *shell = st->active_src_ctx->shell;
@@ -909,15 +1211,15 @@ static void lnv_wl_dd_drop_(void *data, struct wl_data_device *dev)
             }
         }
         lnv_wl_push_self_ev_(st, LNV_EVENT_DROP_COMPLETE, wid, st->dnd_x, st->dnd_y, NULL);
-        if (st->api.proxy_get_version((struct wl_proxy *)st->dnd_offer) >= 3u) {
-            st->api.proxy_marshal((struct wl_proxy *)st->dnd_offer, LNV_WL_DATA_OFFER_FINISH_);
+        if (st->api.proxy_get_version((struct wl_proxy *)st->dnd_offer->proxy) >= 3u) {
+            st->api.proxy_marshal((struct wl_proxy *)st->dnd_offer->proxy, LNV_WL_DATA_OFFER_FINISH_);
             if (st->dpy != NULL) (void)st->api.display_flush(st->dpy);
         }
         lnv_wl_push_wake_(st->wake_type);
     }
     st->dnd_target_wid = 0u;
     if (st->dnd_offer != NULL) {
-        lnv_wl_offer_destroy_(&st->api, st->dnd_offer);
+        lnv_wl_core_offer_unref_(st->dnd_offer);
         st->dnd_offer = NULL;
     }
 }
@@ -925,12 +1227,18 @@ static void lnv_wl_dd_drop_(void *data, struct wl_data_device *dev)
 static void lnv_wl_dd_selection_(void *data, struct wl_data_device *dev, struct wl_data_offer *id)
 {
     LnvWlDragState_ *st = (LnvWlDragState_ *)data;
+    LnvWlOffer_ *o = lnv_wl_pop_pending_offer_(st, id);
     LNV_UNUSED(dev);
-    if (st->pending_offer == id) st->pending_offer = NULL;
-    if (st->sel_offer != NULL && st->sel_offer != id) {
-        lnv_wl_offer_destroy_(&st->api, st->sel_offer);
+    if (o == NULL && id != NULL && st->sel_offer != NULL && st->sel_offer->proxy == id) {
+        o = st->sel_offer;
+        lnv_wl_core_offer_ref_(o);
     }
-    st->sel_offer = id;
+    if (st->sel_offer != NULL) {
+        lnv_wl_core_offer_unref_(st->sel_offer);
+        st->sel_offer = NULL;
+    }
+    st->sel_offer = o;
+    if (st->sel_notify != NULL) st->sel_notify(st->sel_notify_user, o);
 }
 
 static const LnvWlDataDeviceListener_ lnv_wl_dd_listener_ = {
@@ -995,16 +1303,19 @@ static void lnv_wl_reg_global_(void *data, struct wl_registry *reg, uint32_t nam
 
 static void lnv_wl_destroy_offers_(LnvWlDragState_ *st)
 {
-    if (st->pending_offer != NULL) {
-        lnv_wl_offer_destroy_(&st->api, st->pending_offer);
-        st->pending_offer = NULL;
+    while (st->pending_offers != NULL) {
+        LnvWlOffer_ *cur = st->pending_offers;
+        st->pending_offers = cur->next;
+        cur->next = NULL;
+        lnv_wl_core_offer_unref_(cur);
     }
+    st->pending_offer_count = 0u;
     if (st->dnd_offer != NULL) {
-        lnv_wl_offer_destroy_(&st->api, st->dnd_offer);
+        lnv_wl_core_offer_unref_(st->dnd_offer);
         st->dnd_offer = NULL;
     }
     if (st->sel_offer != NULL) {
-        lnv_wl_offer_destroy_(&st->api, st->sel_offer);
+        lnv_wl_core_offer_unref_(st->sel_offer);
         st->sel_offer = NULL;
     }
 }
@@ -1026,6 +1337,10 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
             lnv_wl_destroy_proxy_(&st->api, st->pointer, LNV_WL_POINTER_RELEASE_, 3u);
             st->pointer = NULL;
         }
+        if (st->keyboard != NULL) {
+            lnv_wl_destroy_proxy_(&st->api, st->keyboard, LNV_WL_KEYBOARD_RELEASE_, 3u);
+            st->keyboard = NULL;
+        }
         if (st->touch != NULL) {
             lnv_wl_destroy_proxy_(&st->api, st->touch, LNV_WL_TOUCH_RELEASE_, 3u);
             st->touch = NULL;
@@ -1033,6 +1348,9 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
         lnv_wl_destroy_proxy_(&st->api, st->seat, LNV_WL_SEAT_RELEASE_, 5u);
         st->seat = NULL;
         st->seat_name = 0u;
+        st->pointer_surface = NULL;
+        st->kbd_surface = NULL;
+        st->has_input_serial = false;
         st->has_serial = false;
         st->serial_surface = NULL;
         st->serial_kind = LNV_WL_SERIAL_NONE_;
@@ -1480,12 +1798,17 @@ static void lnv_wl_clear_active_(LnvWlDragState_ *st)
         free(st->active_src_ctx);
         st->active_src_ctx = NULL;
     }
-    /* Release lazy wl_data_device when drag ends so SDL3's wl_data_device remains the sole
-     * active data device for external drops and clipboard selection on Weston/mutter. */
-    lnv_wl_destroy_offers_(st);
-    if (st->data_device != NULL) {
-        lnv_wl_destroy_proxy_(&st->api, st->data_device, LNV_WL_DATA_DEVICE_RELEASE_, 2u);
-        st->data_device = NULL;
+    /* Release lazy wl_data_device when drag ends ONLY if neither clipboard nor drop-in holds it,
+     * so SDL3's wl_data_device remains the sole active data device for untouched legacy apps. */
+    if (st->keep_dd_mask == 0u) {
+        lnv_wl_destroy_offers_(st);
+        if (st->data_device != NULL) {
+            lnv_wl_destroy_proxy_(&st->api, st->data_device, LNV_WL_DATA_DEVICE_RELEASE_, 2u);
+            st->data_device = NULL;
+        }
+    } else if (st->dnd_offer != NULL) {
+        lnv_wl_core_offer_unref_(st->dnd_offer);
+        st->dnd_offer = NULL;
     }
     free(st->self_wins);
     st->self_wins = NULL;
@@ -1569,7 +1892,12 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state)
     if (st == NULL) return;
     lnv_wl_stop_worker_(st);
     lnv_wl_free_all_send_jobs_(st);
+    st->keep_dd_mask = 0u;
+    memset(&st->drop_hooks, 0, sizeof(st->drop_hooks));
+    st->sel_notify = NULL;
+    st->sel_notify_user = NULL;
     lnv_wl_clear_active_(st);
+    lnv_wl_free_drop_msgs_(st);
     lnv_wl_free_self_evs_(st);
     lnv_wl_destroy_offers_(st);
     if (st->self_ev_mu_ok) {
@@ -1583,6 +1911,10 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state)
     if (st->pointer != NULL) {
         lnv_wl_destroy_proxy_(&st->api, st->pointer, LNV_WL_POINTER_RELEASE_, 3u);
         st->pointer = NULL;
+    }
+    if (st->keyboard != NULL) {
+        lnv_wl_destroy_proxy_(&st->api, st->keyboard, LNV_WL_KEYBOARD_RELEASE_, 3u);
+        st->keyboard = NULL;
     }
     if (st->touch != NULL) {
         lnv_wl_destroy_proxy_(&st->api, st->touch, LNV_WL_TOUCH_RELEASE_, 3u);
@@ -1659,6 +1991,7 @@ void lnv_wayland_drag_pump_(LnvPlatform *p, void *state)
         lnv_wl_check_deadlines_(st);
     }
 
+    lnv_wl_drain_drop_msgs_(st);
     lnv_wl_drain_self_evs_(p, st);
 
     if (st->active_src_ctx != NULL && st->active_src_ctx->shell != NULL &&
@@ -1888,6 +2221,213 @@ void lnv_wayland_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id)
     lnv_wl_stop_worker_(st);
     lnv_wl_clear_active_(st);
     if (st->dpy != NULL) (void)st->api.display_flush(st->dpy);
+}
+
+/* ==== Shared Wayland core exports (clipboard_wayland.c, clipboard_offer_wayland.c, drop_in_wayland.c) ==== */
+
+bool lnv_wl_is_wayland_driver_(void)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    return drv != NULL && strcmp(drv, "wayland") == 0;
+}
+
+const LnvWlApi_ *lnv_wl_core_api_(const LnvWlDragState_ *st)
+{
+    return (st != NULL) ? &st->api : NULL;
+}
+
+struct wl_display *lnv_wl_core_display_(const LnvWlDragState_ *st)
+{
+    return (st != NULL) ? st->dpy : NULL;
+}
+
+struct wl_event_queue *lnv_wl_core_queue_(const LnvWlDragState_ *st)
+{
+    return (st != NULL) ? st->queue : NULL;
+}
+
+struct wl_data_device_manager *lnv_wl_core_ddm_(const LnvWlDragState_ *st, uint32_t *out_ver)
+{
+    if (out_ver != NULL) *out_ver = (st != NULL) ? st->ddm_ver : 0u;
+    return (st != NULL) ? st->ddm : NULL;
+}
+
+struct wl_data_device *lnv_wl_core_ensure_dd_(LnvWlDragState_ *st)
+{
+    struct wl_proxy *ddp;
+    if (st == NULL || st->seat == NULL || st->ddm == NULL) return NULL;
+    if (st->data_device != NULL) return st->data_device;
+    ddp = (st->api.proxy_marshal_flags != NULL)
+              ? st->api.proxy_marshal_flags((struct wl_proxy *)st->ddm,
+                                            LNV_WL_DATA_DEVICE_MGR_GET_DEVICE_,
+                                            st->api.dd_iface, st->ddm_ver, 0u, NULL, st->seat)
+              : st->api.proxy_marshal_constructor_versioned(
+                    (struct wl_proxy *)st->ddm, LNV_WL_DATA_DEVICE_MGR_GET_DEVICE_,
+                    st->api.dd_iface, st->ddm_ver, NULL, st->seat);
+    if (ddp == NULL) return NULL;
+    st->data_device = (struct wl_data_device *)ddp;
+    (void)lnv_wl_add_listener_(&st->api, ddp, &lnv_wl_dd_listener_, st);
+    return st->data_device;
+}
+
+bool lnv_wl_core_has_seat_and_ddm_(const LnvWlDragState_ *st)
+{
+    return st != NULL && st->seat != NULL && st->ddm != NULL;
+}
+
+bool lnv_wl_core_has_focus_serial_(const LnvWlDragState_ *st, uint32_t *out_serial)
+{
+    if (st == NULL || st->kbd_surface == NULL || !st->has_input_serial) return false;
+    if (out_serial != NULL) *out_serial = st->last_input_serial;
+    return true;
+}
+
+bool lnv_wl_core_worker_running_(const LnvWlDragState_ *st)
+{
+    return st != NULL && st->worker_running;
+}
+
+bool lnv_wl_core_is_own_drag_active_(const LnvWlDragState_ *st)
+{
+    return st != NULL && st->active_src_ctx != NULL;
+}
+
+LnvKeyMods lnv_wl_core_mods_(const LnvWlDragState_ *st)
+{
+    return (st != NULL) ? st->kbd_mods : 0u;
+}
+
+LnvWlOffer_ *lnv_wl_core_sel_offer_(const LnvWlDragState_ *st)
+{
+    return (st != NULL) ? st->sel_offer : NULL;
+}
+
+void lnv_wl_core_set_sel_notify_(LnvWlDragState_ *st, void (*fn)(void *user, LnvWlOffer_ *offer), void *user)
+{
+    if (st == NULL) return;
+    st->sel_notify = fn;
+    st->sel_notify_user = user;
+}
+
+void lnv_wl_core_set_drop_hooks_(LnvWlDragState_ *st, const LnvWlDropHooks_ *hooks)
+{
+    if (st == NULL) return;
+    if (hooks != NULL) st->drop_hooks = *hooks;
+    else memset(&st->drop_hooks, 0, sizeof(st->drop_hooks));
+}
+
+void lnv_wl_core_set_keep_dd_(LnvWlDragState_ *st, uint32_t bit, bool on)
+{
+    if (st == NULL) return;
+    if (on) {
+        st->keep_dd_mask |= bit;
+    } else {
+        st->keep_dd_mask &= ~bit;
+        if (st->keep_dd_mask == 0u && st->active_src_ctx == NULL && st->data_device != NULL) {
+            lnv_wl_destroy_offers_(st);
+            lnv_wl_destroy_proxy_(&st->api, st->data_device, LNV_WL_DATA_DEVICE_RELEASE_, 2u);
+            st->data_device = NULL;
+        }
+    }
+}
+
+void lnv_wl_core_dispatch_nb_(LnvWlDragState_ *st)
+{
+    if (st == NULL || st->dpy == NULL || st->queue == NULL || st->worker_running) return;
+    lnv_wl_dispatch_nonblocking_(st);
+}
+
+bool lnv_wl_core_roundtrip_(LnvWlDragState_ *st)
+{
+    bool was_worker;
+    int rc;
+    if (st == NULL || st->dpy == NULL || st->queue == NULL) return false;
+    was_worker = st->worker_running;
+    if (was_worker) lnv_wl_stop_worker_(st);
+    rc = st->api.display_roundtrip_queue(st->dpy, st->queue);
+    if (was_worker) lnv_wl_start_worker_(st);
+    return rc >= 0 && (st->api.display_get_error == NULL || st->api.display_get_error(st->dpy) == 0);
+}
+
+int lnv_wl_core_add_listener_(const LnvWlApi_ *api, struct wl_proxy *proxy, const void *listener, void *data)
+{
+    return lnv_wl_add_listener_(api, proxy, listener, data);
+}
+
+void lnv_wl_core_destroy_proxy_(const LnvWlApi_ *api, void *proxy, uint32_t destroy_opcode, uint32_t min_ver)
+{
+    lnv_wl_destroy_proxy_(api, proxy, destroy_opcode, min_ver);
+}
+
+void lnv_wl_core_enqueue_send_(LnvWlDragState_ *st, int fd, uint8_t *malloc_bytes, size_t len)
+{
+    size_t off = 0u;
+    int flags, wr;
+    if (fd < 0) {
+        free(malloc_bytes);
+        return;
+    }
+    if (len == 0u || malloc_bytes == NULL) {
+        free(malloc_bytes);
+        (void)close(fd);
+        return;
+    }
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    wr = lnv_wl_write_chunk_nonblock_(fd, malloc_bytes, len, &off);
+    if (wr == 0 && st != NULL) {
+        LnvWlSendJob_ *job = (LnvWlSendJob_ *)calloc(1u, sizeof(LnvWlSendJob_));
+        if (job != NULL) {
+            job->fd = fd;
+            job->bytes = malloc_bytes;
+            job->len = len;
+            job->off = off;
+            job->deadline_ns = lnv_time_now_ns() + LNV_WL_SEND_IDLE_TIMEOUT_MS_ * LNV_NS_PER_MS;
+            job->next = st->send_jobs;
+            st->send_jobs = job;
+            lnv_wl_refresh_pending_flag_(st);
+            return;
+        }
+    }
+    free(malloc_bytes);
+    (void)close(fd);
+}
+
+struct wl_data_source *lnv_wl_core_create_source_(LnvWlDragState_ *st)
+{
+    if (st == NULL || st->ddm == NULL) return NULL;
+    return (struct wl_data_source *)((st->api.proxy_marshal_flags != NULL)
+                                         ? st->api.proxy_marshal_flags(
+                                               (struct wl_proxy *)st->ddm,
+                                               LNV_WL_DATA_DEVICE_MGR_CREATE_SOURCE_,
+                                               st->api.ds_iface, st->ddm_ver, 0u, NULL)
+                                         : st->api.proxy_marshal_constructor_versioned(
+                                               (struct wl_proxy *)st->ddm,
+                                               LNV_WL_DATA_DEVICE_MGR_CREATE_SOURCE_,
+                                               st->api.ds_iface, st->ddm_ver, NULL));
+}
+
+void lnv_wl_core_adjust_pending_(LnvWlDragState_ *st, int32_t delta)
+{
+    if (st == NULL) return;
+    st->extra_pending += delta;
+    if (st->extra_pending < 0) st->extra_pending = 0;
+    lnv_wl_refresh_pending_flag_(st);
+}
+
+bool lnv_wl_core_make_recv_pipe_(int fds[2])
+{
+    int fl;
+    /* Set O_NONBLOCK ONLY on our read end fds[0]: Wayland peers expect fds[1] to be blocking
+     * so payloads larger than the 64 KiB kernel pipe buffer do not fail with EAGAIN. */
+    if (pipe2(fds, O_CLOEXEC) != 0) return false;
+    fl = fcntl(fds[0], F_GETFL, 0);
+    if (fl < 0 || fcntl(fds[0], F_SETFL, fl | O_NONBLOCK) != 0) {
+        (void)close(fds[0]);
+        (void)close(fds[1]);
+        return false;
+    }
+    return true;
 }
 
 #endif /* __linux__ && !__ANDROID__ && LNV_PLATFORM_HAS_SDL3 */

@@ -1095,14 +1095,17 @@ LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
  * Put content on the clipboard that is made when somebody pastes it (RFC-0040 §7). Replaces the clipboard. Pasting can come
  * minutes later: what `offer->user` points to has to be the content of the moment of copying, not data that is still edited.
  *
- * On Windows and Linux X11 `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event /
- * _wait_event (and on Windows any other call that talks to Windows); on Windows that program waits for up to 30 s. While it runs,
- * the functions of the clipboard and lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect
- * afterwards. If it fails, that program gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody
- * can ask any more: another program has copied something, the clipboard was set or cleared here, everything has been made, or the
- * platform was destroyed; lnv_platform_destroy first makes what has not been asked for (on X11 via SAVE_TARGETS for up to ~1 s
- * when a CLIPBOARD_MANAGER is running; without a manager, X11 clipboard content is lost on exit). `offer->make_files` runs after
- * `provide` when files are pasted; if it fails, that offer has no files any more.
+ * On Windows, Linux X11, and Linux Wayland `offer->provide` runs when a program asks for one of the types, inside
+ * lnv_platform_poll_event / _wait_event (and on Windows any other call that talks to Windows); on Windows that program waits for
+ * up to 30 s. While it runs, the functions of the clipboard and lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a
+ * window takes effect afterwards. If it fails, that program gets nothing, and the clipboard stays as it is. `offer->release` runs
+ * as soon as nobody can ask any more: another program has copied something, the clipboard was set or cleared here, everything has
+ * been made, or the platform was destroyed; lnv_platform_destroy first makes what has not been asked for on Windows and X11 (on
+ * X11 via SAVE_TARGETS for up to ~1 s when a CLIPBOARD_MANAGER is running; without a manager on X11, and always on Wayland,
+ * clipboard content is lost on exit unless the compositor copies it early). On Wayland, setting the clipboard requires focus and a
+ * recent input serial (returns LNV_ERR_PRECONDITION if unfocused or rejected by the compositor, LNV_ERR_UNSUPPORTED if the
+ * compositor lacks wl_seat or wl_data_device_manager). `offer->make_files` runs after `provide` when files are pasted; if it fails,
+ * that offer has no files any more.
  *
  * Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
  * or pass 64 MiB together, are left out then; if none remains, the clipboard does not change and the first error is returned.
@@ -1113,8 +1116,9 @@ LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
  * lnv_platform_clipboard_set_data.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, no types, an invalid or repeated type), LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY (another program holds the clipboard), LNV_ERR_UNSUPPORTED (no
- *         clipboard: the host has none, Android), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
+ *         LNV_ERR_PRECONDITION (inside `provide`, or Wayland without focus/valid input serial), LNV_ERR_BUSY (another program
+ *         holds the clipboard), LNV_ERR_UNSUPPORTED (no clipboard: the host has none, Android, Wayland without seat/data device),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
  * @ownership Copies the type names; takes over `offer` on LNV_OK, else leaves it to the caller.
  * @stability experimental
  */
@@ -1148,10 +1152,11 @@ typedef void (*LnvClipboardReadFn)(void *user, LnvResult result, const char *typ
  * Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
  * lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
  * destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
- * Windows and iOS read on another thread, and Linux X11 reads asynchronously over X11 selection/INCR events (5 s idle timeout,
- * without taking CLIPBOARD ownership); elsewhere the content is read inside that later call, which can take as long as
- * lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
- * paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
+ * Windows and iOS read on another thread, Linux X11 reads asynchronously over X11 selection/INCR events, and Linux Wayland reads
+ * asynchronously over a non-blocking wl_data_offer pipe (5 s idle timeout, 30 s total cap, 64 MiB limit, without taking clipboard
+ * ownership); elsewhere the content is read inside that later call, which can take as long as lnv_platform_clipboard_get_data. On
+ * iOS the user is asked before a program reads what another one has copied: read only when they paste, and ask with
+ * lnv_platform_clipboard_has_format, which does not read, whether there is something.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
  *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
@@ -1335,19 +1340,19 @@ LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_
  * With lnv_app_enable_drag_drop, App has set its own function. Do not replace it: a drag that is over a window then never leaves it for
  * the control that it comes from, and LnvDataOffer.make_files is not called when the files are dropped into another program.
  *
- * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. On Linux X11 the
- * content is fetched asynchronously via XdndSelection (including INCR) without blocking the event loop, and external file drags
- * never allow LNV_DRAG_ACTION_MOVE (only COPY and LINK) so an external file manager does not delete source files before the
- * application copies them. If you answer LNV_DRAG_ACTION_MOVE for files of another program on Windows, you move them yourself, now
- * or later: that program is told not to delete them.
+ * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. On Linux X11 and
+ * Wayland the content is fetched asynchronously (XdndSelection/INCR on X11, non-blocking wl_data_offer pipe on Wayland) without
+ * blocking the event loop, and external file drags never allow LNV_DRAG_ACTION_MOVE (only COPY and LINK) so an external file
+ * manager does not delete source files before the application copies them. If you answer LNV_DRAG_ACTION_MOVE for files of another
+ * program on Windows, you move them yourself, now or later: that program is told not to delete them.
  * A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
  * own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. The OS is told one of `allowed`
  * then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and on Windows the cursor is a plain arrow, without the sign for copying;
  * `remove_source` is false there, and `fn` has to say itself that it has moved it.
  * @thread platform-thread
- * @return LNV_OK, LNV_ERR_UNSUPPORTED (Wayland, macOS, mobile, and the host backend: nothing is written to the log, the
- *         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
- *         LNV_ERR_WRONG_THREAD. After an error everything is as before.
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (macOS, mobile, the host backend, or headless Wayland without wl_seat /
+ *         wl_data_device_manager: nothing is written to the log, the events come as before), LNV_ERR_PRECONDITION (inside `fn`),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD. After an error everything is as before.
  * @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.
  * @stability experimental
  */

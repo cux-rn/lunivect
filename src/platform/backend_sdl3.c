@@ -45,6 +45,7 @@
 #  include <stdlib.h>
 #  if !defined(__ANDROID__)
 #    include "x11_internal.h"
+#    include "wayland_internal.h"
 #  endif
 #endif
 
@@ -188,6 +189,13 @@ unsigned long lnv_sdl_x11_drag_owner_win_(const LnvPlatform *p)
     return (s != NULL && s->drag_state != NULL && drv != NULL && strcmp(drv, "x11") == 0)
                ? lnv_x11_drag_owner_window_for_test_(s->drag_state)
                : 0ul;
+}
+
+void *lnv_sdl_wayland_drag_state_(const LnvPlatform *p)
+{
+    const LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p) : NULL;
+    const char *drv = SDL_GetCurrentVideoDriver();
+    return (s != NULL && drv != NULL && strcmp(drv, "wayland") == 0) ? s->drag_state : NULL;
 }
 #endif
 
@@ -872,6 +880,8 @@ static void lnv_sdl_destroy(LnvPlatform *p)
             if (p->x11_clip != NULL) lnv_x11_clip_destroy_(p);
             lnv_x11_drag_destroy_(p, s->drag_state);
         } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            if (p->drop_in_end != NULL) p->drop_in_end(p);
+            if (p->wl_clip != NULL) lnv_wl_clip_destroy_(p);
             lnv_wayland_drag_destroy_(p, s->drag_state);
         }
         s->drag_state = NULL;
@@ -971,6 +981,8 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
             lnv_x11_drag_pump_(p, s->drag_state);
         } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
             lnv_wayland_drag_pump_(p, s->drag_state);
+            if (p->wl_clip != NULL) lnv_wl_clip_pump_(p);
+            if (p->drop_in_pump != NULL) p->drop_in_pump(p);
         }
     }
     dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
@@ -991,6 +1003,8 @@ static bool lnv_sdl_drag_needs_short_wait_(const LnvPlatform *p)
             if (p->x11_clip != NULL && lnv_x11_clip_has_pending_(p)) return true;
             if (p->drop_in_busy != NULL && p->drop_in_busy(p)) return true;
         } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            if (p->wl_clip != NULL && lnv_wl_clip_has_pending_(p)) return true;
+            if (p->drop_in_busy != NULL && p->drop_in_busy(p)) return true;
             return lnv_wayland_drag_has_pending_work_(lnv_sdl_const_(p)->drag_state);
         }
     }
@@ -1973,6 +1987,7 @@ static LnvResult lnv_sdl_clipboard_set(LnvPlatform *p, const char *utf8)
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_set_text_(p, utf8);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_set_text_(p, utf8);
 #endif
     return SDL_SetClipboardText(utf8) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetClipboardText");
 }
@@ -1981,6 +1996,7 @@ static LnvResult lnv_sdl_clipboard_get(LnvPlatform *p, LnvStrBuf *out)
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_get_text_(p, out);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_get_text_(p, out);
 #endif
     char *text = SDL_GetClipboardText();
     LnvResult r;
@@ -2099,6 +2115,7 @@ static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardIt
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_set_data_(p, items, count);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_set_data_(p, items, count);
 #endif
     LnvSdl_ *s = lnv_sdl_(p);
     size_t off = sizeof(LnvSdlClipSnapshot_);
@@ -2236,6 +2253,7 @@ static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_typ
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_get_data_(p, mime_type, out_data, out_size);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_get_data_(p, mime_type, out_data, out_size);
 #endif
 #if defined(__APPLE__)
     {
@@ -2314,6 +2332,7 @@ static bool lnv_sdl_clipboard_has_format(LnvPlatform *p, const char *mime_type)
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_has_format_(p, mime_type);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_has_format_(p, mime_type);
 #endif
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     char resolved[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
@@ -2339,6 +2358,7 @@ static LnvResult lnv_sdl_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_n
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_list_formats_(p, out_nul_separated, out_count);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_list_formats_(p, out_nul_separated, out_count);
 #endif
 #if defined(__APPLE__)
     return lnv_cocoa_clipboard_list_formats_(p, out_nul_separated, out_count);
@@ -2369,6 +2389,7 @@ static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
 {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (lnv_x11c_is_x11_driver_()) return lnv_x11_clip_clear_(p);
+    if (lnv_wl_is_wayland_driver_()) return lnv_wl_clip_clear_(p);
 #endif
 #if defined(__APPLE__)
     return lnv_cocoa_clipboard_clear_(p);

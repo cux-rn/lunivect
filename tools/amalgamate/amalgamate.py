@@ -350,6 +350,12 @@ def cmake_sources(module, modules):
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/drag_out_wayland.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/clipboard_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/clipboard_offer_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/drop_in_wayland.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/hotkeys_x11.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))

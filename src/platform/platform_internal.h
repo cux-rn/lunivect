@@ -445,6 +445,7 @@ struct LnvPlatform {
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
     void *x11_clip;                    /* lazy native X11 CLIPBOARD state (clipboard_x11.c) */
+    void *wl_clip;                     /* lazy native Wayland CLIPBOARD state (clipboard_wayland.c) */
     void (*drop_in_pump)(LnvPlatform *p);
     void (*drop_in_end)(LnvPlatform *p);
     bool (*drop_in_busy)(const LnvPlatform *p);

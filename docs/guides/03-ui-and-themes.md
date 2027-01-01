@@ -414,7 +414,7 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 
 ### 拖文字
 
-打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字（自己程序里在所有系统上都可以；接收别的程序拖入目前支持 Windows 和 Linux X11，拖到别的程序目前只有 Windows）：
+打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字（自己程序里在所有系统上都可以；接收别的程序拖入目前支持 Windows、Linux X11 和 Linux Wayland，拖到别的程序目前只有 Windows）：
 
 - **拖出来**：按住选中的文字拖走。同一个框里和自己程序的别的框之间是移动，按住 Ctrl（macOS 是 Option）是复制。拖到别的程序总是复制，原来的不动。按下后没有拖就松开，和平常一样取消选择。
 - **拖进来**：插入符跟着鼠标走，松手插在那里，规则和粘贴一样（`maxLength`、单行框去掉换行）。每个框各记一步撤销。有一部分放不下时，原来的文字留着，不会丢。
@@ -440,7 +440,7 @@ static void on_address_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* TextFie
 
 ### 从别的程序拖进来
 
-**目前支持 Windows 和 Linux X11。** 打开了 `lnv_app_enable_drag_drop`，`dropTypes` 里写了的类型就能从文件管理器、浏览器拖进来，走的是同一个 `onDrop`；不要的一律拒绝，光标如实显示。
+**目前支持 Windows、Linux X11 和 Linux Wayland。** 打开了 `lnv_app_enable_drag_drop`，`dropTypes` 里写了的类型就能从文件管理器、浏览器拖进来，走的是同一个 `onDrop`；不要的一律拒绝，光标如实显示。
 
 ```c
 static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，dropTypes = "text/uri-list" */
@@ -457,8 +457,8 @@ static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，
 ```
 
 - **`a->external` 为真时内容来自别的程序，不可信。** 平台查过长度、编码和路径的写法，没有查文件在不在、内容对不对。
-- 默认是“复制”。Windows 上按住 Shift 时 `a->action` 是 `LNV_DRAG_ACTION_MOVE`：文件由你自己搬走（现在或以后），对方不会删；你什么也不做，文件就留在原处。Linux X11 上外部文件拖入只允许 `COPY` 和 `LINK`（屏蔽 `MOVE`，避免文件管理器在收到 `XdndFinished` 后删掉源文件）。只想导入就写 `dropActions = { "copy" }`。
-- 内容在松开鼠标时才取；Windows 上对方慢的话界面会跟着等，Linux X11 上走异步 `XdndSelection`/INCR 拉取不卡界面。
+- 默认是“复制”。Windows 上按住 Shift 时 `a->action` 是 `LNV_DRAG_ACTION_MOVE`：文件由你自己搬走（现在或以后），对方不会删；你什么也不做，文件就留在原处。Linux X11 与 Wayland 上外部文件拖入只允许 `COPY` 和 `LINK`（屏蔽 `MOVE`，避免文件管理器在收到 `XdndFinished` / `finish` 后删掉源文件）。只想导入就写 `dropActions = { "copy" }`。
+- 内容在松开鼠标时才取；Windows 上对方慢的话界面会跟着等，Linux X11（`XdndSelection`/INCR）与 Wayland（非阻塞 `wl_data_offer` 管道）走异步拉取不卡界面。
 - 旧的 `LNV_EVENT_DROP_*` 不再来了。还要它们，就用 `lnv_app_enable_drag_drop(app, LNV_APP_DRAG_DROP_OLD_EVENTS)`：没有控件要的文件和文字照旧用事件通知。
 - 其他系统上控件收不到别的程序拖来的东西，旧事件照旧。
 
@@ -655,9 +655,9 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 
 - **`provide` 在界面线程上跑**，这时别的程序在等（Windows 上最多 30 秒）。要算几秒的内容，复制时就交给工作线程先算。里面不能用剪贴板、不能取事件、不能销毁平台，也不要改界面。
 - **`provide` 失败**时对方什么也得不到，剪贴板不变，下次还会来问。
-- **退出后内容还在**：`lnv_platform_destroy` 会先把没有生成的都生成好（Windows 写入系统剪贴板；Linux X11 在有 `CLIPBOARD_MANAGER` 时通过 `SAVE_TARGETS` 交接，最多等约 1 秒；没有剪贴板管理器时退出后内容会消失）。用别的办法结束进程之前，先调用 `lnv_platform_clipboard_flush`（X11 无管理器时返回 `LNV_ERR_UNSUPPORTED`）。
-- **真的等到粘贴才生成，目前支持 Windows 和 Linux X11。** 其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
-- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢、iOS 正在问用户“允许粘贴吗”时照常出帧。目前 Windows、Linux X11（5 秒空闲超时且绝不抢夺剪贴板所有权，支持 64 MiB 内 INCR 分段）和 iOS 这样，其他系统在回答你的那次取事件里读，可能要等。
+- **退出后内容还在**：`lnv_platform_destroy` 会先把没有生成的都生成好（Windows 写入系统剪贴板；Linux X11 在有 `CLIPBOARD_MANAGER` 时通过 `SAVE_TARGETS` 交接，最多等约 1 秒；没有剪贴板管理器时退出后内容会消失；Linux Wayland 协议没有持久化机制，退出后内容会消失，除非桌面自带管理器提前读走）。用别的办法结束进程之前，先调用 `lnv_platform_clipboard_flush`（X11 无管理器和 Wayland 上返回 `LNV_ERR_UNSUPPORTED`）。
+- **真的等到粘贴才生成，目前支持 Windows、Linux X11 和 Linux Wayland。** Wayland 上写剪贴板需要窗口有焦点和最近的输入序号，没有焦点或被合成器拒绝时返回 `LNV_ERR_PRECONDITION`。其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
+- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢、iOS 正在问用户“允许粘贴吗”时照常出帧。目前 Windows、Linux X11（5 秒空闲超时且绝不抢夺剪贴板所有权，支持 64 MiB 内 INCR 分段）、Linux Wayland（非阻塞管道、5 秒空闲 / 30 秒总超时、64 MiB 上限）和 iOS 这样，其他系统在回答你的那次取事件里读，可能要等。
 - Windows 上 `text/html`、`text/uri-list` 会和系统的 `HTML Format`、文件列表互相转换，所以能和浏览器、Office、资源管理器互相复制粘贴。
 
 ## 3.10 触摸和手势
