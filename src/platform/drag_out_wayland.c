@@ -1351,7 +1351,9 @@ static void lnv_wl_rx_pump_(LnvPlatform *p, LnvWlDragState_ *st)
                 st->rx.offer = NULL;
             }
             if (st->drop_hooks.on_drop != NULL) {
-                st->drop_hooks.on_drop(st->drop_hooks.user, efd, emime[0] != '\0' ? emime : NULL, saw_leave);
+                /* A motion read together with the drop is not asked about again, but its place counts. */
+                st->drop_hooks.on_drop(st->drop_hooks.user, st->rx.x, st->rx.y, efd,
+                                       emime[0] != '\0' ? emime : NULL, saw_leave);
             } else if (efd >= 0) {
                 (void)close(efd);
             }
@@ -2276,9 +2278,6 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_start_drag: Wayland client library unavailable");
     }
-    if (st->worker_running && st->active_src_ctx == NULL) {
-        lnv_wl_stop_worker_(st);
-    }
     lnv_wl_core_dispatch_default_nb_(st);
     if (st->seat == NULL || st->ddm == NULL || st->ddm_ver < 3u) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
@@ -2357,6 +2356,8 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: wl_data_device creation failed");
     }
 
+    /* The worker stops only here: a failure above must not strand what the previous drag still sends. */
+    lnv_wl_stop_worker_(st);
     st->active_source = ds;
     st->active_src_ctx = ctx;
     st->icon_surface = icon_info.surface;
@@ -2364,6 +2365,13 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
     st->drag_active = true;
     st->drag_saw_leave = false;
     st->unacked_release_deadline_ns = 0;
+    lnv_wl_refresh_drag_work_flag_(st);
+    lnv_wl_start_worker_(st);
+    if (!st->worker_running) { /* nobody would answer the target or notice the end */
+        lnv_wl_free_send_list_(&st->drag_send_jobs);
+        lnv_wl_clear_active_(st);
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_start_drag: no thread for the drag");
+    }
 
     st->api.proxy_marshal((struct wl_proxy *)st->data_device, LNV_WL_DATA_DEVICE_START_DRAG_,
                           ds, origin, st->icon_surface, st->serial_value);
@@ -2374,8 +2382,6 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
     st->serial_surface = NULL;
     st->serial_kind = LNV_WL_SERIAL_NONE_;
     (void)st->api.display_flush(st->dpy);
-    lnv_wl_refresh_drag_work_flag_(st);
-    lnv_wl_start_worker_(st);
     lnv_platform_drag_emit_cancel_(p, src);
     return LNV_OK;
 }
@@ -2491,6 +2497,13 @@ LnvWlOffer_ *lnv_wl_core_sel_offer_(const LnvWlDragState_ *st)
     return (st != NULL) ? st->sel_offer : NULL;
 }
 
+void lnv_wl_core_forget_sel_offer_(LnvWlDragState_ *st)
+{
+    if (st == NULL || st->sel_offer == NULL) return;
+    lnv_wl_core_offer_unref_(st->sel_offer);
+    st->sel_offer = NULL;
+}
+
 void lnv_wl_core_set_drop_hooks_(LnvWlDragState_ *st, const LnvWlDropHooks_ *hooks)
 {
     if (st == NULL) return;
@@ -2514,6 +2527,11 @@ void lnv_wl_core_set_keep_dd_(LnvWlDragState_ *st, uint32_t bit, bool on)
 void lnv_wl_core_dispatch_default_nb_(LnvWlDragState_ *st)
 {
     if (st == NULL || st->dpy == NULL) return;
+    /* Ours before SDL's, also for what another thread has read: SDL drops its offer on `drop`. */
+    if (st->rx.hover_active && st->hover_queue != NULL) {
+        while (st->api.display_dispatch_queue_pending(st->dpy, st->hover_queue) > 0) {
+        }
+    }
     while (st->api.display_dispatch_pending(st->dpy) > 0) {
     }
     if (st->api.display_prepare_read != NULL &&

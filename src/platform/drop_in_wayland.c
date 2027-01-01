@@ -227,6 +227,14 @@ static void lnv_wli_send_reply_(LnvPlatform *p, LnvWlDropIn_ *d, LnvDragAction a
                                 lnv_wli_own_session_(p, d) != NULL);
 }
 
+/* On MOVE the source deletes what it offered once we say `finish`. When the compositor settled on MOVE and
+ * the program copied in the end, the offer is destroyed without it: the source keeps its content. */
+static bool lnv_wli_may_finish_(const LnvWlDropIn_ *d, LnvDragAction done)
+{
+    return d->offer == NULL || !d->offer->has_source_actions ||
+           d->offer->dnd_action != LNV_WL_DND_ACTION_MOVE_ || done == LNV_DRAG_ACTION_MOVE;
+}
+
 static void lnv_wli_emit_leave_(LnvPlatform *p)
 {
     LnvWlDropIn_ *d = lnv_wli_get_(p);
@@ -310,7 +318,8 @@ static void lnv_wli_finish_fetch_(LnvPlatform *p, LnvResult res)
     if (d == NULL) return;
     accepted_fin = (in.result == LNV_OK && reply.action != LNV_DRAG_ACTION_NONE &&
                     ((reply.action & d->last_allowed) != 0u ||
-                     (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE)));
+                     (d->is_own_drag && reply.action == LNV_DRAG_ACTION_MOVE)) &&
+                    lnv_wli_may_finish_(d, reply.action));
     lnv_wl_core_dnd_finish_offer_(d->st, d->offer, accepted_fin);
     lnv_wli_reset_(d, true);
 }
@@ -427,7 +436,8 @@ static void lnv_wli_on_leave_(void *user, bool during_drop)
     }
 }
 
-static void lnv_wli_on_drop_(void *user, int early_fd, const char *early_wire_mime, bool saw_leave_after_drop)
+static void lnv_wli_on_drop_(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, int early_fd,
+                             const char *early_wire_mime, bool saw_leave_after_drop)
 {
     LnvPlatform *p = (LnvPlatform *)user;
     LnvWlDropIn_ *d = lnv_wli_get_(p);
@@ -440,6 +450,8 @@ static void lnv_wli_on_drop_(void *user, int early_fd, const char *early_wire_mi
         return;
     }
     gen = d->session_gen;
+    d->last_pos.x = (float)((double)x / 256.0);
+    d->last_pos.y = (float)((double)y / 256.0);
     lnv_wl_core_dnd_leave_hover_(d->st, gen);
 
     w = lnv_wli_find_window_by_id_(p, d->target_wid);
@@ -502,7 +514,7 @@ static void lnv_wli_on_drop_(void *user, int early_fd, const char *early_wire_mi
         dreply = lnv_wli_tell_(p, &din);
         d = lnv_wli_get_(p);
         if (d == NULL) return;
-        fin_ok = (dreply.action != LNV_DRAG_ACTION_NONE);
+        fin_ok = (dreply.action != LNV_DRAG_ACTION_NONE && lnv_wli_may_finish_(d, dreply.action));
         lnv_wl_core_dnd_finish_offer_(d->st, d->offer, fin_ok);
         lnv_wli_reset_(d, true);
         return;

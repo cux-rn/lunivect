@@ -138,6 +138,14 @@ typedef struct TWlCliApi {
     const TWlInterface *do_iface;
 } TWlCliApi;
 
+/* A full pipe wakes the other side as well: nothing to do about a failed write. */
+static void twl_wake_(int fd)
+{
+    const char b = 1;
+    ssize_t n = write(fd, &b, 1u);
+    LNV_UNUSED(n);
+}
+
 static bool twl_sym_(void *lib, const char *name, void *out)
 {
     void *s = dlsym(lib, name);
@@ -1543,11 +1551,10 @@ static void *twl_srv_thread_(void *arg)
 
 static void twl_srv_exec_(TWlSrv *s, TWlSrvCmd cmd)
 {
-    char b = 1;
     pthread_mutex_lock(&s->mu);
     s->cmd = cmd;
     s->cmd_pending = true;
-    (void)write(s->wake_pipe[1], &b, 1u);
+    twl_wake_(s->wake_pipe[1]);
     while (s->cmd_pending) pthread_cond_wait(&s->cv, &s->mu);
     pthread_mutex_unlock(&s->mu);
 }
@@ -1604,11 +1611,10 @@ static bool twl_srv_start_(TWlSrv *s, bool no_seat)
 static void twl_srv_stop_(TWlSrv *s)
 {
     uint32_t i, k;
-    char b = 1;
     if (lnv_atomic_load_u32(&s->running, LNV_ORDER_ACQUIRE) != 0u) {
         pthread_mutex_lock(&s->mu);
         lnv_atomic_store_u32(&s->running, 0u, LNV_ORDER_RELEASE);
-        (void)write(s->wake_pipe[1], &b, 1u);
+        twl_wake_(s->wake_pipe[1]);
         pthread_mutex_unlock(&s->mu);
         pthread_join(s->th, NULL);
     }
@@ -1630,7 +1636,7 @@ static void twl_srv_stop_(TWlSrv *s)
     pthread_cond_destroy(&s->cv);
     pthread_mutex_destroy(&s->mu);
     {
-        char sp[384], lck[384];
+        char sp[384], lck[400];
         snprintf(sp, sizeof(sp), "%s/%s", s->runtime_dir, s->sock_name);
         snprintf(lck, sizeof(lck), "%s/%s.lock", s->runtime_dir, s->sock_name);
         (void)unlink(sp);
@@ -1988,10 +1994,9 @@ static bool twl_peer_start_(TWlPeer *p, TWlSrv *srv)
 static void twl_peer_stop_(TWlPeer *p)
 {
     uint32_t i;
-    char b = 1;
     if (lnv_atomic_load_u32(&p->running, LNV_ORDER_ACQUIRE) != 0u) {
         lnv_atomic_store_u32(&p->running, 0u, LNV_ORDER_RELEASE);
-        (void)write(p->wake_pipe[1], &b, 1u);
+        twl_wake_(p->wake_pipe[1]);
         pthread_join(p->th, NULL);
     }
     for (i = 0u; i < p->hang_fd_count; ++i) close(p->hang_fds[i]);
@@ -2015,7 +2020,6 @@ static uint32_t twl_peer_create_source_(TWlPeer *p, TWlSrv *srv, const char *con
                                         TWlPeerSendMode mode, const uint8_t *payload, size_t payload_len)
 {
     uint32_t i, src_idx;
-    char b = 1;
     pthread_mutex_lock(&p->mu);
     p->send_mode = mode;
     p->payload = payload;
@@ -2035,7 +2039,7 @@ static uint32_t twl_peer_create_source_(TWlPeer *p, TWlSrv *srv, const char *con
         p->api.proxy_marshal((struct wl_proxy *)p->dd, 1u /* set_selection */, p->src, 1u);
     }
     (void)p->api.display_flush(p->dpy);
-    (void)write(p->wake_pipe[1], &b, 1u);
+    twl_wake_(p->wake_pipe[1]);
     pthread_mutex_unlock(&p->mu);
     lnv_sleep_ns(40 * LNV_NS_PER_MS);
     pthread_mutex_lock(&srv->mu);
@@ -2227,14 +2231,13 @@ static void test_wayland_clip_serial_and_roundtrip(void)
                 /* Kick peer read asynchronously? Peer blocks in poll up to 3s while our main thread pumps?
                  * Launch a tiny helper? No: twl_peer_read_selection_ runs on peer thread, wait — while it
                  * waits for our send, we need to pump our platform so our send handler responds! */
-                char b = 1;
                 int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
                 pthread_mutex_lock(&peer.mu);
                 snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "text/plain;charset=utf-8");
                 peer.read_delay_ms_flag = false;
                 peer.read_close_early = 0u;
                 peer.read_req = true;
-                (void)write(peer.wake_pipe[1], &b, 1u);
+                twl_wake_(peer.wake_pipe[1]);
                 pthread_mutex_unlock(&peer.mu);
                 while (lnv_time_now_ns() < end) {
                     LnvEvent ev;
@@ -2285,7 +2288,6 @@ static void test_wayland_clip_serial_and_roundtrip(void)
 
             /* Slow reader (120ms delay before reading): our poll must stay < 30ms per call! */
             {
-                char b = 1;
                 int64_t end = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
                 int64_t max_poll = 0;
                 uint8_t *got = NULL;
@@ -2295,7 +2297,7 @@ static void test_wayland_clip_serial_and_roundtrip(void)
                 peer.read_delay_ms_flag = true;
                 peer.read_close_early = 0u;
                 peer.read_req = true;
-                (void)write(peer.wake_pipe[1], &b, 1u);
+                twl_wake_(peer.wake_pipe[1]);
                 pthread_mutex_unlock(&peer.mu);
                 while (lnv_time_now_ns() < end) {
                     LnvEvent ev;
@@ -2320,14 +2322,13 @@ static void test_wayland_clip_serial_and_roundtrip(void)
 
             /* Peer closes pipe immediately without reading -> must NOT die from SIGPIPE. */
             {
-                char b = 1;
                 int64_t end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
                 pthread_mutex_lock(&peer.mu);
                 snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "application/octet-stream");
                 peer.read_delay_ms_flag = false;
                 peer.read_close_early = 1u;
                 peer.read_req = true;
-                (void)write(peer.wake_pipe[1], &b, 1u);
+                twl_wake_(peer.wake_pipe[1]);
                 pthread_mutex_unlock(&peer.mu);
                 while (lnv_time_now_ns() < end) {
                     LnvEvent ev;
@@ -2401,14 +2402,13 @@ static void test_wayland_clip_lazy_and_async(void)
 
         /* Peer asks for text/plain -> provide called once, make_files still 0. */
         {
-            char b = 1;
             int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
             uint8_t *got = NULL;
             size_t got_len = 0u;
             pthread_mutex_lock(&peer.mu);
             snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "text/plain");
             peer.read_delay_ms_flag = false; peer.read_close_early = 0u; peer.read_req = true;
-            (void)write(peer.wake_pipe[1], &b, 1u);
+            twl_wake_(peer.wake_pipe[1]);
             pthread_mutex_unlock(&peer.mu);
             while (lnv_time_now_ns() < end) {
                 LnvEvent ev;
@@ -2431,14 +2431,13 @@ static void test_wayland_clip_lazy_and_async(void)
 
         /* Peer asks for text/uri-list -> make_files called once. */
         {
-            char b = 1;
             int64_t end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
             uint8_t *got = NULL;
             size_t got_len = 0u;
             pthread_mutex_lock(&peer.mu);
             snprintf(peer.read_mime, sizeof(peer.read_mime), "%s", "text/uri-list");
             peer.read_delay_ms_flag = false; peer.read_close_early = 0u; peer.read_req = true;
-            (void)write(peer.wake_pipe[1], &b, 1u);
+            twl_wake_(peer.wake_pipe[1]);
             pthread_mutex_unlock(&peer.mu);
             while (lnv_time_now_ns() < end) {
                 LnvEvent ev;
@@ -2701,6 +2700,7 @@ typedef struct TWlDropCap {
     LnvDragAction last_allowed;
     LnvDragAction last_proposed;
     LnvDragAction drop_proposed;
+    LnvVec2 drop_pos;
     uint32_t last_type_count;
     char last_types[8][64];
     LnvDragAction reply_action;
@@ -2735,6 +2735,7 @@ static void twl_drop_fn_(void *user, const LnvDropInput *in, LnvDropReply *out)
     } else if (in->phase == LNV_DROP_PHASE_DROP) {
         c->drop_count++;
         c->drop_proposed = in->proposed;
+        c->drop_pos = in->position;
         c->drop_result = in->result;
         if (in->type != NULL) snprintf(c->drop_type, sizeof(c->drop_type), "%s", in->type);
         free(c->drop_data);
@@ -3276,14 +3277,16 @@ static bool twl_wait_peer_read_idle_(LnvPlatform *p, TWlPeer *peer, const char *
 {
     TWlWatchdog wd;
     pthread_t wth;
-    char b = 1;
     int64_t t0;
     *out_data = NULL;
     *out_len = 0u;
     memset(&wd, 0, sizeof(wd));
     wd.p = p;
     wd.limit_ms = 5000;
-    LNV_REQUIRE(pthread_create(&wth, NULL, twl_watchdog_fn_, &wd) == 0);
+    if (pthread_create(&wth, NULL, twl_watchdog_fn_, &wd) != 0) {
+        lnv_test_fail(__FILE__, __LINE__, "no watchdog thread");
+        return false;
+    }
     t0 = lnv_time_now_ns();
 
     pthread_mutex_lock(&peer->mu);
@@ -3292,7 +3295,7 @@ static bool twl_wait_peer_read_idle_(LnvPlatform *p, TWlPeer *peer, const char *
     peer->read_close_early = 0u;
     peer->read_wake_platform = p;
     peer->read_req = true;
-    (void)write(peer->wake_pipe[1], &b, 1u);
+    twl_wake_(peer->wake_pipe[1]);
     pthread_mutex_unlock(&peer->mu);
 
     while (lnv_atomic_load_u32(&wd.fired, LNV_ORDER_ACQUIRE) == 0u) {
@@ -3659,7 +3662,7 @@ static void test_wayland_drag_out_concurrent_clipboard(void)
     TWlSrvCmd cmd;
     uint64_t drag_id = 0ull;
     uint8_t *drag_blob;
-    const size_t drag_blob_sz = 192u * 1024u;
+    const size_t drag_blob_sz = 3u * 1024u * 1024u; /* more than a pipe holds: the worker has to come back */
     uint32_t iter;
     bool saw_drag_done = false;
 
@@ -3938,6 +3941,179 @@ static void test_wayland_regressions_5_6_7(void)
     twl_srv_stop_(&srv);
 }
 
+/* ==== Test 11: place of the drop, clear() told at once, MOVE not confirmed for a copy, sends survive = */
+
+static void test_wayland_place_clear_move_sends(void)
+{
+    static const char *const k_t[] = {"text/plain"};
+    static const char *const k_m[] = {"application/x-act"};
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    TWlDropCap cap;
+
+    if (!twl_srv_start_(&srv, false)) return;
+    twl_env_set_(&sv, &srv);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-place";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 60u);
+
+    /* a. Right after clear() nothing is on the clipboard, although our own offer was known before. */
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "mine"));
+    twl_pump_ms_(p, 30u);
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
+    /* ... and the same for what another program has put there. */
+    (void)twl_peer_create_source_(&peer, &srv, k_t, 1u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"theirs", 6u);
+    twl_pump_ms_(p, 30u);
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
+    /* Without focus the content of another program cannot be cleared: say so. */
+    (void)twl_peer_create_source_(&peer, &srv, k_t, 1u, 0u, true, TWL_PEER_NORMAL, (const uint8_t *)"theirs", 6u);
+    twl_pump_ms_(p, 30u);
+    cmd.kind = TWL_CMD_UNFOCUS;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 30u);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_clear(p), LNV_ERR_PRECONDITION);
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 30u);
+
+    /* b. The pointer moves and lets go before the program looks: the drop is at the last place. */
+    memset(&cap, 0, sizeof(cap));
+    cap.reply_action = LNV_DRAG_ACTION_COPY;
+    cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, twl_drop_fn_, &cap));
+    {
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"place", 5u);
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 10; cmd.y = 20; cmd.actions = 1u; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        LNV_CHECK(cap.over_count >= 1u);
+        cmd.kind = TWL_CMD_DND_MOTION; cmd.x = 200; cmd.y = 150;
+        twl_srv_exec_(&srv, cmd);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_INT(cap.drop_result, LNV_OK);
+        LNV_CHECK(cap.drop_pos.x == 200.0f && cap.drop_pos.y == 150.0f);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+
+    /* c. The compositor settled on MOVE, the program copied: no finish(), or the source would delete. */
+    {
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 3u, false,
+                                                   TWL_PEER_NORMAL, (const uint8_t *)"keep", 4u);
+        uint32_t before, after;
+        memset(&cap, 0, sizeof(cap));
+        cap.reply_action = LNV_DRAG_ACTION_MOVE;
+        cap.drop_reply_action = LNV_DRAG_ACTION_COPY;
+        pthread_mutex_lock(&srv.mu);
+        before = srv.dnd_finish_count;
+        pthread_mutex_unlock(&srv.mu);
+        cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 10; cmd.y = 20; cmd.actions = 3u; cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        cmd.kind = TWL_CMD_DND_DROP;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 120u);
+        LNV_CHECK_EQ_U64(cap.drop_count, 1u);
+        LNV_CHECK_EQ_U64(cap.drop_proposed, (uint32_t)LNV_DRAG_ACTION_MOVE);
+        LNV_CHECK(cap.drop_len == 4u && cap.drop_data != NULL && memcmp(cap.drop_data, "keep", 4u) == 0);
+        pthread_mutex_lock(&srv.mu);
+        after = srv.dnd_finish_count;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_CHECK_EQ_U64(after, before);
+        free(cap.drop_data);
+        cap.drop_data = NULL;
+    }
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(p, NULL, NULL));
+
+    /* d. A drag is over but its target still reads; a second drag that cannot start leaves that alone. */
+    {
+        const size_t blob_sz = 3u * 1024u * 1024u;
+        uint8_t *blob = (uint8_t *)malloc(blob_sz);
+        LnvDragDesc dd = lnv_drag_desc_default();
+        LnvClipboardItem item;
+        uint64_t drag_id = 0ull;
+        size_t total = 0u;
+        bool done = false;
+        int rfd = -1;
+        int64_t end;
+        LNV_REQUIRE(blob != NULL);
+        memset(blob, 'S', blob_sz);
+        cmd.kind = TWL_CMD_POINTER_PRESS;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 60u);
+        item.mime_type = "application/octet-stream";
+        item.data = blob;
+        item.size = blob_sz;
+        dd.mime_items = &item;
+        dd.mime_count = 1u;
+        LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &drag_id));
+        cmd.kind = TWL_CMD_FINISH_OUTGOING_DRAG; cmd.action = 1u;
+        twl_srv_exec_(&srv, cmd);
+        twl_pump_ms_(p, 30u);
+        cmd.action = 2u;
+        twl_srv_exec_(&srv, cmd);
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (!done && lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE) done = true;
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(done);
+        LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &drag_id), LNV_ERR_PRECONDITION); /* no press */
+        pthread_mutex_lock(&srv.mu);
+        rfd = srv.drag_send_read_fd;
+        srv.drag_send_read_fd = -1;
+        pthread_mutex_unlock(&srv.mu);
+        LNV_REQUIRE(rfd >= 0);
+        end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end) {
+            uint8_t tmp[16384];
+            ssize_t n = read(rfd, tmp, sizeof(tmp));
+            if (n > 0) total += (size_t)n;
+            else if (n == 0) break;
+            else lnv_sleep_ns(2 * LNV_NS_PER_MS);
+        }
+        close(rfd);
+        LNV_CHECK_EQ_U64(total, blob_sz);
+        free(blob);
+    }
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
 LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
     {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
@@ -3949,6 +4125,7 @@ LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.drop_in_three_compositor_modes", test_wayland_drop_in_three_compositor_modes},
     {"conformance.platform.wayland_transfer.drag_out_concurrent_clipboard", test_wayland_drag_out_concurrent_clipboard},
     {"conformance.platform.wayland_transfer.regressions_5_6_7", test_wayland_regressions_5_6_7},
+    {"conformance.platform.wayland_transfer.place_clear_move_sends", test_wayland_place_clear_move_sends},
 };
 LNV_TEST_SUITE_COUNT(wayland_transfer);
 

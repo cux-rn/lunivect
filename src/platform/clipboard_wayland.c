@@ -753,21 +753,35 @@ LnvResult lnv_wl_clip_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated
 
 LnvResult lnv_wl_clip_clear_(LnvPlatform *p)
 {
+    static const char fn[] = "lnv_platform_clipboard_clear";
     LnvWlClip_ *c = lnv_wl_clip_ensure_(p);
     const LnvWlApi_ *api;
     struct wl_data_device *dd;
     uint32_t serial = 0u;
+    bool owned;
     if (c == NULL || !lnv_wl_core_has_seat_and_ddm_(c->st)) return LNV_OK;
 
+    lnv_wl_core_dispatch_default_nb_(c->st);
+    owned = lnv_wl_clip_we_own_(p);
     lnv_wl_clip_free_eager_(c);
     lnv_wl_clip_release_old_offer_(c);
     lnv_wl_clip_destroy_source_(c);
+    /* Our own offer died with its source; without focus the compositor will not even tell. */
+    if (owned) lnv_wl_core_forget_sel_offer_(c->st);
     api = lnv_wl_core_api_(c->st);
     dd = lnv_wl_core_ensure_dd_(c->st);
-    if (dd != NULL && api != NULL && lnv_wl_core_has_focus_serial_(c->st, &serial)) {
-        api->proxy_marshal((struct wl_proxy *)dd, LNV_WL_DATA_DEVICE_SET_SELECTION_, NULL, serial);
-        (void)api->display_flush(lnv_wl_core_display_(c->st));
+    if (dd == NULL || api == NULL) return LNV_OK;
+    if (!lnv_wl_core_has_focus_serial_(c->st, &serial)) {
+        if (owned || lnv_wl_core_sel_offer_(c->st) == NULL) return LNV_OK;
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "%s: Wayland requires focus and a recent input serial to clear the clipboard", fn);
     }
+    api->proxy_marshal((struct wl_proxy *)dd, LNV_WL_DATA_DEVICE_SET_SELECTION_, NULL, serial);
+    /* Wait for the answer: a question right after clear() must not find the old content. */
+    if (!lnv_wl_core_roundtrip_sel_(c->st, NULL)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "%s: Wayland display disconnected", fn);
+    }
+    lnv_wl_core_dispatch_default_nb_(c->st);
     return LNV_OK;
 }
 

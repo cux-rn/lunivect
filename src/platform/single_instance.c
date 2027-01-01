@@ -2067,18 +2067,7 @@ typedef struct LnvSiWlIface_ {
     const LnvSiWlMsg_ *events;
 } LnvSiWlIface_;
 
-static const LnvSiWlIface_ lnv_si_wl_tok_iface_;
 static const void *lnv_si_wl_null_types_[2] = {NULL, NULL};
-static const void *lnv_si_wl_get_tok_types_[1] = {&lnv_si_wl_tok_iface_};
-
-static const LnvSiWlMsg_ lnv_si_wl_act_reqs_[] = {
-    {"destroy", "", lnv_si_wl_null_types_},
-    {"get_activation_token", "n", lnv_si_wl_get_tok_types_},
-    {"activate", "so", lnv_si_wl_null_types_},
-};
-static const LnvSiWlIface_ lnv_si_wl_act_iface_ = {
-    "xdg_activation_v1", 1, 3, lnv_si_wl_act_reqs_, 0, NULL
-};
 static const LnvSiWlMsg_ lnv_si_wl_tok_reqs_[] = {
     {"set_serial", "uo", lnv_si_wl_null_types_},
     {"set_app_id", "s", lnv_si_wl_null_types_},
@@ -2091,6 +2080,16 @@ static const LnvSiWlMsg_ lnv_si_wl_tok_evs_[] = {
 };
 static const LnvSiWlIface_ lnv_si_wl_tok_iface_ = {
     "xdg_activation_token_v1", 1, 5, lnv_si_wl_tok_reqs_, 1, lnv_si_wl_tok_evs_
+};
+static const void *lnv_si_wl_get_tok_types_[1] = {&lnv_si_wl_tok_iface_};
+
+static const LnvSiWlMsg_ lnv_si_wl_act_reqs_[] = {
+    {"destroy", "", lnv_si_wl_null_types_},
+    {"get_activation_token", "n", lnv_si_wl_get_tok_types_},
+    {"activate", "so", lnv_si_wl_null_types_},
+};
+static const LnvSiWlIface_ lnv_si_wl_act_iface_ = {
+    "xdg_activation_v1", 1, 3, lnv_si_wl_act_reqs_, 0, NULL
 };
 
 typedef struct LnvSiWlReqCtx_ {

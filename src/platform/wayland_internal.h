@@ -162,7 +162,8 @@ typedef struct LnvWlDropHooks_ {
                      lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, LnvWlOffer_ *offer, uint32_t session_gen);
     void (*on_motion)(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y);
     void (*on_leave)(void *user, bool during_drop);
-    void (*on_drop)(void *user, int early_fd, const char *early_wire_mime, bool saw_leave_after_drop);
+    void (*on_drop)(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, int early_fd,
+                    const char *early_wire_mime, bool saw_leave_after_drop);
 } LnvWlDropHooks_;
 
 /* Optional lazy-offer hooks registered only when clipboard_offer_wayland.c is linked/used. */
@@ -187,6 +188,7 @@ bool lnv_wl_core_has_focus_serial_(const LnvWlDragState_ *st, uint32_t *out_seri
 bool lnv_wl_core_is_own_drag_active_(const LnvWlDragState_ *st);
 LnvKeyMods lnv_wl_core_mods_(const LnvWlDragState_ *st);
 LnvWlOffer_ *lnv_wl_core_sel_offer_(const LnvWlDragState_ *st);
+void lnv_wl_core_forget_sel_offer_(LnvWlDragState_ *st);
 void lnv_wl_core_set_drop_hooks_(LnvWlDragState_ *st, const LnvWlDropHooks_ *hooks);
 void lnv_wl_core_set_keep_dd_(LnvWlDragState_ *st, uint32_t bit, bool on);
 void lnv_wl_core_dispatch_default_nb_(LnvWlDragState_ *st);

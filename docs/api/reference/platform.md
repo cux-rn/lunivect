@@ -2155,7 +2155,8 @@ Clear all data from the clipboard and release any owned snapshot (RFC-0026 §3.3
 @thread platform-thread
 @ownership Borrows `platform`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
-        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
+        LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland: content of another program while
+        no window has the focus),
         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
 @stability experimental
 

@@ -1087,7 +1087,8 @@ LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform,
  * @thread platform-thread
  * @ownership Borrows `platform`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
- *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or Wayland: content of another program while
+ *         no window has the focus),
  *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  * @stability experimental
  */

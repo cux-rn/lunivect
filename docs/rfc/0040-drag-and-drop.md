@@ -791,6 +791,8 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 
 因此，平时除对外拖出外的所有 Wayland 代理（含 `wl_data_device`、`wl_data_offer`、剪贴板 `wl_data_source`）均在连接的默认队列上由平台线程随 SDL 事件循环一起分派（空闲时不多线程、不多醒）；进入拖动悬停（`enter` 到 `leave`/`drop` 处理完）时，把 `wl_data_device` 和该 `offer` 切到平台线程私有的悬停队列，事件循环先读并分派悬停队列、再跑 `SDL_PollEvent`，并在 `drop` 回调内当场发 `wl_data_offer.receive` 与 `flush`。这样无论合成器先发给旧设备还是新设备，我们的 `receive` 总先于 SDL 销毁它的 `offer` 到达合成器；退出悬停后切回默认队列并将悬停队列分派到空。来源被取消后，若已读到完整数据仍算成功，若读到 0 字节且来源已消失则按 `LNV_ERR_IO` 报告。
 
+合成器定的是“移动”、应用放下时却答了“复制”，我们销毁 `offer` 而不调 `finish`：来源会当作取消，什么都不删。放下的位置用松手前最后一次移动的位置，哪怕那次移动和 `drop` 是一起读到的。别的程序拖文字过来时按住 Shift 还不会变成“移动”（KI-2405）。
+
 别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
 
 具体的答法（2026-12-26 补）：应用对文件答“移动”时，平台给来源的数据对象写 `Performed DropEffect` = 无、`Logical Performed DropEffect` = 移动，`Drop` 返回的效果是“复制”。来源只在两处都是“移动”时才删（§3.3），所以无论它看哪一处都不会删。
