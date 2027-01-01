@@ -987,9 +987,9 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 - **剪贴板历史、远程桌面**这类程序会在复制之后马上把常见格式都读一遍，那时延迟提供省不了时间（Win+V 读哪些格式，没有核实）。
 - **X11 不再经过 SDL**：用 `drag_out_x11.c` 的选区收发代码处理 `CLIPBOARD`，§1 的两个问题（清空别人的剪贴板、大数据不分段）随之消失。Wayland 同理。
 
-**2026-12-26 补（第 1 个 PR）**：
+**2026-12-26 补（第 1 个 PR） / 2027-01-01 补（第 6 个 PR，X11）**：
 
-- **macOS、X11、Wayland 现在也是立即生成**，走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 X11、Wayland 返回 `LNV_ERR_UNSUPPORTED`，在 macOS 没有要做的事。上表是第 6～8 个 PR 的目标。
+- **macOS、Wayland 现在仍是立即生成**，走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 Wayland 返回 `LNV_ERR_UNSUPPORTED`，在 macOS 没有要做的事。**X11 已在第 6 个 PR 中按上表实现**：不再经过 SDL3，支持按需生成（`set_offer`）、64 MiB 内 `INCR` 分段收发（`KI-2062`）、5 秒空闲 / 30 秒总超时且超时不抢所有权（`KI-2061`）、非阻塞 `read_async`、`SAVE_TARGETS` 交接给 `CLIPBOARD_MANAGER`（无管理器返回 `LNV_ERR_UNSUPPORTED`，`lnv_platform_destroy` 最多等约 1 秒），以及 XDND v5 拖入（外部文件只允许 `COPY`/`LINK`、异步 `XdndSelection`/INCR 拉取与 7 类不可信对方防护）。上表其余两行是第 7～8 个 PR 的目标。
 - **Windows 上等着打开剪贴板时要继续回答别的程序**。占着剪贴板的程序可能正在等我们生成内容：只睡眠的话两边互相等，实测 1.5 秒打不开；等的时候放行别的线程发来的消息，156 ms 就好了。
 - **读的线程要有自己的窗口。** `OpenClipboard(NULL)` 时，两个都不带窗口的程序不会互相挡住，后来的会把剪贴板抢走，前一个读到一半就失败（实测）。
 - **读的线程不用平台的任何东西**，销毁平台时也不等它：对方不回答时它要卡 30 秒。
@@ -1249,6 +1249,16 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 | 来源自己的图像（KI-2160） | 1 KB | 1.0 KB，只在装了 `lnv_platform_set_drop_handler` 的程序里 |
 | 只用 `lnv_platform_start_drag` 的程序 | — | 多 7.0 KB：拖出 4.0，按需生成 2.2，其余 0.8 是登记和函数表。用不用 `offer` 差不到 0.1 KB |
 | 打开了拖放的程序（`player-demo`） | — | 多 25.0 KB：现有的拖出代码 6.5（以前没有人调用），拖出的新代码 4.0，App 5.1，按需生成 2.1，界面 2.5，预览图用到的现有读回代码 2.2，接收 1.0，其余是小处。其中 `LNV_UI_DRAG_MOVE_OUT` 这条规则约 0.2 |
+
+**第 6 个 PR 的实测**（2027-01-01，Linux x86_64 GCC `-O3` Release）：
+
+| | 预算 | 实测 |
+|---|---|---|
+| `hello-ui`（不调用 `set_offer`/`read_async`/`set_drop_handler`） | 4 KB（剪贴板） | 整程序多 30.8 KB（`text` 多 32.5 KB，含同批其他条目；其中 X11 原生核心剪贴板替代 SDL3 占 **26.7 KB**：`x11_common.c.o` 4.7 KB、`clipboard_x11.c.o` 16.9 KB、`transfer_unix.c.o` 链接部分 5.1 KB）。`clipboard_offer_x11.c` 与 `drop_in_x11.c` 零链接（`check_drag_zero_link.py` 通过） |
+| 延迟剪贴板与异步读（`clipboard_offer_x11.c.o`，按需链接） | （含在 4 KB 内） | **7.7 KB**（7,881 B） |
+| XDND v5 拖入（`drop_in_x11.c.o` + `transfer_unix.c.o` 状态机，按需链接） | 8 KB | **15.3 KB**（`drop_in_x11.c.o` 12.8 KB + XDND 状态机 2.5 KB；与 Windows `drop_in_win32` + 转换 15.6 KB 相当） |
+
+超出原预算的原因：原 4 KB 预算未计入完整替换 SDL3 的 X11 `CLIPBOARD` 选区协议栈（`INCR` 双向分段、`MULTIPLE`、`SAVE_TARGETS`、5 秒/30 秒/防滴漏与 X 错误隔离），原 8 KB 拖入预算未计入完整异步 `XdndSelection`/INCR 拉取与 7 类不可信对方校验。
 
 **第 9 个 PR 的实测**（2026-12-27 三轮审查以后，和 `main` 的 `61d292e98` 比，x64、MSVC Release，整个程序的大小）：
 
