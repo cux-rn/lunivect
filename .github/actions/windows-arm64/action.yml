@@ -59,13 +59,15 @@ runs:
         }
         '@
         "hidden: $([Desk]::Clear() -join ', ')"
-    # The debug layers of Direct3D, which the tests listen to. They take five minutes, so they are installed while the compiler works;
-    # the step that runs tests waits for them (wait-for-layers.ps1).
+    # The debug layers of Direct3D, which the tests listen to. They take four minutes, so they are installed while the compiler works;
+    # the step that runs tests waits for them (wait-for-layers.ps1). A task of the system does it: a process that this step starts never ends.
     - if: inputs.graphics == 'yes'
       shell: pwsh
       run: |
-        Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0'" `
-          -RedirectStandardOutput "$env:RUNNER_TEMP\layers.log" -RedirectStandardError "$env:RUNNER_TEMP\layers.err"
+        $line = "/c dism /online /add-capability /capabilityname:Tools.Graphics.DirectX~~~~0.0.1.0 /norestart > `"$env:RUNNER_TEMP\layers.log`" 2>&1"
+        Register-ScheduledTask -TaskName lnv-layers -User SYSTEM -RunLevel Highest -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument $line) `
+          -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -Priority 4) | Out-Null
+        Start-ScheduledTask lnv-layers
     - shell: pwsh
       run: |
         (Get-Command cl).Source
