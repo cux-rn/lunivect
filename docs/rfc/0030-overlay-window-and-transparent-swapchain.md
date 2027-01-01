@@ -118,7 +118,7 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Windows · D3D11 / D3D12** | 自建 `HWND`（`WS_EX_NOREDIRECTIONBITMAP`）+ `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` + DirectComposition + `CreateSwapChainForComposition`（`DXGI_ALPHA_MODE_PREMULTIPLIED`） | **`WS_EX_LAYERED \| WS_EX_TRANSPARENT`**（`WM_NCHITTEST` `HTTRANSPARENT` 仅转给同线程窗口，无法穿透至其他进程，故弃用） | **DComp 根视觉 opacity**（**不**调用 `SetLayeredWindowAttributes`） | `WS_EX_NOACTIVATE` + `ShowWindow(SW_SHOWNOACTIVATE)` | 实现 PR 第 1 步先做原型，在 **Win10 22H2 与 Win11** 实测“layered + transparent + DComp 交换链”正常显示与跨进程穿透并将结果回写本 RFC。 |
 | **Windows · Vulkan** | 通常仅支持 `OPAQUE`（返回 `LNV_ERR_UNSUPPORTED`） | 同上 | 同上 | 同上 | 透明需求须走 D3D11/D3D12 或由应用回退不透明边框。 |
-| **macOS · Metal** | `CAMetalLayer.isOpaque = NO` + `NSWindow.opaque = NO` + `backgroundColor = clearColor` | `NSWindow.ignoresMouseEvents = YES` | `NSWindow.alphaValue` | 不支持，返回 `LNV_ERR_UNSUPPORTED`：只有 `NSPanel` 能做到，SDL 建的是 `NSWindow`（§4.3） | 实测见 §8。全屏空间、多屏异倍 DPI 切换未测试。 |
+| **macOS · Metal** | `CAMetalLayer.isOpaque = NO` + `NSWindow.opaque = NO` + `backgroundColor = clearColor` | `NSWindow.ignoresMouseEvents = YES` | `NSWindow.alphaValue` | 平台层自己建 `NSPanel` 交给 SDL，只在写了 `NO_ACTIVATE` 时（§4.3） | 实测见 §8。全屏空间、多屏异倍 DPI 切换未测试。 |
 | **Linux · X11** | 32-bit ARGB visual（匹配合成器 `XComposite`；无合成器返回 `LNV_ERR_UNSUPPORTED`） | XShape `ShapeInput` 设为空区域（恢复时清空覆盖） | `_NET_WM_WINDOW_OPACITY` | 优先 `WM_HINTS.input = False` | 无运行中合成器时透明与不透明度返回 `LNV_ERR_UNSUPPORTED`。 |
 | **Linux · Wayland** | 透明 `wl_surface`（`compositeAlpha = PRE_MULTIPLIED` 或 EGL `ALPHA_SIZE=8`） | `wl_surface.set_input_region(空 wl_region)`，恢复传 `NULL` | 视合成器协议，无协议则返回 `LNV_ERR_UNSUPPORTED` | **浮层/置顶/定位依赖 `wlr-layer-shell`（`zwlr_layer_shell_v1`）** | KDE/KWin 与 wlroots 系（Sway/Hyprland 等）支持 `wlr-layer-shell`；**GNOME/Mutter 不支持**。无 `wlr-layer-shell` 时，置顶与显式定位返回 `LNV_ERR_UNSUPPORTED`（对应能力位不置），应用退回普通窗口；提交须在 `wl_surface.commit` 后生效。 |
 | **Android** | 应用内透明 Surface（`PixelFormat.TRANSLUCENT`）；跨应用悬浮窗放 1.x | 仅应用内叠加视图（跨应用返回 `LNV_ERR_UNSUPPORTED`） | 应用内视图 alpha | 跨应用返回 `LNV_ERR_UNSUPPORTED` | 1.0 不引入 `SYSTEM_ALERT_WINDOW` 权限流程（`OQ-3`）。 |
@@ -126,7 +126,7 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 
 ---
 
-### 4.3 macOS 为什么没有“不抢焦点”（2027-01-01）
+### 4.3 macOS 的“不抢焦点”（2027-01-01）
 
 点一下不把程序带到前台，在 macOS 上只有 `NSPanel` 能做到。在 GitHub 的 macOS 26 上逐个试过（`tests/platform/macos_facts.m` 的 `focus` 组，别的程序在前台时用鼠标点我们的窗口）：
 
@@ -139,7 +139,20 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 | `NSPanel` 加 `NSWindowStyleMaskNonactivatingPanel` | 不动 |
 | 同一个 `NSPanel`，经 `SDL_PROP_WINDOW_CREATE_COCOA_WINDOW_POINTER` 交给 SDL 包装 | 不动 |
 
-SDL 建窗口时用的是自己的 `NSWindow` 子类，建好以后换类不可靠，所以 `LNV_PLATFORM_WINDOW_NO_ACTIVATE` 在 macOS 上返回 `LNV_ERR_UNSUPPORTED`，能力位不置。最后一行说明有一条路：像 Windows 那样由平台层自己建 `NSPanel`，再交给 SDL 包装。只试过焦点，输入法、全屏和读屏在这种窗口上没有试，要不要做另定。
+所以走最后一行：写了 `LNV_PLATFORM_WINDOW_NO_ACTIVATE` 的窗口由平台层建（`src/platform/window_cocoa.m`），别的窗口仍由 SDL 建，一行不变。约定和 Windows 一样：
+
+| 做什么 | 结果 |
+| :--- | :--- |
+| 显示、点击、在里面拖 | 活动程序和它的键盘窗口都不变；按键仍然给它。窗口收得到点击、悬停、滚轮，光标也跟着变 |
+| 点里面的文字框 | 框里有光标，但按键不来：键盘还在前面的程序手里 |
+| `lnv_platform_window_raise` | 这个窗口拿到键盘，可以打字；我们的程序仍然不到前台，菜单栏还是对方的 |
+| 拿到键盘以后用户点了别处 | 键盘还给别处。再点这个窗口不会自己拿回来，要再调一次 `raise` |
+| 前面的程序在全屏 | 窗口显示在全屏的上面（再加 `ALWAYS_ON_TOP`），不把用户带离那个空间 |
+| 自己全屏 | 写了 `RESIZABLE` 才能。和普通窗口一样占一个单独的空间，这时程序会到前台，键盘仍然不拿；出来以后是原来的大小 |
+| 关掉 | SDL 不关不是它建的窗口，由平台层关 |
+| 加上材质 | 一直是窗口不在前面时的样子，系统按活动程序来画 |
+
+和 Windows 不同的一处：macOS 上程序不在前台时，这个窗口里的快捷键也到不了菜单栏。没有试过的：输入法的候选窗、旁白、两块屏之间。
 
 ## 5. 安全、生命周期、文字输入与验证计划
 

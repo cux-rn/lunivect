@@ -398,7 +398,8 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
  * at its new size. Inside `fn`, lnv_platform_poll_event returns the events received so far (the
  * new size among them) without asking the system for more, and lnv_platform_wait_event does not
  * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
- * without modal loops (X11, Wayland, host) never call it.
+ * without modal loops (X11, Wayland, host) never call it. On macOS the border waits for `fn`, and what a Metal swapchain presents
+ * in it is seen together with the new border.
  * On Windows and macOS lnv_platform_start_drag does not return either if the drag has LnvDragDesc.offer or .session (on Windows it never
  * does). The platform calls `fn` during such a drag, too, with the window that it comes from, every 4 to 15 ms, also while the mouse
  * rests; nothing has a new size then, and any window can want to be redrawn. The system waits for `fn`: before drawing, ask
@@ -420,7 +421,7 @@ LNV_API LnvResult lnv_platform_set_live_resize_callback(LnvPlatform *platform, L
  * appears together with the new border instead of one or more frames after it (KI-300 has measurements).
  * The drag itself gets slower where presenting waits for vertical sync. Turn it on only if the swapchain
  * takes a size that differs from the window's, as D3D11 and D3D12 do; Vulkan and OpenGL ES surfaces
- * follow the window. LnvApp does this by itself. Nothing is called early while the system draws only an
+ * follow the window. LnvApp does this by itself. macOS does not support it and does not need it: see LnvPlatformLiveResizeFn. Nothing is called early while the system draws only an
  * outline (the "show window contents while dragging" setting is off).
  * @thread platform thread
  * @ownership Borrows `platform`.

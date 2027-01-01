@@ -1422,6 +1422,26 @@ static LnvResult open_main_window(LnvApp *app, LnvWindow **out)
 
 例子：[`examples/material-demo/main.c`](../../examples/material-demo/main.c)，四个窗口放在一起比。
 
+### 不抢焦点的小窗口
+
+歌词条、录音的小面板、取色器：用户点它的时候，前面那个程序还应该在前面，还能接着打字。
+
+```c
+static LnvResult open_lyrics(LnvApp *app, LnvWindow **out)
+{
+    LnvWindowDesc wd = lnv_window_desc_default();
+    wd.ui = true;
+    wd.width = 480;
+    wd.height = 96;
+    wd.flags |= LNV_PLATFORM_WINDOW_NO_ACTIVATE | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP | LNV_PLATFORM_WINDOW_BORDERLESS;
+    return lnv_window_create(app, &wd, out);
+}
+```
+
+- 按钮、滑块、悬停、滚轮照常；**键盘不来**，里面放了文字框也一样。真的要打字时调用 `lnv_platform_window_raise(lnv_app_platform(app), lnv_window_platform(w), NULL)`，用户点了别处键盘就还给别处，再要就再调一次。
+- Windows、macOS 支持；别的系统上带这个标志创建会返回 `LNV_ERR_UNSUPPORTED`，先看 `LnvPlatformCapsEx.window_no_activate`。
+- macOS 上它能显示在别的程序的全屏上面。
+
 ## 3.20 颜色：广色域和 HDR
 
 实验性接口（`RFC-0055`）。普通的颜色叫 sRGB，`lnv_color8` 和 `"#RRGGBB"` 写的都是它。很多屏幕能显示更艳的颜色（Display P3），开了 HDR 还能比白更亮。什么都不写时，程序的窗口、颜色和图片都和以前一样。

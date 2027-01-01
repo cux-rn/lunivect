@@ -494,7 +494,7 @@ everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was
 see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
 A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
 LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now. If the user does that in another program, they
-may move only when a window of this one gets a key next: on macOS all of them, on Windows those with punctuation.
+may move only when a window of this one gets a key next: on Windows those with punctuation.
 Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
 changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
 should be set.
@@ -1202,7 +1202,8 @@ platform then calls `fn` on the platform thread, about every 10 ms, so the windo
 at its new size. Inside `fn`, lnv_platform_poll_event returns the events received so far (the
 new size among them) without asking the system for more, and lnv_platform_wait_event does not
 wait. While a callback is set, the expose events of the modal loop are not queued. Backends
-without modal loops (X11, Wayland, host) never call it.
+without modal loops (X11, Wayland, host) never call it. On macOS the border waits for `fn`, and what a Metal swapchain presents
+in it is seen together with the new border.
 On Windows and macOS lnv_platform_start_drag does not return either if the drag has LnvDragDesc.offer or .session (on Windows it never
 does). The platform calls `fn` during such a drag, too, with the window that it comes from, every 4 to 15 ms, also while the mouse
 rests; nothing has a new size then, and any window can want to be redrawn. The system waits for `fn`: before drawing, ask
@@ -1233,7 +1234,7 @@ to take while the window still has the old one, so a frame presented inside the 
 appears together with the new border instead of one or more frames after it (KI-300 has measurements).
 The drag itself gets slower where presenting waits for vertical sync. Turn it on only if the swapchain
 takes a size that differs from the window's, as D3D11 and D3D12 do; Vulkan and OpenGL ES surfaces
-follow the window. LnvApp does this by itself. Nothing is called early while the system draws only an
+follow the window. LnvApp does this by itself. macOS does not support it and does not need it: see LnvPlatformLiveResizeFn. Nothing is called early while the system draws only an
 outline (the "show window contents while dragging" setting is off).
 @thread platform thread
 @ownership Borrows `platform`.
@@ -1296,7 +1297,8 @@ Per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NO
 #define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u
 ```
 
-Do not steal keyboard focus on show/click (RFC-0030 §3.1). Not on macOS, where only a panel can do that (§4.3). @stability experimental
+Do not steal keyboard focus on show/click (RFC-0030 §3.1): the program in front stays there, and keys go on to it. A text field in
+such a window gets them after lnv_platform_window_raise (Windows, macOS). @stability experimental
 
 #### `LnvPlatformWindowDesc`
 
@@ -2232,7 +2234,8 @@ Read the clipboard without waiting for the program that has the content: `fn` ru
 lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
 destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
 Windows and iOS read on another thread; elsewhere the content is read inside that later call, which can take as long as
-lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
+lnv_platform_clipboard_get_data. So on macOS, where the clipboard must not be used on other threads, the call for events that runs `fn`
+waits while the program that has the content makes it. On iOS the user is asked before a program reads what another one has copied: read only when they
 paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
@@ -2459,9 +2462,8 @@ The content is fetched while the program that has it waits: if it is slow, this 
 for files of another program on Windows, you move them yourself, now or later: that program is told not to delete them. On macOS there is
 no way to tell it, and `allowed` does not have LNV_DRAG_ACTION_MOVE for files of another program.
 A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
-own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. On Windows the system is told one of
-`allowed` then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and the cursor is a plain arrow, without the sign for copying;
-`remove_source` is false there, and `fn` has to say itself that it has moved it.
+own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. LNV_EVENT_DRAG_OUT_COMPLETE has one of
+`allowed` then, `remove_source` is false there, and `fn` has to say itself that it has moved it. The cursor has no sign for copying.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows and macOS, and with the host backend: nothing is written to the log, the
         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,

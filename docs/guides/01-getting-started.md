@@ -351,12 +351,41 @@ while (r == LNV_OK && lnv_platform_poll_event(platform, &ev)) {
 
 - 返回 `LNV_OK` 只表示表收下了。每个热键能不能用要单独问，在设置里显示出来，让用户换一个。
 - 字母、数字、标点、空格、回车、退格之类要带 Ctrl、Alt 或 Super（macOS 上是 Command），不然用户就打不了字了；F1 到 F24、Print Screen、小键盘可以单独用。
-- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。在别的程序里换的，macOS 上要等我们的窗口下一次收到按键才跟过来，Windows 上标点也是（KI-2127）。
+- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。在别的程序里换也一样；只有 Windows 上的标点要等我们的窗口下一次收到按键才跟过来（KI-2127）。
 - 不要写死，要让用户能改、能关。Windows 上 Ctrl+Alt 就是很多键盘的 AltGr，会挡住打字；F12 留给调试器。
 - 支持 Windows、macOS、X11。**Wayland 会话里还没有做**，每个热键的状态是 `LNV_ERR_UNSUPPORTED`；Android、iOS 上 `lnv_platform_hotkeys_set` 返回这个错误（清空除外）。
 - 播放、暂停这些媒体键不用注册，见 `lunivect/media_controls.h`。
 
-## 1.13 按语言排序
+## 1.13 用你的程序打开文件
+
+用户在访达、资源管理器里双击一个文件，或者选“打开方式”，你的程序收到 `LNV_EVENT_OPEN_FILES`：
+
+```c
+static void on_event(const LnvEvent *ev)
+{
+    uint32_t i;
+    if (ev->type != LNV_EVENT_OPEN_FILES) return;
+    for (i = 0u; i < ev->u.open_files.count; ++i) puts(ev->u.open_files.paths[i]); /* 只在这一次有效，要留着就复制 */
+}
+```
+
+- **macOS**：程序开没开都是这个事件，启动它的那个文件也是，不在命令行参数里。要让访达知道你能开什么，在 `.app` 的 `Info.plist` 里写：
+
+  ```xml
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Text</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key><array><string>public.plain-text</string></array>
+    </dict>
+  </array>
+  ```
+
+- **Windows、Linux**：系统每次都启动一个新的程序，文件在命令行参数里。只想开一个，就写 `LnvAppDesc.single_instance`，后来的把命令行参数（不含程序名）原样交给先开的就退出，先开的收到这个事件；第一次启动的文件还是在参数里。
+- Android 见《[做一个安卓程序](10-android-app.md)》。
+
+## 1.14 按语言排序
 
 `lnv_str_cmp_natural`（§1.7）按码位排，“李”和“张”谁在前没有道理。给用户看的列表用 `lunivect/collate.h`（在 `Lunivect::Platform` 里）：中文按拼音，德语的 ä 挨着 a，数字按大小（Windows 上不超过 19 位）。
 
