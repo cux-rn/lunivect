@@ -208,7 +208,10 @@ void lnv_app_menu_bridge_bind_new_bars_(LnvApp *app, LnvWindow *w);
 void lnv_app_menu_bridge_flush_(LnvApp *app);
 /* The command of the item behind APP_MENU_ACTIVATED, in the window the user chose it for. False without one. */
 bool lnv_app_menu_bridge_find_command_(LnvApp *app, const LnvEvent *ev, LnvUi **out_ui, LnvCommand *out_command);
-/* Runs that command unless it is disabled. False when the item has none: the default action is due. */
+/* When the native menu is to be tried again after there was no memory for it. INT64_MAX: not at all. */
+int64_t lnv_app_menu_bridge_deadline_(const LnvApp *app);
+/* Runs that command unless it is disabled, after the events that wait in its window. False when the item has none: the default action
+ * is due. */
 bool lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev);
 
 /* Accessors exposed cleanly between app.c and app_menu_bridge.c (must share C linkage in C++ builds). */
@@ -224,6 +227,7 @@ LnvUi *lnv_app_window_ui_internal_(const LnvWindow *w);
 bool lnv_app_window_is_aux_or_dead_internal_(const LnvWindow *w);
 LnvWindow *lnv_app_window_main_internal_(LnvWindow *w);          /* owner of a floating window; NULL if gone */
 uint32_t *lnv_app_window_menu_bar_seq_internal_(LnvWindow *w);   /* lnv_menu_bar_seq_ at the last binding */
+bool lnv_app_window_updates_internal_(const LnvApp *app, const LnvWindow *w);   /* false: what waits in its UI would wait on */
 uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app);
 LnvAppMenuBridge_ **lnv_app_menu_bridge_slot_(LnvApp *app);
 LnvResult lnv_app_enter_for_bridge_(const LnvApp *app, const char *fn);

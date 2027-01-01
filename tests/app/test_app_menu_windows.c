@@ -6,7 +6,9 @@
  */
 #include "lnv_test.h"
 #include "app_internal.h"
+#include "app_menu_bridge_internal.h"
 #include "../platform/platform_internal.h"
+#include "../gpu/test_backend.h"
 #include "lunivect/core/time.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_workbench.h"
@@ -38,6 +40,64 @@ static struct {
     AmwItem_ items[AMW_MAX_ITEMS];
     uint32_t count;
 } g_amw_menu;
+
+/* True: no window is opened. The platform is the one for hosts and the graphics device the one for tests. */
+static bool g_amw_host;
+static TestBackend g_amw_tb;
+static const LnvPlatformBackendIface *g_amw_real;
+static LnvPlatformBackendIface g_amw_windowless;
+
+static LnvResult amw_window_create_(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
+{
+    LnvPlatformWindowDesc d = *desc;
+    d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    d.host_surface.window = w;
+    d.host_scale = 1.0f;
+    d.min_width = d.min_height = 0;
+    d.parent = NULL;
+    d.flags &= LNV_PLATFORM_WINDOW_HIDDEN | LNV_PLATFORM_WINDOW_RESIZABLE;
+    return g_amw_real->window_create(p, w, &d);
+}
+
+static LnvResult amw_window_show_(LnvPlatform *p, LnvPlatformWindow *w, bool show)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    LNV_UNUSED(show);
+    return LNV_OK;
+}
+
+/* Only so that there is one: amw_init_ puts amw_set_state_ before it. */
+static LnvResult amw_host_state_(void *user, uint32_t item_id, bool enabled, bool checked)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(item_id);
+    LNV_UNUSED(enabled);
+    LNV_UNUSED(checked);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static LnvResult amw_create_platform_(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out)
+{
+    LnvPlatformDesc d = *desc;
+    LnvResult r;
+    d.backend = LNV_PLATFORM_BACKEND_HOST;
+    r = lnv_platform_create(ctx, &d, out);
+    if (r != LNV_OK) return r;
+    g_amw_real = (*out)->be;
+    g_amw_windowless = *g_amw_real;
+    g_amw_windowless.window_create = amw_window_create_;
+    g_amw_windowless.window_show = amw_window_show_;
+    (*out)->be = &g_amw_windowless;
+    (*out)->host.set_app_menu_item_state = amw_host_state_;
+    return LNV_OK;
+}
+
+static LnvResult amw_create_device_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out)
+{
+    LNV_UNUSED(desc);
+    return lnv_gpu_device_create_custom(ctx, NULL, &g_amw_tb.iface, &g_amw_tb, out);
+}
 
 typedef struct AmwFx_ {
     LnvTrackingAllocator tr;
@@ -217,6 +277,17 @@ static bool amw_init_(AmwFx_ *f, bool native)
     ad.gpu = &gd;
     ad.callbacks.user = f;
     ad.callbacks.event = amw_event_;
+    if (g_amw_host) {
+        LnvAppPresentHooksForTest_ hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.create_platform = amw_create_platform_;
+        hooks.create_device = amw_create_device_;
+        tb_init(&g_amw_tb, false);
+#if defined(__APPLE__)
+        g_amw_tb.caps.shader_format = LNV_GPU_SHADER_MSL;
+#endif
+        lnv_app_set_present_hooks_for_test_(&hooks);
+    }
     r = lnv_app_create(f->ctx, &ad, &f->app);
     if (r != LNV_OK) {
         if (r == LNV_ERR_UNSUPPORTED && optional != NULL && optional[0] == '1') {
@@ -327,6 +398,11 @@ static void amw_fini_(AmwFx_ *f)
     lnv_tracking_allocator_stats(&f->tr, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
     lnv_tracking_allocator_destroy(&f->tr);
+    if (g_amw_host) {
+        tb_free(&g_amw_tb);
+        lnv_app_set_present_hooks_for_test_(NULL);
+        g_amw_host = false;
+    }
 }
 
 static LnvMenuModelItem amw_cmd_(const char *name, uint32_t role, const char *label)
@@ -1584,7 +1660,232 @@ static void test_amw_ki375_native_menu_receives_app_name(void)
     amw_fini_(&f);
 }
 
+/* KI-333: a command and the keys typed before it, in one batch. `first` has its key, `second` is chosen in the menu. */
+typedef struct AmwOrder_ {
+    char got[16];
+    uint32_t n;
+} AmwOrder_;
+
+static void amw_ran_(int line, const AmwOrder_ *o, const char *want)
+{
+    if (strcmp(o->got, want) != 0) lnv_test_failf(__FILE__, line, "ran \"%s\", not \"%s\"", o->got, want);
+}
+
+static void amw_first_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    AmwOrder_ *o = (AmwOrder_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    if (o->n < sizeof(o->got) - 1u) o->got[o->n++] = 'k';
+}
+
+static void amw_second_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    AmwOrder_ *o = (AmwOrder_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    if (o->n < sizeof(o->got) - 1u) o->got[o->n++] = 'm';
+}
+
+static void test_amw_native_after_keys(void)
+{
+    g_amw_host = true;
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ key, save;
+    AmwOrder_ o;
+    memset(&key, 0, sizeof(key));
+    memset(&save, 0, sizeof(save));
+    memset(&o, 0, sizeof(o));
+    key.then = amw_first_;
+    save.then = amw_second_;
+    key.user = save.user = &o;
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    (void)amw_command_(f.u1, "x.key", "Key", &key, none, 'j');
+    (void)amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    (void)amw_command_(f.u1, "app.quit", "Quit", &save, none, '\0');
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 2);
+
+    /* In the order of the user, whichever comes first. */
+    amw_push_key_(&f, f.id1, (LnvKey)'j', LNV_MOD_PRIMARY);
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    amw_poll_(&f, 1);
+    amw_poll_(&f, 1);
+    amw_ran_(__LINE__, &o, "km");
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    amw_push_key_(&f, f.id1, (LnvKey)'j', LNV_MOD_PRIMARY);
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    amw_choose_(&f, amw_item_("Quit"), f.id1);      /* asks whether to save what was typed */
+    amw_poll_(&f, 2);
+    amw_ran_(__LINE__, &o, "kmmkmm");
+
+    /* In a window that is not updated now the command does not wait for it, and the key does: until the window is back. */
+    memset(&o, 0, sizeof(o));
+    amw_push_(&f, LNV_EVENT_WINDOW_MINIMIZED, f.id1);
+    amw_push_key_(&f, f.id1, (LnvKey)'j', LNV_MOD_PRIMARY);
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    amw_poll_(&f, 1);
+    amw_ran_(__LINE__, &o, "m");
+    amw_push_(&f, LNV_EVENT_WINDOW_RESTORED, f.id1);
+    amw_poll_(&f, 2);
+    amw_ran_(__LINE__, &o, "mk");
+    /* Nor when the window goes only after the choice was made. */
+    memset(&o, 0, sizeof(o));
+    amw_push_key_(&f, f.id1, (LnvKey)'j', LNV_MOD_PRIMARY);
+    amw_choose_(&f, amw_item_("Save"), f.id1);
+    amw_push_(&f, LNV_EVENT_WINDOW_MINIMIZED, f.id1);
+    amw_poll_(&f, 1);
+    amw_ran_(__LINE__, &o, "m");
+    amw_push_(&f, LNV_EVENT_WINDOW_RESTORED, f.id1);
+    amw_poll_(&f, 2);
+    amw_ran_(__LINE__, &o, "mk");
+    amw_fini_(&f);
+}
+
+typedef struct AmwClose_ {
+    AmwFx_ *f;
+} AmwClose_;
+
+static void amw_close_first_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    AmwFx_ *f = ((AmwClose_ *)user)->f;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    lnv_window_destroy(f->w1);
+    f->w1 = NULL;
+}
+
+/* KI-373, 1: a command closes its window, and nothing happens after that. */
+static void test_amw_native_after_close(void)
+{
+    g_amw_host = true;
+    uint32_t with_other;
+    for (with_other = 0u; with_other < 2u; ++with_other) {
+        AmwFx_ f;
+        LnvNode none = {0u};
+        AmwRuns_ save, other;
+        AmwClose_ c;
+        memset(&save, 0, sizeof(save));
+        memset(&other, 0, sizeof(other));
+        save.then = amw_close_first_;
+        save.user = &c;
+        c.f = &f;
+        if (!amw_init_(&f, true)) return;
+        amw_model_(&f);
+        amw_two_windows_(&f);
+        (void)amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+        (void)amw_command_(f.u2, "file.save", "Save2", &other, none, 's');
+        if (with_other == 0u) {
+            lnv_window_destroy(f.w2);
+            f.w2 = NULL;
+            f.id2 = 0u;
+            amw_poll_(&f, 1);
+        }
+        LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+        LNV_CHECK(amw_item_("Save")->enabled);
+        amw_choose_(&f, amw_item_("Save"), f.id1);
+        amw_poll_(&f, 1);
+        LNV_CHECK_EQ_U64(save.n, 1u);
+        LNV_CHECK(!amw_has_label_("Save"));
+        if (with_other == 0u) LNV_CHECK(!amw_item_("file.save")->enabled && amw_item_("file.save")->id != 0u);
+        else LNV_CHECK(amw_item_("Save2")->enabled);
+        amw_fini_(&f);
+    }
+}
+
+/* KI-373, 2: without memory once, the native menu is back soon, without any event. */
+static void test_amw_native_memory_back(void)
+{
+    g_amw_host = true;
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ save;
+    LnvCommand c_save;
+    int64_t now, look = 0;
+    int i;
+    memset(&save, 0, sizeof(save));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_INT(lnv_app_menu_bridge_deadline_(f.app), INT64_MAX);
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save As"));
+    lnv_tracking_allocator_fail_after(&f.tr, 0);
+    amw_poll_(&f, 1);
+    lnv_tracking_allocator_fail_after(&f.tr, -1);
+    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    now = lnv_time_now_ns();
+    LNV_CHECK(lnv_app_menu_bridge_deadline_(f.app) <= now + 250 * LNV_NS_PER_MS);
+    for (i = 0; i < 100 && look <= now; ++i) {      /* the MenuBar in the window first */
+        amw_poll_(&f, 1);
+        now = lnv_time_now_ns();
+        look = lnv_app_next_look_(f.app, now);
+        if (g_amw_menu.count != 0u) break;
+    }
+    LNV_CHECK(look <= now + 250 * LNV_NS_PER_MS);   /* the loop does not sleep for good */
+    lnv_sleep_ns(300 * LNV_NS_PER_MS);
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Save As")->enabled);
+    LNV_CHECK_EQ_INT(lnv_app_menu_bridge_deadline_(f.app), INT64_MAX);
+    amw_fini_(&f);
+}
+
+/* KI-373, 3: only a focus with other commands around it makes the menu again. */
+static void test_amw_native_same_scope(void)
+{
+    g_amw_host = true;
+    AmwFx_ f;
+    LnvNode none = {0u}, other, kid;
+    AmwRuns_ save, comment;
+    LnvAllocStats st0, st1;
+    int i;
+    memset(&save, 0, sizeof(save));
+    memset(&comment, 0, sizeof(comment));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    other = amw_add_(f.u1, lnv_node_parent(f.u1, f.btn), LNV_WIDGET_BUTTON);
+    kid = amw_add_(f.u1, f.panel, LNV_WIDGET_BUTTON);
+    (void)amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    (void)amw_command_(f.u1, "edit.comment", "Comment", &comment, f.panel, '/');
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    for (i = 0; i < 4; ++i) {      /* until all that the focus itself needs is there */
+        LNV_CHECK_OK(lnv_node_focus(f.u1, (i & 1) != 0 ? f.btn : other, LNV_FOCUS_PROGRAM));
+        amw_poll_(&f, 2);
+    }
+    lnv_tracking_allocator_stats(&f.tr, &st0);
+    LNV_CHECK_OK(lnv_node_focus(f.u1, other, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 2);
+    lnv_tracking_allocator_stats(&f.tr, &st1);
+    LNV_CHECK_EQ_U64(st1.total_count - st0.total_count, 0u);
+    LNV_CHECK(!amw_item_("Comment")->enabled);
+    /* In the panel, whichever node of it. */
+    LNV_CHECK_OK(lnv_node_focus(f.u1, kid, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Comment")->enabled);
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.panel, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Comment")->enabled);
+    /* A text control gets Copy whether there is a command or not. */
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.btn, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("Copy")->enabled && !amw_item_("Comment")->enabled);
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.tf, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(amw_item_("Copy")->enabled);
+    amw_fini_(&f);
+}
+
 LNV_TEST_SUITE(app_menu_windows) = {
+    {"app.menu.native_after_keys", test_amw_native_after_keys},
+    {"app.menu.native_after_close", test_amw_native_after_close},
+    {"app.menu.native_memory_back", test_amw_native_memory_back},
+    {"app.menu.native_same_scope", test_amw_native_same_scope},
     {"conformance.app.menu.late_bars", test_amw_late_bars},
     {"conformance.app.menu.own_model", test_amw_own_model},
     {"conformance.app.menu.missing_bar_warning", test_amw_missing_bar_warning},

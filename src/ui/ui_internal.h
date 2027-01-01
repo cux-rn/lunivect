@@ -1611,6 +1611,8 @@ bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
+/* There are some that lnv_ui_update has not looked at yet. */
+bool lnv_ui_has_events_for_app_(const LnvUi *ui);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
@@ -2152,6 +2154,9 @@ LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
 void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
+/* Runs the choices of the native menu that wait in the event queue, but not Copy, Paste and the like: of a window whose queue does not
+ * move on, because it is hidden or minimized or there is no graphics device. */
+void lnv_ui_run_choices_for_app_(LnvUi *ui);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
 
@@ -2188,6 +2193,8 @@ void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
 bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
 LNV_EXTERN_C_BEGIN
 uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
+/* The nodes from `focus` to the root that have commands of their own, as one number: where it is the same, all commands and keys are. */
+uint64_t lnv_ui_command_place_(const LnvUi *ui, LnvNode focus);
 uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
                                              LnvCommand *out_command);
 LNV_EXTERN_C_END

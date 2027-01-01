@@ -2979,6 +2979,8 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
     const LnvWindow *w;
     int64_t timeout = -1;
     int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, now_ns);
+    const int64_t menu_dl = lnv_app_menu_bridge_deadline_(app);
+    if (menu_dl < ui_dl) ui_dl = menu_dl;
     if (app->timer_fn != NULL && app->timer_next_ns < ui_dl) ui_dl = app->timer_next_ns;
     if (ui_dl < INT64_MAX) {
         timeout = ui_dl - now_ns;
@@ -3173,7 +3175,12 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             }
         }
     }
-    lnv_app_menu_bridge_flush_(app);   /* not earlier: a choice in the queue is for the menu it was made in */
+    app->depth--;
+    lnv_app_reap_(app);
+    /* Not earlier: a choice in the queue is for the menu it was made in, and the commands of a window that has just been destroyed are
+     * no choice any more. */
+    app->depth++;
+    lnv_app_menu_bridge_flush_(app);
     app->depth--;
     lnv_app_reap_(app);
     return app->fatal;
@@ -4469,6 +4476,10 @@ LnvWindow *lnv_app_window_main_internal_(LnvWindow *w)
 {
     LnvWindow *m = w->is_floating_aux ? w->owner_window : w;
     return (w->dead || m == NULL || m->dead) ? NULL : m;
+}
+bool lnv_app_window_updates_internal_(const LnvApp *app, const LnvWindow *w)
+{
+    return !app->lost && app->fatal == LNV_OK && lnv_app_ui_owner_has_drawable_(app, w);
 }
 uint32_t *lnv_app_window_menu_bar_seq_internal_(LnvWindow *w) { return &w->menu_bar_seq; }
 uint32_t lnv_app_focused_window_id_internal_(const LnvApp *app) { return app->focused_window_id; }
