@@ -165,22 +165,24 @@ jobs:
           LNV_TEST_HOTKEYS: "1"   # the tests register real global hotkeys only where this is set
           LNV_GOLDEN_KEEP: "1"
           LNV_CORE: ${{ inputs.core }}
-        shell: bash
+        # Not in bash: its runtime gives an administrator's programs the right to open everything, and a test of access rights then fails.
+        shell: pwsh
         run: |
-          without='^$'
-          if [ "$LNV_CORE" = true ]; then
+          $without = @('^$')
+          if ($env:LNV_CORE -eq 'true') {
             # The single file, the benchmarks, the seeds of the fuzzers, the real desktop, the examples, and a few that wait for the clock.
-            without+='|^(amal|bench|fuzz|conformance|example|ai_eval|shared)\.|^media\.(mf|player)$|^platform\.fswatch$|^core\.files_'
-          fi
-          if [ "$LNV_TEST_VK_OPTIONAL" = 1 ]; then
+            $without += '^(amal|bench|fuzz|conformance|example|ai_eval|shared)\.', '^media\.(mf|player)$', '^platform\.fswatch$', '^core\.files_'
+          }
+          if ($env:LNV_TEST_VK_OPTIONAL -eq '1') {
             # T7-WIN-01: no Vulkan driver for Windows on ARM64 that runs without a graphics card. The groups that need one from the start; the
             # others print SKIP themselves.
-            vulkan='golden\.vulkan|^example\.embed_vulkan$'
-            echo "No Vulkan driver on this machine, so these do not run:"
-            ctest --preset ${{ matrix.preset }} -N -R "$vulkan" | grep 'Test *#'
-            without+="|$vulkan"
-          fi
-          ctest --preset ${{ matrix.preset }} --output-on-failure -E "$without"
+            $vulkan = 'golden\.vulkan', '^example\.embed_vulkan$'
+            "No Vulkan driver on this machine, so these do not run:"
+            ctest --preset ${{ matrix.preset }} -N -R ($vulkan -join '|') | Select-String 'Test *#' | ForEach-Object { $_.Line }
+            $without += $vulkan
+          }
+          ctest --preset ${{ matrix.preset }} --output-on-failure -E ($without -join '|')
+          exit $LASTEXITCODE
       # Install, find_package with the static and the shared library, the package, a widget from the package, and pkg-config.
       - name: The SDK package
         if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}

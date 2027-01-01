@@ -5,48 +5,10 @@ on:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  bench:
+  call:
     permissions:
       contents: read
-    runs-on: windows-11-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/windows-arm64
-        with:
-          clang: 'yes'
-      - shell: bash
-        env:
-          LNV_SCALAR: ZGlmZiAtLWdpdCBhL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlIGIvY21ha2UvTHVuaXZlY3RDb21waWxlck9wdGlvbnMuY21ha2UKaW5kZXggMGEwZDExZGY3Li4yM2U3ZjhjMGUgMTAwNjQ0Ci0tLSBhL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlCisrKyBiL2NtYWtlL0x1bml2ZWN0Q29tcGlsZXJPcHRpb25zLmNtYWtlCkBAIC0xMjQsNiArMTI0LDcgQEAgZW5kZnVuY3Rpb24oKQogIyBsbnZfYXBwbHlfZGVmYXVsdHMoPHRhcmdldD4pCiAjICAgQzE3IChubyBleHRlbnNpb25zKSwgQysrMTcgZm9yIEMrKyBzb3VyY2VzLCB3YXJuaW5ncywgaGlkZGVuIHZpc2liaWxpdHksIHNhbml0aXplcnMuCiBmdW5jdGlvbihsbnZfYXBwbHlfZGVmYXVsdHMgdGFyZ2V0KQorICAgIHRhcmdldF9jb21waWxlX2RlZmluaXRpb25zKCR7dGFyZ2V0fSBQUklWQVRFIFdVRkZTX0NPTkZJR19fQVZPSURfQ1BVX0FSQ0gpCiAgICAgc2V0X3RhcmdldF9wcm9wZXJ0aWVzKCR7dGFyZ2V0fSBQUk9QRVJUSUVTCiAgICAgICAgIENfU1RBTkRBUkQgMTcKICAgICAgICAgQ19TVEFOREFSRF9SRVFVSVJFRCBPTgpkaWZmIC0tZ2l0IGEvaW5jbHVkZS9sdW5pdmVjdC9jb25maWcuaCBiL2luY2x1ZGUvbHVuaXZlY3QvY29uZmlnLmgKaW5kZXggNzk3Zjk5MTVlLi5jMGVmMWY1YzEgMTAwNjQ0Ci0tLSBhL2luY2x1ZGUvbHVuaXZlY3QvY29uZmlnLmgKKysrIGIvaW5jbHVkZS9sdW5pdmVjdC9jb25maWcuaApAQCAtNjQsMTAgKzY0LDggQEAKIC8qIC0tLS0gQXJjaGl0ZWN0dXJlIC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSAqLwogI2lmIGRlZmluZWQoX01fWDY0KSB8fCBkZWZpbmVkKF9feDg2XzY0X18pCiAjICBkZWZpbmUgTE5WX0FSQ0hfWDY0IDEKLSMgIGRlZmluZSBMTlZfSEFTX1NTRTIgMQogI2VsaWYgZGVmaW5lZChfTV9BUk02NCkgfHwgZGVmaW5lZChfX2FhcmNoNjRfXykKICMgIGRlZmluZSBMTlZfQVJDSF9BUk02NCAxCi0jICBkZWZpbmUgTE5WX0hBU19ORU9OIDEKICNlbGlmIGRlZmluZWQoX01fSVg4NikgfHwgZGVmaW5lZChfX2kzODZfXykKICMgIGRlZmluZSBMTlZfQVJDSF9YODYgMQogI2VsaWYgZGVmaW5lZChfTV9BUk0pIHx8IGRlZmluZWQoX19hcm1fXykKZGlmZiAtLWdpdCBhL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYyBiL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYwppbmRleCAxYWM2OWQ1NTQuLjVjZmM1NTllNCAxMDA2NDQKLS0tIGEvc3JjL2F1ZGlvL3Jlc2FtcGxlcl9zcGVleC5jCisrKyBiL3NyYy9hdWRpby9yZXNhbXBsZXJfc3BlZXguYwpAQCAtMTUyLDEwICsxNTIsMTAgQEAgc3RhdGljIHZvaWQgbG52X3NweF9mcmVlX2hvb2tfKHZvaWQgKnB0cikKICNkZWZpbmUgc3BlZXhfd2FybmluZ19pbnQocywgdikgICAoKHZvaWQpKHMpLCAodm9pZCkodikpCiAKICNkZWZpbmUgRkxPQVRJTkdfUE9JTlQKLSNpZiBkZWZpbmVkKExOVl9BUkNIX1g2NCkgfHwgZGVmaW5lZChfX1NTRTJfXykKKyNpZiAwCiAjICBkZWZpbmUgVVNFX1NTRQogIyAgZGVmaW5lIFVTRV9TU0UyCi0jZWxpZiAoZGVmaW5lZChMTlZfQVJDSF9BUk02NCkgfHwgZGVmaW5lZChfX0FSTV9ORU9OKSkgJiYgIWRlZmluZWQoTE5WX0NPTVBJTEVSX01TVkMpCisjZWxpZiAwCiAjICBkZWZpbmUgVVNFX05FT04KICAgIC8qIFVwc3RyZWFtIHJlc2FtcGxlX25lb24uaCB1c2VzIEdOVSBgYXNtICguLi4pYCB3aGljaCBpcyBkaXNhYmxlZCB1bmRlciBzdHJpY3QgLXN0ZD1jMTcsIGFuZCBpbiBjbGFuZy1jbC4gKi8KICMgIGRlZmluZSBhc20gX19hc21fXwo=
-        run: |
-          cat > $RUNNER_TEMP/pic.ps1 <<'END'
-          Add-Type -AssemblyName System.Drawing
-          $n = 1024; $b = [System.Drawing.Bitmap]::new($n, $n, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-          $d = $b.LockBits([System.Drawing.Rectangle]::new(0, 0, $n, $n), 'WriteOnly', $b.PixelFormat)
-          $p = [byte[]]::new($n * $n * 4); $r = [System.Random]::new(1)
-          for ($y = 0; $y -lt $n; $y++) { for ($x = 0; $x -lt $n; $x++) { $i = ($y * $n + $x) * 4; $v = $r.Next(24)
-            $p[$i] = ($x -shr 2) -band 255 -bxor $v; $p[$i + 1] = (($y + $v) -shr 2) -band 255; $p[$i + 2] = (($x + $y) -shr 3) -band 255 -bxor $v; $p[$i + 3] = 255 } }
-          [System.Runtime.InteropServices.Marshal]::Copy($p, 0, $d.Scan0, $p.Length); $b.UnlockBits($d)
-          $b.Save("$pwd/photo.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          $b.Save("$pwd/photo.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
-          END
-          pwsh -File $RUNNER_TEMP/pic.ps1; ls -l photo.*
-          pics="photo.jpg photo.png tests/golden/ref/d3d11/gallery_color_100.png"
-          build() {   # <name> <cmake arguments>
-            n=$1; shift
-            cmake --preset win-msvc-release -B out/$n "$@" > $n.log 2>&1 || { tail -30 $n.log; return; }
-            cmake --build out/$n --target bench-vector >> $n.log 2>&1 || { grep -a 'error' $n.log | head -10; return; }
-          }
-          build msvc
-          build clang "-DCMAKE_C_COMPILER=$LNV_CLANG_CL" "-DCMAKE_CXX_COMPILER=$LNV_CLANG_CL"
-          build clang-gnuc "-DCMAKE_C_COMPILER=$LNV_CLANG_CL" "-DCMAKE_CXX_COMPILER=$LNV_CLANG_CL" "-DCMAKE_C_FLAGS=-fgnuc-version=4.2.1 /DWIN32 /D_WINDOWS"
-          echo "$LNV_SCALAR" | base64 -d | git apply -
-          build msvc-scalar
-          for round in 1 2; do
-            for n in msvc msvc-scalar clang clang-gnuc; do
-              echo "==== $n, round $round"
-              out/$n/benchmarks/bench-vector.exe --ms 450 $pics || true
-            done
-          done
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      builds: win-msvc-release
+      some: 'lnv_a11y_win32_tests a11y.win32.'
