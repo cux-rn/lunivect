@@ -89,3 +89,30 @@ premultiply           419.37 us for 512 x 512
 decode photo.jpg                   6.865 ms
 decode photo.png                  15.056 ms
 decode gallery_color_100.png       0.776 ms
+
+With the picture made 256 large, commit c3e84b5e3, https://github.com/cux-rn/lunivect/actions/runs/53187864247 (a JPEG photo, a PNG photo, a PNG of a user interface)
+
+msvc, round 1          the same, in the provider     10.410 ms, and made 256 large   13.047 ms
+msvc, round 1          the same, in the provider     17.950 ms, and made 256 large   19.925 ms
+msvc, round 1          the same, in the provider      1.127 ms, and made 256 large    2.362 ms
+msvc-scalar, round 1   the same, in the provider     10.375 ms, and made 256 large   12.474 ms
+msvc-scalar, round 1   the same, in the provider     17.957 ms, and made 256 large   20.028 ms
+msvc-scalar, round 1   the same, in the provider      1.107 ms, and made 256 large    2.349 ms
+clang, round 1         the same, in the provider      7.508 ms, and made 256 large    9.321 ms
+clang, round 1         the same, in the provider     16.942 ms, and made 256 large   18.424 ms
+clang, round 1         the same, in the provider      0.931 ms, and made 256 large    2.042 ms
+clang-gnuc, round 1    the same, in the provider      7.621 ms, and made 256 large    9.586 ms
+clang-gnuc, round 1    the same, in the provider     15.751 ms, and made 256 large   17.524 ms
+clang-gnuc, round 1    the same, in the provider      0.671 ms, and made 256 large    1.785 ms
+msvc, round 2          the same, in the provider     11.109 ms, and made 256 large   12.757 ms
+msvc, round 2          the same, in the provider     22.742 ms, and made 256 large   20.587 ms
+msvc, round 2          the same, in the provider      1.088 ms, and made 256 large    2.336 ms
+msvc-scalar, round 2   the same, in the provider     10.395 ms, and made 256 large   12.589 ms
+msvc-scalar, round 2   the same, in the provider     17.738 ms, and made 256 large   19.730 ms
+msvc-scalar, round 2   the same, in the provider      1.118 ms, and made 256 large    2.382 ms
+clang, round 2         the same, in the provider      7.561 ms, and made 256 large    9.292 ms
+clang, round 2         the same, in the provider     17.223 ms, and made 256 large   18.827 ms
+clang, round 2         the same, in the provider      0.919 ms, and made 256 large    2.027 ms
+clang-gnuc, round 2    the same, in the provider      7.585 ms, and made 256 large    9.515 ms
+clang-gnuc, round 2    the same, in the provider     15.816 ms, and made 256 large   17.621 ms
+clang-gnuc, round 2    the same, in the provider      0.643 ms, and made 256 large    1.835 ms
