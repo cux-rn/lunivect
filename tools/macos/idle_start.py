@@ -83,19 +83,17 @@ def starts(program, count):
     return cold, warm
 
 
-def idle(args, seconds, settle=10.0):
-    """What `args` does in `seconds`, once it has settled."""
+def idle(args, seconds, ends, settle=10.0):
+    """What `args` does in `seconds`, once it has settled. `ends`: it ends by itself a little later, and then says how many frames it has drawn."""
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         time.sleep(settle)
         before = usage(process.pid)
         time.sleep(seconds)
         after = usage(process.pid)
-        try:
-            out, _ = process.communicate(timeout=8.0)        # hello-quad ends by itself and says how many frames it has drawn
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            out, _ = process.communicate(timeout=20.0)
+        if not ends:
+            process.kill()
+        out, _ = process.communicate(timeout=30.0)
     finally:
         if process.poll() is None:
             process.kill()
@@ -117,7 +115,7 @@ def main(argv=None):
         cold, warm = starts(program, a.starts)
         report[name] = {"cold_ms": spread(cold), "warm_ms": spread(warm), "cold_runs": cold, "warm_runs": warm}
         args = [str(program)] + (["--on-demand", "--seconds", "%g" % (a.idle + 14.0)] if name == "hello-quad" else [])
-        report[name]["idle"] = idle(args, a.idle)
+        report[name]["idle"] = idle(args, a.idle, ends=name == "hello-quad")
         for kind in ("cold", "warm"):
             s = report[name][kind + "_ms"]
             print("%-10s %s start to the end of one frame: median %7.1f ms, %.1f to %.1f, the middle half within %s %%" % (
