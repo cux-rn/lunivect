@@ -175,10 +175,12 @@ static void test_types_ranking_wildcards_and_decode(void)
         const uint8_t latin1[] = {'c', 'a', 'f', 0xE9u, 0x00u, 'X'};
         const uint8_t bad_utf8[] = {'a', 0xFFu, 'b', 0x00u, 'c'};
         LNV_CHECK_OK(lnv_unix_decode_text_(&tr.iface, LNV_UNIX_TYPE_TEXT_LATIN1_, latin1, sizeof(latin1), &out, &len, &cap));
+        LNV_CHECK(cap > len && out[len] == 0u); /* the events of a drop take it as a C string */
         LNV_CHECK(out != NULL && len == 5u && memcmp(out, "caf\xC3\xA9", 5u) == 0);
         lnv_free(&tr.iface, out, cap, 1u);
 
         LNV_CHECK_OK(lnv_unix_decode_text_(&tr.iface, LNV_UNIX_TYPE_TEXT_UTF8_, bad_utf8, sizeof(bad_utf8), &out, &len, &cap));
+        LNV_CHECK(cap > len && out[len] == 0u);
         LNV_CHECK(out != NULL && len == 5u && memcmp(out, "a\xEF\xBF\xBD" "b", 5u) == 0);
         lnv_free(&tr.iface, out, cap, 1u);
     }

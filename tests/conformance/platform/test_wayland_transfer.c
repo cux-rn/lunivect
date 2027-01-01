@@ -3538,7 +3538,15 @@ static void twl_run_one_compositor_mode_(TWlDndMode mode)
         memset(&cmd, 0, sizeof(cmd));
         cmd.kind = TWL_CMD_DND_ENTER; cmd.dnd_source_idx = src_idx; cmd.x = 30; cmd.y = 40; cmd.actions = 1u; cmd.action = 1u;
         twl_srv_exec_(&srv, cmd);
-        twl_pump_ms_(p, 40u);
+        end = lnv_time_now_ns() + 40LL * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end) {
+            LnvEvent ev;
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type == LNV_EVENT_DROP_BEGIN) n_begin++;
+                else if (ev.type == LNV_EVENT_DROP_POSITION) n_pos++;
+            }
+            lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        }
         cmd.kind = TWL_CMD_DND_DROP;
         twl_srv_exec_(&srv, cmd);
         end = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
