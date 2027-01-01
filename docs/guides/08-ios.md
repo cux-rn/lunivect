@@ -174,7 +174,7 @@ static void on_file_dialog(LnvPlatform *platform, const LnvEvent *event, LnvStrB
 - **关闭时才真的写进用户的文件**，一次写完。中间出错、磁盘满了（`LNV_ERR_NO_SPACE`），旧的文件原样还在。
 - **iCloud 上还没下载的**：在界面线程打开返回 `LNV_ERR_BUSY` 并开始下载；在自己的线程里打开会等到下载完。
 - 同时只能有一个对话框，第二个返回 `LNV_ERR_BUSY`；选文件夹返回 `LNV_ERR_UNSUPPORTED`。
-- Android 上还没有：`lnv_platform_show_file_dialog` 返回 `LNV_ERR_UNSUPPORTED`，别的程序给的 `content:` 地址也打不开。
+- Android 上是同一套函数，区别见 [10.5](10-android-app.md)。
 
 ## 8.9 方向、全屏、震动、不许熄屏
 

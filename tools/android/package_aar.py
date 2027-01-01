@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Package Lunivect Android Prefab v2 AAR (arm64-v8a + x86_64; RFC-0025 §10.1 item 6).
 
+    cmake --preset android-package-arm64 && cmake --build --preset android-package-arm64
+    cmake --preset android-package-x86_64 && cmake --build --preset android-package-x86_64
+    python tools/android/package_aar.py --arm64 build/android-package-arm64 --x86-64 build/android-package-x86_64 --out dist/lunivect.aar
+
 Produces a deterministic Prefab v2 `.aar` archive containing:
   - AndroidManifest.xml (package org.lunivect.sdk, no <activity> declaration)
   - R.txt
+  - proguard.txt (what R8 may not take out or rename in a program that uses this)
   - classes.jar (compiled GameActivity, GameTextInput*, and org.lunivect.*; bytecode <= Java 11)
   - jni/arm64-v8a/liblunivect.so, jni/x86_64/liblunivect.so
   - prefab/prefab.json,
@@ -76,6 +81,17 @@ def _android_manifest(package: str) -> bytes:
         "</manifest>\n"
     )
     return xml.encode("utf-8")
+
+
+# Native code finds these by their names, which R8 does not see: without the rules a program that is made smaller is silent on headphones, on
+# the lock screen and for a screen reader, or does not start.
+CONSUMER_RULES = (
+    "-keep class org.lunivect.** { *; }\n"
+    "-keep class com.google.androidgamesdk.** { *; }\n"
+    "-keep class androidx.core.graphics.Insets { *; }\n"
+    "-keep class androidx.core.view.WindowInsetsCompat$Type { *; }\n"
+    "-dontwarn com.google.androidgamesdk.**\n"
+)
 
 
 def _json_bytes(obj: object) -> bytes:
@@ -433,6 +449,7 @@ def build_aar(
     with zipfile.ZipFile(out_aar, "w") as zf:
         zf.writestr(_zip_info("AndroidManifest.xml"), _android_manifest(package))
         zf.writestr(_zip_info("R.txt"), b"")
+        zf.writestr(_zip_info("proguard.txt"), CONSUMER_RULES.encode("utf-8"))
         zf.writestr(_zip_info("classes.jar"), classes_jar_bytes)
         zf.writestr(_zip_info("THIRD_PARTY_NOTICES.txt"), notices_bytes)
         zf.writestr(_zip_info("META-INF/THIRD_PARTY_NOTICES.txt"), notices_bytes)
@@ -481,12 +498,30 @@ def build_aar(
         raise ValueError("generated AAR failed 16 KB check: " + "; ".join(aar_errs))
 
 
+def project_version(repo_root: pathlib.Path) -> str:
+    found = re.search(r"project\(\s*[Ll]univect\s+VERSION\s+([0-9.]+)", (repo_root / "CMakeLists.txt").read_text(encoding="utf-8"))
+    if not found:
+        raise ValueError("CMakeLists.txt tells no version")
+    return found.group(1)
+
+
+def of_build(folder: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    """The shared library, the entry and the AGDK in a build folder of one of the presets android-package-*."""
+    out = (folder / "liblunivect.so", folder / "src/platform/liblunivect_android_entry.a", folder / "third_party/liblnv_agdk.a")
+    for path in out:
+        if not path.is_file():
+            raise FileNotFoundError(f"{path} is not there: build the presets android-package-arm64 and android-package-x86_64 first")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build deterministic Lunivect Prefab v2 AAR.")
-    ap.add_argument("--arm64-so", required=True, type=pathlib.Path)
-    ap.add_argument("--x86-64-so", required=True, type=pathlib.Path)
-    ap.add_argument("--arm64-entry-a", required=True, type=pathlib.Path)
-    ap.add_argument("--x86-64-entry-a", required=True, type=pathlib.Path)
+    ap.add_argument("--arm64", type=pathlib.Path, help="build folder of the preset android-package-arm64")
+    ap.add_argument("--x86-64", type=pathlib.Path, help="build folder of the preset android-package-x86_64")
+    ap.add_argument("--arm64-so", type=pathlib.Path)
+    ap.add_argument("--x86-64-so", type=pathlib.Path)
+    ap.add_argument("--arm64-entry-a", type=pathlib.Path)
+    ap.add_argument("--x86-64-entry-a", type=pathlib.Path)
     ap.add_argument("--arm64-agdk-a", type=pathlib.Path)
     ap.add_argument("--x86-64-agdk-a", type=pathlib.Path)
     ap.add_argument("--llvm-ar", type=pathlib.Path)
@@ -498,12 +533,18 @@ def main() -> int:
     ap.add_argument("--javac", type=pathlib.Path)
     ap.add_argument("--java-classpath", action="append", default=[])
     ap.add_argument("--classes-jar", type=pathlib.Path)
-    ap.add_argument("--version", default="1.0.0")
+    ap.add_argument("--version", help="the version in CMakeLists.txt if it is not said")
     ap.add_argument("--api", default=26, type=int)
     ap.add_argument("--ndk", default=30, type=int)
     ap.add_argument("--package", default="org.lunivect.sdk")
     ap.add_argument("--out", required=True, type=pathlib.Path)
     args = ap.parse_args()
+    if args.arm64 is not None:
+        args.arm64_so, args.arm64_entry_a, args.arm64_agdk_a = of_build(args.arm64)
+    if args.x86_64 is not None:
+        args.x86_64_so, args.x86_64_entry_a, args.x86_64_agdk_a = of_build(args.x86_64)
+    if None in (args.arm64_so, args.x86_64_so, args.arm64_entry_a, args.x86_64_entry_a):
+        ap.error("--arm64 and --x86-64 are needed")
 
     include_dir = args.include_dir or (args.repo_root / "include")
     notices = args.notices or (args.repo_root / "THIRD_PARTY_NOTICES.txt")
@@ -542,7 +583,7 @@ def main() -> int:
         include_dir=include_dir,
         notices_path=notices,
         out_aar=args.out,
-        version=args.version,
+        version=args.version or project_version(args.repo_root),
         api_level=args.api,
         ndk_major=args.ndk,
         package=args.package,

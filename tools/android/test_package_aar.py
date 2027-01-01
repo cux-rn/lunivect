@@ -3,6 +3,7 @@
 import io
 import json
 import pathlib
+import re
 import struct
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import check_16k_alignment as chk  # noqa: E402
 import package_aar as pkg  # noqa: E402
 
 REQUIRED_CLASSES = (
+    "org/lunivect/app/LnvAccessibility.class",
     "com/google/androidgamesdk/GameActivity.class",
     "com/google/androidgamesdk/gametextinput/GameTextInput.class",
     "com/google/androidgamesdk/gametextinput/InputConnection.class",
@@ -99,6 +101,7 @@ class PackageAarTest(unittest.TestCase):
                 for req in (
                     "AndroidManifest.xml",
                     "R.txt",
+                    "proguard.txt",
                     "classes.jar",
                     "THIRD_PARTY_NOTICES.txt",
                     "META-INF/THIRD_PARTY_NOTICES.txt",
@@ -123,6 +126,12 @@ class PackageAarTest(unittest.TestCase):
                 root_el = ET.fromstring(manifest_xml)
                 self.assertEqual(root_el.attrib.get("package"), "org.lunivect.sdk")
                 self.assertEqual(list(root_el.iter("activity")), [])
+
+                rules = zf.read("proguard.txt").decode("utf-8")
+                for cls in REQUIRED_CLASSES:       # native code asks for them by name: R8 cannot see that
+                    package = cls.rsplit("/", 1)[0].replace("/", ".")
+                    kept = re.findall(r"^-keep class ([\w.]+)\.\*\* \{ \*; \}$", rules, re.M)
+                    self.assertTrue(any((package + ".").startswith(k + ".") for k in kept), cls)
 
                 pj = json.loads(zf.read("prefab/prefab.json"))
                 self.assertEqual(pj["schema_version"], 2)
@@ -185,6 +194,17 @@ class PackageAarTest(unittest.TestCase):
                     out_aar=root / "bad.aar",
                 )
 
+    def test_what_a_build_folder_has(self) -> None:
+        self.assertRegex(pkg.project_version(pkg.REPO_ROOT), r"^\d+\.\d+\.\d+$")
+        with tempfile.TemporaryDirectory() as td:
+            folder = pathlib.Path(td)
+            with self.assertRaisesRegex(FileNotFoundError, "android-package-arm64"):
+                pkg.of_build(folder)
+            for name in ("liblunivect.so", "src/platform/liblunivect_android_entry.a", "third_party/liblnv_agdk.a"):
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(b"x")
+            self.assertEqual([p.name for p in pkg.of_build(folder)], ["liblunivect.so", "liblunivect_android_entry.a", "liblnv_agdk.a"])
+
     def test_rejects_java_12_bytecode(self) -> None:
         with self.assertRaises(ValueError):
             pkg.check_class_bytes(make_fake_class(56), "TooNew.class")
@@ -199,6 +219,7 @@ class PackageAarTest(unittest.TestCase):
             "Listener.java",
             "Settings.java",
             "State.java",
+            "LnvAccessibility.java",
             "LnvAudioFocus.java",
             "LnvBackHelper.java",
             "LnvClipProvider.java",
@@ -207,6 +228,30 @@ class PackageAarTest(unittest.TestCase):
             "LnvSystem.java",
         ):
             self.assertIn(expected, names)
+
+    def test_what_native_code_asks_for_is_there(self) -> None:
+        """A class that the libraries look for by its name, and that is not in the AAR, only shows when that part does nothing."""
+        there = {p.relative_to(pkg.REPO_ROOT / "src/platform/android/java").as_posix()[:-5].replace("/", ".")
+                 for p in pkg.default_java_sources(pkg.REPO_ROOT) if "src/platform/android/java" in p.as_posix()}
+        asked = set()
+        for part in ("app", "audio", "core", "media", "platform"):
+            for source in (pkg.REPO_ROOT / "src" / part).glob("*.[ch]"):
+                asked |= set(re.findall(r'"(org\.lunivect\.\w+\.Lnv\w+)"', source.read_text(encoding="utf-8")))
+        self.assertGreaterEqual(len(asked), 4)
+        self.assertEqual(asked - there, set())
+        self.assertEqual({c.replace(".", "/") + ".class" for c in there} - set(REQUIRED_CLASSES), set())
+
+    def test_r8_leaves_what_native_code_asks_for(self) -> None:
+        """GameActivity stops the program if R8 has given the Insets of AndroidX another name: only a program with minifyEnabled shows it."""
+        named = set()
+        for folder in ("third_party/agdk", "src/app", "src/audio", "src/core", "src/media", "src/platform"):
+            for source in (pkg.REPO_ROOT / folder).rglob("*.c*"):
+                text = source.read_text(encoding="utf-8")
+                named |= {n.replace("/", ".") for n in re.findall(r"\b((?:androidx|com/google|org/lunivect)/[\w/$]+)[;\"]", text)}
+        self.assertIn("androidx.core.graphics.Insets", named)
+        kept = re.findall(r"^-keep class (\S+) \{ \*; \}$", pkg.CONSUMER_RULES, re.M)
+        for name in sorted(named):
+            self.assertTrue(any(name == k or (k.endswith(".**") and name.startswith(k[:-2])) for k in kept), name)
 
     def test_nothing_typed_is_logged(self) -> None:
         """KI-2287: InputConnection logs the whole text with every edit."""
@@ -223,6 +268,30 @@ class PackageAarTest(unittest.TestCase):
                 self.assertNotRegex(b, r"\bLog\.[dv]\(", was.name)
                 logged += a.count("Log.d(")
             self.assertGreater(logged, 20)
+
+
+class GuideTest(unittest.TestCase):
+    def test_the_guide_shows_the_examples(self) -> None:
+        """What docs/guides/10-android-app.md shows is in examples/android-app, where it is compiled."""
+        def flat(text: str) -> str:
+            return " ".join(text.split())
+
+        guide = (pkg.REPO_ROOT / "docs/guides/10-android-app.md").read_text(encoding="utf-8")
+        folder = pkg.REPO_ROOT / "examples/android-app"
+        there = {p.relative_to(folder).as_posix(): p.read_text(encoding="utf-8") for p in folder.rglob("*")
+                 if p.suffix in (".c", ".java", ".gradle", ".properties", ".xml", ".txt") and "build" not in p.relative_to(folder).parts[:-1]
+                 and ".cxx" not in p.parts}
+        there["the AAR"] = pkg._android_manifest("x").decode("utf-8")
+        blocks = re.findall(r"^ *```(c|java|groovy|properties|xml|cmake)\n(.*?)^ *```$", guide, re.M | re.S)
+        self.assertGreater(len(blocks), 15)
+        for language, code in blocks:
+            self.assertTrue(any(flat(code) in flat(text) for text in there.values()), f"{language}: {code[:120]}")
+        for whole in ("settings.gradle", "build.gradle", "gradle.properties", "hello/build.gradle", "hello/src/main/AndroidManifest.xml",
+                      "hello/src/main/cpp/CMakeLists.txt", "hello/src/main/res/values/themes.xml"):
+            self.assertIn(there[whole].rstrip(), guide, whole)
+        main = there["hello/src/main/cpp/main.c"]
+        self.assertIn(main[main.index("#include"):].rstrip(), guide)
+        self.assertIn(pkg.CONSUMER_RULES, guide)
 
 
 if __name__ == "__main__":

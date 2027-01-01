@@ -128,6 +128,17 @@ if(TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Image AND N
     endif()
 endif()
 
+# android-app: a Gradle project of its own that uses the AAR (docs/guides/10-android-app.md). Here its C code is only compiled.
+if(ANDROID AND TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Media)
+    add_library(lnv_android_app_examples OBJECT)
+    foreach(program hello player permission)
+        set_property(SOURCE android-app/${program}/src/main/cpp/main.c APPEND PROPERTY COMPILE_DEFINITIONS "lnv_android_main=lnv_android_main_${program}")
+        target_sources(lnv_android_app_examples PRIVATE android-app/${program}/src/main/cpp/main.c)
+    endforeach()
+    target_link_libraries(lnv_android_app_examples PRIVATE Lunivect::App Lunivect::UI Lunivect::Media)
+    lnv_apply_defaults(lnv_android_app_examples)
+endif()
+
 # custom-widget: LogView, a widget of an application for ten million lines, used in a layout, with its test.
 if(TARGET Lunivect::Layout)
     add_executable(custom-widget custom-widget/log_view_test.c custom-widget/log_view.c custom-widget/log_view.h

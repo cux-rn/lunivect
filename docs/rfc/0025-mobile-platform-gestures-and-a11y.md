@@ -1129,9 +1129,10 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
      - 对 APK 内未压缩 `.so` 额外检查其在 zip 内的文件偏移满足 `offset % 16384 == 0`；
      - 接入 `.github/workflows/ci.yml` 与 `tools/release/check_release.py` 硬门禁；
    - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`AndroidManifest.xml` 包名 `org.lunivect.sdk`、Prefab 包名 `lunivect`，未来发布 Maven 时沿用同一套坐标；不含 `<activity>` 声明）：
-     - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.LnvBackHelper`；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
+     - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.*` 的全部类；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
      - Prefab 模块一 `lunivect`：`jni/{arm64-v8a,x86_64}/liblunivect.so`（`static: false`、`stl: "none"`）+ 公开头文件。
      - Prefab 模块二 `lunivect_android_entry`：`libs/android.{arm64-v8a,x86_64}/liblunivect_android_entry.a`（`static: true`，`stl: "c++_static"`，含 `backend_android_entry.c` 与锁定版 `lnv_agdk`），在 `LNV_ANDROID_DEFAULT_ENTRY=ON` 时导出 `GameActivity_onCreate`，在 `ON`/`OFF` 下均提供 `lnv_android_entry_default_agdk_ops()`，并经 `LnvAndroidAgdkOps` / `lnv_platform_android_entry_start` / `lnv_platform_android_attach_activity_ex`（`@stability experimental`，Claude 2026-12-21 确认）桥接 `liblunivect.so`。消费方必须使用 **`ANDROID_STL=c++_static`**，1.0 不支持 `c++_shared` 消费方。
+     - `proguard.txt`（2027-01-01）：上面的 Java 类和 `GameActivity` 按名字找的两个 AndroidX 类不许删、不许改名，消费方的 R8 自动照着做（KI-2298）。用法和三个完整的程序见 `docs/guides/10-android-app.md`、`examples/android-app`。
 
 ### 10.2 iOS：UIKit / Metal / ProMotion 120 Hz / `PrivacyInfo.xcprivacy` / `XCFramework`
 
