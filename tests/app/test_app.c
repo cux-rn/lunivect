@@ -18,6 +18,7 @@
 #include "../platform/drop_in.h"
 #include "../platform/platform_internal.h"
 #include "../ui/ui_date_style.h"
+#include "../gpu/test_backend.h"
 
 #if defined(LNV_TEST_APP_SDL3)
 #  include <SDL3/SDL.h>
@@ -7137,6 +7138,224 @@ static void test_app_single_instance_bad_theme_options_releases(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-377: non-BUSY, non-DEVICE_LOST acquire failures back off 16 ms -> 1 s, log the same error only
+ * while the interval grows, and reset immediately on success, resize, re-show, or recovery. */
+typedef struct AcquireBackoffFx_ {
+    TestBackend tb;
+    LnvPlatformBackendIface be;
+    const LnvPlatformBackendIface *real;
+    LnvResult fail_err;
+    uint32_t wins;
+    uint32_t attempts;
+    uint32_t frames;
+    uint32_t err_logs;
+    int64_t t0_ns;
+    int64_t max_wait_ns;
+    int64_t run_limit_ns;
+} AcquireBackoffFx_;
+
+static AcquireBackoffFx_ g_ki377_;
+
+static void ki377_log_(void *user, const LnvLogRecord *rec)
+{
+    AcquireBackoffFx_ *f = (AcquireBackoffFx_ *)user;
+    if (rec->level >= LNV_LOG_ERROR && rec->message != NULL &&
+        strstr(rec->message, "acquire") != NULL) {
+        f->err_logs++;
+    }
+}
+
+static LnvResult ki377_window_create_(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
+{
+    LnvPlatformWindowDesc d = *desc;
+    d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    d.host_surface.window = (void *)(uintptr_t)(0x7701u + g_ki377_.wins++);
+    d.host_scale = 1.0f;
+    d.min_width = d.min_height = 0;
+    d.parent = NULL;
+    d.flags &= LNV_PLATFORM_WINDOW_HIDDEN | LNV_PLATFORM_WINDOW_RESIZABLE;
+    return g_ki377_.real->window_create(p, w, &d);
+}
+
+static LnvResult ki377_create_platform_(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out)
+{
+    LnvPlatformDesc d = *desc;
+    LnvResult r;
+    d.backend = LNV_PLATFORM_BACKEND_HOST;
+    r = lnv_platform_create(ctx, &d, out);
+    if (r != LNV_OK) return r;
+    g_ki377_.real = (*out)->be;
+    g_ki377_.be = *g_ki377_.real;
+    g_ki377_.be.window_create = ki377_window_create_;
+    (*out)->be = &g_ki377_.be;
+    return LNV_OK;
+}
+
+static LnvResult ki377_create_device_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out)
+{
+    LNV_UNUSED(desc);
+    return lnv_gpu_device_create_custom(ctx, NULL, &g_ki377_.tb.iface, &g_ki377_.tb, out);
+}
+
+static LnvResult ki377_acquire_(LnvGpuSwapchain *sc, LnvGpuTexture *out_tex)
+{
+    g_ki377_.attempts++;
+    if (g_ki377_.fail_err != LNV_OK) return g_ki377_.fail_err;
+    return lnv_gpu_swapchain_acquire(sc, out_tex);
+}
+
+static void ki377_on_wait_(int64_t timeout_ns)
+{
+    if (timeout_ns > g_ki377_.max_wait_ns) g_ki377_.max_wait_ns = timeout_ns;
+}
+
+static bool ki377_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(app);
+    LNV_UNUSED(fr);
+    g_ki377_.frames++;
+    return false;
+}
+
+static void ki377_timer_(LnvApp *app, int64_t now_ns, void *user)
+{
+    LNV_UNUSED(user);
+    if (now_ns - g_ki377_.t0_ns >= g_ki377_.run_limit_ns || g_ki377_.attempts > 200u) {
+        lnv_app_quit(app);
+    }
+}
+
+static void test_app_acquire_backoff(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvLogSink sink = lnv_log_sink_init();
+    LnvContext *ctx = NULL;
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvApp *app = NULL;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvAppPresentHooksForTest_ hooks;
+    LnvEvent ev;
+    uint32_t before_attempts, before_frames, before_logs;
+    uint32_t wid;
+
+    memset(&g_ki377_, 0, sizeof(g_ki377_));
+    memset(&hooks, 0, sizeof(hooks));
+    tb_init(&g_ki377_.tb, false);
+#if defined(__APPLE__)
+    g_ki377_.tb.caps.shader_format = LNV_GPU_SHADER_MSL;
+#endif
+    sink.write = ki377_log_;
+    sink.user = &g_ki377_;
+    sink.min_level = LNV_LOG_WARN;
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    hooks.create_platform = ki377_create_platform_;
+    hooks.create_device = ki377_create_device_;
+    hooks.acquire_swapchain = ki377_acquire_;
+    hooks.on_wait_event = ki377_on_wait_;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+
+    ad.app_name = "ki377 backoff";
+    ad.callbacks.frame = ki377_frame_;
+    LNV_REQUIRE(lnv_app_create(ctx, &ad, &app) == LNV_OK);
+
+    wd.title = "ki377";
+    wd.width = 160;
+    wd.height = 120;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &w) == LNV_OK);
+    wid = lnv_platform_window_id(lnv_window_platform(w));
+
+    /* Baseline healthy frame creates swapchain and draws once. */
+    LNV_CHECK_OK(lnv_app_poll(app, NULL));
+    LNV_CHECK_EQ_U64(g_ki377_.attempts, 1u);
+    LNV_CHECK_EQ_U64(g_ki377_.frames, 1u);
+    LNV_CHECK_EQ_U64(g_ki377_.err_logs, 0u);
+
+    /* 1. Continuous acquire failure over ~2.2 s: 16->32->64->128->256->512->1000->1000 ms
+     *    => ~7-9 retries in 2.2 s (not a CPU spin), same error logged at most 7 times (only while growing). */
+    g_ki377_.attempts = 0u;
+    g_ki377_.err_logs = 0u;
+    g_ki377_.max_wait_ns = 0;
+    g_ki377_.fail_err = LNV_ERR_OUT_OF_MEMORY;
+    g_ki377_.run_limit_ns = 2200 * LNV_NS_PER_MS;
+    g_ki377_.t0_ns = lnv_time_now_ns();
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_set_timer(app, 250 * LNV_NS_PER_MS, ki377_timer_, NULL));
+    LNV_CHECK_OK(lnv_app_run(app));
+    LNV_CHECK_OK(lnv_app_set_timer(app, 0, NULL, NULL));
+
+    printf("  ki377 2.2s: attempts=%u logs=%u max_wait=%.1fms\n",
+           (unsigned)g_ki377_.attempts, (unsigned)g_ki377_.err_logs,
+           (double)g_ki377_.max_wait_ns / 1e6);
+    LNV_CHECK(g_ki377_.attempts >= 6u && g_ki377_.attempts <= 11u);
+    LNV_CHECK(g_ki377_.err_logs >= 6u && g_ki377_.err_logs <= 7u);
+    LNV_CHECK(g_ki377_.attempts > g_ki377_.err_logs || g_ki377_.attempts <= 7u);
+    LNV_CHECK(g_ki377_.max_wait_ns >= 150 * LNV_NS_PER_MS);
+
+    /* Calling request_frame while in 1 s backoff must not bypass the backoff. */
+    before_attempts = g_ki377_.attempts;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(app, NULL));
+    LNV_CHECK_EQ_U64(g_ki377_.attempts, before_attempts);
+
+    /* 2. Window resize resets backoff and retries immediately in the next poll. */
+    g_ki377_.fail_err = LNV_OK;
+    before_attempts = g_ki377_.attempts;
+    before_frames = g_ki377_.frames;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_RESIZED;
+    ev.window_id = wid;
+    ev.u.window.width = 200;
+    ev.u.window.height = 140;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(app), &ev));
+    LNV_CHECK_OK(lnv_app_poll(app, NULL));
+    LNV_CHECK_EQ_U64(g_ki377_.attempts, before_attempts + 1u);
+    LNV_CHECK_EQ_U64(g_ki377_.frames, before_frames + 1u);
+
+    /* 3. After success, backoff starts fresh at 16 ms; re-show also resets immediately. */
+    g_ki377_.fail_err = LNV_ERR_OUT_OF_MEMORY;
+    before_logs = g_ki377_.err_logs;
+    lnv_window_request_frame(w);
+    LNV_CHECK_OK(lnv_app_poll(app, NULL));
+    LNV_CHECK_EQ_U64(g_ki377_.err_logs, before_logs + 1u);
+    before_attempts = g_ki377_.attempts;
+    LNV_CHECK_OK(lnv_app_poll(app, NULL)); /* still inside 16 ms window */
+    LNV_CHECK_EQ_U64(g_ki377_.attempts, before_attempts);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_SHOWN;
+    ev.window_id = wid;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(app), &ev));
+    g_ki377_.fail_err = LNV_ERR_IO; /* different error code also logs */
+    before_logs = g_ki377_.err_logs;
+    LNV_CHECK_OK(lnv_app_poll(app, NULL));
+    LNV_CHECK_EQ_U64(g_ki377_.attempts, before_attempts + 1u);
+    LNV_CHECK_EQ_U64(g_ki377_.err_logs, before_logs + 1u);
+
+    /* 4. Device loss recovery resets an active backoff immediately (no waiting out the backoff). */
+    g_ki377_.fail_err = LNV_OK;
+    {
+        LnvWindow *w2 = NULL;
+        LNV_REQUIRE(lnv_window_create(app, &wd, &w2) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(app)));
+        /* w is still inside its 16 ms backoff from step 3; w2's healthy frame triggers loss + recovery. */
+        before_frames = g_ki377_.frames;
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        LNV_CHECK(g_ki377_.frames >= before_frames + 2u); /* both w and w2 drew immediately after recovery */
+        lnv_window_destroy(w2);
+    }
+
+    lnv_app_set_present_hooks_for_test_(NULL);
+    lnv_window_destroy(w);
+    lnv_app_destroy(app);
+    tb_free(&g_ki377_.tb);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.single_instance_secondary_exits", test_app_single_instance_secondary_exits},
@@ -7148,6 +7367,7 @@ LNV_TEST_SUITE(app) = {
     {"app.args.drag_start_cancels_button_press", test_drag_start_cancels_button_press},
     {"app.oom.create_theme", test_app_create_oom_theme},
     {"app.oom.create_with_name", test_app_create_fails_with_name},
+    {"app.oom.acquire_backoff", test_app_acquire_backoff},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},
     {"conformance.app.destroy_in_callbacks", test_destroy_in_callbacks},
