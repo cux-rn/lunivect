@@ -3544,9 +3544,9 @@ static void twl_run_one_compositor_mode_(TWlDndMode mode)
             while (lnv_platform_poll_event(p, &ev)) {
                 if (ev.type == LNV_EVENT_DROP_BEGIN) n_begin++;
                 else if (ev.type == LNV_EVENT_DROP_POSITION) n_pos++;
-                else if (ev.type == LNV_EVENT_DROP_FILE && ev.u.drop.path != NULL) {
+                else if (ev.type == LNV_EVENT_DROP_FILE && ev.u.drop.text != NULL) {
                     n_file++;
-                    snprintf(got_file, sizeof(got_file), "%s", ev.u.drop.path);
+                    snprintf(got_file, sizeof(got_file), "%s", ev.u.drop.text);
                 } else if (ev.type == LNV_EVENT_DROP_COMPLETE) n_done++;
             }
             if (n_done > 0u) break;

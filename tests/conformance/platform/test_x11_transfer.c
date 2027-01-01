@@ -2650,7 +2650,7 @@ static void tx11_idle_peer_fn_(void *arg)
         static const char payload[] = "idle-x11-drop";
         int64_t end = lnv_time_now_ns() + 3000LL * LNV_NS_PER_MS;
         bool got_status = false, got_finished = false;
-        ip->api.set_selection_owner(dpy, a.sel, pwin, T_X11_CURRENT_TIME_);
+        ip->api.set_selection_owner(dpy, a.selection, pwin, T_X11_CURRENT_TIME_);
         ip->api.sync(dpy, 0);
         tx11_send_cm_(&ip->api, dpy, ip->target_win, a.enter, 32,
                       (long)pwin, (long)(5ul << 24), (long)a.utf8, 0L, 0L);
@@ -2877,7 +2877,7 @@ static void test_x11_idle_window_wakeup(void)
         const size_t big_len = 320u * 1024u;
         uint8_t *big = (uint8_t *)malloc(big_len);
         TX11OfferState ost;
-        LnvClipboardOffer off = lnv_clipboard_offer_default();
+        LnvDataOffer off = lnv_data_offer_default();
         TX11Watchdog dog;
         TX11IdlePeer peer;
         LnvThread *td = NULL, *tp = NULL;
