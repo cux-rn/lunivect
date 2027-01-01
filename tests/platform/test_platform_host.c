@@ -6720,6 +6720,169 @@ static void test_host_single_instance_and_open_files(void)
         LNV_CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
 #endif
+
+    /* 11. KI-1099: 4 concurrent IPC service slots (RFC-0032 §4) & exit no-drop guarantee.
+     *     3 slow peers stalling without sending a full frame must not block a 4th normal forward;
+     *     4 slow peers are evicted after the 500 ms read timeout; destroy returns promptly while
+     *     slow peers are open and never drops a concurrent secondary launch. */
+    {
+        char app_id[64], ep[128];
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvSingleInstance *primary = NULL, *sec = NULL;
+        LnvPlatform *sp = NULL;
+        LnvPlatformDesc spd = lnv_platform_desc_default();
+        bool is_primary = false, sec_primary = true;
+        const char *av4[2] = {"prog", "fast-slot4.txt"};
+        const char *av5[2] = {"prog", "after-evict.txt"};
+        LnvEvent ev;
+        uint32_t k, i;
+        bool saw4 = false, saw5 = false;
+        int64_t t0;
+#if defined(_WIN32)
+        WCHAR ep_w[128];
+        HANDLE slow[4];
+        for (k = 0u; k < 4u; ++k) slow[k] = INVALID_HANDLE_VALUE;
+#else
+        struct sockaddr_un addr;
+        int slow[4];
+        for (k = 0u; k < 4u; ++k) slow[k] = -1;
+#endif
+
+        snprintf(app_id, sizeof(app_id), "lnv.si.slots.%llu.%lu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+                 (unsigned long)(uintptr_t)&sd);
+        sd.app_id = app_id;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+        spd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &spd, &sp) == LNV_OK);
+        LNV_REQUIRE(lnv_single_instance_attach_platform(primary, sp) == LNV_OK);
+        LNV_REQUIRE(lnv_si_get_endpoint_for_test_(primary, ep, sizeof(ep)));
+
+#if defined(_WIN32)
+        for (i = 0u; ep[i] != '\0' && i < 127u; ++i) ep_w[i] = (WCHAR)(unsigned char)ep[i];
+        ep_w[i] = L'\0';
+        for (k = 0u; k < 3u; ++k) {
+            slow[k] = CreateFileW(ep_w, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                                  SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+            LNV_CHECK(slow[k] != INVALID_HANDLE_VALUE);
+        }
+#else
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        memcpy(addr.sun_path, ep, strlen(ep) + 1u);
+        for (k = 0u; k < 3u; ++k) {
+            slow[k] = socket(AF_UNIX, SOCK_STREAM, 0);
+            LNV_REQUIRE(slow[k] >= 0);
+            LNV_CHECK(connect(slow[k], (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0);
+        }
+#endif
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+
+        /* 11a. 4th normal secondary must succeed within 250 ms while 3 slow peers hold slots 0..2. */
+        sd.argc = 2;
+        sd.argv = av4;
+        sd.working_dir = "/slot4";
+        sd.forward_timeout_ms = 250u;
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &sec, &sec_primary));
+        LNV_CHECK(!sec_primary && sec == NULL);
+        for (i = 0u; i < 40u && !saw4; ++i) {
+            while (lnv_platform_poll_event(sp, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 1u &&
+                    strcmp(ev.u.open_files.paths[0], "fast-slot4.txt") == 0) {
+                    saw4 = true;
+                }
+            }
+            if (!saw4) lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(saw4);
+
+        for (k = 0u; k < 3u; ++k) {
+#if defined(_WIN32)
+            if (slow[k] != INVALID_HANDLE_VALUE) { CloseHandle(slow[k]); slow[k] = INVALID_HANDLE_VALUE; }
+#else
+            if (slow[k] >= 0) { close(slow[k]); slow[k] = -1; }
+#endif
+        }
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+
+        /* 11b. All 4 slots saturated by silent slow peers -> evicted after 500 ms read timeout. */
+        for (k = 0u; k < 4u; ++k) {
+#if defined(_WIN32)
+            slow[k] = CreateFileW(ep_w, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                                  SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+            LNV_CHECK(slow[k] != INVALID_HANDLE_VALUE);
+#else
+            slow[k] = socket(AF_UNIX, SOCK_STREAM, 0);
+            LNV_REQUIRE(slow[k] >= 0);
+            LNV_CHECK(connect(slow[k], (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0);
+#endif
+        }
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+        sd.argv = av5;
+        sd.working_dir = "/evict";
+        sd.forward_timeout_ms = 2000u;
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &sec, &sec_primary));
+        LNV_CHECK(!sec_primary && sec == NULL);
+        for (i = 0u; i < 40u && !saw5; ++i) {
+            while (lnv_platform_poll_event(sp, &ev)) {
+                if (ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 1u &&
+                    strcmp(ev.u.open_files.paths[0], "after-evict.txt") == 0) {
+                    saw5 = true;
+                }
+            }
+            if (!saw5) lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        LNV_CHECK(saw5);
+        for (k = 0u; k < 4u; ++k) {
+#if defined(_WIN32)
+            if (slow[k] != INVALID_HANDLE_VALUE) { CloseHandle(slow[k]); slow[k] = INVALID_HANDLE_VALUE; }
+#else
+            if (slow[k] >= 0) { close(slow[k]); slow[k] = -1; }
+#endif
+        }
+
+        /* 11c. Exit no-drop guarantee: 2 slow clients active while primary destroys concurrently
+         *      with a new acquire -> destroy finishes promptly and the new acquire succeeds cleanly. */
+        {
+            SiRaceWorker_ rw;
+            LnvThread *th = NULL;
+            LnvAtomicU32 go, ready;
+            lnv_atomic_store_u32(&go, 0u, LNV_ORDER_RELAXED);
+            lnv_atomic_store_u32(&ready, 0u, LNV_ORDER_RELAXED);
+            for (k = 0u; k < 2u; ++k) {
+#if defined(_WIN32)
+                slow[k] = CreateFileW(ep_w, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                                      SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+#else
+                slow[k] = socket(AF_UNIX, SOCK_STREAM, 0);
+                if (slow[k] >= 0) (void)connect(slow[k], (const struct sockaddr *)&addr, (socklen_t)sizeof(addr));
+#endif
+            }
+            lnv_sleep_ns(20 * LNV_NS_PER_MS);
+            memset(&rw, 0, sizeof(rw));
+            rw.app_id = app_id;
+            rw.idx = 7u;
+            rw.go = &go;
+            rw.ready = &ready;
+            LNV_REQUIRE(lnv_thread_create(NULL, si_race_worker_fn_, &rw, "si-exit", &th) == LNV_OK);
+            while (lnv_atomic_load_u32(&ready, LNV_ORDER_ACQUIRE) == 0u) lnv_sleep_ns(100 * 1000ll);
+            lnv_atomic_store_u32(&go, 1u, LNV_ORDER_RELEASE);
+            t0 = lnv_time_now_ns();
+            lnv_single_instance_destroy(primary);
+            LNV_CHECK((lnv_time_now_ns() - t0) < 500ll * LNV_NS_PER_MS);
+            lnv_thread_join(th);
+            LNV_CHECK_EQ_INT(rw.res, LNV_OK);
+            for (k = 0u; k < 2u; ++k) {
+#if defined(_WIN32)
+                if (slow[k] != INVALID_HANDLE_VALUE) { CloseHandle(slow[k]); slow[k] = INVALID_HANDLE_VALUE; }
+#else
+                if (slow[k] >= 0) { close(slow[k]); slow[k] = -1; }
+#endif
+            }
+        }
+        lnv_platform_destroy(sp);
+    }
 #else
     /* Always-primary platforms (Android / iOS): consecutive acquires succeed as primary (N-f). */
     {

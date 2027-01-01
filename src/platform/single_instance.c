@@ -447,7 +447,7 @@ struct LnvSingleInstance {
     LnvThread *listener;
 #if defined(_WIN32)
     HANDLE mutex_h;
-    HANDLE pipe_h;
+    HANDLE pipes[LNV_SI_MAX_CONNS_];
     HANDLE stop_ev;
     PSECURITY_DESCRIPTOR user_sd;
     WCHAR pipe_name[128];
@@ -787,192 +787,304 @@ static HANDLE lnv_si_win32_create_pipe_(const WCHAR *pipe_name, SECURITY_ATTRIBU
                             0u, sa);
 }
 
-static bool lnv_si_win32_read_exact_ov_(HANDLE pipe, uint8_t *dst, size_t n,
-                                        HANDLE stop_ev, HANDLE io_ev, DWORD timeout_ms)
-{
-    size_t got = 0u;
-    int64_t deadline = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
-    while (got < n) {
-        OVERLAPPED ov;
-        DWORD rd = 0u;
-        int64_t rem_ns;
-        DWORD wait_ms;
-        HANDLE hs[2];
-        DWORD wr;
-        BOOL ok;
+typedef enum LnvSiSlotState_ {
+    LNV_SI_SLOT_FREE_ = 0,
+    LNV_SI_SLOT_CONNECTING_,
+    LNV_SI_SLOT_READ_HDR_,
+    LNV_SI_SLOT_READ_BODY_,
+    LNV_SI_SLOT_WRITE_ACK_,
+    LNV_SI_SLOT_WAIT_EOF_
+} LnvSiSlotState_;
 
-        memset(&ov, 0, sizeof(ov));
-        ov.hEvent = io_ev;
-        ResetEvent(io_ev);
-        ok = ReadFile(pipe, dst + got, (DWORD)(n - got), &rd, &ov);
-        if (ok) {
-            if (rd == 0u) return false;
-            got += (size_t)rd;
-            continue;
-        }
-        if (GetLastError() != ERROR_IO_PENDING) return false;
-        rem_ns = deadline - lnv_time_now_ns();
-        if (rem_ns <= 0) {
-            lnv_si_win32_cancel_and_wait_(pipe, &ov);
-            return false;
-        }
-        wait_ms = (DWORD)(rem_ns / 1000000ll + 1ll);
-        hs[0] = stop_ev;
-        hs[1] = io_ev;
-        wr = WaitForMultipleObjects(2u, hs, FALSE, wait_ms);
-        if (wr != WAIT_OBJECT_0 + 1u) {
-            lnv_si_win32_cancel_and_wait_(pipe, &ov);
-            return false;
-        }
-        if (!GetOverlappedResult(pipe, &ov, &rd, FALSE) || rd == 0u) return false;
-        got += (size_t)rd;
+typedef struct LnvSiWinSlot_ {
+    HANDLE pipe;
+    HANDLE ev;
+    OVERLAPPED ov;
+    bool io_pending;
+    LnvSiSlotState_ state;
+    int64_t deadline_ns;
+    uint8_t hdr[LNV_SI_HDR_BYTES_];
+    uint8_t *full;
+    size_t total;
+    size_t done;
+    uint8_t eof_byte;
+} LnvSiWinSlot_;
+
+static void lnv_si_win32_slot_free_buf_(const LnvAllocator *a, LnvSiWinSlot_ *s)
+{
+    if (s->full != NULL) {
+        lnv_free(a, s->full, s->total, 1u);
+        s->full = NULL;
+        s->total = 0u;
     }
-    return true;
 }
 
-static void lnv_si_win32_write_ack_and_wait_eof_(HANDLE pipe, HANDLE stop_ev, HANDLE io_ev)
+static void lnv_si_win32_slot_close_(const LnvAllocator *a, LnvSiWinSlot_ *s)
 {
-    OVERLAPPED ov;
-    DWORD xfer = 0u;
-    HANDLE hs[2];
-    hs[0] = stop_ev;
-    hs[1] = io_ev;
+    if (s->io_pending && s->pipe != INVALID_HANDLE_VALUE) {
+        lnv_si_win32_cancel_and_wait_(s->pipe, &s->ov);
+        s->io_pending = false;
+    }
+    lnv_si_win32_slot_free_buf_(a, s);
+    if (s->pipe != INVALID_HANDLE_VALUE) {
+        if (s->state >= LNV_SI_SLOT_READ_HDR_) (void)DisconnectNamedPipe(s->pipe);
+        CloseHandle(s->pipe);
+        s->pipe = INVALID_HANDLE_VALUE;
+    }
+    s->state = LNV_SI_SLOT_FREE_;
+    s->done = 0u;
+}
 
-    memset(&ov, 0, sizeof(ov));
-    ov.hEvent = io_ev;
-    ResetEvent(io_ev);
-    if (!WriteFile(pipe, LNV_SI_ACK_, (DWORD)sizeof(LNV_SI_ACK_), &xfer, &ov)) {
-        if (GetLastError() == ERROR_IO_PENDING) {
-            DWORD wr = WaitForMultipleObjects(2u, hs, FALSE, LNV_SI_READ_TIMEOUT_MS_);
-            if (wr != WAIT_OBJECT_0 + 1u) {
-                lnv_si_win32_cancel_and_wait_(pipe, &ov);
-                return;
-            }
-            if (!GetOverlappedResult(pipe, &ov, &xfer, FALSE)) return;
-        } else {
+static void lnv_si_win32_slot_step_(LnvSingleInstance *inst, LnvSiWinSlot_ *s, SECURITY_ATTRIBUTES *sa);
+
+static void lnv_si_win32_slot_arm_(LnvSingleInstance *inst, LnvSiWinSlot_ *s, SECURITY_ATTRIBUTES *sa)
+{
+    if (s->io_pending && s->pipe != INVALID_HANDLE_VALUE) {
+        lnv_si_win32_cancel_and_wait_(s->pipe, &s->ov);
+        s->io_pending = false;
+    }
+    lnv_si_win32_slot_free_buf_(inst->allocator, s);
+    s->done = 0u;
+    if (s->pipe != INVALID_HANDLE_VALUE && s->state >= LNV_SI_SLOT_READ_HDR_) {
+        (void)DisconnectNamedPipe(s->pipe);
+    }
+    if (s->pipe == INVALID_HANDLE_VALUE) {
+        s->pipe = lnv_si_win32_create_pipe_(inst->pipe_name, sa, false);
+        if (s->pipe == INVALID_HANDLE_VALUE) {
+            s->state = LNV_SI_SLOT_FREE_;
             return;
         }
     }
-
-    /* Wait up to LNV_SI_READ_TIMEOUT_MS_ for peer EOF (stop_ev cancels immediately); never call
-     * FlushFileBuffers because a client that never reads would block destroy forever. */
+    memset(&s->ov, 0, sizeof(s->ov));
+    s->ov.hEvent = s->ev;
+    ResetEvent(s->ev);
+    if (ConnectNamedPipe(s->pipe, &s->ov)) {
+        s->state = LNV_SI_SLOT_READ_HDR_;
+        s->deadline_ns = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
+        lnv_si_win32_slot_step_(inst, s, sa);
+        return;
+    }
     {
-        uint8_t eof_byte = 0u;
-        memset(&ov, 0, sizeof(ov));
-        ov.hEvent = io_ev;
-        ResetEvent(io_ev);
-        if (!ReadFile(pipe, &eof_byte, 1u, &xfer, &ov)) {
-            if (GetLastError() == ERROR_IO_PENDING) {
-                DWORD wr = WaitForMultipleObjects(2u, hs, FALSE, LNV_SI_READ_TIMEOUT_MS_);
-                if (wr != WAIT_OBJECT_0 + 1u) {
-                    lnv_si_win32_cancel_and_wait_(pipe, &ov);
-                } else {
-                    (void)GetOverlappedResult(pipe, &ov, &xfer, FALSE);
-                }
-            }
+        DWORD err = GetLastError();
+        if (err == ERROR_PIPE_CONNECTED) {
+            s->state = LNV_SI_SLOT_READ_HDR_;
+            s->deadline_ns = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
+            lnv_si_win32_slot_step_(inst, s, sa);
+        } else if (err == ERROR_IO_PENDING) {
+            s->state = LNV_SI_SLOT_CONNECTING_;
+            s->io_pending = true;
+        } else {
+            CloseHandle(s->pipe);
+            s->pipe = INVALID_HANDLE_VALUE;
+            s->state = LNV_SI_SLOT_FREE_;
         }
     }
 }
 
-static void lnv_si_win32_serve_client_(LnvSingleInstance *inst, HANDLE pipe, HANDLE io_ev)
+static void lnv_si_win32_slot_step_(LnvSingleInstance *inst, LnvSiWinSlot_ *s, SECURITY_ATTRIBUTES *sa)
 {
-    uint8_t hdr[LNV_SI_HDR_BYTES_];
-    uint32_t payload_len;
-    uint8_t *full = NULL;
-    size_t total = 0u;
-    LnvSiMsg_ msg;
-
-    if (!lnv_si_win32_read_exact_ov_(pipe, hdr, sizeof(hdr), inst->stop_ev, io_ev, LNV_SI_READ_TIMEOUT_MS_)) {
-        return;
-    }
-    if (lnv_si_rd_u32_(hdr + 0u) != LNV_SI_MAGIC_ || lnv_si_rd_u32_(hdr + 4u) != LNV_SI_VERSION_) {
-        return;
-    }
-    payload_len = lnv_si_rd_u32_(hdr + 8u);
-    if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ || payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES) {
-        return;
-    }
-    if (lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total)) return;
-    full = (uint8_t *)lnv_alloc(inst->allocator, total, 1u);
-    if (full == NULL) return;
-    memcpy(full, hdr, sizeof(hdr));
-    if (lnv_si_win32_read_exact_ov_(pipe, full + sizeof(hdr), (size_t)payload_len,
-                                    inst->stop_ev, io_ev, LNV_SI_READ_TIMEOUT_MS_)) {
-        memset(&msg, 0, sizeof(msg));
-        if (lnv_si_decode_msg_(inst->allocator, full, total, &msg) == LNV_OK) {
-            lnv_si_enqueue_msg_(inst, &msg);
-            lnv_si_win32_write_ack_and_wait_eof_(pipe, inst->stop_ev, io_ev);
+    while (!s->io_pending && s->pipe != INVALID_HANDLE_VALUE &&
+           lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        DWORD xfer = 0u;
+        BOOL ok;
+        if (s->state == LNV_SI_SLOT_READ_HDR_) {
+            if (s->done >= LNV_SI_HDR_BYTES_) {
+                uint32_t payload_len;
+                size_t total = 0u;
+                if (lnv_si_rd_u32_(s->hdr + 0u) != LNV_SI_MAGIC_ ||
+                    lnv_si_rd_u32_(s->hdr + 4u) != LNV_SI_VERSION_) {
+                    lnv_si_win32_slot_arm_(inst, s, sa);
+                    return;
+                }
+                payload_len = lnv_si_rd_u32_(s->hdr + 8u);
+                if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ ||
+                    payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES ||
+                    lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total)) {
+                    lnv_si_win32_slot_arm_(inst, s, sa);
+                    return;
+                }
+                s->full = (uint8_t *)lnv_alloc(inst->allocator, total, 1u);
+                if (s->full == NULL) {
+                    lnv_si_win32_slot_arm_(inst, s, sa);
+                    return;
+                }
+                memcpy(s->full, s->hdr, LNV_SI_HDR_BYTES_);
+                s->total = total;
+                s->done = LNV_SI_HDR_BYTES_;
+                s->state = LNV_SI_SLOT_READ_BODY_;
+                continue;
+            }
+            memset(&s->ov, 0, sizeof(s->ov));
+            s->ov.hEvent = s->ev;
+            ResetEvent(s->ev);
+            ok = ReadFile(s->pipe, s->hdr + s->done, (DWORD)(LNV_SI_HDR_BYTES_ - s->done), &xfer, &s->ov);
+            if (ok) {
+                if (xfer == 0u) { lnv_si_win32_slot_arm_(inst, s, sa); return; }
+                s->done += (size_t)xfer;
+                continue;
+            }
+            if (GetLastError() == ERROR_IO_PENDING) { s->io_pending = true; return; }
+            lnv_si_win32_slot_arm_(inst, s, sa);
+            return;
         }
+        if (s->state == LNV_SI_SLOT_READ_BODY_) {
+            if (s->done >= s->total) {
+                LnvSiMsg_ msg;
+                LnvResult dr;
+                memset(&msg, 0, sizeof(msg));
+                dr = lnv_si_decode_msg_(inst->allocator, s->full, s->total, &msg);
+                lnv_si_win32_slot_free_buf_(inst->allocator, s);
+                if (dr != LNV_OK) {
+                    lnv_si_win32_slot_arm_(inst, s, sa);
+                    return;
+                }
+                lnv_si_enqueue_msg_(inst, &msg);
+                s->done = 0u;
+                s->state = LNV_SI_SLOT_WRITE_ACK_;
+                s->deadline_ns = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
+                continue;
+            }
+            memset(&s->ov, 0, sizeof(s->ov));
+            s->ov.hEvent = s->ev;
+            ResetEvent(s->ev);
+            ok = ReadFile(s->pipe, s->full + s->done, (DWORD)(s->total - s->done), &xfer, &s->ov);
+            if (ok) {
+                if (xfer == 0u) { lnv_si_win32_slot_arm_(inst, s, sa); return; }
+                s->done += (size_t)xfer;
+                continue;
+            }
+            if (GetLastError() == ERROR_IO_PENDING) { s->io_pending = true; return; }
+            lnv_si_win32_slot_arm_(inst, s, sa);
+            return;
+        }
+        if (s->state == LNV_SI_SLOT_WRITE_ACK_) {
+            if (s->done >= sizeof(LNV_SI_ACK_)) {
+                s->state = LNV_SI_SLOT_WAIT_EOF_;
+                s->deadline_ns = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
+                continue;
+            }
+            memset(&s->ov, 0, sizeof(s->ov));
+            s->ov.hEvent = s->ev;
+            ResetEvent(s->ev);
+            ok = WriteFile(s->pipe, LNV_SI_ACK_ + s->done, (DWORD)(sizeof(LNV_SI_ACK_) - s->done), &xfer, &s->ov);
+            if (ok) {
+                if (xfer == 0u) { lnv_si_win32_slot_arm_(inst, s, sa); return; }
+                s->done += (size_t)xfer;
+                continue;
+            }
+            if (GetLastError() == ERROR_IO_PENDING) { s->io_pending = true; return; }
+            lnv_si_win32_slot_arm_(inst, s, sa);
+            return;
+        }
+        if (s->state == LNV_SI_SLOT_WAIT_EOF_) {
+            /* Wait up to LNV_SI_READ_TIMEOUT_MS_ for peer EOF (stop_ev cancels immediately) so
+             * the client reads ACK before DisconnectNamedPipe without blocking destroy. */
+            memset(&s->ov, 0, sizeof(s->ov));
+            s->ov.hEvent = s->ev;
+            ResetEvent(s->ev);
+            ok = ReadFile(s->pipe, &s->eof_byte, 1u, &xfer, &s->ov);
+            if (!ok && GetLastError() == ERROR_IO_PENDING) { s->io_pending = true; return; }
+            lnv_si_win32_slot_arm_(inst, s, sa);
+            return;
+        }
+        return;
     }
-    lnv_free(inst->allocator, full, total, 1u);
 }
 
 static void lnv_si_win32_thread_(void *arg)
 {
     LnvSingleInstance *inst = (LnvSingleInstance *)arg;
-    HANDLE io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    LnvSiWinSlot_ slots[LNV_SI_MAX_CONNS_];
     SECURITY_ATTRIBUTES sa;
-    if (io_ev == NULL || inst->user_sd == NULL) {
-        if (inst->pipe_h != INVALID_HANDLE_VALUE) {
-            CloseHandle(inst->pipe_h);
-            inst->pipe_h = INVALID_HANDLE_VALUE;
+    int i;
+
+    memset(slots, 0, sizeof(slots));
+    for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+        slots[i].pipe = inst->pipes[i];
+        inst->pipes[i] = INVALID_HANDLE_VALUE;
+        slots[i].ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    }
+    if (inst->user_sd == NULL) {
+        for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+            lnv_si_win32_slot_close_(inst->allocator, &slots[i]);
+            if (slots[i].ev != NULL) CloseHandle(slots[i].ev);
         }
-        if (io_ev != NULL) CloseHandle(io_ev);
         return;
     }
     sa.nLength = (DWORD)sizeof(sa);
     sa.lpSecurityDescriptor = inst->user_sd;
     sa.bInheritHandle = FALSE;
 
-    while (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
-        HANDLE pipe = inst->pipe_h;
-        OVERLAPPED ov;
-        BOOL connected = FALSE;
-        inst->pipe_h = INVALID_HANDLE_VALUE;
-        if (pipe == INVALID_HANDLE_VALUE) {
-            pipe = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, false);
-            if (pipe == INVALID_HANDLE_VALUE) {
-                (void)WaitForSingleObject(inst->stop_ev, 10u);
-                continue;
-            }
-        }
-        memset(&ov, 0, sizeof(ov));
-        ov.hEvent = io_ev;
-        ResetEvent(io_ev);
-        if (ConnectNamedPipe(pipe, &ov)) {
-            connected = TRUE;
-        } else {
-            DWORD err = GetLastError();
-            if (err == ERROR_PIPE_CONNECTED) {
-                connected = TRUE;
-            } else if (err == ERROR_IO_PENDING) {
-                HANDLE hs[2] = {inst->stop_ev, io_ev};
-                DWORD wr = WaitForMultipleObjects(2u, hs, FALSE, INFINITE);
-                if (wr == WAIT_OBJECT_0 + 1u) {
-                    DWORD dummy = 0u;
-                    connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE);
-                } else {
-                    lnv_si_win32_cancel_and_wait_(pipe, &ov);
-                }
-            }
-        }
-        /* Keep at least one listening pipe instance alive at all times: create `next_pipe`
-         * BEFORE disconnecting/closing `pipe`, closing the cross-user name-squatting window. */
-        if (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
-            inst->pipe_h = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, false);
-        }
-        if (connected && lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
-            lnv_si_win32_serve_client_(inst, pipe, io_ev);
-            (void)DisconnectNamedPipe(pipe);
-        }
-        CloseHandle(pipe);
+    for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+        if (slots[i].ev != NULL) lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
     }
 
-    if (inst->pipe_h != INVALID_HANDLE_VALUE) {
-        CloseHandle(inst->pipe_h);
-        inst->pipe_h = INVALID_HANDLE_VALUE;
+    while (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        HANDLE waits[1 + LNV_SI_MAX_CONNS_];
+        DWORD nwaits = 1u;
+        DWORD wait_ms = INFINITE;
+        int64_t now = lnv_time_now_ns();
+
+        waits[0] = inst->stop_ev;
+        for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+            if (slots[i].ev == NULL) continue;
+            if (slots[i].state == LNV_SI_SLOT_FREE_) {
+                lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
+                if (slots[i].state == LNV_SI_SLOT_FREE_ && (wait_ms == INFINITE || wait_ms > 10u)) {
+                    wait_ms = 10u;
+                }
+            }
+            if (slots[i].state >= LNV_SI_SLOT_READ_HDR_) {
+                int64_t rem_ns = slots[i].deadline_ns - now;
+                if (rem_ns <= 0) {
+                    lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
+                    continue;
+                }
+                {
+                    DWORD rem_ms = (DWORD)(rem_ns / 1000000ll + 1ll);
+                    if (wait_ms == INFINITE || rem_ms < wait_ms) wait_ms = rem_ms;
+                }
+            }
+            if (slots[i].io_pending) waits[nwaits++] = slots[i].ev;
+        }
+
+        (void)WaitForMultipleObjects(nwaits, waits, FALSE, wait_ms);
+        if (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) != 0u) break;
+
+        now = lnv_time_now_ns();
+        for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+            if (!slots[i].io_pending) continue;
+            if (WaitForSingleObject(slots[i].ev, 0u) == WAIT_OBJECT_0) {
+                DWORD xfer = 0u;
+                BOOL ok = GetOverlappedResult(slots[i].pipe, &slots[i].ov, &xfer, FALSE);
+                slots[i].io_pending = false;
+                if (slots[i].state == LNV_SI_SLOT_CONNECTING_) {
+                    if (ok) {
+                        slots[i].state = LNV_SI_SLOT_READ_HDR_;
+                        slots[i].done = 0u;
+                        slots[i].deadline_ns = now + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
+                        lnv_si_win32_slot_step_(inst, &slots[i], &sa);
+                    } else {
+                        lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
+                    }
+                } else if (slots[i].state == LNV_SI_SLOT_WAIT_EOF_) {
+                    lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
+                } else if (ok && xfer > 0u) {
+                    slots[i].done += (size_t)xfer;
+                    lnv_si_win32_slot_step_(inst, &slots[i], &sa);
+                } else {
+                    lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
+                }
+            } else if (slots[i].state >= LNV_SI_SLOT_READ_HDR_ && now >= slots[i].deadline_ns) {
+                lnv_si_win32_slot_arm_(inst, &slots[i], &sa);
+            }
+        }
     }
-    CloseHandle(io_ev);
+
+    for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+        lnv_si_win32_slot_close_(inst->allocator, &slots[i]);
+        if (slots[i].ev != NULL) CloseHandle(slots[i].ev);
+    }
 }
 
 static void lnv_si_retry_sleep_(int64_t deadline_ns)
@@ -1178,90 +1290,222 @@ static LnvResult lnv_si_posix_paths_(const char *app_id, char out_sock[128], cha
     return LNV_OK;
 }
 
-static bool lnv_si_posix_read_exact_(int fd, uint8_t *dst, size_t n, int stop_fd, int64_t deadline_ns)
+typedef enum LnvSiPosixState_ {
+    LNV_SI_PX_FREE_ = 0,
+    LNV_SI_PX_READ_HDR_,
+    LNV_SI_PX_READ_BODY_,
+    LNV_SI_PX_WRITE_ACK_
+} LnvSiPosixState_;
+
+typedef struct LnvSiPosixSlot_ {
+    int fd;
+    LnvSiPosixState_ state;
+    int64_t deadline_ns;
+    uint8_t hdr[LNV_SI_HDR_BYTES_];
+    uint8_t *full;
+    size_t total;
+    size_t done;
+} LnvSiPosixSlot_;
+
+static void lnv_si_posix_slot_close_(const LnvAllocator *a, LnvSiPosixSlot_ *s)
 {
-    size_t got = 0u;
-    while (got < n) {
-        int64_t rem_ns = deadline_ns - lnv_time_now_ns();
-        struct pollfd fds[2];
-        int nfd = 0;
-        int wait_ms;
-        int prc;
-        ssize_t r;
-        if (rem_ns <= 0) return false;
-        wait_ms = (int)(rem_ns / 1000000ll + 1ll);
-        if (stop_fd >= 0) {
-            fds[nfd].fd = stop_fd;
-            fds[nfd].events = POLLIN;
-            fds[nfd].revents = 0;
-            nfd++;
-        }
-        fds[nfd].fd = fd;
-        fds[nfd].events = POLLIN;
-        fds[nfd].revents = 0;
-        nfd++;
-        prc = poll(fds, (nfds_t)nfd, wait_ms);
-        if (prc <= 0) continue;
-        if (stop_fd >= 0 && (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) return false;
-        r = recv(fd, dst + got, n - got, 0);
-        if (r <= 0) return false;
-        got += (size_t)r;
+    if (s->full != NULL) {
+        lnv_free(a, s->full, s->total, 1u);
+        s->full = NULL;
+        s->total = 0u;
     }
-    return true;
+    if (s->fd >= 0) {
+        close(s->fd);
+        s->fd = -1;
+    }
+    s->state = LNV_SI_PX_FREE_;
+    s->done = 0u;
 }
 
-static void lnv_si_posix_serve_client_(LnvSingleInstance *inst, int cfd)
+static void lnv_si_posix_slot_io_(LnvSingleInstance *inst, LnvSiPosixSlot_ *s)
 {
-    uint8_t hdr[LNV_SI_HDR_BYTES_];
-    uint32_t payload_len;
-    uint8_t *full = NULL;
-    size_t total = 0u;
-    int64_t deadline = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * 1000000ll;
-    LnvSiMsg_ msg;
-
-    if (!lnv_si_posix_read_exact_(cfd, hdr, sizeof(hdr), inst->stop_pipe[0], deadline)) return;
-    if (lnv_si_rd_u32_(hdr + 0u) != LNV_SI_MAGIC_ || lnv_si_rd_u32_(hdr + 4u) != LNV_SI_VERSION_) return;
-    payload_len = lnv_si_rd_u32_(hdr + 8u);
-    if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ || payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES) return;
-    if (lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total)) return;
-    full = (uint8_t *)lnv_alloc(inst->allocator, total, 1u);
-    if (full == NULL) return;
-    memcpy(full, hdr, sizeof(hdr));
-    if (lnv_si_posix_read_exact_(cfd, full + sizeof(hdr), (size_t)payload_len, inst->stop_pipe[0], deadline)) {
-        memset(&msg, 0, sizeof(msg));
-        if (lnv_si_decode_msg_(inst->allocator, full, total, &msg) == LNV_OK) {
-            lnv_si_enqueue_msg_(inst, &msg);
-            (void)send(cfd, LNV_SI_ACK_, sizeof(LNV_SI_ACK_), LNV_SI_SEND_FLAGS_);
+    while (s->fd >= 0 && lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        if (s->state == LNV_SI_PX_READ_HDR_) {
+            ssize_t r = recv(s->fd, s->hdr + s->done, LNV_SI_HDR_BYTES_ - s->done, 0);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                lnv_si_posix_slot_close_(inst->allocator, s);
+                return;
+            }
+            if (r == 0) { lnv_si_posix_slot_close_(inst->allocator, s); return; }
+            s->done += (size_t)r;
+            if (s->done < LNV_SI_HDR_BYTES_) continue;
+            {
+                uint32_t payload_len;
+                size_t total = 0u;
+                if (lnv_si_rd_u32_(s->hdr + 0u) != LNV_SI_MAGIC_ ||
+                    lnv_si_rd_u32_(s->hdr + 4u) != LNV_SI_VERSION_) {
+                    lnv_si_posix_slot_close_(inst->allocator, s);
+                    return;
+                }
+                payload_len = lnv_si_rd_u32_(s->hdr + 8u);
+                if (payload_len < LNV_SI_PAYLOAD_HDR_BYTES_ ||
+                    payload_len > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES ||
+                    lnv_add_overflow_size(LNV_SI_HDR_BYTES_, (size_t)payload_len, &total)) {
+                    lnv_si_posix_slot_close_(inst->allocator, s);
+                    return;
+                }
+                s->full = (uint8_t *)lnv_alloc(inst->allocator, total, 1u);
+                if (s->full == NULL) {
+                    lnv_si_posix_slot_close_(inst->allocator, s);
+                    return;
+                }
+                memcpy(s->full, s->hdr, LNV_SI_HDR_BYTES_);
+                s->total = total;
+                s->done = LNV_SI_HDR_BYTES_;
+                s->state = LNV_SI_PX_READ_BODY_;
+            }
+        } else if (s->state == LNV_SI_PX_READ_BODY_) {
+            ssize_t r = recv(s->fd, s->full + s->done, s->total - s->done, 0);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                lnv_si_posix_slot_close_(inst->allocator, s);
+                return;
+            }
+            if (r == 0) { lnv_si_posix_slot_close_(inst->allocator, s); return; }
+            s->done += (size_t)r;
+            if (s->done < s->total) continue;
+            {
+                LnvSiMsg_ msg;
+                LnvResult dr;
+                memset(&msg, 0, sizeof(msg));
+                dr = lnv_si_decode_msg_(inst->allocator, s->full, s->total, &msg);
+                lnv_free(inst->allocator, s->full, s->total, 1u);
+                s->full = NULL;
+                s->total = 0u;
+                if (dr != LNV_OK) {
+                    lnv_si_posix_slot_close_(inst->allocator, s);
+                    return;
+                }
+                lnv_si_enqueue_msg_(inst, &msg);
+                s->done = 0u;
+                s->state = LNV_SI_PX_WRITE_ACK_;
+            }
+        } else if (s->state == LNV_SI_PX_WRITE_ACK_) {
+            ssize_t w = send(s->fd, LNV_SI_ACK_ + s->done, sizeof(LNV_SI_ACK_) - s->done, LNV_SI_SEND_FLAGS_);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                lnv_si_posix_slot_close_(inst->allocator, s);
+                return;
+            }
+            if (w == 0) { lnv_si_posix_slot_close_(inst->allocator, s); return; }
+            s->done += (size_t)w;
+            if (s->done >= sizeof(LNV_SI_ACK_)) {
+                lnv_si_posix_slot_close_(inst->allocator, s);
+                return;
+            }
+        } else {
+            return;
         }
     }
-    lnv_free(inst->allocator, full, total, 1u);
 }
 
 static void lnv_si_posix_thread_(void *arg)
 {
     LnvSingleInstance *inst = (LnvSingleInstance *)arg;
+    LnvSiPosixSlot_ slots[LNV_SI_MAX_CONNS_];
+    int i;
+
+    memset(slots, 0, sizeof(slots));
+    for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) slots[i].fd = -1;
+
     while (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
-        struct pollfd fds[2];
+        struct pollfd fds[2 + LNV_SI_MAX_CONNS_];
+        int slot_idx[LNV_SI_MAX_CONNS_];
+        nfds_t nfd = 0u;
+        int active = 0;
+        int wait_ms = -1;
+        int64_t now = lnv_time_now_ns();
         int prc;
-        fds[0].fd = inst->stop_pipe[0];
-        fds[0].events = POLLIN;
-        fds[0].revents = 0;
-        fds[1].fd = inst->listen_fd;
-        fds[1].events = POLLIN;
-        fds[1].revents = 0;
-        prc = poll(fds, 2u, -1);
+        nfds_t listen_pos = (nfds_t)-1;
+        nfds_t first_slot_pos;
+
+        for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+            if (slots[i].fd < 0) continue;
+            if (now >= slots[i].deadline_ns) {
+                lnv_si_posix_slot_close_(inst->allocator, &slots[i]);
+                continue;
+            }
+            active++;
+        }
+
+        fds[nfd].fd = inst->stop_pipe[0];
+        fds[nfd].events = POLLIN;
+        fds[nfd].revents = 0;
+        nfd++;
+
+        if (active < LNV_SI_MAX_CONNS_ && inst->listen_fd >= 0) {
+            listen_pos = nfd;
+            fds[nfd].fd = inst->listen_fd;
+            fds[nfd].events = POLLIN;
+            fds[nfd].revents = 0;
+            nfd++;
+        }
+
+        first_slot_pos = nfd;
+        for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+            if (slots[i].fd < 0) continue;
+            {
+                int64_t rem_ns = slots[i].deadline_ns - now;
+                int rem_ms = rem_ns <= 0 ? 1 : (int)(rem_ns / 1000000ll + 1ll);
+                if (wait_ms < 0 || rem_ms < wait_ms) wait_ms = rem_ms;
+            }
+            slot_idx[nfd - first_slot_pos] = i;
+            fds[nfd].fd = slots[i].fd;
+            fds[nfd].events = (slots[i].state == LNV_SI_PX_WRITE_ACK_) ? POLLOUT : POLLIN;
+            fds[nfd].revents = 0;
+            nfd++;
+        }
+
+        prc = poll(fds, nfd, wait_ms);
         if (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) != 0u) break;
         if (prc < 0) continue;
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) break;
-        if ((fds[1].revents & POLLIN) != 0) {
-            int cfd = accept(inst->listen_fd, NULL, NULL);
-            if (cfd >= 0) {
-                (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
-                lnv_si_posix_no_sigpipe_(cfd);
-                lnv_si_posix_serve_client_(inst, cfd);
-                close(cfd);
+
+        now = lnv_time_now_ns();
+        for (i = 0; i < (int)(nfd - first_slot_pos); ++i) {
+            LnvSiPosixSlot_ *s = &slots[slot_idx[i]];
+            if (s->fd < 0) continue;
+            if (fds[first_slot_pos + (nfds_t)i].revents != 0) {
+                lnv_si_posix_slot_io_(inst, s);
+            } else if (now >= s->deadline_ns) {
+                lnv_si_posix_slot_close_(inst->allocator, s);
             }
         }
+
+        if (listen_pos != (nfds_t)-1 && (fds[listen_pos].revents & POLLIN) != 0) {
+            for (;;) {
+                int free_i = -1;
+                int cfd, fl;
+                for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+                    if (slots[i].fd < 0) { free_i = i; break; }
+                }
+                if (free_i < 0) break;
+                cfd = accept(inst->listen_fd, NULL, NULL);
+                if (cfd < 0) break;
+                (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
+                fl = fcntl(cfd, F_GETFL, 0);
+                if (fl >= 0) (void)fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+                lnv_si_posix_no_sigpipe_(cfd);
+                slots[free_i].fd = cfd;
+                slots[free_i].state = LNV_SI_PX_READ_HDR_;
+                slots[free_i].deadline_ns = lnv_time_now_ns() + (int64_t)LNV_SI_READ_TIMEOUT_MS_ * LNV_NS_PER_MS;
+                slots[free_i].done = 0u;
+                lnv_si_posix_slot_io_(inst, &slots[free_i]);
+            }
+        }
+    }
+
+    for (i = 0; i < LNV_SI_MAX_CONNS_; ++i) {
+        lnv_si_posix_slot_close_(inst->allocator, &slots[i]);
     }
     /* Close the listening socket before returning so peers queued in the backlog see immediate
      * teardown instead of stalling until destroy finishes (KI-2200). */
@@ -1517,14 +1761,19 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         inst->ctx = ctx;
         inst->allocator = a;
         inst->mutex_h = mh;
-        inst->pipe_h = INVALID_HANDLE_VALUE;
+        for (int pi = 0; pi < LNV_SI_MAX_CONNS_; ++pi) inst->pipes[pi] = INVALID_HANDLE_VALUE;
         inst->user_sd = sd;
         wcscpy_s(inst->pipe_name, 128, pipe_name);
         inst->stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-        inst->pipe_h = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, true);
-        if (inst->stop_ev == NULL || inst->pipe_h == INVALID_HANDLE_VALUE ||
+        for (int pi = 0; pi < LNV_SI_MAX_CONNS_; ++pi) {
+            inst->pipes[pi] = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, pi == 0);
+            if (inst->pipes[pi] == INVALID_HANDLE_VALUE) break;
+        }
+        if (inst->stop_ev == NULL || inst->pipes[LNV_SI_MAX_CONNS_ - 1] == INVALID_HANDLE_VALUE ||
             lnv_mutex_init(&inst->mu) != LNV_OK) {
-            if (inst->pipe_h != INVALID_HANDLE_VALUE) CloseHandle(inst->pipe_h);
+            for (int pi = 0; pi < LNV_SI_MAX_CONNS_; ++pi) {
+                if (inst->pipes[pi] != INVALID_HANDLE_VALUE) CloseHandle(inst->pipes[pi]);
+            }
             if (inst->stop_ev != NULL) CloseHandle(inst->stop_ev);
             LocalFree(inst->user_sd);
             ReleaseMutex(inst->mutex_h);
@@ -1535,7 +1784,9 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         inst->has_mu = true;
         if (lnv_cond_init(&inst->wake_cv) != LNV_OK) {
             lnv_mutex_destroy(&inst->mu);
-            CloseHandle(inst->pipe_h);
+            for (int pi = 0; pi < LNV_SI_MAX_CONNS_; ++pi) {
+                if (inst->pipes[pi] != INVALID_HANDLE_VALUE) CloseHandle(inst->pipes[pi]);
+            }
             CloseHandle(inst->stop_ev);
             LocalFree(inst->user_sd);
             ReleaseMutex(inst->mutex_h);
@@ -1547,7 +1798,9 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         if (lnv_thread_create(a, lnv_si_win32_thread_, inst, "lnv-si", &inst->listener) != LNV_OK) {
             lnv_cond_destroy(&inst->wake_cv);
             lnv_mutex_destroy(&inst->mu);
-            CloseHandle(inst->pipe_h);
+            for (int pi = 0; pi < LNV_SI_MAX_CONNS_; ++pi) {
+                if (inst->pipes[pi] != INVALID_HANDLE_VALUE) CloseHandle(inst->pipes[pi]);
+            }
             CloseHandle(inst->stop_ev);
             LocalFree(inst->user_sd);
             ReleaseMutex(inst->mutex_h);
@@ -1684,6 +1937,10 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
             return lnv_context_fail(ctx, LNV_ERR_IO, "%s: socket failed", fn);
         }
         (void)fcntl(inst->listen_fd, F_SETFD, FD_CLOEXEC);
+        {
+            int lfl = fcntl(inst->listen_fd, F_GETFL, 0);
+            if (lfl >= 0) (void)fcntl(inst->listen_fd, F_SETFL, lfl | O_NONBLOCK);
+        }
         (void)unlink(inst->sock_path);
         memset(&addr, 0, sizeof(addr));
         addr.sun_family = AF_UNIX;
@@ -1801,7 +2058,12 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
     }
 #endif
 #if defined(_WIN32)
-    if (inst->pipe_h != INVALID_HANDLE_VALUE) CloseHandle(inst->pipe_h);
+    for (i = 0u; i < (uint32_t)LNV_SI_MAX_CONNS_; ++i) {
+        if (inst->pipes[i] != INVALID_HANDLE_VALUE) {
+            CloseHandle(inst->pipes[i]);
+            inst->pipes[i] = INVALID_HANDLE_VALUE;
+        }
+    }
     if (inst->stop_ev != NULL) CloseHandle(inst->stop_ev);
     if (inst->user_sd != NULL) LocalFree(inst->user_sd);
     if (inst->mutex_h != NULL) {
