@@ -428,6 +428,16 @@ static void test_cocoa_drop(void)
     }
     dfx_end_other(&f);
 
+    /* One here and one on another computer: the application hears that it does not get them all. */
+    if (dfx_other(&f, "give", "web", "/tmp/lnv2.txt", NULL)) {
+        f.answer = LNV_DRAG_ACTION_COPY;
+        dfx_drag(&f, 660, 420, 350, 400);
+        printf("  one of them elsewhere: %u: %s, %u left out\n", f.files, f.file, f.skipped);
+        LNV_CHECK_EQ_STR(f.file, "/tmp/lnv2.txt;");
+        LNV_CHECK_EQ_U64(f.skipped, 1u);
+    }
+    dfx_end_other(&f);
+
     if (dfx_other(&f, "give", "web", NULL, NULL)) {        /* a file on another computer: opening it would go there */
         f.answer = LNV_DRAG_ACTION_COPY;
         dfx_drag(&f, 660, 420, 350, 400);
