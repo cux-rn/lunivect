@@ -175,6 +175,20 @@ static inline float inner_product_single(const float *a, const float *b, unsigne
     return vaddvq_f32(vaddq_f32(s0, s1));
 }
 #endif
+#if defined(LNV_HAS_NEON)
+   /* Most rates, 44.1 to 48 kHz, too, go through this one, for which upstream has only SSE. */
+#  include <arm_neon.h>
+#  define OVERRIDE_INTERPOLATE_PRODUCT_SINGLE
+static inline float interpolate_product_single(const float *a, const float *b, unsigned int len, unsigned int oversample, const float *frac)
+{
+    float32x4_t s0 = vdupq_n_f32(0.0f), s1 = s0;
+    for (unsigned int i = 0; i < len; i += 2) {
+        s0 = vfmaq_n_f32(s0, vld1q_f32(b + (size_t)i * oversample), a[i]);
+        s1 = vfmaq_n_f32(s1, vld1q_f32(b + (size_t)(i + 1) * oversample), a[i + 1]);
+    }
+    return vaddvq_f32(vmulq_f32(vld1q_f32(frac), vaddq_f32(s0, s1)));
+}
+#endif
 
 /* Prefix symbols and mark hidden so upstream speex_resampler.h matches resample.c across GCC/Clang/MSVC. */
 #define speex_resampler_init                       lnv_spx_audio_init
