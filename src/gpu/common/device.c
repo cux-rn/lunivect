@@ -905,7 +905,7 @@ static void lnv_gpu_device_free_(LnvGpuDevice *dev)
     lnv_vec_destroy(&dev->pending);
     lnv_vec_destroy(&dev->scratch);
     lnv_arena_destroy(&dev->frame_arena);
-    snap = (LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&dev->caps_snapshot, LNV_ORDER_RELAXED);
+    snap = dev->caps_snapshots;
     while (snap != NULL) {
         LnvGpuCapsSnapshot_ *prev = snap->prev;
         lnv_free(dev->allocator, snap, sizeof(LnvGpuCapsSnapshot_), LNV_ALIGNOF(LnvGpuCapsSnapshot_));
@@ -990,7 +990,7 @@ void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps)
 
 LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *caps)
 {
-    LnvGpuCapsSnapshot_ *snap;
+    LnvGpuCapsSnapshot_ *snap, *old;
     LnvGpuFormat f;
     snap = (LnvGpuCapsSnapshot_ *)lnv_alloc(dev->allocator, sizeof(LnvGpuCapsSnapshot_), LNV_ALIGNOF(LnvGpuCapsSnapshot_));
     if (snap == NULL) return LNV_ERR_OUT_OF_MEMORY;
@@ -1028,7 +1028,19 @@ LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *ca
             snap->format_features[f] = bits;
         }
     }
-    snap->prev = (LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&dev->caps_snapshot, LNV_ORDER_RELAXED);
+    /* Another thread may be reading any of them, so none is freed before the device. Nearly every recovery finds the device as it was: take the
+     * one that says the same (KI-2306). What differs only in the bytes between the fields gets one of its own, which does no harm. */
+    for (old = dev->caps_snapshots; old != NULL; old = old->prev) {
+        if (memcmp(&old->caps, &snap->caps, sizeof(snap->caps)) == 0 &&
+            memcmp(old->format_features, snap->format_features, sizeof(snap->format_features)) == 0) break;
+    }
+    if (old != NULL) {
+        lnv_free(dev->allocator, snap, sizeof(LnvGpuCapsSnapshot_), LNV_ALIGNOF(LnvGpuCapsSnapshot_));
+        snap = old;
+    } else {
+        snap->prev = dev->caps_snapshots;
+        dev->caps_snapshots = snap;
+    }
     lnv_atomic_store_ptr(&dev->caps_snapshot, snap, LNV_ORDER_RELEASE);
     dev->caps = snap->caps;
     return LNV_OK;
