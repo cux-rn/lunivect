@@ -408,6 +408,13 @@ typedef struct TWlSrv {
     uint32_t last_dnd_pref;
     uint32_t dnd_finish_count;
     uint32_t dnd_drop_sent;
+    /* xdg_activation_v1 diagnostics */
+    bool advertise_activation;
+    uint32_t act_token_requests;
+    char last_act_app_id[160];
+    uint32_t act_activate_calls;
+    char last_act_token[280];
+    struct wl_resource *last_act_surface;
 
     /* Pending command from test thread */
     TWlSrvCmd cmd;
@@ -1134,6 +1141,102 @@ static void twl_srv_bind_xdg_(struct wl_client *c, void *data, uint32_t ver, uin
     if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_xdg_base_impl_, s, NULL);
 }
 
+/* ---- xdg_activation_v1 server implementation (KI-1096) --------------------------------------- */
+
+static const TWlInterface twl_xdg_act_tok_iface_;
+static const TWlInterface *twl_xdg_act_get_tok_types_[1] = {&twl_xdg_act_tok_iface_};
+static const TWlInterface *twl_xdg_act_activate_types_[2] = {NULL, NULL}; /* [1] filled with wl_surface_iface */
+static const TWlInterface *twl_xdg_tok_serial_types_[2] = {NULL, NULL};   /* [1] filled with wl_seat_iface */
+static const TWlInterface *twl_xdg_tok_surf_types_[1] = {NULL};           /* [0] filled with wl_surface_iface */
+
+static const TWlMessage twl_xdg_act_reqs_[] = {
+    {"destroy", "", twl_null_types_},
+    {"get_activation_token", "n", twl_xdg_act_get_tok_types_},
+    {"activate", "so", twl_xdg_act_activate_types_},
+};
+static const TWlInterface twl_xdg_act_iface_ = {
+    "xdg_activation_v1", 1, 3, twl_xdg_act_reqs_, 0, NULL
+};
+
+static const TWlMessage twl_xdg_tok_reqs_[] = {
+    {"set_serial", "uo", twl_xdg_tok_serial_types_},
+    {"set_app_id", "s", twl_null_types_},
+    {"set_surface", "o", twl_xdg_tok_surf_types_},
+    {"commit", "", twl_null_types_},
+    {"destroy", "", twl_null_types_},
+};
+static const TWlMessage twl_xdg_tok_evs_[] = {
+    {"done", "s", twl_null_types_},
+};
+static const TWlInterface twl_xdg_act_tok_iface_ = {
+    "xdg_activation_token_v1", 1, 5, twl_xdg_tok_reqs_, 1, twl_xdg_tok_evs_
+};
+
+static void twl_srv_tok_set_serial_(struct wl_client *c, struct wl_resource *r, uint32_t ser, struct wl_resource *seat)
+{ (void)c; (void)r; (void)ser; (void)seat; }
+static void twl_srv_tok_set_app_id_(struct wl_client *c, struct wl_resource *r, const char *app_id)
+{
+    TWlSrv *s = g_twl_srv_;
+    (void)c; (void)r;
+    if (app_id != NULL) snprintf(s->last_act_app_id, sizeof(s->last_act_app_id), "%s", app_id);
+}
+static void twl_srv_tok_set_surface_(struct wl_client *c, struct wl_resource *r, struct wl_resource *surf)
+{ (void)c; (void)r; (void)surf; }
+static void twl_srv_tok_commit_(struct wl_client *c, struct wl_resource *r)
+{
+    TWlSrv *s = g_twl_srv_;
+    char minted[64];
+    (void)c;
+    s->act_token_requests++;
+    snprintf(minted, sizeof(minted), "srv-minted-tok-%u", (unsigned)s->act_token_requests);
+    s->api.resource_post_event(r, 0u /* done */, minted);
+}
+typedef struct TWlSrvTokImpl {
+    void (*set_serial)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
+    void (*set_app_id)(struct wl_client *, struct wl_resource *, const char *);
+    void (*set_surface)(struct wl_client *, struct wl_resource *, struct wl_resource *);
+    void (*commit)(struct wl_client *, struct wl_resource *);
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+} TWlSrvTokImpl;
+static const TWlSrvTokImpl twl_srv_tok_impl_ = {
+    twl_srv_tok_set_serial_, twl_srv_tok_set_app_id_, twl_srv_tok_set_surface_,
+    twl_srv_tok_commit_, twl_srv_noop_destroy_
+};
+
+static void twl_srv_act_get_token_(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{
+    TWlSrv *s = g_twl_srv_;
+    struct wl_resource *tr = s->api.resource_create(c, &twl_xdg_act_tok_iface_, 1, id);
+    (void)r;
+    if (tr != NULL) s->api.resource_set_implementation(tr, &twl_srv_tok_impl_, s, NULL);
+}
+static void twl_srv_act_activate_(struct wl_client *c, struct wl_resource *r,
+                                  const char *token, struct wl_resource *surface)
+{
+    TWlSrv *s = g_twl_srv_;
+    (void)c; (void)r;
+    s->act_activate_calls++;
+    if (token != NULL) snprintf(s->last_act_token, sizeof(s->last_act_token), "%s", token);
+    else s->last_act_token[0] = '\0';
+    s->last_act_surface = surface;
+}
+typedef struct TWlSrvActImpl {
+    void (*destroy)(struct wl_client *, struct wl_resource *);
+    void (*get_token)(struct wl_client *, struct wl_resource *, uint32_t);
+    void (*activate)(struct wl_client *, struct wl_resource *, const char *, struct wl_resource *);
+} TWlSrvActImpl;
+static const TWlSrvActImpl twl_srv_act_impl_ = {
+    twl_srv_noop_destroy_, twl_srv_act_get_token_, twl_srv_act_activate_
+};
+
+static void twl_srv_bind_act_(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
+{
+    TWlSrv *s = (TWlSrv *)data;
+    struct wl_resource *r = s->api.resource_create(c, &twl_xdg_act_iface_, 1, id);
+    (void)ver;
+    if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_act_impl_, s, NULL);
+}
+
 /* ---- Server thread & synchronous test-command dispatcher ------------------------------------- */
 
 static struct wl_resource *twl_srv_first_toplevel_surf_(const TWlSrv *s)
@@ -1299,13 +1402,17 @@ static void twl_srv_exec_(TWlSrv *s, TWlSrvCmd cmd)
     pthread_mutex_unlock(&s->mu);
 }
 
-static bool twl_srv_start_(TWlSrv *s, bool no_seat)
+static bool twl_srv_start_ex_(TWlSrv *s, bool no_seat, bool advertise_activation)
 {
     static uint32_t seq = 0u;
     memset(s, 0, sizeof(*s));
     s->no_seat = no_seat;
+    s->advertise_activation = advertise_activation;
     s->wake_pipe[0] = s->wake_pipe[1] = -1;
     if (!twl_load_srv_api_(&s->api)) return false;
+    twl_xdg_act_activate_types_[1] = s->api.surface_iface;
+    twl_xdg_tok_serial_types_[1] = s->api.seat_iface;
+    twl_xdg_tok_surf_types_[0] = s->api.surface_iface;
     snprintf(s->runtime_dir, sizeof(s->runtime_dir), "/tmp/lnv-wl-test-%d-%u", (int)getpid(), ++seq);
     (void)mkdir(s->runtime_dir, 0700);
     setenv("XDG_RUNTIME_DIR", s->runtime_dir, 1);
@@ -1324,6 +1431,7 @@ static bool twl_srv_start_(TWlSrv *s, bool no_seat)
     (void)s->api.global_create(s->dpy, &twl_xdg_wm_base_iface_, 2, s, twl_srv_bind_xdg_);
     (void)s->api.global_create(s->dpy, s->api.ddm_iface, 3, s, twl_srv_bind_ddm_);
     if (!no_seat) (void)s->api.global_create(s->dpy, s->api.seat_iface, 5, s, twl_srv_bind_seat_);
+    if (advertise_activation) (void)s->api.global_create(s->dpy, &twl_xdg_act_iface_, 1, s, twl_srv_bind_act_);
 
     pthread_mutex_init(&s->mu, NULL);
     pthread_cond_init(&s->cv, NULL);
@@ -1334,6 +1442,11 @@ static bool twl_srv_start_(TWlSrv *s, bool no_seat)
         return false;
     }
     return true;
+}
+
+static bool twl_srv_start_(TWlSrv *s, bool no_seat)
+{
+    return twl_srv_start_ex_(s, no_seat, false);
 }
 
 static void twl_srv_stop_(TWlSrv *s)
@@ -2726,12 +2839,188 @@ static void test_wayland_drop_in_untrusted_peers(void)
     twl_srv_stop_(&srv);
 }
 
+/* ==== Test 6: KI-1096 Wayland xdg_activation_v1 (token request, raise, env cleanup, missing protocol) ==== */
+
+static void test_wayland_window_raise_activation(void)
+{
+    /* 6a. Compositor WITHOUT xdg_activation_v1: non-empty token -> LNV_ERR_UNSUPPORTED, NULL -> LNV_OK. */
+    {
+        TWlSrv srv;
+        TWlEnvSave sv;
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformWindow *w = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        if (!twl_srv_start_ex_(&srv, false, false)) {
+            printf("  [skip] libwayland-server.so.0 unavailable\n");
+            return;
+        }
+        twl_env_set_(&sv, &srv);
+        unsetenv("XDG_ACTIVATION_TOKEN");
+        unsetenv("DESKTOP_STARTUP_ID");
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        wd.width = 200; wd.height = 160; wd.title = "WL-NoAct";
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        twl_pump_ms_(p, 40u);
+
+        LNV_CHECK_EQ_INT(lnv_platform_window_raise(p, w, "tok-no-proto"), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_OK(lnv_platform_window_raise(p, w, NULL));
+
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+
+    /* 6b. Compositor WITH xdg_activation_v1: second instance forwards env token OR requests a token,
+     * unsets consumed env var, and primary raises its window via xdg_activation_v1.activate. */
+    {
+        TWlSrv srv;
+        TWlEnvSave sv;
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformWindow *w = NULL;
+        LnvSingleInstance *primary = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+        LnvSingleInstanceDesc sid = lnv_single_instance_desc_default();
+        bool is_primary = false;
+        char app_id[64];
+        const char *argv1[] = {"app", "/tmp/doc1.txt"};
+        const char *argv2[] = {"app", "/tmp/doc2.txt"};
+
+        if (!twl_srv_start_ex_(&srv, false, true)) return;
+        twl_env_set_(&sv, &srv);
+        unsetenv("XDG_ACTIVATION_TOKEN");
+        unsetenv("DESKTOP_STARTUP_ID");
+        snprintf(app_id, sizeof(app_id), "lnv.ki1096.wl.%d", (int)getpid());
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        sid.app_id = app_id;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sid, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        LNV_REQUIRE(lnv_single_instance_attach_platform(primary, p) == LNV_OK);
+        wd.width = 240; wd.height = 180; wd.title = "WL-Act";
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        twl_pump_ms_(p, 50u);
+        {
+            uint32_t act_base = srv.act_activate_calls;
+            uint32_t tok_base = srv.act_token_requests;
+
+            /* Case 1: Second instance has XDG_ACTIVATION_TOKEN in env -> forwards it AND unsets env var. */
+            {
+                LnvSingleInstance *sec = NULL;
+                bool sec_primary = true;
+                LnvSingleInstanceDesc sd2 = lnv_single_instance_desc_default();
+                bool got_open = false;
+                char got_tok[280];
+                int64_t end;
+                got_tok[0] = '\0';
+                setenv("XDG_ACTIVATION_TOKEN", "wl-env-tok-42", 1);
+                sd2.app_id = app_id;
+                sd2.argc = 2;
+                sd2.argv = argv1;
+                LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd2, &sec, &sec_primary));
+                LNV_CHECK(!sec_primary && sec == NULL);
+                LNV_CHECK(getenv("XDG_ACTIVATION_TOKEN") == NULL);
+
+                end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+                while (!got_open && lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    while (lnv_platform_poll_event(p, &ev)) {
+                        if (ev.type == LNV_EVENT_OPEN_FILES) {
+                            got_open = true;
+                            if (ev.u.open_files.activation_token != NULL) {
+                                snprintf(got_tok, sizeof(got_tok), "%s", ev.u.open_files.activation_token);
+                            }
+                        }
+                    }
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK(got_open);
+                LNV_CHECK(strcmp(got_tok, "wl-env-tok-42") == 0);
+                LNV_CHECK_OK(lnv_platform_window_raise(p, w, got_tok));
+                twl_pump_ms_(p, 40u);
+                LNV_CHECK_EQ_U64(srv.act_activate_calls, act_base + 1u);
+                LNV_CHECK(strcmp(srv.last_act_token, "wl-env-tok-42") == 0);
+                LNV_CHECK(srv.last_act_surface != NULL);
+            }
+
+            /* Case 2: Second instance has NO env token -> requests token via xdg_activation_v1, forwards it,
+             * and primary activates using that minted token. */
+            {
+                LnvSingleInstance *sec = NULL;
+                bool sec_primary = true;
+                LnvSingleInstanceDesc sd2 = lnv_single_instance_desc_default();
+                bool got_open = false;
+                char got_tok[280];
+                char exp_minted[64];
+                int64_t end;
+                got_tok[0] = '\0';
+                snprintf(exp_minted, sizeof(exp_minted), "srv-minted-tok-%u", (unsigned)(tok_base + 1u));
+                unsetenv("XDG_ACTIVATION_TOKEN");
+                unsetenv("DESKTOP_STARTUP_ID");
+                sd2.app_id = app_id;
+                sd2.argc = 2;
+                sd2.argv = argv2;
+                LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd2, &sec, &sec_primary));
+                LNV_CHECK(!sec_primary && sec == NULL);
+                LNV_CHECK_EQ_U64(srv.act_token_requests, tok_base + 1u);
+                LNV_CHECK(strcmp(srv.last_act_app_id, app_id) == 0);
+
+                end = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+                while (!got_open && lnv_time_now_ns() < end) {
+                    LnvEvent ev;
+                    while (lnv_platform_poll_event(p, &ev)) {
+                        if (ev.type == LNV_EVENT_OPEN_FILES) {
+                            got_open = true;
+                            if (ev.u.open_files.activation_token != NULL) {
+                                snprintf(got_tok, sizeof(got_tok), "%s", ev.u.open_files.activation_token);
+                            }
+                        }
+                    }
+                    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+                }
+                LNV_CHECK(got_open);
+                LNV_CHECK(strcmp(got_tok, exp_minted) == 0);
+                LNV_CHECK_OK(lnv_platform_window_raise(p, w, got_tok));
+                twl_pump_ms_(p, 40u);
+                LNV_CHECK_EQ_U64(srv.act_activate_calls, act_base + 2u);
+                LNV_CHECK(strcmp(srv.last_act_token, exp_minted) == 0);
+            }
+
+            /* Case 3: Direct raise on primary with matching XDG_ACTIVATION_TOKEN in env unsets it. */
+            setenv("XDG_ACTIVATION_TOKEN", "wl-direct-tok-99", 1);
+            LNV_CHECK_OK(lnv_platform_window_raise(p, w, "wl-direct-tok-99"));
+            twl_pump_ms_(p, 40u);
+            LNV_CHECK(getenv("XDG_ACTIVATION_TOKEN") == NULL);
+            LNV_CHECK_EQ_U64(srv.act_activate_calls, act_base + 3u);
+            LNV_CHECK(strcmp(srv.last_act_token, "wl-direct-tok-99") == 0);
+            LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+        }
+
+        (void)lnv_single_instance_attach_platform(primary, NULL);
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(p);
+        lnv_single_instance_destroy(primary);
+        lnv_context_destroy(ctx);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+}
+
 LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
     {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
     {"conformance.platform.wayland_transfer.clip_untrusted_peers", test_wayland_clip_untrusted_peers},
     {"conformance.platform.wayland_transfer.drop_in_and_legacy", test_wayland_drop_in_and_legacy},
     {"conformance.platform.wayland_transfer.drop_in_untrusted_peers", test_wayland_drop_in_untrusted_peers},
+    {"conformance.platform.wayland_transfer.window_raise_activation", test_wayland_window_raise_activation},
 };
 LNV_TEST_SUITE_COUNT(wayland_transfer);
 

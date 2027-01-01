@@ -49,6 +49,35 @@ typedef struct LnvWlArray_ {
     void *data;
 } LnvWlArray_;
 
+typedef struct LnvWlMsg_ {
+    const char *name;
+    const char *signature;
+    const struct wl_interface **types;
+} LnvWlMsg_;
+
+typedef struct LnvWlIface_ {
+    const char *name;
+    int version;
+    int method_count;
+    const LnvWlMsg_ *methods;
+    int event_count;
+    const LnvWlMsg_ *events;
+} LnvWlIface_;
+
+static const struct wl_interface *lnv_wl_act_null_types_[2] = {NULL, NULL};
+static const struct wl_interface *lnv_wl_act_activate_types_[2] = {NULL, NULL};
+static const LnvWlMsg_ lnv_wl_act_reqs_[] = {
+    {"destroy", "", lnv_wl_act_null_types_},
+    {"get_activation_token", "n", lnv_wl_act_null_types_},
+    {"activate", "so", lnv_wl_act_activate_types_},
+};
+static const LnvWlIface_ lnv_wl_xdg_activation_iface_ = {
+    "xdg_activation_v1", 1, 3, lnv_wl_act_reqs_, 0, NULL
+};
+
+#define LNV_WL_XDG_ACT_DESTROY_  0u
+#define LNV_WL_XDG_ACT_ACTIVATE_ 2u
+
 typedef struct LnvWlRegistryListener_ {
     void (*global)(void *data, struct wl_registry *reg, uint32_t name,
                    const char *iface, uint32_t version);
@@ -218,6 +247,8 @@ struct LnvWlDragState_ {
     uint32_t compositor_name;
     struct wl_shm *shm;
     uint32_t shm_name;
+    void *activation;
+    uint32_t activation_name;
     /* Ref-counted offers shared by clipboard selection and incoming DnD. */
     LnvWlOffer_ *pending_offers;
     uint32_t pending_offer_count;
@@ -1298,6 +1329,18 @@ static void lnv_wl_reg_global_(void *data, struct wl_registry *reg, uint32_t nam
             st->shm = (struct wl_shm *)p;
             st->shm_name = name;
         }
+    } else if (strcmp(iface, "xdg_activation_v1") == 0 && st->activation == NULL &&
+               st->api.surface_iface != NULL) {
+        lnv_wl_act_activate_types_[1] = st->api.surface_iface;
+        {
+            struct wl_proxy *p = lnv_wl_reg_bind_(st, reg, name,
+                                                  (const struct wl_interface *)(const void *)&lnv_wl_xdg_activation_iface_,
+                                                  1u);
+            if (p != NULL) {
+                st->activation = p;
+                st->activation_name = name;
+            }
+        }
     }
 }
 
@@ -1375,6 +1418,10 @@ static void lnv_wl_reg_global_remove_(void *data, struct wl_registry *reg, uint3
         st->api.proxy_destroy((struct wl_proxy *)st->shm);
         st->shm = NULL;
         st->shm_name = 0u;
+    } else if (st->activation != NULL && name == st->activation_name) {
+        lnv_wl_destroy_proxy_(&st->api, st->activation, LNV_WL_XDG_ACT_DESTROY_, 1u);
+        st->activation = NULL;
+        st->activation_name = 0u;
     }
 }
 
@@ -1936,6 +1983,10 @@ void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state)
         st->api.proxy_destroy((struct wl_proxy *)st->shm);
         st->shm = NULL;
     }
+    if (st->activation != NULL) {
+        lnv_wl_destroy_proxy_(&st->api, st->activation, LNV_WL_XDG_ACT_DESTROY_, 1u);
+        st->activation = NULL;
+    }
     if (st->registry != NULL) {
         st->api.proxy_destroy((struct wl_proxy *)st->registry);
         st->registry = NULL;
@@ -2428,6 +2479,42 @@ bool lnv_wl_core_make_recv_pipe_(int fds[2])
         return false;
     }
     return true;
+}
+
+LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w, const char *activation_token)
+{
+    LnvWlDragState_ *st = (LnvWlDragState_ *)state;
+    SDL_Window *sdlWin = (w != NULL) ? (SDL_Window *)lnv_sdl_window_handle_for_test_(w) : NULL;
+    if (sdlWin == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_raise: dead window");
+    }
+    if (activation_token != NULL && activation_token[0] != '\0') {
+        struct wl_surface *surf;
+        const char *env = getenv("XDG_ACTIVATION_TOKEN");
+        if (env != NULL && strcmp(env, activation_token) == 0) {
+            (void)unsetenv("XDG_ACTIVATION_TOKEN");
+        }
+        if (st == NULL || st->activation == NULL || st->dpy == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_raise: Wayland compositor does not advertise xdg_activation_v1");
+        }
+        surf = (struct wl_surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlWin),
+                                                           SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER,
+                                                           NULL);
+        if (surf == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_raise: Wayland wl_surface unavailable");
+        }
+        /* Do NOT call SDL_RaiseWindow after activating with a real token: SDL's Wayland_RaiseWindow
+         * mints a weaker unfocused self-token that would downgrade the launcher/forwarded activation. */
+        st->api.proxy_marshal((struct wl_proxy *)st->activation, LNV_WL_XDG_ACT_ACTIVATE_,
+                              activation_token, surf);
+        (void)st->api.display_flush(st->dpy);
+        return LNV_OK;
+    }
+    if (!SDL_RaiseWindow(sdlWin)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_raise: SDL_RaiseWindow failed");
+    }
+    return LNV_OK;
 }
 
 #endif /* __linux__ && !__ANDROID__ && LNV_PLATFORM_HAS_SDL3 */

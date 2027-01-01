@@ -948,6 +948,7 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
                                   LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_wayland_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
 void lnv_wayland_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id);
+LnvResult lnv_x11_window_raise_(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token);
 #  endif
 /* Internal test hooks (not LNV_API; used only by tests/conformance/platform/test_platform_sdl3.c). */
 void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);

@@ -193,6 +193,7 @@ void lnv_wl_core_offer_destroy_proxy_(LnvWlOffer_ *o);
 struct wl_data_source *lnv_wl_core_create_source_(LnvWlDragState_ *st);
 void lnv_wl_core_adjust_pending_(LnvWlDragState_ *st, int32_t delta);
 bool lnv_wl_core_make_recv_pipe_(int fds[2]);
+LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w, const char *activation_token);
 
 #define LNV_WL_KEEP_DD_CLIP_ (1u << 0)
 #define LNV_WL_KEEP_DD_DROP_ (1u << 1)

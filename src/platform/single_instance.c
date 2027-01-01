@@ -38,6 +38,9 @@
 #  include <sddl.h>
 #  include <wchar.h>
 #elif !LNV_SI_ALWAYS_PRIMARY_
+#  if defined(__linux__) && !defined(__ANDROID__)
+#    include <dlfcn.h>
+#  endif
 #  include <errno.h>
 #  include <fcntl.h>
 #  include <poll.h>
@@ -1615,6 +1618,197 @@ static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t w
     return memcmp(ack, LNV_SI_ACK_, sizeof(ack)) == 0 ? LNV_OK : LNV_ERR_IO;
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+/* Minimal self-contained xdg_activation_v1 token requester (zero SDL/Wayland link deps; KI-1096). */
+typedef struct LnvSiWlMsg_ {
+    const char *name;
+    const char *signature;
+    const void **types;
+} LnvSiWlMsg_;
+
+typedef struct LnvSiWlIface_ {
+    const char *name;
+    int version;
+    int method_count;
+    const LnvSiWlMsg_ *methods;
+    int event_count;
+    const LnvSiWlMsg_ *events;
+} LnvSiWlIface_;
+
+static const LnvSiWlIface_ lnv_si_wl_tok_iface_;
+static const void *lnv_si_wl_null_types_[2] = {NULL, NULL};
+static const void *lnv_si_wl_get_tok_types_[1] = {&lnv_si_wl_tok_iface_};
+
+static const LnvSiWlMsg_ lnv_si_wl_act_reqs_[] = {
+    {"destroy", "", lnv_si_wl_null_types_},
+    {"get_activation_token", "n", lnv_si_wl_get_tok_types_},
+    {"activate", "so", lnv_si_wl_null_types_},
+};
+static const LnvSiWlIface_ lnv_si_wl_act_iface_ = {
+    "xdg_activation_v1", 1, 3, lnv_si_wl_act_reqs_, 0, NULL
+};
+static const LnvSiWlMsg_ lnv_si_wl_tok_reqs_[] = {
+    {"set_serial", "uo", lnv_si_wl_null_types_},
+    {"set_app_id", "s", lnv_si_wl_null_types_},
+    {"set_surface", "o", lnv_si_wl_null_types_},
+    {"commit", "", lnv_si_wl_null_types_},
+    {"destroy", "", lnv_si_wl_null_types_},
+};
+static const LnvSiWlMsg_ lnv_si_wl_tok_evs_[] = {
+    {"done", "s", lnv_si_wl_null_types_},
+};
+static const LnvSiWlIface_ lnv_si_wl_tok_iface_ = {
+    "xdg_activation_token_v1", 1, 5, lnv_si_wl_tok_reqs_, 1, lnv_si_wl_tok_evs_
+};
+
+typedef struct LnvSiWlReqCtx_ {
+    void *(*marshal_ctor_ver)(void *proxy, uint32_t op, const void *iface, uint32_t ver, ...);
+    void (*marshal)(void *proxy, uint32_t op, ...);
+    void (*destroy_proxy)(void *proxy);
+    int (*add_listener)(void *proxy, void (**impl)(void), void *data);
+    void *activation;
+    char *out_tok;
+    size_t out_cap;
+    bool got_tok;
+} LnvSiWlReqCtx_;
+
+static void lnv_si_wl_reg_global_(void *data, void *reg, uint32_t name, const char *iface, uint32_t ver)
+{
+    LnvSiWlReqCtx_ *c = (LnvSiWlReqCtx_ *)data;
+    LNV_UNUSED(ver);
+    if (c->activation == NULL && iface != NULL && strcmp(iface, "xdg_activation_v1") == 0) {
+        c->activation = c->marshal_ctor_ver(reg, 0u /* bind */, &lnv_si_wl_act_iface_, 1u,
+                                            name, "xdg_activation_v1", 1u, NULL);
+    }
+}
+static void lnv_si_wl_reg_remove_(void *data, void *reg, uint32_t name)
+{ LNV_UNUSED(data); LNV_UNUSED(reg); LNV_UNUSED(name); }
+
+typedef struct LnvSiWlRegL_ {
+    void (*global)(void *, void *, uint32_t, const char *, uint32_t);
+    void (*remove)(void *, void *, uint32_t);
+} LnvSiWlRegL_;
+static const LnvSiWlRegL_ lnv_si_wl_reg_l_ = { lnv_si_wl_reg_global_, lnv_si_wl_reg_remove_ };
+
+static void lnv_si_wl_tok_done_(void *data, void *tok, const char *str)
+{
+    LnvSiWlReqCtx_ *c = (LnvSiWlReqCtx_ *)data;
+    LNV_UNUSED(tok);
+    if (str == NULL || str[0] == '\0' || c->out_tok == NULL || c->out_cap == 0u) return;
+    {
+        size_t n = strlen(str);
+        if (n >= c->out_cap) n = c->out_cap - 1u;
+        memcpy(c->out_tok, str, n);
+        c->out_tok[n] = '\0';
+        c->got_tok = true;
+    }
+}
+typedef struct LnvSiWlTokL_ {
+    void (*done)(void *, void *, const char *);
+} LnvSiWlTokL_;
+static const LnvSiWlTokL_ lnv_si_wl_tok_l_ = { lnv_si_wl_tok_done_ };
+
+static bool lnv_si_wl_sym_(void *lib, const char *name, void *out)
+{
+    void *s = dlsym(lib, name);
+    if (s == NULL) return false;
+    memcpy(out, &s, sizeof(s));
+    return true;
+}
+
+static void lnv_si_wl_request_token_(const char *app_id, char *out_tok, size_t out_cap)
+{
+    void *lib;
+    void *(*dpy_connect)(const char *);
+    void (*dpy_disconnect)(void *);
+    int (*dpy_roundtrip)(void *);
+    const void *reg_iface;
+    LnvSiWlReqCtx_ c;
+    void *dpy = NULL, *reg = NULL, *tok = NULL;
+    void (**impl)(void) = NULL;
+    const void *rl = &lnv_si_wl_reg_l_;
+    const void *tl = &lnv_si_wl_tok_l_;
+
+    if (out_tok == NULL || out_cap == 0u) return;
+    out_tok[0] = '\0';
+    if (getenv("WAYLAND_DISPLAY") == NULL || getenv("WAYLAND_DISPLAY")[0] == '\0') return;
+
+    lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (lib == NULL) return;
+    memset(&c, 0, sizeof(c));
+    c.out_tok = out_tok;
+    c.out_cap = out_cap;
+    if (!lnv_si_wl_sym_(lib, "wl_display_connect", &dpy_connect) ||
+        !lnv_si_wl_sym_(lib, "wl_display_disconnect", &dpy_disconnect) ||
+        !lnv_si_wl_sym_(lib, "wl_display_roundtrip", &dpy_roundtrip) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_marshal_constructor_versioned", &c.marshal_ctor_ver) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_marshal", &c.marshal) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_destroy", &c.destroy_proxy) ||
+        !lnv_si_wl_sym_(lib, "wl_proxy_add_listener", &c.add_listener)) {
+        return;
+    }
+    reg_iface = dlsym(lib, "wl_registry_interface");
+    if (reg_iface == NULL) return;
+
+    dpy = dpy_connect(NULL);
+    if (dpy == NULL) return;
+    reg = c.marshal_ctor_ver(dpy, 1u /* get_registry */, reg_iface, 1u, NULL);
+    if (reg != NULL) {
+        memcpy(&impl, &rl, sizeof(impl));
+        (void)c.add_listener(reg, impl, &c);
+        (void)dpy_roundtrip(dpy);
+        if (c.activation != NULL) {
+            tok = c.marshal_ctor_ver(c.activation, 1u /* get_activation_token */,
+                                     &lnv_si_wl_tok_iface_, 1u, NULL);
+            if (tok != NULL) {
+                memcpy(&impl, &tl, sizeof(impl));
+                (void)c.add_listener(tok, impl, &c);
+                if (app_id != NULL && app_id[0] != '\0') {
+                    c.marshal(tok, 1u /* set_app_id */, app_id);
+                }
+                c.marshal(tok, 3u /* commit */);
+                (void)dpy_roundtrip(dpy);
+                c.marshal(tok, 4u /* destroy */);
+                c.destroy_proxy(tok);
+            }
+            c.marshal(c.activation, 0u /* destroy */);
+            c.destroy_proxy(c.activation);
+        }
+        c.destroy_proxy(reg);
+    }
+    dpy_disconnect(dpy);
+}
+#endif
+
+static void lnv_si_consume_launch_token_(const char *app_id, char *out_tok, size_t out_cap)
+{
+    const char *env;
+    out_tok[0] = '\0';
+    env = getenv("XDG_ACTIVATION_TOKEN");
+    if (env != NULL && env[0] != '\0') {
+        size_t n = strlen(env);
+        if (n >= out_cap) n = out_cap - 1u;
+        memcpy(out_tok, env, n);
+        out_tok[n] = '\0';
+        (void)unsetenv("XDG_ACTIVATION_TOKEN");
+        return;
+    }
+    env = getenv("DESKTOP_STARTUP_ID");
+    if (env != NULL && env[0] != '\0') {
+        size_t n = strlen(env);
+        if (n >= out_cap) n = out_cap - 1u;
+        memcpy(out_tok, env, n);
+        out_tok[n] = '\0';
+        (void)unsetenv("DESKTOP_STARTUP_ID");
+        return;
+    }
+#if defined(__linux__) && !defined(__ANDROID__)
+    lnv_si_wl_request_token_(app_id, out_tok, out_cap);
+#else
+    LNV_UNUSED(app_id);
+#endif
+}
+
 #endif
 
 /* ---- Public API ------------------------------------------------------------------------------ */
@@ -1834,6 +2028,9 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         {
             int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
             bool final_try = false;
+            char launch_tok[LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES + 1u];
+            bool launch_tok_loaded = false;
+            launch_tok[0] = '\0';
             for (;;) {
                 int open_tries;
                 int open_err = 0;
@@ -1876,8 +2073,11 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                         return lnv_context_fail(ctx, LNV_ERR_TIMEOUT, "%s: failed to forward args to primary instance", fn);
                     }
                     /* Threat model: activation tokens are intentionally forwarded to the same-UID primary over the 0700-directory, O_NOFOLLOW-guarded AF_UNIX socket (RFC-0032 §1.5). */
-                    token = getenv("XDG_ACTIVATION_TOKEN");
-                    if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
+                    if (!launch_tok_loaded) {
+                        launch_tok_loaded = true;
+                        lnv_si_consume_launch_token_(desc->app_id, launch_tok, sizeof(launch_tok));
+                    }
+                    token = launch_tok[0] != '\0' ? launch_tok : NULL;
                     r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
                                                 deadline_ns, lnv_si_posix_forward_, sock_path, &sent_any);
                     if (r == LNV_OK) {

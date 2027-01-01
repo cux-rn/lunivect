@@ -3638,9 +3638,15 @@ static LnvResult lnv_sdl_window_raise(LnvPlatform *p, LnvPlatformWindow *w, cons
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_raise: dead window");
     }
 #if defined(__linux__) && !defined(__ANDROID__)
+    if (lnv_wl_is_wayland_driver_()) {
+        return lnv_wl_window_raise_(p, lnv_sdl_(p)->drag_state, w, activation_token);
+    }
+    if (lnv_x11c_is_x11_driver_()) {
+        return lnv_x11_window_raise_(p, w, activation_token);
+    }
     if (activation_token != NULL && activation_token[0] != '\0') {
-        return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED,
-                                  "lnv_platform_window_raise: activation_token (xdg_activation_v1 / DESKTOP_STARTUP_ID) not yet implemented (KI-1096)");
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_raise: activation_token unsupported on this Linux video driver");
     }
 #else
     LNV_UNUSED(activation_token);

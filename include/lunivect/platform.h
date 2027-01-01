@@ -2118,12 +2118,19 @@ LNV_API void lnv_single_instance_destroy(LnvSingleInstance *inst);
 /**
  * Raise/activate a window, honoring foreground-activation handoff when invoked from
  * LNV_EVENT_OPEN_FILES (RFC-0032 §2.2).
+ * On Wayland, non-empty `activation_token` is submitted via `xdg_activation_v1.activate` (returns
+ * LNV_ERR_UNSUPPORTED if the compositor does not advertise `xdg_activation_v1`; NULL falls back to
+ * best-effort raise). On X11, non-empty `activation_token` sets `_NET_STARTUP_ID`, sends
+ * `_NET_ACTIVE_WINDOW` (using the parsed `_TIME` timestamp if present), and broadcasts startup
+ * notification removal. When `activation_token` matches `XDG_ACTIVATION_TOKEN` or
+ * `DESKTOP_STARTUP_ID` in the process environment, the consumed variable is unset so child
+ * processes do not inherit it.
  * @thread owner thread
  * @ownership Borrows `platform`, `window`, and nullable `activation_token`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_IMPLEMENTED
- *         (Linux with non-empty activation_token until xdg_activation_v1/DESKTOP_STARTUP_ID), LNV_ERR_UNSUPPORTED (also
- *         Android and iOS: a program cannot come to the front by itself, and its window fills the screen when it is there), or
- *         LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED (Wayland
+ *         compositor lacks `xdg_activation_v1` for a non-empty token; Android and iOS: a program
+ *         cannot come to the front by itself, and its window fills the screen when it is there;
+ *         host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_window_raise(LnvPlatform *platform,

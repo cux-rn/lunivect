@@ -746,7 +746,7 @@ if(TARGET Lunivect::Platform)
     if(TARGET SDL3::SDL3-static)
         target_sources(lnv_platform_tests PRIVATE conformance/platform/test_platform_sdl3.c conformance/platform/test_hotkeys_sdl3.c)
         if(UNIX AND NOT APPLE AND NOT ANDROID)
-            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_x11_transfer.c conformance/platform/test_wayland_transfer.c)
+            target_sources(lnv_platform_tests PRIVATE conformance/platform/test_x11_transfer.c conformance/platform/test_x11_activation.c conformance/platform/test_wayland_transfer.c)
         endif()
         target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_SDL3=1)
         target_link_libraries(lnv_platform_tests PRIVATE SDL3::SDL3-static)   # the test injects SDL events

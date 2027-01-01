@@ -31,6 +31,7 @@ LNV_DECLARE_SUITE(platform_sdl3)
 LNV_DECLARE_SUITE(platform_hotkeys_sdl3)
 #  if defined(__linux__) && !defined(__ANDROID__)
 LNV_DECLARE_SUITE(x11_transfer)
+LNV_DECLARE_SUITE(x11_activation)
 LNV_DECLARE_SUITE(wayland_transfer)
 #  endif
 #endif
@@ -61,6 +62,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_hotkeys_sdl3),
 #  if defined(__linux__) && !defined(__ANDROID__)
     LNV_SUITE_REF(x11_transfer),
+    LNV_SUITE_REF(x11_activation),
     LNV_SUITE_REF(wayland_transfer),
 #  endif
 #endif
