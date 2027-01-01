@@ -304,7 +304,7 @@ static bool dfx_init(DragFx *f)
     LNV_CHECK_OK(lnv_context_create(NULL, &f->ctx));
     if (f->ctx == NULL || lnv_platform_create(f->ctx, &pd, &f->p) != LNV_OK || lnv_platform_window_create(f->p, &d, &f->w) != LNV_OK ||
         lnv_platform_window_native_surface(f->w, &s) != LNV_OK) {
-        LNV_CHECK(!"no window");
+        lnv_test_failf(__FILE__, __LINE__, "no window: %s", f->ctx != NULL ? lnv_context_last_error(f->ctx) : "");
         if (f->p != NULL) lnv_platform_destroy(f->p);
         if (f->ctx != NULL) lnv_context_destroy(f->ctx);
         return false;
@@ -335,7 +335,7 @@ static bool dfx_other(DragFx *f, const char *a, const char *b, const char *c, co
     args[4] = NULL;
     dfx_forget(f);
     if (dfx_start_other(f, args) && dfx_wait_other(f, "ready")) return true;
-    LNV_CHECK(!"the other program does not start");
+    lnv_test_failf(__FILE__, __LINE__, "the other program does not start");
     return false;
 }
 
