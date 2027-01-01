@@ -80,6 +80,10 @@ typedef struct LnvSdlWindow_ {
     bool orig_ex_layered;              /* whether WS_EX_LAYERED was set prior to click-through/opacity */
     bool has_layered_alpha;            /* true when non-transparent window uses SetLayeredWindowAttributes */
     bool destroy_owned_after_parent;   /* defer child owned_hwnd destroy until after parent SDL_DestroyWindow */
+#elif defined(__linux__) && !defined(__ANDROID__)
+    void *owned_x11_dpy;               /* SDL's X11 Display* owning our 32-bit ARGB external window */
+    unsigned long owned_x11_win;       /* destroyed after SDL_DestroyWindow (SDL skips SDL_WINDOW_EXTERNAL) */
+    unsigned long owned_x11_cmap;
 #endif
     bool custom_chrome;
     bool applying_size_limits;         /* re-entrancy guard while re-applying DIP min/max limits */
@@ -170,7 +174,18 @@ static LnvResult lnv_sdl_fail_(const LnvPlatform *p, LnvResult r, const char *wh
 /* Window coordinates per DIP. */
 static float lnv_sdl_coords_per_dip_(SDL_Window *win)
 {
-    float scale = SDL_GetWindowDisplayScale(win), density = SDL_GetWindowPixelDensity(win);
+    float scale, density;
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* On Wayland with SDL_WINDOW_HIGH_PIXEL_DENSITY (when SCALE_TO_DISPLAY is off), SDL window and
+     * pointer coordinates are 1:1 surface-local DIP; computing scale / (pixel_w / window_w) drifts
+     * on odd widths under fractional scaling (e.g. 101 DIP * 1.5 -> 152 px => 1.5 / (152/101) != 1.0). */
+    if (lnv_wl_is_wayland_driver_() &&
+        !SDL_GetHintBoolean(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, false)) {
+        return 1.0f;
+    }
+#endif
+    scale = SDL_GetWindowDisplayScale(win);
+    density = SDL_GetWindowPixelDensity(win);
     if (!(scale > 0.0f)) scale = 1.0f;
     if (!(density > 0.0f)) density = 1.0f;
     return scale / density;
@@ -209,6 +224,26 @@ void *lnv_sdl_wayland_drag_state_(const LnvPlatform *p)
     const LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p) : NULL;
     const char *drv = SDL_GetCurrentVideoDriver();
     return (s != NULL && drv != NULL && strcmp(drv, "wayland") == 0) ? s->drag_state : NULL;
+}
+
+bool lnv_sdl_window_hdr_props_(void *sdl_window, float *out_sdr_white_level, float *out_hdr_headroom,
+                               bool *out_hdr_enabled)
+{
+    SDL_Window *win = (SDL_Window *)sdl_window;
+    SDL_PropertiesID props;
+    if (win == NULL) return false;
+    props = SDL_GetWindowProperties(win);
+    if (props == 0u) return false;
+    if (out_sdr_white_level != NULL) {
+        *out_sdr_white_level = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f);
+    }
+    if (out_hdr_headroom != NULL) {
+        *out_hdr_headroom = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
+    }
+    if (out_hdr_enabled != NULL) {
+        *out_hdr_enabled = SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+    }
+    return true;
 }
 #endif
 
@@ -1663,6 +1698,9 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
 #if defined(__APPLE__)
     flags |= SDL_WINDOW_METAL;
     if (want_transparent) flags |= SDL_WINDOW_TRANSPARENT;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (want_transparent) flags |= SDL_WINDOW_TRANSPARENT;
+    if (want_no_activate) flags |= SDL_WINDOW_NOT_FOCUSABLE;
 #endif
     sw = (LnvSdlWindow_ *)lnv_alloc(p->allocator, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     if (sw == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_window_create: out of memory");
@@ -1757,6 +1795,59 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     } else {
         sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
     }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (want_transparent && lnv_x11c_is_x11_driver_()) {
+        /* Lunivect builds SDL3 without OpenGL/EGL, so X11_CreateWindow ignores SDL_WINDOW_TRANSPARENT
+         * and SDL_HINT_VIDEO_X11_WINDOW_VISUALID (SDL_x11window.c:601). Create the 32-bit ARGB window
+         * on SDL's Display* and wrap it via SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER (RFC-0030 §4.2). */
+        const bool want_borderless = want_custom_chrome || (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u;
+        const bool want_resizable = (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) != 0u;
+        const bool want_on_top = (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u;
+        SDL_PropertiesID wp;
+        if (!lnv_x11_create_argb32_window_(desc->width, desc->height, desc->flags,
+                                           &sw->owned_x11_dpy, &sw->owned_x11_win, &sw->owned_x11_cmap)) {
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_create: failed to create 32-bit ARGB X11 window");
+        }
+        wp = SDL_CreateProperties();
+        if (wp == 0) {
+            lnv_x11_destroy_argb32_window_(sw->owned_x11_dpy, sw->owned_x11_win, sw->owned_x11_cmap);
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY,
+                                      "lnv_platform_window_create: SDL_CreateProperties failed");
+        }
+        (void)SDL_SetNumberProperty(wp, SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER, (Sint64)sw->owned_x11_win);
+        (void)SDL_SetStringProperty(wp, SDL_PROP_WINDOW_CREATE_TITLE_STRING, w->title);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, true);
+        /* Seed BORDERLESS/RESIZABLE/ALWAYS_ON_TOP inverted so the post-create SDL_SetWindow* calls
+         * always see want != have and write _MOTIF_WM_HINTS, WM_NORMAL_HINTS, and _NET_WM_STATE
+         * (SDL3's X11_CreateWindow skips property setup when wrapping an external X11 window). */
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, !want_borderless);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !want_resizable);
+        (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, !want_on_top);
+        if (desc->flags & LNV_PLATFORM_WINDOW_UTILITY) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true);
+        }
+        if (want_no_activate) {
+            (void)SDL_SetBooleanProperty(wp, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+        }
+        sw->win = SDL_CreateWindowWithProperties(wp);
+        SDL_DestroyProperties(wp);
+        if (sw->win == NULL) {
+            lnv_x11_destroy_argb32_window_(sw->owned_x11_dpy, sw->owned_x11_win, sw->owned_x11_cmap);
+            lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
+            return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindowWithProperties(X11 ARGB32)");
+        }
+        (void)SDL_SetWindowTitle(sw->win, w->title);
+        (void)SDL_SetWindowBordered(sw->win, !want_borderless);
+        (void)SDL_SetWindowResizable(sw->win, want_resizable);
+        (void)SDL_SetWindowAlwaysOnTop(sw->win, want_on_top);
+    } else {
+        sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
+    }
 #else
     sw->win = SDL_CreateWindow(w->title, desc->width, desc->height, flags);
 #endif
@@ -1848,6 +1939,14 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         w->surface.kind = LNV_NATIVE_SURFACE_XLIB;
         w->surface.display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
         w->surface.window_id = (uint64_t)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (want_transparent && !lnv_x11_window_has_depth32_(w)) {
+            lnv_sdl_window_destroy(p, w);
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_create: X11 window did not obtain a 32-bit ARGB visual");
+        }
+        if (want_no_activate) lnv_x11_window_set_no_activate_hints_(w);
+#endif
     }
 #endif
     if (desc->parent != NULL) {
@@ -1881,7 +1980,16 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
      * SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE) with showing_window=true so SDL_OnWindowShown
      * does not trigger ShowWindow(SW_RESTORE) and steal focus. */
     if (!(desc->flags & LNV_PLATFORM_WINDOW_HIDDEN)) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        unsigned long prev_focus = 0ul;
+        int prev_revert = 0;
+        bool x11_no_act = want_no_activate && lnv_x11c_is_x11_driver_();
+        if (x11_no_act) lnv_x11_window_before_show_no_activate_(w, &prev_focus, &prev_revert);
+#endif
         (void)SDL_ShowWindow(sw->win);
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (x11_no_act) lnv_x11_window_after_show_no_activate_(w, prev_focus, prev_revert);
+#endif
 #if defined(__APPLE__)
         if (sw->panel != NULL) lnv_cocoa_panel_show_(sw->panel);
 #endif
@@ -2032,6 +2140,13 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
     }
 #elif defined(__APPLE__)
     lnv_cocoa_panel_destroy_(sw->panel);       /* nor an NSWindow that it was given */
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (sw->owned_x11_win != 0ul || sw->owned_x11_cmap != 0ul) {
+        lnv_x11_destroy_argb32_window_(sw->owned_x11_dpy, sw->owned_x11_win, sw->owned_x11_cmap);
+        sw->owned_x11_dpy = NULL;
+        sw->owned_x11_win = 0ul;
+        sw->owned_x11_cmap = 0ul;
+    }
 #endif
     lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     w->backend = NULL;
@@ -2071,10 +2186,23 @@ static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t 
 static LnvResult lnv_sdl_show(LnvPlatform *p, LnvPlatformWindow *w, bool show)
 {
     LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+#if defined(__linux__) && !defined(__ANDROID__)
+    unsigned long prev_focus = 0ul;
+    int prev_revert = 0;
+    bool x11_no_act = show && ((w->flags & LNV_PLATFORM_WINDOW_NO_ACTIVATE) != 0u) && lnv_x11c_is_x11_driver_();
+    if (x11_no_act) lnv_x11_window_before_show_no_activate_(w, &prev_focus, &prev_revert);
+#endif
     /* Always go through SDL_ShowWindow: WIN_ShowWindow honors WS_EX_NOACTIVATE and keeps
      * SDL's internal showing_window flag in sync (calling ShowWindow directly causes
      * SDL_OnWindowShown -> WIN_RestoreWindow -> SW_RESTORE to steal foreground focus). */
     bool ok = show ? SDL_ShowWindow(sw->win) : SDL_HideWindow(sw->win);
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (x11_no_act && ok) lnv_x11_window_after_show_no_activate_(w, prev_focus, prev_revert);
+    if (show && ok && w->click_through && lnv_sdl_(p)->is_wayland) {
+        /* Re-apply empty wl_region after hide->show in case the shell recreated role state. */
+        (void)lnv_wl_window_set_click_through_(p, lnv_sdl_(p)->drag_state, w, true);
+    }
+#endif
 #if defined(__APPLE__)
     if (show && ok && sw->panel != NULL) lnv_cocoa_panel_show_(sw->panel);       /* SDL puts it under the windows of the program in front */
 #endif
@@ -2952,6 +3080,23 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_materials = cocoa ? LNV_COCOA_MATERIALS_ : 0u;
         out->window_display_color = true;
     }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (!is_headless && lnv_x11c_is_x11_driver_()) {
+        bool cm = lnv_x11_has_compositor_();
+        out->window_transparent = cm && (lnv_x11_find_argb32_visual_() != 0ul);
+        out->window_click_through = lnv_x11_has_shape_ext_();
+        out->window_opacity = cm;
+        out->window_no_activate = true;
+        out->window_materials = 0u; /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
+    } else if (!is_headless && is_wayland) {
+        const void *wds = lnv_sdl_const_(p)->drag_state;
+        out->window_transparent = true;
+        out->window_click_through = lnv_wl_has_compositor_(wds);
+        out->window_opacity = lnv_wl_has_alpha_modifier_(wds);
+        out->window_no_activate = false; /* RFC-0030 §4.2: requires wlr-layer-shell (not in 1.0) */
+        out->window_materials = 0u;      /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
+        out->window_display_color = lnv_wl_has_color_manager_(wds);
+    }
 #endif
 }
 
@@ -2999,6 +3144,17 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
     }
     lnv_cocoa_click_through_(sw->nswindow, enabled);
     return LNV_OK;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (lnv_x11c_is_x11_driver_()) {
+        return lnv_x11_window_set_click_through_(p, w, enabled);
+    }
+    if (lnv_sdl_is_wayland_()) {
+        return lnv_wl_window_set_click_through_(p, lnv_sdl_(p)->drag_state, w, enabled);
+    }
+    LNV_UNUSED(w);
+    LNV_UNUSED(enabled);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_click_through: unsupported on this Linux video driver");
 #else
     LNV_UNUSED(w);
     LNV_UNUSED(enabled);
@@ -3154,6 +3310,33 @@ static LnvResult lnv_sdl_window_set_opacity(LnvPlatform *p, LnvPlatformWindow *w
     }
     if (!SDL_SetWindowOpacity(sw->win, opacity)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetWindowOpacity");
     return LNV_OK;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (lnv_x11c_is_x11_driver_()) {
+        return lnv_x11_window_set_opacity_(p, w, opacity);
+    }
+    if (lnv_sdl_is_wayland_()) {
+        LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+        void *wds = lnv_sdl_(p)->drag_state;
+        if (!lnv_wl_has_alpha_modifier_(wds)) {
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_set_opacity: Wayland compositor lacks wp_alpha_modifier_v1");
+        }
+        if (sw == NULL || sw->win == NULL) {
+            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "lnv_platform_window_set_opacity: dead window");
+        }
+        if (!SDL_SetWindowOpacity(sw->win, opacity)) {
+            return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                      "lnv_platform_window_set_opacity: SDL_SetWindowOpacity unsupported (%s)",
+                                      SDL_GetError());
+        }
+        /* wp_alpha_modifier_surface_v1.set_multiplier is double-buffered; SDL3 does not commit. */
+        lnv_wl_window_commit_(wds, w);
+        return LNV_OK;
+    }
+    LNV_UNUSED(w);
+    LNV_UNUSED(opacity);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_opacity: unsupported on this Linux video driver");
 #else
     LNV_UNUSED(w);
     LNV_UNUSED(opacity);
@@ -3802,8 +3985,8 @@ static void lnv_sdl_cocoa_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
     lnv_cocoa_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
 }
 #elif defined(__linux__) && !defined(__ANDROID__)
-static LnvResult lnv_sdl_linux_start_drag_wrap_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
-                                                LnvDragPayload_ *payload, bool *out_is_sync)
+LnvResult lnv_sdl_linux_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                    LnvDragPayload_ *payload, bool *out_is_sync)
 {
     const char *drv = SDL_GetCurrentVideoDriver();
     if (drv != NULL && strcmp(drv, "x11") == 0) {
@@ -4058,7 +4241,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_cocoa_cancel_drag_wrap_,
     lnv_sdl_cocoa_cleanup_drag_wrap_,
 #elif defined(__linux__) && !defined(__ANDROID__)
-    lnv_sdl_linux_start_drag_wrap_,
+    NULL,   /* start_drag: lnv_platform_start_drag calls lnv_sdl_linux_start_drag_ itself */
     lnv_sdl_linux_cancel_drag_wrap_,
     lnv_sdl_linux_cleanup_drag_wrap_,
 #else

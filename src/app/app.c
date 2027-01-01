@@ -65,6 +65,7 @@ bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 bool lnv_platform_in_callback_(const LnvPlatform *p);
 bool lnv_platform_in_drag_(const LnvPlatform *p);
+uint64_t lnv_platform_active_drag_id_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
 void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);
@@ -73,7 +74,7 @@ void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
 #  define LNV_APP_DRAGS_OUT_ 1
 #  define lnv_app_covered_ lnv_win32_window_covered_
-#elif defined(__APPLE__) && TARGET_OS_OSX
+#elif (defined(__APPLE__) && TARGET_OS_OSX) || (defined(__linux__) && !defined(__ANDROID__))
 #  define LNV_APP_DRAGS_OUT_ 1
 #  define lnv_app_covered_ lnv_platform_window_covered_
 #endif
@@ -216,7 +217,8 @@ struct LnvApp {
     LnvAppPrefsFlags prefs_flags;
     LnvSystemPrefs sys_prefs;
     bool has_sys_prefs;
-    bool platform_has_bg;        /* LnvPlatformCapsEx::window_background */
+    bool platform_has_bg;              /* LnvPlatformCapsEx::window_background */
+    bool platform_has_window_position; /* LnvPlatformCapsEx::window_position */
     LnvAppCallbacks cb;
     LnvWindow *windows;
     uint32_t focused_window_id;  /* last known focused window ID (0 = none; RFC-0026 §7.1) */
@@ -716,8 +718,6 @@ static void lnv_app_sync_back_intercept_(LnvApp *app)
     LnvWindow *it;
     bool want;
     if (app == NULL || app->platform == NULL) return;
-    (void)lnv_platform_caps_ex(app->platform, &cx);
-    if (!cx.back_intercept) return;
     for (it = app->windows; it != NULL; it = it->next) {
         if (!it->dead && !it->is_floating_aux && it->pw != NULL) {
             main_w = it;
@@ -726,10 +726,13 @@ static void lnv_app_sync_back_intercept_(LnvApp *app)
     }
     if (main_w == NULL) return;
     want = app->has_back_stack || (main_w->ui != NULL && lnv_ui_has_open_popup_for_app_(main_w->ui));
-    if (want != app->back_intercept_applied) {
-        app->back_intercept_applied = want;
-        (void)lnv_platform_window_set_back_intercept(main_w->pw, want);
-    }
+    if (want == app->back_intercept_applied) return;
+    /* Update applied state before querying caps_ex so platforms without back_intercept do not re-poll
+     * caps_ex every frame while a popup stays open, while still honoring post-create mock backends. */
+    app->back_intercept_applied = want;
+    (void)lnv_platform_caps_ex(app->platform, &cx);
+    if (!cx.back_intercept) return;
+    (void)lnv_platform_window_set_back_intercept(main_w->pw, want);
 }
 
 static void lnv_window_free_(LnvWindow *w);
@@ -1283,11 +1286,9 @@ static bool lnv_app_window_desktop_origin_(const LnvPlatformWindow *pw, float *o
 static void lnv_app_tell_place_(LnvApp *app, const LnvWindow *w)
 {
     const LnvWindow *owner = w->is_floating_aux ? w->owner_window : w;
-    LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
     float x = 0.0f, y = 0.0f, units = 1.0f;
     int32_t dw = 0, dh = 0;
-    if (owner == NULL || owner->dead || owner->ui == NULL || w->pw == NULL || lnv_platform_caps_ex(app->platform, &caps_ex) != LNV_OK ||
-        !caps_ex.window_position) {
+    if (owner == NULL || owner->dead || owner->ui == NULL || w->pw == NULL || !app->platform_has_window_position) {
         return;
     }
     lnv_platform_window_size(w->pw, &dw, &dh);
@@ -3529,6 +3530,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         LnvGpuCaps gc = lnv_gpu_caps_init();
         (void)lnv_platform_caps_ex(app->platform, &cx);
         app->platform_has_bg = cx.window_background;
+        app->platform_has_window_position = cx.window_position;
         /* Only DXGI swapchains can be larger than their window; the others follow its real size. */
         if (cx.resize_ahead && lnv_gpu_device_caps(app->device, &gc) == LNV_OK &&
             (gc.backend == LNV_GPU_BACKEND_D3D11 || gc.backend == LNV_GPU_BACKEND_D3D12)) {
@@ -4377,8 +4379,11 @@ static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const L
 static void lnv_app_drag_cancel_(void *user, uint64_t drag_id)
 {
     LnvApp *app = ((LnvWindow *)user)->app;
-    /* Afterwards the end is only waiting to be told. */
-    if (app->drag->holds_thread && *app->drag->running == drag_id) (void)lnv_platform_cancel_drag(app->platform, drag_id);
+    /* Afterwards the end is only waiting to be told; on async backends (Linux) the drag is still live in platform. */
+    if ((app->drag->holds_thread && *app->drag->running == drag_id) ||
+        (app->drag->out_id == drag_id && lnv_platform_active_drag_id_(app->platform) == drag_id)) {
+        (void)lnv_platform_cancel_drag(app->platform, drag_id);
+    }
 }
 #endif
 

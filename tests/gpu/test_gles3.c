@@ -4952,6 +4952,328 @@ static void test_gles3_b4_pitch_depth_srgb_pixel_store_and_lost_log(void)
     }
 }
 
+#if defined(LNV_PLATFORM_LINUX)
+typedef struct G3X11VisInfo_ {
+    void *visual;
+    unsigned long visualid;
+    int screen, depth, cls;
+    unsigned long red_mask, green_mask, blue_mask;
+    int colormap_size, bits_per_rgb;
+} G3X11VisInfo_;
+
+typedef struct G3X11SetAttr_ {
+    unsigned long background_pixmap, background_pixel;
+    unsigned long border_pixmap, border_pixel;
+    int bit_gravity, win_gravity, backing_store;
+    unsigned long backing_planes, backing_pixel;
+    int save_under;
+    long event_mask, do_not_propagate_mask;
+    int override_redirect;
+    unsigned long colormap, cursor;
+} G3X11SetAttr_;
+
+/* Batch 28 Item 4 (RFC-0030 §4.2): Linux GLES3 (GLX/EGL) transparent swapchain cap, 24-bit rejection,
+ * and 32-bit ARGB X11 translucent draw + ARGB pixel readback. */
+static void test_gles3_transparent_swapchain_linux(void)
+{
+    typedef void *(*PfnOpen)(const char *);
+    typedef int (*PfnClose)(void *);
+    typedef int (*PfnScr)(void *);
+    typedef unsigned long (*PfnRoot)(void *, int);
+    typedef G3X11VisInfo_ *(*PfnGetVis)(void *, long, G3X11VisInfo_ *, int *);
+    typedef unsigned long (*PfnCreateCmap)(void *, unsigned long, void *, int);
+    typedef int (*PfnFreeCmap)(void *, unsigned long);
+    typedef unsigned long (*PfnCreateWin)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                                          unsigned int, int, unsigned int, void *, unsigned long, void *);
+    typedef int (*PfnDestroyWin)(void *, unsigned long);
+    typedef int (*PfnMap)(void *, unsigned long);
+    typedef int (*PfnSync)(void *, int);
+    typedef int (*PfnFree)(void *);
+    typedef G3XImage_ *(*PfnGetImg)(void *, unsigned long, int, int, unsigned int, unsigned int, unsigned long, int);
+
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+    G3TestWin_ opaque_win;
+    void *lx = NULL, *dpy = NULL;
+    PfnOpen p_open = NULL;
+    PfnClose p_close = NULL;
+    PfnScr p_scr = NULL;
+    PfnRoot p_root = NULL;
+    PfnGetVis p_get_vis = NULL;
+    PfnCreateCmap p_create_cmap = NULL;
+    PfnFreeCmap p_free_cmap = NULL;
+    PfnCreateWin p_create_win = NULL;
+    PfnDestroyWin p_destroy_win = NULL;
+    PfnMap p_map = NULL;
+    PfnSync p_sync = NULL;
+    PfnFree p_free = NULL;
+    PfnGetImg p_get_img = NULL;
+    int screen, nvis = 0, i;
+    unsigned long root, argb_win = 0ul, cmap = 0ul;
+    G3X11VisInfo_ tmpl, *vlist = NULL, chosen;
+    G3X11SetAttr_ sattr;
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuShaderDesc sd;
+    LnvGpuShader vs = {0u}, fs = {0u};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuPipeline pipe = {0u};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer vb = {0u};
+    typedef struct G3TVtx_ { float x, y, u, v; } G3TVtx_;
+    static const G3TVtx_ k_right[6] = {
+        {0.0f,  1.0f, 0, 0}, {1.0f,  1.0f, 1, 0}, {1.0f, -1.0f, 1, 1},
+        {0.0f,  1.0f, 0, 0}, {1.0f, -1.0f, 1, 1}, {0.0f, -1.0f, 0, 1},
+    };
+    static const LnvGpuVertexBufferLayout k_vbl[1] = {{sizeof(G3TVtx_), LNV_GPU_STEP_VERTEX}};
+    static const LnvGpuVertexAttribute k_va[2] = {
+        {0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u},
+        {1u, LNV_GPU_VERTEX_FLOAT2, 8u, 0u},
+    };
+    static const float k_half[8] = {0.0f, 0.25f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f};
+    LnvGpuTexture back = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment ca;
+    LnvGpuRenderPassDesc rp;
+    G3XImage_ *img = NULL;
+
+    if (getenv("DISPLAY") == NULL || getenv("DISPLAY")[0] == '\0') {
+        printf("  SKIP gpu.gles3.transparent_swapchain_linux: DISPLAY not set\n");
+        return;
+    }
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
+    LNV_CHECK((caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u);
+
+    /* 1. Opaque 24-bit X11 window MUST reject LNV_GPU_ALPHA_PREMULTIPLIED with LNV_ERR_UNSUPPORTED. */
+    memset(&opaque_win, 0, sizeof(opaque_win));
+    LNV_REQUIRE(g3tw_create_(&opaque_win, 128u, 64u));
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface = g3tw_surface_(&opaque_win);
+    scd.width = 128u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(dev, &scd, &sc), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(sc == NULL);
+    g3tw_destroy_(&opaque_win);
+
+    /* 2. 32-bit ARGB TrueColor X11 window MUST succeed and preserve ARGB alpha through present. */
+    lx = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    LNV_REQUIRE(lx != NULL);
+    {
+        void *s;
+        s = dlsym(lx, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+        s = dlsym(lx, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+        s = dlsym(lx, "XDefaultScreen"); memcpy(&p_scr, &s, sizeof(s));
+        s = dlsym(lx, "XRootWindow"); memcpy(&p_root, &s, sizeof(s));
+        s = dlsym(lx, "XGetVisualInfo"); memcpy(&p_get_vis, &s, sizeof(s));
+        s = dlsym(lx, "XCreateColormap"); memcpy(&p_create_cmap, &s, sizeof(s));
+        s = dlsym(lx, "XFreeColormap"); memcpy(&p_free_cmap, &s, sizeof(s));
+        s = dlsym(lx, "XCreateWindow"); memcpy(&p_create_win, &s, sizeof(s));
+        s = dlsym(lx, "XDestroyWindow"); memcpy(&p_destroy_win, &s, sizeof(s));
+        s = dlsym(lx, "XMapWindow"); memcpy(&p_map, &s, sizeof(s));
+        s = dlsym(lx, "XSync"); memcpy(&p_sync, &s, sizeof(s));
+        s = dlsym(lx, "XFree"); memcpy(&p_free, &s, sizeof(s));
+        s = dlsym(lx, "XGetImage"); memcpy(&p_get_img, &s, sizeof(s));
+    }
+    LNV_REQUIRE(p_open && p_close && p_scr && p_root && p_get_vis && p_create_cmap &&
+                p_free_cmap && p_create_win && p_destroy_win && p_map && p_sync && p_free && p_get_img);
+    dpy = p_open(NULL);
+    LNV_REQUIRE(dpy != NULL);
+    screen = p_scr(dpy);
+    root = p_root(dpy, screen);
+
+    /* 1b. Already-destroyed X11 Window ID MUST return an error cleanly (never trigger Xlib exit()). */
+    {
+        typedef unsigned long (*PfnSimple)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                                           unsigned int, unsigned long, unsigned long);
+        PfnSimple p_simple = NULL;
+        void *s = dlsym(lx, "XCreateSimpleWindow");
+        memcpy(&p_simple, &s, sizeof(s));
+        LNV_REQUIRE(p_simple != NULL);
+        {
+            unsigned long dead_win = p_simple(dpy, root, 0, 0, 64u, 64u, 0u, 0ul, 0ul);
+            LNV_REQUIRE(dead_win != 0ul);
+            (void)p_destroy_win(dpy, dead_win);
+            (void)p_sync(dpy, 0);
+            scd = lnv_gpu_swapchain_desc_default();
+            scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+            scd.surface.display = dpy;
+            scd.surface.window_id = (uint64_t)dead_win;
+            scd.width = 64u;
+            scd.height = 64u;
+            scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+            LNV_CHECK(lnv_gpu_swapchain_create(dev, &scd, &sc) != LNV_OK);
+            LNV_CHECK(sc == NULL);
+        }
+    }
+
+    memset(&tmpl, 0, sizeof(tmpl));
+    tmpl.screen = screen;
+    tmpl.depth = 32;
+    tmpl.cls = 4;
+    vlist = p_get_vis(dpy, 0x2L | 0x4L | 0x8L, &tmpl, &nvis);
+    LNV_REQUIRE(vlist != NULL && nvis > 0);
+    chosen = vlist[0];
+    for (i = 0; i < nvis; ++i) {
+        if (vlist[i].red_mask == 0xFF0000ul && vlist[i].green_mask == 0xFF00ul && vlist[i].blue_mask == 0xFFul) {
+            chosen = vlist[i];
+            break;
+        }
+    }
+    (void)p_free(vlist);
+    cmap = p_create_cmap(dpy, root, chosen.visual, 0);
+    LNV_REQUIRE(cmap != 0ul);
+    memset(&sattr, 0, sizeof(sattr));
+    sattr.background_pixel = 0ul;
+    sattr.border_pixel = 0ul;
+    sattr.colormap = cmap;
+    argb_win = p_create_win(dpy, root, 0, 0, 128u, 64u, 0u, 32, 1u, chosen.visual,
+                            (1UL << 1) | (1UL << 3) | (1UL << 13), &sattr);
+    LNV_REQUIRE(argb_win != 0ul);
+    (void)p_map(dpy, argb_win);
+    (void)p_sync(dpy, 0);
+
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+    scd.surface.display = dpy;
+    scd.surface.window_id = (uint64_t)argb_win;
+    scd.width = 128u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK);
+
+    LNV_REQUIRE(lnv_shader_basic_vs_main(caps.shader_format, &sd));
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+    LNV_REQUIRE(lnv_shader_basic_ps_color(caps.shader_format, &sd));
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs) == LNV_OK);
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.fragment_shader = fs;
+    pd.vertex_buffers = k_vbl;
+    pd.vertex_buffer_count = 1u;
+    pd.attributes = k_va;
+    pd.attribute_count = 2u;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(k_right);
+    bd.usage = LNV_GPU_BUFFER_VERTEX;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_right, &vb) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = back;
+    ca.load = LNV_GPU_LOAD_CLEAR;
+    ca.store = LNV_GPU_STORE_STORE;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+    lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, k_half, sizeof(k_half));
+    lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+    (void)p_sync(dpy, 0);
+
+    img = p_get_img(dpy, argb_win, 0, 0, 128u, 64u, ~0UL, 2 /* ZPixmap */);
+    LNV_REQUIRE(img != NULL && img->f.get_pixel != NULL);
+    {
+        unsigned long amask = ~(img->red_mask | img->green_mask | img->blue_mask) & 0xFFFFFFFFul;
+        unsigned long p_left = img->f.get_pixel(img, 32, 32) & 0xFFFFFFFFul;
+        unsigned long p_right = img->f.get_pixel(img, 96, 32) & 0xFFFFFFFFul;
+        unsigned char lr = g3x_extract_chan_(p_left, img->red_mask);
+        unsigned char lg = g3x_extract_chan_(p_left, img->green_mask);
+        unsigned char lb = g3x_extract_chan_(p_left, img->blue_mask);
+        unsigned char la = g3x_extract_chan_(p_left, amask);
+        unsigned char rr = g3x_extract_chan_(p_right, img->red_mask);
+        unsigned char rg = g3x_extract_chan_(p_right, img->green_mask);
+        unsigned char rb = g3x_extract_chan_(p_right, img->blue_mask);
+        unsigned char ra = g3x_extract_chan_(p_right, amask);
+        LNV_CHECK_EQ_U64(lr, 0u);
+        LNV_CHECK_EQ_U64(lg, 0u);
+        LNV_CHECK_EQ_U64(lb, 0u);
+        LNV_CHECK_EQ_U64(la, 0u);
+        LNV_CHECK(rr <= 3u);
+        LNV_CHECK(rg >= 60u && rg <= 68u);
+        LNV_CHECK(rb >= 124u && rb <= 132u);
+        LNV_CHECK(ra >= 124u && ra <= 132u);
+    }
+    (void)img->f.destroy_image(img);
+
+    lnv_gpu_buffer_destroy(dev, vb);
+    lnv_gpu_pipeline_destroy(dev, pipe);
+    lnv_gpu_shader_destroy(dev, fs);
+    lnv_gpu_shader_destroy(dev, vs);
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    (void)p_destroy_win(dpy, argb_win);
+    (void)p_free_cmap(dpy, cmap);
+    (void)p_sync(dpy, 0);
+    (void)p_close(dpy);
+    dlclose(lx);
+}
+
+/* RFC-0055 §10: Linux GLES3/GLX reports SRGB only and rejects Display P3 / scRGB linear. */
+static void test_gles3_color_spaces_linux(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    G3TestWin_ win;
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+    const uint32_t srgb_only = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+
+    if (getenv("DISPLAY") == NULL || getenv("DISPLAY")[0] == '\0') {
+        printf("  SKIP gpu.gles3.color_spaces_linux: DISPLAY not set\n");
+        return;
+    }
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    memset(&win, 0, sizeof(win));
+    LNV_REQUIRE(g3tw_create_(&win, 128u, 64u));
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface = g3tw_surface_(&win);
+    scd.width = 128u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(dev, &scd.surface), srgb_only);
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(dev, &scd.surface), srgb_only);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR),
+                     LNV_ERR_UNSUPPORTED);
+
+    lnv_gpu_swapchain_destroy(sc);
+    g3tw_destroy_(&win);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+#endif
+
 LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.loader_version_and_limit_rejection", test_gles3_loader_rejection},
     {"gpu.gles3.device_and_caps", test_gles3_device_and_caps},
@@ -4983,6 +5305,8 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.swapchain_wayland_mismatch", test_gles3_swapchain_wayland_mismatch},
     {"gpu.gles3.swapchain_wayland_compatible_surface", test_gles3_swapchain_wayland_compatible_surface},
     {"gpu.gles3.swapchain_x11_software_with_wayland_env", test_gles3_swapchain_x11_software_with_wayland_env},
+    {"gpu.gles3.transparent_swapchain_linux", test_gles3_transparent_swapchain_linux},
+    {"gpu.gles3.color_spaces_linux", test_gles3_color_spaces_linux},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);

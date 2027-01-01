@@ -623,6 +623,11 @@ static void gles3_fill_caps_(Gles3Device_ *d)
     if (pr->has_independent_blend) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
     if (pr->has_anisotropy) c->features |= LNV_GPU_FEATURE_ANISOTROPY;
     if (gles3_has_p3_(d)) c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+#if defined(LNV_PLATFORM_LINUX)
+    if (d->plat_ctx != NULL && d->plat_ctx->has_transparent_swapchain && !d->is_embedded) {
+        c->features |= LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
+    }
+#endif
     if (pr->timestamp_bits != 0u && !d->is_embedded) c->features |= LNV_GPU_FEAT_FRAME_TIMING;   /* the host has frames of its own */
     /* TEXTURE_CUBE_ARRAY stays 0 in 1.0 GLES3 (ADR-0020 §5: GLSL ES 300 / 330 skips TextureCubeArray). */
 
@@ -3566,6 +3571,8 @@ static LnvResult gles3_swapchain_create_(void *self, const LnvGpuSwapchainDesc *
     Gles3Swapchain_ *sc;
     LnvGpuFormat fmt = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_RGBA8_UNORM;
     bool srgb = (fmt == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB);
+    bool premul = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) &&
+                  desc->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED;
     LnvResult r;
 
     if (d->is_embedded) {
@@ -3591,7 +3598,7 @@ static LnvResult gles3_swapchain_create_(void *self, const LnvGpuSwapchainDesc *
     if (sc == NULL) return LNV_ERR_OUT_OF_MEMORY;
 
     r = d->plat_ctx->swapchain_create(d->plat_ctx, d->ctx, &desc->surface, desc->width, desc->height, srgb,
-                                      &sc->plat_sc);
+                                      premul, &sc->plat_sc);
     if (r != LNV_OK) {
         lnv_free(d->alloc, sc, sizeof(*sc), LNV_ALIGNOF(Gles3Swapchain_));
         return r;

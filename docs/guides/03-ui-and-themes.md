@@ -414,7 +414,7 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 
 ### 拖文字
 
-打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字（自己程序里在所有系统上都可以；接收别的程序拖入目前支持 Windows、macOS、Linux X11 和 Linux Wayland，拖到别的程序目前是 Windows 和 macOS）：
+打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字（自己程序里在所有系统上都可以；接收别的程序拖入与拖到别的程序支持 Windows、macOS、Linux X11 和 Linux Wayland）：
 
 - **拖出来**：按住选中的文字拖走。同一个框里和自己程序的别的框之间是移动，按住 Ctrl（macOS 是 Option）是复制。拖到别的程序总是复制，原来的不动。按下后没有拖就松开，和平常一样取消选择。
 - **拖进来**：插入符跟着鼠标走，松手插在那里，规则和粘贴一样（`maxLength`、单行框去掉换行）。每个框各记一步撤销。有一部分放不下时，原来的文字留着，不会丢。
@@ -464,7 +464,7 @@ static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，
 
 ### 拖到别的窗口和别的程序
 
-**目前是 Windows 和 macOS。** 打开了 `lnv_app_enable_drag_drop` 就有，不用另写：鼠标离开窗口，拖动就交给系统；回到自己的任何一个窗口，控件收到的还是 `local` 那个对象。用触摸和笔，或者在其他系统上，拖动留在窗口里。
+**目前支持 Windows、macOS、Linux X11 和 Linux Wayland。** 打开了 `lnv_app_enable_drag_drop` 就有，不用另写：鼠标离开窗口，拖动就交给系统；回到自己的任何一个窗口，控件收到的还是 `local` 那个对象。用触摸和笔，或者在其他系统上，拖动留在窗口里。
 
 给别的程序的是 `text`、`files`，或者用到时才生成的 `offer`：
 
@@ -495,14 +495,14 @@ static void on_song_drag_out(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrag
 
 - **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：别的程序默认只能复制，所以一首歌拖到记事本，歌还在。
 - **`allowed` 里的“移动”只管自己的窗口。** 别的程序也可以把它搬走时，加 `d.flags = LNV_UI_DRAG_MOVE_OUT`：文字编辑器里选中的文字、文件管理器里的文件，用户本来就这么期待。加了以后，资源管理器在同一个盘里会直接搬走文件（`remove_source` 是假，没有东西要你删），写字板会把文字“移动”过去（`remove_source` 是真，由你删）。拿不准就不加。只允许“移动”又没有这个标志的，别的程序什么也得不到。
-- **没人收下时**：按了 Esc 是 `a->cancelled`；在没人要的地方松了手，`a->action` 是 `LNV_DRAG_ACTION_NONE`，`a->cancelled` 是假。松在自己所有窗口之外时 `a->outside` 为真，`a->position` 是松开的位置（以来源所在的窗口为准），可以在那里开一个新窗口。
+- **没人收下时**：按了 Esc 是 `a->cancelled`；在没人要的地方松了手，`a->action` 是 `LNV_DRAG_ACTION_NONE`，`a->cancelled` 是假。松在自己所有窗口之外时 `a->outside` 为真，`a->position` 是松开的位置（以来源所在的窗口为准；Wayland 上坐标未知为 `NaN`），可以在那里开一个新窗口。
 - **文件要现造的**（解压、下载附件）写 `offer.make_files`：`provide` 只给出文件名，文件可以还不存在；真的放下时才调用 `make_files`，返回时文件必须都在。不要在 `provide` 里造：鼠标经过资源管理器它就会来要文件名，那时造就卡住了。文件所在的文件夹要先建好：macOS 上访达不收还不存在的文件，所以拖动期间那里会有同名的空文件，调用 `make_files` 之前就没有了。
 - 只在窗口里有意义的东西，加 `LNV_UI_DRAG_STAY_INSIDE`，就不会交给系统。
 - 拖动期间系统占着界面线程，界面照常出帧。关掉来源所在的窗口，或者调用 `lnv_app_quit`，拖动就取消。
 - 鼠标下是盖在上面的别的窗口时，下面那个看不见的控件不会收到东西，拖动留在窗口里（`LNV_UI_DRAG_STAY_INSIDE`、触摸）时也一样。
 - 别的程序正在拖东西时 Windows 不让第二个拖动开始：你的拖动先留在窗口里，过一会儿自动再试。
 - 预览图不超过 256×256 像素；鼠标一按下就冲出窗口时可能还没画好，那次就没有图。
-- 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上、以及 macOS 上带 `offer` 或 `session` 时要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了。
+- 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上、以及 macOS 上带 `offer` 或 `session` 时要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了；Linux X11 与 Wayland 上总是异步返回，拖动期间照常出帧。
 
 要能拖到别的组、拖出去变成窗口，用 `DockSpace`（§3.13）。
 

@@ -377,10 +377,14 @@ static bool ad_open_(AdFx *f, LnvAppDragDropFlags flags)
     f->plat->win32_drag_for_test = &ad_windows_;
     g_ad_mouse_[0] = g_ad_mouse_[1] = -4000;                     /* over nothing */
 #endif
-#if defined(_WIN32) || defined(__APPLE__)                        /* what another window covers gets nothing */
-    LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f->w[0]), 40, 60));
-    LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f->w[1]), 600, 60));
-#endif
+    {
+        LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+        if (lnv_platform_caps_ex(f->plat, &caps_ex) == LNV_OK && caps_ex.window_position) {
+            /* What another window covers gets nothing. */
+            LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f->w[0]), 40, 60));
+            LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f->w[1]), 600, 60));
+        }
+    }
     ad_settle_(f);
     f->errors = 0u;
     return true;
@@ -450,7 +454,7 @@ static void test_ad_stays_inside(void)
     if (!ad_open_(&f, 0u)) return;
     for (way = 0; way < 2; ++way) {
         if (way == 1) f.desc.flags = LNV_UI_DRAG_STAY_INSIDE;
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         if (way == 0) continue;                                  /* there somebody can: the other tests */
 #endif
         ad_lift_(&f);
@@ -1812,9 +1816,183 @@ static void test_ad_without_memory(void)
 }
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+LNV_EXTERN_C_BEGIN
+void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p);
+void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab);
+void lnv_x11_drag_dispatch_motion_for_test_(void *state, int root_x, int root_y, unsigned long ev_time);
+void lnv_x11_drag_dispatch_release_button_for_test_(void *state, unsigned int button, unsigned long ev_time);
+LNV_EXTERN_C_END
+
+/* Linux outgoing UI drag-out across windows (RFC-0040 §6.2, §8.4):
+ * - Card drag with offer & session across two windows; own windows keep rendering frames during drag;
+ * - TextField selection drag-out from window 0 into window 1;
+ * - Async cancel via lnv_ui_cancel_drag while drag is active;
+ * - On Wayland (no compositor press serial in synthetic test), falls back cleanly inside the window. */
+static void test_ad_out_linux(void)
+{
+    AdFx f;
+    LnvPlatformWindow *pw0, *pw1;
+    if (!ad_open_(&f, 0u)) return;
+    pw0 = lnv_window_platform(f.w[0]);
+    pw1 = lnv_window_platform(f.w[1]);
+    if (pw0->surface.kind == LNV_NATIVE_SURFACE_XLIB) {
+        void *xstate = lnv_sdl_drag_state_for_test_(f.plat);
+        int32_t x1 = 0, y1 = 0;
+        float sc1 = lnv_platform_window_content_scale(pw1);
+        LNV_REQUIRE(xstate != NULL);
+        if (!(sc1 > 0.0f)) sc1 = 1.0f;
+        LNV_CHECK_OK(lnv_platform_window_set_position(pw0, 40, 60));
+        LNV_CHECK_OK(lnv_platform_window_set_position(pw1, 360, 60));
+        ad_settle_(&f);
+        LNV_CHECK_OK(lnv_platform_window_get_position(pw1, &x1, &y1));
+        lnv_x11_drag_set_no_grab_for_test_(xstate, true);
+
+        /* 1. Card drag from window 0 to window 1: frames keep rendering while active, session skips provide. */
+        {
+            uint32_t f0_before, f1_before;
+            int step;
+            ad_lift_(&f);
+            ad_leave_(&f);
+            for (step = 0; step < 30 && f.plat->active_drag_id == 0ull; ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            LNV_REQUIRE(f.plat->active_drag_id != 0ull);
+            f0_before = f.frames[0];
+            f1_before = f.frames[1];
+            lnv_window_request_frame(f.w[0]);
+            lnv_window_request_frame(f.w[1]);
+            for (step = 0; step < 40 && (f.frames[0] == f0_before || f.frames[1] == f1_before); ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            LNV_CHECK(f.frames[0] > f0_before);
+            LNV_CHECK(f.frames[1] > f1_before);
+
+            lnv_x11_drag_dispatch_motion_for_test_(xstate,
+                                                   (int)((float)x1 + 90.0f * sc1),
+                                                   (int)((float)y1 + 20.0f * sc1), 1000ul);
+            for (step = 0; step < 40 && f.overs == 0u; ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            LNV_CHECK(f.overs > 0u);
+            lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 1050ul);
+            for (step = 0; step < 60 && f.plat->active_drag_id != 0ull; ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            ad_settle_(&f);
+            LNV_CHECK(ad_said_(&f, "start drop1(app/card move) finish0(move remove)"));
+            LNV_CHECK_EQ_U64(f.provided, 0u);
+            LNV_CHECK_EQ_U64(f.released, 1u);
+            LNV_CHECK_EQ_U64(f.errors, 0u);
+        }
+
+        /* 2. Async cancel via lnv_ui_cancel_drag while an X11 drag is active. */
+        {
+            int step;
+            f.released = 0u;
+            ad_lift_(&f);
+            ad_leave_(&f);
+            for (step = 0; step < 30 && f.plat->active_drag_id == 0ull; ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            LNV_REQUIRE(f.plat->active_drag_id != 0ull);
+            LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui[0]));
+            ad_settle_(&f);
+            LNV_CHECK_EQ_U64(f.plat->active_drag_id, 0ull);
+            LNV_CHECK(ad_said_(&f, "start finish0(none cancelled)"));
+            LNV_CHECK_EQ_U64(f.released, 1u);
+            LNV_CHECK_EQ_U64(f.errors, 0u);
+        }
+
+        /* 3. TextField selection drag-out from window 0 to window 1. */
+        {
+            LnvNode tf0 = {0u}, tf1 = {0u};
+            LnvRect b0, b1;
+            const char *s0, *s1;
+            int step;
+            LNV_CHECK_OK(lnv_node_create(f.ui[0], LNV_WIDGET_TEXT_FIELD, &tf0));
+            LNV_CHECK_OK(lnv_node_set_length(f.ui[0], tf0, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(f.ui[0], tf0, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+            LNV_CHECK_OK(lnv_node_set_string(f.ui[0], tf0, LNV_PROP_TEXT, "hello"));
+            LNV_CHECK_OK(lnv_node_append(f.ui[0], lnv_ui_root(f.ui[0]), tf0));
+
+            LNV_CHECK_OK(lnv_node_create(f.ui[1], LNV_WIDGET_TEXT_FIELD, &tf1));
+            LNV_CHECK_OK(lnv_node_set_length(f.ui[1], tf1, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(f.ui[1], tf1, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+            LNV_CHECK_OK(lnv_node_append(f.ui[1], lnv_ui_root(f.ui[1]), tf1));
+            ad_settle_(&f);
+
+            /* Select all text in tf0 via Ctrl+A after focusing tf0. */
+            LNV_CHECK_OK(lnv_node_focus(f.ui[0], tf0, LNV_FOCUS_PROGRAM));
+            {
+                LnvEvent kev;
+                memset(&kev, 0, sizeof(kev));
+                kev.type = LNV_EVENT_KEY_DOWN;
+                kev.window_id = lnv_window_id(f.w[0]);
+                kev.timestamp_ns = lnv_time_now_ns();
+                kev.u.key.key = (LnvKey)'a';
+                kev.u.key.mods = LNV_MOD_CTRL;
+                LNV_CHECK_OK(lnv_platform_push_event(f.plat, &kev));
+            }
+            ad_settle_(&f);
+            b0 = lnv_node_window_bounds(f.ui[0], tf0);
+            b1 = lnv_node_window_bounds(f.ui[1], tf1);
+            ad_pointer_(&f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, b0.x + 14.0f, b0.y + b0.h * 0.5f);
+            LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+            ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, b0.x + 26.0f, b0.y + b0.h * 0.5f);
+            ad_settle_(&f);
+            ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 400.0f, b0.y + b0.h * 0.5f);
+            for (step = 0; step < 30 && f.plat->active_drag_id == 0ull; ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            LNV_REQUIRE(f.plat->active_drag_id != 0ull);
+            lnv_x11_drag_dispatch_motion_for_test_(xstate,
+                                                   (int)((float)x1 + (b1.x + 20.0f) * sc1),
+                                                   (int)((float)y1 + (b1.y + b1.h * 0.5f) * sc1), 2000ul);
+            ad_settle_(&f);
+            lnv_x11_drag_dispatch_release_button_for_test_(xstate, 1u, 2050ul);
+            for (step = 0; step < 60 && f.plat->active_drag_id != 0ull; ++step) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5LL * LNV_NS_PER_MS);
+            }
+            ad_settle_(&f);
+            s0 = lnv_node_get_string(f.ui[0], tf0, LNV_PROP_TEXT, NULL);
+            s1 = lnv_node_get_string(f.ui[1], tf1, LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s0 != NULL && strcmp(s0, "") == 0);
+            LNV_CHECK(s1 != NULL && strcmp(s1, "hello") == 0);
+        }
+
+        lnv_x11_drag_set_no_grab_for_test_(xstate, false);
+    } else {
+        /* Wayland / headless: without a compositor pointer-press serial, start_drag fails cleanly
+         * and LnvUi falls back to completing the drag inside the source window. */
+        ad_lift_(&f);
+        ad_leave_(&f);
+        ad_settle_(&f);
+        LNV_CHECK(ad_said_(&f, "start"));
+        ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+        ad_settle_(&f);
+        ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+        ad_settle_(&f);
+        LNV_CHECK(ad_said_(&f, "drop0(app/card move) finish0(move remove)"));
+        LNV_CHECK_EQ_U64(f.released, 1u);
+    }
+    ad_close_(&f);
+}
+#endif
+
 LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.stays_inside", test_ad_stays_inside},
     {"conformance.app.drag.app_destroyed_in_release", test_ad_app_destroyed_in_release},
+#if defined(__linux__) && !defined(__ANDROID__)
+    {"conformance.app.drag.out_linux", test_ad_out_linux},
+#endif
 #if defined(_WIN32)
     {"conformance.app.drag.out", test_ad_out},
     {"conformance.app.drag.move_out", test_ad_move_out},

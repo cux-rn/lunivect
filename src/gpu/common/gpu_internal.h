@@ -405,6 +405,12 @@ bool lnv_gpu_set_probe_quiet_(bool quiet);
 const char *lnv_gpu_probe_last_error_(void);
 LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 
+#if defined(LNV_PLATFORM_LINUX)
+/* Query an X11 Window's 32-bit ARGB depth (and optional VisualID) under an XSetErrorHandler trap
+ * so a destroyed/invalid Window returns false cleanly instead of triggering Xlib's fatal exit(). */
+bool lnv_gpu_x11_window_visual_depth32_(void *dpy, uint64_t win_id, unsigned long *out_visual_id);
+#endif
+
 #if defined(LNV_GPU_HAS_METAL)
 struct LnvGpuMetalImport;
 /* Create the Metal backend state (metal/metal.m). `import` NULL = create a device. Reports errors on `ctx`. */
