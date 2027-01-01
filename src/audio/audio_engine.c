@@ -1836,31 +1836,19 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
 
         for (k = 0u; k < count; k++) {
             uint64_t entry_seq = hseq - 1u - k;
-            uint64_t idx = entry_seq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK;
-            const LnvAudioClockEntry_ *ep = &rt->hist[idx];
-            uint64_t e_frame = lnv_atomic_load_u64(&ep->device_frame_start, LNV_ORDER_RELAXED);
-            int64_t e_content = (int64_t)lnv_atomic_load_u64(&ep->source_content_ns, LNV_ORDER_RELAXED);
-            float e_rate = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&ep->playback_rate_bits, LNV_ORDER_RELAXED));
-            uint32_t e_gen = lnv_atomic_load_u32(&ep->generation, LNV_ORDER_RELAXED);
-            uint64_t hseq_after;
-
-            /* Re-check hist_write_seq to ensure RT did not wrap around and overwrite this slot. */
-            lnv_atomic_thread_fence(LNV_ORDER_ACQUIRE);
-            hseq_after = lnv_atomic_load_u64(&rt->hist_write_seq, LNV_ORDER_RELAXED);
-            if (hseq_after - entry_seq >= (uint64_t)LNV_AUDIO_CLOCK_HIST_CAP) {
-                break;
-            }
-            if (e_gen != gen) break;
-            if (!found_any || e_frame < earliest_frame) {
-                earliest_frame = e_frame;
-                earliest_content_ns = e_content;
-                earliest_rate = e_rate;
+            LnvAudioClockAt_ e;
+            if (!lnv_audio_hist_read_(rt->hist, &rt->hist_write_seq, entry_seq, &e)) break;
+            if (e.generation != gen) break;
+            if (!found_any || e.device_frame_start < earliest_frame) {
+                earliest_frame = e.device_frame_start;
+                earliest_content_ns = e.source_content_ns;
+                earliest_rate = e.playback_rate;
                 found_any = true;
             }
-            if ((double)e_frame <= d_audible) {
-                best_frame = e_frame;
-                best_content_ns = e_content;
-                best_rate = e_rate;
+            if ((double)e.device_frame_start <= d_audible) {
+                best_frame = e.device_frame_start;
+                best_content_ns = e.source_content_ns;
+                best_rate = e.playback_rate;
                 found_match = true;
                 break;
             }

@@ -2517,7 +2517,8 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     if (dw <= 0 && pw > 0) dw = (int32_t)((float)pw / scale + 0.5f);
     if (dh <= 0 && ph > 0) dh = (int32_t)((float)ph / scale + 0.5f);
 
-    lnv_atomic_store_u32(&owner->ui_frame_requested, 0u, LNV_ORDER_RELEASE);
+    /* Taken, not only cleared: what a thread has written before it asked is seen from here on. */
+    (void)lnv_atomic_exchange_u32(&owner->ui_frame_requested, 0u, LNV_ORDER_ACQ_REL);
     memset(&ufi, 0, sizeof(ufi));
     ufi.size = (uint32_t)sizeof(ufi);
     ufi.width = dw > 0 ? (float)dw : 0.0f;
