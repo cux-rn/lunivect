@@ -27,6 +27,11 @@ static void say(NSString *s)
 @end
 @implementation Give
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouseDown:(NSEvent *)e
+{
+    (void)e;
+    started = false;                   /* there can be movements left of the drag before */
+}
 - (void)mouseDragged:(NSEvent *)e
 {
     NSMutableArray *all = [NSMutableArray array];
@@ -49,7 +54,6 @@ static void say(NSString *s)
 {
     (void)s;
     (void)p;
-    started = false;
     say([NSString stringWithFormat:@"end %s", op == NSDragOperationCopy ? "copy" : op == NSDragOperationMove ? "move" : op == NSDragOperationLink ? "link"
          : op == NSDragOperationNone ? "none" : "other"]);
 }

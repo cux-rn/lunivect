@@ -118,13 +118,28 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Windows · D3D11 / D3D12** | 自建 `HWND`（`WS_EX_NOREDIRECTIONBITMAP`）+ `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` + DirectComposition + `CreateSwapChainForComposition`（`DXGI_ALPHA_MODE_PREMULTIPLIED`） | **`WS_EX_LAYERED \| WS_EX_TRANSPARENT`**（`WM_NCHITTEST` `HTTRANSPARENT` 仅转给同线程窗口，无法穿透至其他进程，故弃用） | **DComp 根视觉 opacity**（**不**调用 `SetLayeredWindowAttributes`） | `WS_EX_NOACTIVATE` + `ShowWindow(SW_SHOWNOACTIVATE)` | 实现 PR 第 1 步先做原型，在 **Win10 22H2 与 Win11** 实测“layered + transparent + DComp 交换链”正常显示与跨进程穿透并将结果回写本 RFC。 |
 | **Windows · Vulkan** | 通常仅支持 `OPAQUE`（返回 `LNV_ERR_UNSUPPORTED`） | 同上 | 同上 | 同上 | 透明需求须走 D3D11/D3D12 或由应用回退不透明边框。 |
-| **macOS · Metal** | `CAMetalLayer.isOpaque = NO` + `NSWindow.opaque = NO` + `backgroundColor = clearColor` | `NSWindow.ignoresMouseEvents = YES` | `NSWindow.alphaValue` | `NSWindowStyleMaskNonactivatingPanel`（`NSPanel`） | 全屏空间与多屏异倍 DPI 切换须验证输入穿透仍生效。 |
+| **macOS · Metal** | `CAMetalLayer.isOpaque = NO` + `NSWindow.opaque = NO` + `backgroundColor = clearColor` | `NSWindow.ignoresMouseEvents = YES` | `NSWindow.alphaValue` | 不支持，返回 `LNV_ERR_UNSUPPORTED`：只有 `NSPanel` 能做到，SDL 建的是 `NSWindow`（§4.3） | 实测见 §8。全屏空间、多屏异倍 DPI 切换未测试。 |
 | **Linux · X11** | 32-bit ARGB visual（匹配合成器 `XComposite`；无合成器返回 `LNV_ERR_UNSUPPORTED`） | XShape `ShapeInput` 设为空区域（恢复时清空覆盖） | `_NET_WM_WINDOW_OPACITY` | 优先 `WM_HINTS.input = False` | 无运行中合成器时透明与不透明度返回 `LNV_ERR_UNSUPPORTED`。 |
 | **Linux · Wayland** | 透明 `wl_surface`（`compositeAlpha = PRE_MULTIPLIED` 或 EGL `ALPHA_SIZE=8`） | `wl_surface.set_input_region(空 wl_region)`，恢复传 `NULL` | 视合成器协议，无协议则返回 `LNV_ERR_UNSUPPORTED` | **浮层/置顶/定位依赖 `wlr-layer-shell`（`zwlr_layer_shell_v1`）** | KDE/KWin 与 wlroots 系（Sway/Hyprland 等）支持 `wlr-layer-shell`；**GNOME/Mutter 不支持**。无 `wlr-layer-shell` 时，置顶与显式定位返回 `LNV_ERR_UNSUPPORTED`（对应能力位不置），应用退回普通窗口；提交须在 `wl_surface.commit` 后生效。 |
 | **Android** | 应用内透明 Surface（`PixelFormat.TRANSLUCENT`）；跨应用悬浮窗放 1.x | 仅应用内叠加视图（跨应用返回 `LNV_ERR_UNSUPPORTED`） | 应用内视图 alpha | 跨应用返回 `LNV_ERR_UNSUPPORTED` | 1.0 不引入 `SYSTEM_ALERT_WINDOW` 权限流程（`OQ-3`）。 |
 | **iOS** | `UIView.opaque = NO`（仅应用内场景） | `UIView.isUserInteractionEnabled = false`（仅应用内叠加视图） | `UIView.alpha` | 不适用（返回 `LNV_ERR_UNSUPPORTED`） | `UTILITY` / 跨应用透明叠加在 iOS 一律返回 `LNV_ERR_UNSUPPORTED`。 |
 
 ---
+
+### 4.3 macOS 为什么没有“不抢焦点”（2027-01-01）
+
+点一下不把程序带到前台，在 macOS 上只有 `NSPanel` 能做到。在 GitHub 的 macOS 26 上逐个试过（`tests/platform/macos_facts.m` 的 `focus` 组，别的程序在前台时用鼠标点我们的窗口）：
+
+| 窗口 | 点一下以后 |
+| :--- | :--- |
+| `NSWindow` | 程序到前台 |
+| `NSWindow` 或 SDL 的窗口，另设 `NSWindowStyleMaskNonactivatingPanel` | 程序到前台：这一位只对 `NSPanel` 有用 |
+| `SDL_WINDOW_NOT_FOCUSABLE` | 程序到前台 |
+| `acceptsFirstMouse:` 里调用 `preventWindowOrdering` | 程序到前台 |
+| `NSPanel` 加 `NSWindowStyleMaskNonactivatingPanel` | 不动 |
+| 同一个 `NSPanel`，经 `SDL_PROP_WINDOW_CREATE_COCOA_WINDOW_POINTER` 交给 SDL 包装 | 不动 |
+
+SDL 建窗口时用的是自己的 `NSWindow` 子类，建好以后换类不可靠，所以 `LNV_PLATFORM_WINDOW_NO_ACTIVATE` 在 macOS 上返回 `LNV_ERR_UNSUPPORTED`，能力位不置。最后一行说明有一条路：像 Windows 那样由平台层自己建 `NSPanel`，再交给 SDL 包装。只试过焦点，输入法、全屏和读屏在这种窗口上没有试，要不要做另定。
 
 ## 5. 安全、生命周期、文字输入与验证计划
 
@@ -182,3 +197,13 @@ LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
   - `lnv_platform_window_set_click_through` 与 `lnv_platform_window_set_opacity` 除 §3.3 所列返回码外，还可能返回 `LNV_ERR_PRECONDITION`（窗口句柄丢失或透明桥接状态缺失）、`LNV_ERR_IO`（Win32 `SetWindowLongPtrW` / `SetLayeredWindowAttributes` 或 DComp `SetOpacity` 失败）和 `LNV_ERR_WRONG_THREAD`（非所属线程调用），已与 `include/lunivect/platform.h` 对齐。
   - Android 后端对 `LNV_PLATFORM_WINDOW_TRANSPARENT` / `LNV_PLATFORM_WINDOW_NO_ACTIVATE` 返回 `LNV_ERR_UNSUPPORTED`。
 - **Part 1 范围与未测项**：Part 1 落地公共 API、Host 后端、Windows Win32/SDL3 与 D3D11/D3D12 DirectComposition（`dcomp.dll` 按需在首次 `attach` 加载，能力位通过 `RtlGetVersion` 按 Win8+ 判断），以及 Vulkan `supportedCompositeAlpha` 校验分支（`LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN` 在 Vulkan/Metal/GLES3 暂不置位，macOS/Linux/Android/iOS 窗口壳与点击穿透/不透明度返回 `LNV_ERR_UNSUPPORTED`，留 Part 2）。**未在 Windows 10 22H2 与物理多屏异倍 DPI 上测试**（详见 `KI-1106`）。
+
+## 8. macOS 实测记录（2027-01-01）
+
+GitHub 的 macOS 26 虚拟机，1024×768，1 倍，有 Metal。用例是 `conformance.platform.cocoa.transparent`、`material`、`fullscreen`、`click_through` 和 `gpu.metal.transparent`；屏幕上的像素用系统的截图函数读回来，那台机器允许，不弹授权。
+
+- **逐像素透明**：左蓝右白的窗口垫在下面，上面画一半不透明的绿，蓝底上读到 (0,128,127)；整个窗口再设 0.5 的不透明度，读到 (0,64,191)。
+- **点击穿透**：打开时点击落到下面那个窗口，关掉以后又落到我们的。SDL 每次收到鼠标移动都会把 `ignoresMouseEvents` 改回去，所以平台层在每次取事件之后重设。
+- **进出全屏**：透明的窗口进全屏再出来仍然透明。
+- **没有阴影**：SDL 给透明的窗口关掉阴影；有材质时打开。
+- **未测试**：真的显示器、2 倍屏、多屏、HDR；macOS 26 以前的系统。

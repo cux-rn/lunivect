@@ -100,6 +100,7 @@ typedef struct LnvCocoaBoardOffer_ {
     NSInteger change;                  /* of the clipboard, since this lies on it */
     size_t made;                       /* bytes, while everything is made at once */
     bool all;                          /* that is now */
+    NSData *text;                      /* then: it goes by two names, and is made once */
 } LnvCocoaBoardOffer_;
 
 static LnvCocoaBoardOffer_ *g_lnv_cocoao_;                 /* there is one clipboard; NULL: nothing of this process is on it that is not made yet */
@@ -108,6 +109,7 @@ static void lnv_cocoao_free_(LnvCocoaBoardOffer_ *b)
 {
     for (LnvCocoaGiver_ *g in b->givers) g->user = NULL;   /* AppKit can keep them for longer */
     [b->givers release];
+    [b->text release];
     lnv_free(b->p->allocator, b, sizeof(*b), LNV_ALIGNOF(LnvCocoaBoardOffer_));
 }
 
@@ -130,6 +132,7 @@ static NSData *lnv_cocoao_give_(void *user, const char *canon, NSString *uti)
     if ([uti isEqualToString:NSPasteboardTypeFileURL]) {   /* `canon` is the URL of one file: whoever pastes it opens it */
         return lnv_clip_offer_files_(p, b->o) == LNV_OK ? [NSData dataWithBytes:canon length:strlen(canon)] : nil;
     }
+    if (b->text != nil && lnv_platform_mime_is_plain_utf8_(canon)) return b->text;
     data = lnv_cocoao_content_(p, b->o, canon, uti, lnv_clip_offer_paste_);
     if (!b->all || data == nil) return data;
     if (data.length > LNV_TRANSFER_MAX_BYTES - b->made) {
@@ -137,6 +140,7 @@ static NSData *lnv_cocoao_give_(void *user, const char *canon, NSString *uti)
         return nil;
     }
     b->made += (size_t)data.length;
+    if (lnv_platform_mime_is_plain_utf8_(canon)) b->text = [data retain];
     return data;
 }
 

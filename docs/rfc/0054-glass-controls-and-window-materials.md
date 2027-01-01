@@ -88,7 +88,7 @@ LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
 |---|---|---|
 | Windows 11 22621 起 | `DWMWA_SYSTEMBACKDROP_TYPE` 2、4、3，`DwmExtendFrameIntoClientArea` 整个窗口，深浅跟着主题（`DWMWA_USE_IMMERSIVE_DARK_MODE`） | 做 |
 | Windows 10、更早的 11、Vulkan 后端 | 报告不能用 | 做 |
-| macOS | `NSVisualEffectView` 垫在下面；要先有 macOS 的透明窗口（`RFC-0040` 第 8 项） | 和那一项一起 |
+| macOS | `NSVisualEffectView` 垫在内容下面：`MAIN` 是 `UnderWindowBackground`，`TABBED` 是 `Titlebar`，`TRANSIENT` 是 `Popover`；系统有 `NSGlassEffectView`（macOS 26）时 `TRANSIENT` 用它，运行时找，旧的 SDK 也能编。深浅跟着 `dark` 参数 | 做（2027-01-01） |
 | Linux | `ext-background-effect-v1`、`org_kde_kwin_blur`；要先有 Wayland 的透明窗口（`RFC-0040` 第 7 项） | 和那一项一起 |
 | Android、iOS | 主窗口没有意义 | 不做 |
 
@@ -106,6 +106,18 @@ LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
 - 窗口描述的名字是 `LnvWindowDesc`，草稿写错了。
 - 自己画标题栏的窗口只把边框往里扩 1 个像素（底边），不是整个窗口：整个窗口扩进去时，系统会把它自己的三个按钮画在应用的按钮下面，隔着透明的地方看得见。材质本来就铺满整个窗口（`DWM_SYSTEMBACKDROP_TYPE` 的说明，<https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type>），Windows 终端也是这样做的（`NonClientIslandWindow::_UpdateFrameMargins`）。
 - 自己画标题栏的透明窗口原来是没有边框的 `WS_POPUP`，没有阴影和圆角。第一次设材质时换成普通窗口的样式，以后不换回去。
+
+**macOS**（2027-01-01，GitHub 的 macOS 26 虚拟机；像素读回来看过）
+
+| 材质 | 浅色：蓝底上 / 白底上 | 深色：蓝底上 / 白底上 |
+|---|---|---|
+| `MAIN` | (197,197,222) / 222 的灰 | (34,34,79) / 79 的灰 |
+| `TABBED` | (192,192,241) / 241 的灰 | (46,46,94) / 94 的灰 |
+| `TRANSIENT`（玻璃） | (174,174,255) / (245,245,255) | (21,21,191) / (90,90,97) |
+
+- 窗口失去焦点时 `NSVisualEffectView` 自己换成一种灰；“减少透明度”打开时每种材质都是单一的颜色。都是系统做的，和 Windows 一样不用管。
+- 有材质时标题栏设成透明的，材质才铺到它下面。
+- macOS 26 以前的系统上没有测试；那里 `TRANSIENT` 走 `Popover`。
 
 ## 5. 体积和速度
 

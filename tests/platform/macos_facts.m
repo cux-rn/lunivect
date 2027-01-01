@@ -980,6 +980,119 @@ static void facts_types(void)
     many_try("two files that are only named when somebody asks, to another program", @[ file_of(@"/tmp/one.txt"), file_of(@"/tmp/two.txt") ], 800, 0.0, false, 0);
 }
 
+/* The address of a file that is made when the button is released. */
+@interface Late : NSObject <NSPasteboardItemDataProvider> {
+@public
+    NSString *path;
+    int mode;
+}
+@end
+@implementation Late
+- (void)make:(const char *)text
+{
+    (void)[[NSString stringWithUTF8String:text] writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+}
+- (void)pasteboard:(NSPasteboard *)pb item:(NSPasteboardItem *)item provideDataForType:(NSPasteboardType)type
+{
+    const bool there = [NSFileManager.defaultManager fileExistsAtPath:path];
+    (void)pb;
+    if (mode == 3 && !there) [self make:""];
+    printf("    [%.3f] asked for %s, buttons %lu, the file is %s%s\n", now_s(), type.UTF8String, (unsigned long)NSEvent.pressedMouseButtons,
+           there ? "there" : "missing", mode == 2 && !there ? ": nothing is given" : "");
+    if (mode != 2 || there) (void)[item setString:[NSURL fileURLWithPath:path].absoluteString forType:type];
+    fflush(stdout);
+}
+@end
+
+@interface LateMany : Many {
+@public
+    Late *late;
+}
+@end
+@implementation LateMany
+- (void)draggingSession:(NSDraggingSession *)s movedToPoint:(NSPoint)p
+{
+    (void)p;
+    if (NSEvent.pressedMouseButtons != 0u || first_up != 0.0) return;
+    first_up = now_s();
+    if (late->mode >= 1 && late->mode <= 4) [late make:"made late"];
+    if (late->mode == 4) {
+        NSPasteboardItem *item = s.draggingPasteboard.pasteboardItems.firstObject;
+        printf("    setting it again: %d\n", [item setString:[NSURL fileURLWithPath:late->path].absoluteString forType:NSPasteboardTypeFileURL]);
+    }
+    if (late->mode == 5) {
+        [late make:"made late"];
+        [s.draggingPasteboard clearContents];
+        printf("    writing it again: %d\n", [s.draggingPasteboard writeObjects:@[ [NSURL fileURLWithPath:late->path] ]]);
+    }
+    printf("    [%.3f] released, and the file is there\n", now_s());
+    fflush(stdout);
+}
+@end
+
+static void facts_later(void)
+{
+    static const char *const names[] = {
+        "the file is there from the beginning", "its address is given at once, the file comes when it is released", "nothing is given before it is released",
+        "an empty file is there first", "the address is set again when it is released", "everything is written again when it is released",
+        "the address of a file that is never there, as plain data"};
+    int mode;
+    start_other();
+    for (mode = 0; mode < 7; ++mode) {
+        NSString *path = [NSString stringWithFormat:@"/tmp/lnv-late-%d.txt", mode];
+        NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+        NSWindow *w = plain(NSMakeRect(200, 300, 200, 200), NSColor.redColor, NSWindowStyleMaskBorderless);
+        LateMany *s = [[[LateMany alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)] autorelease];
+        Late *l = [[[Late alloc] init] autorelease];
+        Path to = {300, 400, 800, 400};
+        pthread_t th;
+        int i;
+        (void)unlink(path.UTF8String);
+        l->path = path;
+        l->mode = mode;
+        if (mode == 0) [l make:"there"];
+        if (mode == 6) (void)[item setString:[NSURL fileURLWithPath:path].absoluteString forType:NSPasteboardTypeFileURL];
+        else (void)[item setDataProvider:l forTypes:@[ NSPasteboardTypeFileURL ]];
+        printf(" - %s\n", names[mode]);
+        fflush(stdout);
+        s->items = @[ item ];
+        s->late = l;
+        w.contentView = s;
+        [w orderFrontRegardless];
+        pump(0.2);
+        (void)pthread_create(&th, NULL, drive, &to);
+        for (i = 0; i < 300 && !s->ended; ++i) pump(0.01);
+        (void)pthread_join(th, NULL);
+        pump(0.3);
+        [w close];
+        [w release];
+        (void)unlink(path.UTF8String);
+    }
+    /* And on a clipboard, which only this process sees. */
+    for (mode = 1; mode < 4; ++mode) {
+        NSString *path = [NSString stringWithFormat:@"/tmp/lnv-late-%d.txt", mode];
+        NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+        NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+        Late *l = [[[Late alloc] init] autorelease];
+        int round;
+        l->path = path;
+        l->mode = mode;
+        (void)[item setDataProvider:l forTypes:@[ NSPasteboardTypeFileURL ]];
+        [pb clearContents];
+        printf(" - a clipboard, %s: written %d\n", names[mode], [pb writeObjects:@[ item ]]);
+        for (round = 0; round < 3; ++round) {
+            NSArray *got;
+            if (round == 2) [l make:"made late"];
+            pump(0.1);
+            got = [pb readObjectsForClasses:@[ NSURL.class ] options:nil];
+            printf("    %s: types %lu, %lu files, text %s\n", round == 2 ? "the file is there" : "the file is not there", (unsigned long)pb.types.count,
+                   (unsigned long)got.count, [pb stringForType:NSPasteboardTypeFileURL].UTF8String);
+        }
+        [pb releaseGlobally];
+        (void)unlink(path.UTF8String);
+    }
+}
+
 static void facts_cancel(void)
 {
     printf("== cancel\n");
@@ -1150,6 +1263,7 @@ int main(int argc, char **argv)
             if (all || strcmp(argv[i], "drag") == 0) facts_drag();
             if (all || strcmp(argv[i], "types") == 0) facts_types();
             if (all || strcmp(argv[i], "cancel") == 0) facts_cancel();
+            if (all || strcmp(argv[i], "later") == 0) facts_later();
             fflush(stdout);
         }
         if (g_other > 0) (void)kill(g_other, SIGKILL);

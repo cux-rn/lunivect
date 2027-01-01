@@ -271,6 +271,10 @@ static void dfx_drag(DragFx *f, double x0, double y0, double x1, double y1)
 
 static void dfx_forget(DragFx *f)
 {
+    f->other.len = 0u;
+    f->other.said[0] = '\0';
+    f->want_drag = false;
+    f->allowed_first = LNV_DRAG_ACTION_NONE;
     f->over = f->leave = f->drop = f->old_events = f->calls_in_wait = f->files = f->skipped = 0u;
     f->ends = f->frames = f->cancels = f->give_up_after = 0u;
     f->last_frame_ns = f->longest_ns = 0;
@@ -281,6 +285,16 @@ static void dfx_forget(DragFx *f)
     f->esc = false;
     f->hold_ms = 150;
     memset(&f->end, 0, sizeof(f->end));
+}
+
+static void dfx_click(DragFx *f, double x, double y)
+{
+    mac_mouse(kCGEventMouseMoved, x, y);
+    dfx_run(f, 50);
+    mac_mouse(kCGEventLeftMouseDown, x, y);
+    dfx_run(f, 50);
+    mac_mouse(kCGEventLeftMouseUp, x, y);
+    dfx_run(f, 300);
 }
 
 static bool dfx_init(DragFx *f)
@@ -334,7 +348,10 @@ static bool dfx_other(DragFx *f, const char *a, const char *b, const char *c, co
     args[3] = d;
     args[4] = NULL;
     dfx_forget(f);
-    if (dfx_start_other(f, args) && dfx_wait_other(f, "ready")) return true;
+    if (dfx_start_other(f, args) && dfx_wait_other(f, "ready")) {
+        if (strcmp(a, "take") == 0) dfx_click(f, 250, 500);        /* SDL keeps the click for itself that brings a window to the front */
+        return true;
+    }
     lnv_test_failf(__FILE__, __LINE__, "the other program does not start");
     return false;
 }
@@ -366,7 +383,6 @@ static void test_cocoa_drop(void)
 
         /* Moved: the other one hears it. */
         dfx_forget(&f);
-        f.other.len = 0u;
         f.answer = LNV_DRAG_ACTION_MOVE;
         dfx_drag(&f, 660, 420, 350, 400);
         LNV_CHECK_EQ_U64(f.drop, 1u);
@@ -374,7 +390,6 @@ static void test_cocoa_drop(void)
 
         /* Nobody wants it. */
         dfx_forget(&f);
-        f.other.len = 0u;
         f.answer = LNV_DRAG_ACTION_NONE;
         dfx_drag(&f, 660, 420, 350, 400);
         LNV_CHECK(f.over > 5u);
@@ -384,7 +399,6 @@ static void test_cocoa_drop(void)
 
         /* Given up with Esc over our window. */
         dfx_forget(&f);
-        f.other.len = 0u;
         f.answer = LNV_DRAG_ACTION_COPY;
         f.esc = true;
         dfx_drag(&f, 660, 420, 350, 400);
@@ -404,10 +418,12 @@ static void test_cocoa_drop(void)
     }
     dfx_end_other(&f);
 
+    (void)close(open("/tmp/lnv \xE4\xB8\x80.txt", O_CREAT | O_WRONLY, 0644));
+    (void)close(open("/tmp/lnv2.txt", O_CREAT | O_WRONLY, 0644));
     if (dfx_other(&f, "give", "files", "/tmp/lnv \xE4\xB8\x80.txt", "/tmp/lnv2.txt")) {
         f.answer = LNV_DRAG_ACTION_COPY;
         dfx_drag(&f, 660, 420, 350, 400);
-        printf("  files: types %s, allowed 0x%x, %u: %s\n", f.types, f.allowed_first, f.files, f.file);
+        printf("  files: over %u, drop %u, types %s, allowed 0x%x, %u: %s\n", f.over, f.drop, f.types, f.allowed_first, f.files, f.file);
         LNV_CHECK(strncmp(f.types, "text/uri-list ", 14u) == 0);
         LNV_CHECK_EQ_U64(f.allowed_first & LNV_DRAG_ACTION_MOVE, 0u);       /* that program would delete them */
         LNV_CHECK_EQ_U64(f.files, 2u);
@@ -516,6 +532,7 @@ static void test_cocoa_drag_out(void)
         f.want_drag = true;
         f.hold_ms = 400;
         dfx_drag(&f, 350, 420, 660, 420);
+        other_hear(&f.other);
         printf("  out: %u frames, longest gap %.1f ms, made text %u html %u own %u\n%s", f.frames, (double)f.longest_ns / 1e6, g.text, g.html, g.own, f.other.said);
         LNV_CHECK_OK(f.started);
         LNV_CHECK_EQ_U64(f.ends, 1u);
@@ -531,11 +548,11 @@ static void test_cocoa_drag_out(void)
         LNV_CHECK_EQ_U64(g.released, 1u);
 
         /* Files that are made when they have been dropped, and before the other one looks. */
-        f.other.len = 0u;
         dfx_forget(&f);
         o = goods_offer(&g, &f, files, 1u, true);
         f.want_drag = true;
         dfx_drag(&f, 350, 420, 660, 420);
+        other_hear(&f.other);
         printf("%s", f.other.said);
         LNV_CHECK(other_said(&f.other, "file /tmp/lnv-made-1.txt there"));
         LNV_CHECK(other_said(&f.other, "file /tmp/lnv-made-2.txt there"));
@@ -545,19 +562,18 @@ static void test_cocoa_drag_out(void)
         /* They could not be made: nothing was dropped. */
         (void)unlink("/tmp/lnv-made-1.txt");
         (void)unlink("/tmp/lnv-made-2.txt");
-        f.other.len = 0u;
         dfx_forget(&f);
         o = goods_offer(&g, &f, files, 1u, true);
         g.make = LNV_ERR_IO;
         f.want_drag = true;
         dfx_drag(&f, 350, 420, 660, 420);
+        other_hear(&f.other);
         printf("%s", f.other.said);
         LNV_CHECK(strstr(f.other.said, "file ") == NULL);
         LNV_CHECK(!f.end.accepted && f.end.result == LNV_ERR_IO && f.end.action == LNV_DRAG_ACTION_NONE);
         LNV_CHECK_EQ_U64(g.released, 1u);
 
         /* The program gives up. */
-        f.other.len = 0u;
         dfx_forget(&f);
         o = goods_offer(&g, &f, text, 3u, false);
         f.want_drag = true;
@@ -570,7 +586,6 @@ static void test_cocoa_drag_out(void)
         LNV_CHECK_EQ_U64(g.released, 1u);
 
         /* So does the user. */
-        f.other.len = 0u;
         dfx_forget(&f);
         o = goods_offer(&g, &f, text, 3u, false);
         f.want_drag = true;
