@@ -482,6 +482,18 @@ static void test_use(void)
         if (i % 3u == 0u) dt_pages_frame(&f.pages, 20000000000 + (int64_t)i * 16666667 + 3000000, false, 0);
     }
     LNV_CHECK(f.pages.frames_done && !f.pages.frames_full && f.pages.frames.lagged == 0u);
+    LNV_CHECK(f.pages.frames.count > 300u && f.pages.frames_left_out == 0u);
+    /* A display that says of nearly every frame that it was not shown: they are counted by our own time, and it is written down. */
+    tap(&f, "again");
+    for (i = 0u; i < 400u; ++i) {
+        const int64_t at = 40000000000 + (int64_t)i * 16666667;
+        if (i % 100u == 99u) dt_pages_frame(&f.pages, at, false, 0);
+        else dt_pages_frame_left_out(&f.pages, at);
+    }
+    LNV_CHECK(f.pages.frames_done && !f.pages.frames_real && f.pages.frames.count > 300u && f.pages.frames_left_out > 300u);
+    fix_frame(&f);
+    shown = lnv_node_get_string(f.ui, find(&f, "frames"), LNV_PROP_TEXT, NULL);
+    LNV_CHECK(shown != NULL && strstr(shown, "没有上屏") != NULL);
     {
         DtDevice d;
         memset(&d, 0, sizeof(d));

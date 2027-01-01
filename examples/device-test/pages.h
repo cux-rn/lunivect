@@ -215,6 +215,7 @@ typedef struct DtPages {
     bool frames_done;            /* written down: once for each time the page is opened */
     bool frames_full;            /* as fast as the display can, when it was written down */
     uint32_t frames_runs;
+    uint32_t frames_left_out;    /* since the page was opened: not shown, as the display says */
 
     DtFingers fingers;
     LnvTextLayout *number[DT_FINGERS];
@@ -253,6 +254,8 @@ void dt_pages_set_start(DtPages *p, int64_t given_ns, int64_t seen_ns, uint32_t 
 /* A frame was shown. `real`: when the display says. It counts on the page that measures. `taken_ns`: when what the fingers do was asked for it,
  * 0: not known. */
 void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns);
+/* The display says of a frame, given to it at `given_ns`, that it has not shown it. */
+void dt_pages_frame_left_out(DtPages *p, int64_t given_ns);
 /* Why this device need not be as fast as its display can; NULL: it has to be. */
 const char *dt_pages_excuse(const DtDevice *device);
 /* On that page the picture moves: main.c draws all the time. */

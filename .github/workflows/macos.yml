@@ -33,7 +33,8 @@ on:
         default: false
 
 concurrency:
-  group: macos-${{ github.ref }}
+  # What is asked for in different ways does not stop each other.
+  group: macos-${{ github.ref }}-${{ inputs.some != '' && 'some' || inputs.sizes != '' && 'sizes' || inputs.check && 'check' || 'all' }}
   cancel-in-progress: true
 
 permissions: {}

@@ -233,7 +233,10 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     const int64_t shown = real ? info->actual_display_ns : info->t_submit_end_ns;
     LNV_UNUSED(user);
     if (dt.first_given_ns == 0) dt.first_given_ns = info->t_submit_end_ns;
-    if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) return;
+    if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) {
+        dt_pages_frame_left_out(&dt.pages, info->t_submit_end_ns);
+        return;
+    }
     dt.seen = true;
     if (dt.words) {
         dt.words = false;

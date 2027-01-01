@@ -95,6 +95,7 @@ void dt_pages_open(DtPages *p, uint32_t page)
     if (page == DT_PAGE_DRAW) {
         dt_frames_begin(&p->frames, p->max_fps);
         p->frames_told_ns = 0;
+        p->frames_left_out = 0u;
         p->frames_done = p->frames_full = false;
         dt_set_text(p, "draw.frames", "正在量……");
     }
@@ -194,6 +195,10 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
     n = snprintf(text, sizeof(text), "平均每秒 %.1f 帧（屏幕最高 %u），最慢一帧 %.1f 毫秒，%u 帧里慢了 %u 帧。%s", (double)dt_frames_per_second(f),
                  p->max_fps, (double)f->worst_ns / 1e6, f->count, f->late, verdict);
     if (n < 0) return;
+    if (p->frames_left_out > 0u) {
+        const size_t at = strlen(text);
+        (void)snprintf(text + at, sizeof(text) - at, "系统说有 %u 帧没有上屏。", p->frames_left_out);
+    }
     dt_set_text(p, "draw.frames", text);
     if (!p->frames_done && f->sum_ns >= 5 * LNV_NS_PER_SEC) {
         p->frames_done = true;
@@ -201,6 +206,13 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
         p->frames_runs += 1u;
         dt_report_line(p->report, "量帧 5 秒（%s）：%s", real ? "屏幕给的时间" : "程序自己的时间", text);
     }
+}
+
+void dt_pages_frame_left_out(DtPages *p, int64_t given_ns)
+{
+    if (p->page != DT_PAGE_DRAW) return;
+    p->frames_left_out += 1u;
+    dt_pages_frame(p, given_ns, false, 0);
 }
 
 static void on_measure(LnvUi *ui, LnvUiEvent *e, void *user)
