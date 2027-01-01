@@ -1389,6 +1389,160 @@ static void test_a11y_told_like_the_keys(void)
     pk_close(&f);
 }
 
+/* KI-2149: fast path when no node/rule/default has set accessibleHidden, plus 1,000-value depth timing. */
+static void ki2149_noop_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    uint32_t *seen = (uint32_t *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(events);
+    if (seen != NULL) *seen += count;
+}
+
+static double ki2149_measure_depth_ms_(uint32_t depth, bool with_observer)
+{
+    enum { N = 1000, ROUNDS = 5 };
+    PkUi f;
+    LnvNode parent, sliders[N];
+    uint32_t d, i, r, seen = 0u;
+    int64_t t0, t1;
+    if (!pk_open(&f, false)) return 0.0;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    parent = lnv_ui_root(f.ui);
+    for (d = 1u; d < depth; ++d) {
+        LnvNode box = {0u};
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &box));
+        LNV_CHECK_OK(lnv_node_append(f.ui, parent, box));
+        parent = box;
+    }
+    for (i = 0u; i < N; ++i) {
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_SLIDER, &sliders[i]));
+        LNV_CHECK_OK(lnv_node_append(f.ui, parent, sliders[i]));
+    }
+    pk_step(&f);
+    if (with_observer) LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, ki2149_noop_obs_, &seen));
+
+    t0 = lnv_time_now_ns();
+    for (r = 0u; r < ROUNDS; ++r) {
+        const float val = (float)(r + 1u);
+        for (i = 0u; i < N; ++i) {
+            (void)lnv_node_set_float(f.ui, sliders[i], LNV_PROP_VALUE, val);
+        }
+        pk_step(&f);
+    }
+    t1 = lnv_time_now_ns();
+    LNV_CHECK(!f.ui->sem_any_hidden);
+    if (with_observer) LNV_CHECK_EQ_U64(seen, (uint64_t)N * ROUNDS);
+    pk_close(&f);
+    return (double)(t1 - t0) / (1e6 * (double)ROUNDS);
+}
+
+static void test_a11y_hidden_fast_path(void)
+{
+    double ms_no_obs, ms_d1, ms_d13, ms_d25;
+
+    ms_no_obs = ki2149_measure_depth_ms_(25u, false);
+    ms_d1 = ki2149_measure_depth_ms_(1u, true);
+    ms_d13 = ki2149_measure_depth_ms_(13u, true);
+    ms_d25 = ki2149_measure_depth_ms_(25u, true);
+    printf("  [KI-2149 1000 values] no_obs(d25)=%.3f ms, d1=%.3f ms, d13=%.3f ms, d25=%.3f ms\n",
+           ms_no_obs, ms_d1, ms_d13, ms_d25);
+    /* Without ancestor walk when no accessibleHidden is used, depth 25 must not scale linearly with depth. */
+    LNV_CHECK(ms_d25 < ms_d1 * 2.0 + 0.5);
+
+    /* Functional check: theme rule, class default_rules, and class prop_defaults must all disable the fast path. */
+    {
+        /* 1. Theme style rule sets accessibleHidden = subtree. */
+        PkUi f;
+        LnvNode box, btn;
+        LnvStyleSetter s;
+        LnvStyleRule r;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvTheme *th = NULL;
+        if (!ay_open_(&f, false)) return;
+        box = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "box"); /* #1 */
+        btn = ay_add_(&f, LNV_WIDGET_BUTTON, box, "btn");          /* #2 */
+        LNV_UNUSED(btn);
+        pk_step(&f);
+        AY_TREE("0(1(2))");
+
+        memset(&s, 0, sizeof(s));
+        s.property = "accessibleHidden";
+        s.value = lnv_value_enum(AY_ALL);
+        memset(&r, 0, sizeof(r));
+        r.style_class = "mute";
+        r.setters = &s;
+        r.setter_count = 1u;
+        td.rules = &r;
+        td.rule_count = 1u;
+        LNV_CHECK_OK(lnv_theme_create(f.ctx, &td, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        LNV_CHECK_OK(lnv_node_add_class(f.ui, box, "mute"));
+        pk_step(&f);
+        LNV_CHECK(f.ui->sem_any_hidden);
+        AY_TREE("0");
+        lnv_theme_release(th);
+        pk_close(&f);
+    }
+    {
+        /* 2. Custom class default_rules sets accessibleHidden = self. */
+        PkUi f;
+        LnvStyleSetter s;
+        LnvStyleRule r;
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetClassId cid = 0u;
+        LnvNode wrap, btn;
+        if (!ay_open_(&f, false)) return;
+        memset(&s, 0, sizeof(s));
+        s.property = "accessibleHidden";
+        s.value = lnv_value_enum(AY_SELF);
+        memset(&r, 0, sizeof(r));
+        r.setters = &s;
+        r.setter_count = 1u;
+        d.name = "Ki2149SelfHide";
+        d.content = LNV_CONTENT_MULTIPLE;
+        d.semantic_role = LNV_ROLE_GROUP;
+        d.default_rules = &r;
+        d.default_rule_count = 1u;
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cid));
+        wrap = ay_add_(&f, cid, lnv_ui_root(f.ui), "wrap"); /* #1 */
+        btn = ay_add_(&f, LNV_WIDGET_BUTTON, wrap, "btn");  /* #2 */
+        LNV_UNUSED(btn);
+        pk_step(&f);
+        LNV_CHECK(f.ui->sem_any_hidden);
+        AY_TREE("0(2)");
+        pk_close(&f);
+    }
+    {
+        /* 3. Custom class prop_defaults sets accessibleHidden = subtree. */
+        static const char *const k_hide_vals[] = {"none", "self", "subtree"};
+        PkUi f;
+        LnvPropertyDesc prop;
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetClassId cid = 0u;
+        LnvNode hide, btn;
+        if (!ay_open_(&f, false)) return;
+        memset(&prop, 0, sizeof(prop));
+        prop.name = "accessibleHidden";
+        prop.type = LNV_VALUE_ENUM;
+        prop.value_names = k_hide_vals;
+        prop.value_name_count = 3u;
+        prop.default_value = lnv_value_enum(AY_ALL);
+        d.name = "Ki2149PropDefHide";
+        d.content = LNV_CONTENT_MULTIPLE;
+        d.semantic_role = LNV_ROLE_GROUP;
+        d.properties = &prop;
+        d.property_count = 1u;
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cid));
+        LNV_CHECK(f.ui->sem_any_hidden);
+        hide = ay_add_(&f, cid, lnv_ui_root(f.ui), "hide"); /* #1 */
+        btn = ay_add_(&f, LNV_WIDGET_BUTTON, hide, "btn");  /* #2 */
+        LNV_UNUSED(btn);
+        pk_step(&f);
+        AY_TREE("0");
+        pk_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.told_like_the_keys", test_a11y_told_like_the_keys},
     {"ui.a11y.changes", test_a11y_changes},
@@ -1412,5 +1566,6 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.destroyed_drops_pending_events", test_a11y_destroyed_drops_pending_events},
     {"ui.a11y.hidden_subtree_focused_container", test_a11y_hidden_subtree_focused_container},
     {"ui.a11y.text_semantics_not_before_init", test_a11y_text_semantics_not_before_init},
+    {"ui.a11y.hidden_fast_path", test_a11y_hidden_fast_path},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);

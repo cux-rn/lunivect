@@ -269,6 +269,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
 static uint32_t lnv_uisem_hides_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     uint32_t v = LNV_PROP_ACCESSIBLE_HIDDEN_NONE;
+    if (!ui->sem_any_hidden) return LNV_PROP_ACCESSIBLE_HIDDEN_NONE;
     (void)lnv_uisem_enum_prop_(ui, n, LNV_PROP_ACCESSIBLE_HIDDEN, &v);
     return v;
 }
@@ -279,6 +280,10 @@ static const LnvUiNode_ *lnv_uisem_hidden_by_(const LnvUi *ui, const LnvUiNode_ 
 {
     const LnvUiNode_ *by = NULL;
     LnvNode focused = {0u}, passed = {0u};
+    if (!ui->sem_any_hidden) {
+        if (out_focused != NULL) *out_focused = focused;
+        return NULL;
+    }
     while (n != NULL) {
         if (n->self_handle.id == ui->focused_node.id) passed = n->self_handle;
         if (lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE) {
@@ -295,7 +300,7 @@ static const LnvUiNode_ *lnv_uisem_hidden_by_(const LnvUi *ui, const LnvUiNode_ 
 static bool lnv_uisem_is_there_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     LnvNode focused;
-    if (n->self_handle.id == ui->focused_node.id || (n->flags & LNV_UISEM_WINDOW_ROOT_) != 0u) return true;
+    if (!ui->sem_any_hidden || n->self_handle.id == ui->focused_node.id || (n->flags & LNV_UISEM_WINDOW_ROOT_) != 0u) return true;
     return lnv_uisem_hides_(ui, n) == LNV_PROP_ACCESSIBLE_HIDDEN_NONE && lnv_uisem_hidden_by_(ui, n, &focused) == NULL;
 }
 

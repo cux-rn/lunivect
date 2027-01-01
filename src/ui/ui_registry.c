@@ -753,6 +753,10 @@ static LnvResult lnv_uireg_add_class_default_(LnvUi *ui, LnvUiClassEntry_ *c, co
     c->prop_defaults[c->prop_default_count].prop_id = prev->id;
     c->prop_defaults[c->prop_default_count].value = sv;
     c->prop_default_count++;
+    if (prev->id == LNV_PROP_ACCESSIBLE_HIDDEN && sv.type == LNV_VALUE_ENUM &&
+        sv.u.bits != LNV_PROP_ACCESSIBLE_HIDDEN_NONE) {
+        ui->sem_any_hidden = true;
+    }
     return LNV_OK;
 }
 

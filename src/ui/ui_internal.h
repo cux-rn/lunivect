@@ -1344,6 +1344,7 @@ struct LnvUi {
     uint32_t sem_dedup_cap;
     bool sem_overflowed;         /* collapsed to root STRUCTURE_CHANGED when hitting 4096 */
     bool sem_focus_pending;      /* explicit focus event recorded this frame */
+    bool sem_any_hidden;         /* KI-2149: true once any node, class default, or style rule sets accessibleHidden != none */
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
