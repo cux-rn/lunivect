@@ -5,6 +5,9 @@ inputs:
   clang:
     description: "yes: LNV_CLANG_CL has the clang-cl for CMAKE_C_COMPILER and CMAKE_CXX_COMPILER"
     default: 'no'
+  graphics:
+    description: "yes: install the debug layers of Direct3D in the background"
+    default: 'yes'
 runs:
   using: composite
   steps:
@@ -27,10 +30,42 @@ runs:
           & $cl --version
           "LNV_CLANG_CL=$($cl -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         }
-        # Without a Vulkan loader on the machine the Vulkan tests print SKIP (tests/gpu/render_fx.h).
-        if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
+        # GitHub's image has the loader and no driver: the Vulkan tests print SKIP (tests/gpu/render_fx.h).
+        if (-not (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue | Where-Object ValueCount)) {
           "LNV_TEST_VK_OPTIONAL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         }
+    # The machine has just been set up: Windows asks about privacy on the whole screen, in front of every window of a test.
+    - shell: pwsh
+      run: |
+        Add-Type @'
+        using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+        public static class Desk {
+          delegate bool Each(IntPtr w, IntPtr l);
+          [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
+          [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+          [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr w, int how);
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+          public static List<string> Clear() {
+            var gone = new List<string>();
+            EnumWindows((w, l) => {
+              var name = new StringBuilder(200);
+              GetClassName(w, name, 200);
+              string c = name.ToString();
+              if (IsWindowVisible(w) && (c == "Shell_OOBEProxy" || c == "ConsoleWindowClass" || c == "#32770")) { ShowWindow(w, 0); gone.Add(c); }
+              return true;
+            }, IntPtr.Zero);
+            return gone;
+          }
+        }
+        '@
+        "hidden: $([Desk]::Clear() -join ', ')"
+    # The debug layers of Direct3D, which the tests listen to. They take five minutes, so they are installed while the compiler works;
+    # the step that runs tests waits for them (wait-for-layers.ps1).
+    - if: inputs.graphics == 'yes'
+      shell: pwsh
+      run: |
+        Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0'" `
+          -RedirectStandardOutput "$env:RUNNER_TEMP\layers.log" -RedirectStandardError "$env:RUNNER_TEMP\layers.err"
     - shell: pwsh
       run: |
         (Get-Command cl).Source

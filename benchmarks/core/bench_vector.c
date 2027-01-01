@@ -148,6 +148,7 @@ int main(int argc, char **argv)
     static Work w;
     uint32_t ms = 200u;
     int i, first = 1;
+    LnvFileSystem *here = NULL;
     double a, b;
     if (argc > 2 && strcmp(argv[1], "--ms") == 0) {
         ms = (uint32_t)strtoul(argv[2], NULL, 10);
@@ -169,11 +170,13 @@ int main(int argc, char **argv)
     printf("resample 96 to 48   %8.2f us for 512 frames of stereo\n", median_ns(resample_half, &w, ms) / 1e3);
     printf("mix 8 streams       %8.2f us for 512 frames of stereo\n", median_ns(mix, &w, ms) / 1e3);
     printf("premultiply         %8.2f us for 512 x 512\n", median_ns(premultiply, &w, ms) / 1e3);
+    /* The pictures are in the folder that the program is started in. */
+    if (lnv_dir_file_system_create(lnv_default_allocator(), ".", &here) != LNV_OK) return 1;
     for (i = first; i < argc; ++i) {
         void *data = NULL;
         size_t size = 0u;
         const char *name = strrchr(argv[i], '/');
-        if (lnv_fs_read_all(NULL, argv[i], lnv_default_allocator(), 64u << 20, &data, &size) != LNV_OK) {
+        if (lnv_fs_read_all(here, argv[i], lnv_default_allocator(), 64u << 20, &data, &size) != LNV_OK) {
             fprintf(stderr, "bench-vector: cannot read \"%s\"\n", argv[i]);
             return 1;
         }
