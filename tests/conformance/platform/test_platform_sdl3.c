@@ -5466,6 +5466,31 @@ static LRESULT CALLBACK ov_ct_red_wndproc_(HWND hwnd, UINT msg, WPARAM wp, LPARA
     return CallWindowProcW(g_ov_ct_orig_red_proc_, hwnd, msg, wp, lp);
 }
 
+/* What is in front of the test's window: the class and the program, never the title (it may be somebody's document). */
+static void ov_print_hwnd_(const char *what, HWND hwnd)
+{
+    wchar_t cls[96] = { 0 }, path[300] = { 0 };
+    DWORD pid = 0u, n = 299u;
+    HANDLE process;
+    RECT r = { 0 };
+    const wchar_t *name = path;
+    const HWND root = hwnd != NULL ? GetAncestor(hwnd, GA_ROOT) : NULL;
+    if (root == NULL) {
+        printf("  %s: no window\n", what);
+        return;
+    }
+    (void)GetClassNameW(root, cls, 95);
+    (void)GetWindowRect(root, &r);
+    (void)GetWindowThreadProcessId(root, &pid);
+    process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process != NULL) {
+        if (!QueryFullProcessImageNameW(process, 0u, path, &n)) path[0] = 0;
+        CloseHandle(process);
+    }
+    if (wcsrchr(path, L'\\') != NULL) name = wcsrchr(path, L'\\') + 1;
+    printf("  %s: a window of class %ls of %ls at %ld,%ld to %ld,%ld\n", what, cls, name, (long)r.left, (long)r.top, (long)r.right, (long)r.bottom);
+}
+
 static bool ov_hwnd_is_own_process_(HWND hwnd)
 {
     DWORD pid = 0u;
@@ -5728,6 +5753,7 @@ static void test_overlay_window_sdl3(void)
                 pt.y = by + 70;
                 hit = WindowFromPoint(pt);
                 if (!ov_hwnd_is_own_process_(hit)) {
+                    ov_print_hwnd_("in front", hit);
                     if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
                         lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but click-through pixel readback was occluded");
                     } else {
