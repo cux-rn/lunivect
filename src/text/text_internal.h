@@ -235,6 +235,9 @@ typedef struct LnvTextShapedGlyph_ {
     uint32_t cluster_delta; /* byte offset relative to shaped run start */
 } LnvTextShapedGlyph_;
 
+/* Packed in one heap allocation: header, then glyph_count LnvTextShapedGlyph_
+ * elements, then text_len UTF-8 bytes (KI-1328). Keeps a full 4 MiB cache at
+ * one-third the live heap blocks and cuts LRU block-count churn accordingly. */
 typedef struct LnvTextShapeEntry_ {
     uint64_t hash;
     uint32_t face_id;
@@ -247,12 +250,33 @@ typedef struct LnvTextShapeEntry_ {
     uint32_t text_len;
     uint32_t glyph_count;
     size_t mem_bytes;
-    uint8_t *text_bytes;
-    LnvTextShapedGlyph_ *glyphs;
     struct LnvTextShapeEntry_ *bucket_next;
     struct LnvTextShapeEntry_ *lru_prev;
     struct LnvTextShapeEntry_ *lru_next;
 } LnvTextShapeEntry_;
+
+LNV_STATIC_ASSERT(LNV_TEXT_ALIGNOF(LnvTextShapeEntry_) >= LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_),
+                  "LnvTextShapeEntry_ alignment must satisfy trailing LnvTextShapedGlyph_ array");
+
+LNV_INLINE LnvTextShapedGlyph_ *lnv_text_shape_entry_glyphs_(LnvTextShapeEntry_ *en)
+{
+    return (LnvTextShapedGlyph_ *)(void *)(en + 1);
+}
+
+LNV_INLINE const LnvTextShapedGlyph_ *lnv_text_shape_entry_glyphs_const_(const LnvTextShapeEntry_ *en)
+{
+    return (const LnvTextShapedGlyph_ *)(const void *)(en + 1);
+}
+
+LNV_INLINE uint8_t *lnv_text_shape_entry_text_(LnvTextShapeEntry_ *en)
+{
+    return (uint8_t *)(void *)(en + 1) + (size_t)en->glyph_count * sizeof(LnvTextShapedGlyph_);
+}
+
+LNV_INLINE const uint8_t *lnv_text_shape_entry_text_const_(const LnvTextShapeEntry_ *en)
+{
+    return (const uint8_t *)(const void *)(en + 1) + (size_t)en->glyph_count * sizeof(LnvTextShapedGlyph_);
+}
 
 /* Internal positioned run (extends LnvGlyphRun with byte clusters & horizontal extents for PR 3). */
 typedef struct LnvTextRunInternal_ {

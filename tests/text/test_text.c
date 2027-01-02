@@ -6781,6 +6781,123 @@ static void test_justify_rfc0045(void)
     free(ttf);
 }
 
+/* KI-1328: each shaping cache entry must pack its header, glyphs, and text bytes into one heap
+ * allocation so a full 4 MiB cache does not hold ~36,000 live blocks that swing by thousands on
+ * normal LRU turnover. */
+static void test_shape_cache_single_alloc_per_entry(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvTextEngineDesc ed = lnv_text_engine_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    TestFontSpec spec;
+    size_t ttf_sz = 0u;
+    uint8_t *ttf;
+    LnvTextStyle style;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvAllocStats st0, st1, st2, st3, st_end;
+    LnvTextLayout *ly = NULL;
+    LnvTextMetrics tm;
+    float widths[100];
+    uint32_t i;
+    char buf[64];
+
+    memset(&spec, 0, sizeof(spec));
+    spec.family = "PackMono";
+    spec.weight = 400u;
+    spec.cp_start = 0x20u;
+    spec.cp_end = 0x7Eu;
+    ttf = build_test_ttf(&spec, &ttf_sz);
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    cd.flags &= ~(uint32_t)LNV_CONTEXT_TRACK_ALLOCATIONS;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ed.shaping_cache_bytes = 64u * 1024u;
+    LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
+    LNV_REQUIRE(load_single_face_from_ttf(eng, ttf, ttf_sz, &col) != NULL);
+
+    memset(&style, 0, sizeof(style));
+    style.font.family = "PackMono";
+    style.size = 16.0f;
+    style.color = lnv_color8(20u, 20u, 20u, 255u);
+    ld.fonts = col;
+    ld.styles = &style;
+    ld.style_count = 1u;
+    ld.direction = LNV_TEXT_DIRECTION_LTR;
+    ld.wrap = LNV_TEXT_WRAP_WORD;
+    ld.align = LNV_TEXT_ALIGN_START;
+    ld.max_width = 800.0f;
+
+    /* Warm up scratch buffers, fallback cache, and one cached entry. */
+    ld.text = "warmup-0";
+    ld.text_len = strlen(ld.text);
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+    ly = NULL;
+
+    lnv_tracking_allocator_stats(&tracker, &st0);
+
+    /* Insert 100 distinct entries: must add exactly 100 live heap blocks (1 per entry, not 3). */
+    for (i = 0u; i < 100u; ++i) {
+        (void)snprintf(buf, sizeof(buf), "entry-%03u-text", (unsigned)i);
+        ld.text = buf;
+        ld.text_len = strlen(buf);
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK_EQ_U64(tm.line_count, 1u);
+        LNV_CHECK(tm.width > 0.0f);
+        widths[i] = tm.width;
+        lnv_text_layout_destroy(ly);
+        ly = NULL;
+    }
+    lnv_tracking_allocator_stats(&tracker, &st1);
+    LNV_CHECK_EQ_U64(st1.live_count - st0.live_count, 100u);
+
+    /* Re-shaping the exact same 100 strings hits cache: 0 new blocks, identical glyphs and widths. */
+    for (i = 0u; i < 100u; ++i) {
+        LnvGlyphRun run;
+        (void)snprintf(buf, sizeof(buf), "entry-%03u-text", (unsigned)i);
+        ld.text = buf;
+        ld.text_len = strlen(buf);
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK_EQ_U64(tm.line_count, 1u);
+        LNV_CHECK(tm.width == widths[i]);
+        LNV_REQUIRE(lnv_text_layout_run_count(ly) == 1u);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
+        LNV_CHECK_EQ_U64(run.glyph_count, (uint64_t)ld.text_len);
+        lnv_text_layout_destroy(ly);
+        ly = NULL;
+    }
+    lnv_tracking_allocator_stats(&tracker, &st2);
+    LNV_CHECK_EQ_U64(st2.live_count, st1.live_count);
+
+    /* Overflow the 64 KiB shaping cache budget to exercise LRU eviction and freeing. */
+    for (i = 0u; i < 400u; ++i) {
+        (void)snprintf(buf, sizeof(buf), "evict-item-%04u-padding-0123456789abcdef", (unsigned)i);
+        ld.text = buf;
+        ld.text_len = strlen(buf);
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_destroy(ly);
+        ly = NULL;
+    }
+    lnv_tracking_allocator_stats(&tracker, &st3);
+    LNV_CHECK(st3.live_bytes - st0.live_bytes <= 64u * 1024u);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st_end);
+    LNV_CHECK_EQ_U64(st_end.live_count, 0u);
+    LNV_CHECK_EQ_U64(st_end.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tracker);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -6834,5 +6951,6 @@ LNV_TEST_SUITE(text_core) = {
 #endif
     {"text.android_fonts_xml_and_matching", test_android_fonts_xml_and_matching},
     {"text.android_utf16_sa_breaks", test_android_utf16_sa_breaks},
+    {"text.shape_cache_single_alloc_per_entry", test_shape_cache_single_alloc_per_entry},
 };
 LNV_TEST_SUITE_COUNT(text_core);

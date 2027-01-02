@@ -169,14 +169,7 @@ static void ly_shape_evict_one(LnvTextEngine *e)
     if (e->shape_bytes_used >= v->mem_bytes) e->shape_bytes_used -= v->mem_bytes;
     else e->shape_bytes_used = 0u;
 
-    if (v->text_bytes != NULL && v->text_len > 0u) {
-        lnv_free(e->alloc, v->text_bytes, (size_t)v->text_len, 1u);
-    }
-    if (v->glyphs != NULL && v->glyph_count > 0u) {
-        lnv_free(e->alloc, v->glyphs, (size_t)v->glyph_count * sizeof(LnvTextShapedGlyph_),
-                 LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-    }
-    lnv_free(e->alloc, v, sizeof(LnvTextShapeEntry_), LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
+    lnv_free(e->alloc, v, v->mem_bytes, LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
 }
 
 static bool ly_shape_cache_lookup(LnvTextEngine *e, uint64_t hash, uint32_t face_id, uint32_t hb_script,
@@ -198,7 +191,7 @@ static bool ly_shape_cache_lookup(LnvTextEngine *e, uint64_t hash, uint32_t face
         if (cur->hash == hash && cur->face_id == face_id && cur->hb_script == hb_script && cur->hb_dir == hb_dir &&
             cur->lang_hash == lang_hash && cur->feat_hash == feat_hash && cur->pre_len == pre_len &&
             cur->slice_len == slice_len && cur->text_len == text_len &&
-            (text_len == 0u || memcmp(cur->text_bytes, text_bytes, text_len) == 0)) {
+            (text_len == 0u || memcmp(lnv_text_shape_entry_text_const_(cur), text_bytes, text_len) == 0)) {
             ly_shape_lru_unlink(e, cur);
             ly_shape_lru_push_front(e, cur);
             if (cur->glyph_count > 0u) {
@@ -206,7 +199,7 @@ static bool ly_shape_cache_lookup(LnvTextEngine *e, uint64_t hash, uint32_t face
                 LnvTextShapedGlyph_ *copy =
                     (LnvTextShapedGlyph_ *)lnv_alloc(alloc, bytes, LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
                 if (copy != NULL) {
-                    memcpy(copy, cur->glyphs, bytes);
+                    memcpy(copy, lnv_text_shape_entry_glyphs_const_(cur), bytes);
                     *out_glyphs = copy;
                     *out_count = cur->glyph_count;
                     hit = true;
@@ -226,12 +219,18 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
                                   uint32_t slice_len, const uint8_t *text_bytes, uint32_t text_len,
                                   const LnvTextShapedGlyph_ *glyphs, uint32_t glyph_count)
 {
-    size_t gbytes = (size_t)glyph_count * sizeof(LnvTextShapedGlyph_);
-    size_t mem_bytes = sizeof(LnvTextShapeEntry_) + (size_t)text_len + gbytes;
+    size_t gbytes = 0u;
+    size_t payload = 0u;
+    size_t mem_bytes = 0u;
     uint32_t b;
     LnvTextShapeEntry_ *cur;
     LnvTextShapeEntry_ *en;
 
+    if (lnv_mul_overflow_size((size_t)glyph_count, sizeof(LnvTextShapedGlyph_), &gbytes) ||
+        lnv_add_overflow_size(gbytes, (size_t)text_len, &payload) ||
+        lnv_add_overflow_size(sizeof(LnvTextShapeEntry_), payload, &mem_bytes)) {
+        return;
+    }
     if (e->shape_buckets == NULL || e->shape_bucket_cap == 0u || mem_bytes > e->shape_bytes_limit) return;
 
     lnv_mutex_lock(&e->shape_lock);
@@ -240,7 +239,7 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
         if (cur->hash == hash && cur->face_id == face_id && cur->hb_script == hb_script && cur->hb_dir == hb_dir &&
             cur->lang_hash == lang_hash && cur->feat_hash == feat_hash && cur->pre_len == pre_len &&
             cur->slice_len == slice_len && cur->text_len == text_len &&
-            (text_len == 0u || memcmp(cur->text_bytes, text_bytes, text_len) == 0)) {
+            (text_len == 0u || memcmp(lnv_text_shape_entry_text_const_(cur), text_bytes, text_len) == 0)) {
             ly_shape_lru_unlink(e, cur);
             ly_shape_lru_push_front(e, cur);
             lnv_mutex_unlock(&e->shape_lock);
@@ -248,35 +247,16 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
         }
     }
 
-    while (e->shape_tail != NULL && e->shape_bytes_used + mem_bytes > e->shape_bytes_limit) {
+    while (e->shape_tail != NULL && e->shape_bytes_used > e->shape_bytes_limit - mem_bytes) {
         ly_shape_evict_one(e);
     }
 
-    en = (LnvTextShapeEntry_ *)lnv_text_alloc_zero_(e->alloc, sizeof(LnvTextShapeEntry_),
-                                                    LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
+    en = (LnvTextShapeEntry_ *)lnv_alloc(e->alloc, mem_bytes, LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
     if (en == NULL) {
         lnv_mutex_unlock(&e->shape_lock);
         return;
     }
-    if (text_len > 0u) {
-        en->text_bytes = (uint8_t *)lnv_alloc(e->alloc, text_len, 1u);
-        if (en->text_bytes == NULL) {
-            lnv_free(e->alloc, en, sizeof(LnvTextShapeEntry_), LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
-            lnv_mutex_unlock(&e->shape_lock);
-            return;
-        }
-        memcpy(en->text_bytes, text_bytes, text_len);
-    }
-    if (glyph_count > 0u) {
-        en->glyphs = (LnvTextShapedGlyph_ *)lnv_alloc(e->alloc, gbytes, LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-        if (en->glyphs == NULL) {
-            if (en->text_bytes != NULL) lnv_free(e->alloc, en->text_bytes, text_len, 1u);
-            lnv_free(e->alloc, en, sizeof(LnvTextShapeEntry_), LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
-            lnv_mutex_unlock(&e->shape_lock);
-            return;
-        }
-        memcpy(en->glyphs, glyphs, gbytes);
-    }
+    memset(en, 0, sizeof(*en));
     en->hash = hash;
     en->face_id = face_id;
     en->hb_script = hb_script;
@@ -288,6 +268,8 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
     en->text_len = text_len;
     en->glyph_count = glyph_count;
     en->mem_bytes = mem_bytes;
+    if (glyph_count > 0u) memcpy(lnv_text_shape_entry_glyphs_(en), glyphs, gbytes);
+    if (text_len > 0u) memcpy(lnv_text_shape_entry_text_(en), text_bytes, text_len);
     en->bucket_next = e->shape_buckets[b];
     e->shape_buckets[b] = en;
     ly_shape_lru_push_front(e, en);

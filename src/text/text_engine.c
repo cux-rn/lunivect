@@ -1220,14 +1220,7 @@ void lnv_text_shape_cache_destroy_(LnvTextEngine *engine)
     cur = engine->shape_head;
     while (cur != NULL) {
         LnvTextShapeEntry_ *next = cur->lru_next;
-        if (cur->text_bytes != NULL && cur->text_len > 0u) {
-            lnv_free(engine->alloc, cur->text_bytes, (size_t)cur->text_len, 1u);
-        }
-        if (cur->glyphs != NULL && cur->glyph_count > 0u) {
-            lnv_free(engine->alloc, cur->glyphs, (size_t)cur->glyph_count * sizeof(LnvTextShapedGlyph_),
-                     LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-        }
-        lnv_free(engine->alloc, cur, sizeof(LnvTextShapeEntry_), LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
+        lnv_free(engine->alloc, cur, cur->mem_bytes, LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
         cur = next;
     }
     engine->shape_head = NULL;
