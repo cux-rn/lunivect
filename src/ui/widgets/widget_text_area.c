@@ -1288,8 +1288,10 @@ static uint32_t lnv_wta_hit_test_local_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
     }
 }
 
-static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
+/* Returns false if an LNV_UI_EVENT_SCROLL listener destroyed the TextArea. */
+static bool lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
 {
+    const LnvNode node = n->self_handle;
     LnvRect cr = lnv_wta_text_rect_(ui, n, n->layout.bounds);
     uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
     LnvRect caret_doc;
@@ -1297,7 +1299,7 @@ static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiT
     float lh_actual = 0.0f;
     bool wrap = lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP);
 
-    if (cr.w <= 1.0f || lnv_wta_view_rect_(ui, n, n->layout.bounds).h <= 1.0f) return;
+    if (cr.w <= 1.0f || lnv_wta_view_rect_(ui, n, n->layout.bounds).h <= 1.0f) return true;
     (void)lnv_wta_caret_geom_in_line_(ui, n, st, cli, cr, &caret_doc, &vrow, &vrows, &lh_actual);
 
     {
@@ -1313,8 +1315,9 @@ static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiT
         } else {
             next_x = 0.0f;
         }
-        (void)lnv_wta_scroll_to_(ui, n->self_handle, n, st, next_x, next_y, true);
+        (void)lnv_wta_scroll_to_(ui, node, n, st, next_x, next_y, true);
     }
+    return lnv_ui_get_node_(ui, node) != NULL;
 }
 
 static LnvRect lnv_wta_compute_caret_rect_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
@@ -2105,9 +2108,10 @@ static bool lnv_wta_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st
         uint32_t nc = (uint32_t)lo + (uint32_t)clean_len;
         if (lnv_wta_apply_splice_(ui, st, lo, hi, clean != NULL ? clean : "", clean_len, nc, select ? (uint32_t)lo : nc, true,
                                   LNV_TE_EDIT_OTHER) == LNV_OK) {
-            lnv_wta_ensure_caret_visible_(ui, n, st);
-            lnv_wta_update_ime_for_(ui, node);
-            lnv_wta_sync_events_(ui, node, true, true);
+            if (lnv_wta_ensure_caret_visible_(ui, n, st)) {
+                lnv_wta_update_ime_for_(ui, node);
+                lnv_wta_sync_events_(ui, node, true, true);
+            }
             changed = true;
         }
     }
@@ -2152,9 +2156,10 @@ static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
             lnv_free(ui->alloc, tmp, slen + 1u, 1u);
         }
         if (lnv_wta_apply_splice_(ui, st, lo, hi, "", 0u, (uint32_t)lo, (uint32_t)lo, true, LNV_TE_EDIT_OTHER) == LNV_OK) {
-            lnv_wta_ensure_caret_visible_(ui, n, st);
-            lnv_wta_update_ime_for_(ui, owner);
-            lnv_wta_sync_events_(ui, owner, true, true);
+            if (lnv_wta_ensure_caret_visible_(ui, n, st)) {
+                lnv_wta_update_ime_for_(ui, owner);
+                lnv_wta_sync_events_(ui, owner, true, true);
+            }
         }
     } else if (action == LNV_TE_MENU_PASTE && !ro) {
         LnvStrBuf sb;
@@ -2568,7 +2573,7 @@ static void lnv_wta_apply_drag_hit_(const LnvWidgetSelf *self, LnvUiNode_ *n, Ln
         st->affinity = hit_aff;
     }
     st->has_preferred_x = false;
-    lnv_wta_ensure_caret_visible_(self->ui, n, st);
+    if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return;
     lnv_wta_update_ime_rect_(self);
     if (st->caret != prev_c || st->anchor != prev_a) lnv_wta_sync_events_(self->ui, self->node, false, true);
     else lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
@@ -2600,8 +2605,11 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     else if (st->drag_last_pt.x > cr.x + cr.w) next_x += LNV_TE_DRAG_SCROLL_STEP_X;
                 }
                 (void)lnv_wta_scroll_to_(self->ui, self->node, n, st, next_x, next_y, true);
+                n = lnv_ui_get_node_(self->ui, self->node);
+                if (n == NULL || n->widget_state == NULL) return true;
+                st = (LnvUiTextAreaState_ *)n->widget_state;
                 lnv_wta_apply_drag_hit_(self, n, st, cr, st->drag_last_pt);
-                if (self->ui->has_frame) {
+                if (lnv_ui_get_node_(self->ui, self->node) != NULL && self->ui->has_frame) {
                     lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, LNV_TE_DRAG_SCROLL_NS));
                 }
                 return true;
@@ -2711,7 +2719,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             st->affinity = hit_aff;
             if ((pmods & LNV_MOD_SHIFT) == 0u) st->anchor = hit_b;
         }
-        lnv_wta_ensure_caret_visible_(self->ui, n, st);
+        if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
         lnv_te_arm_blink_(self, lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY));
         lnv_wta_update_ime_rect_(self);
         lnv_wta_sync_events_(self->ui, self->node, false, true);
@@ -2753,7 +2761,13 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 else if (event->position.x > cr.x + cr.w) next_x += LNV_TE_DRAG_SCROLL_STEP_X;
             }
             (void)lnv_wta_scroll_to_(self->ui, self->node, n, st, next_x, next_y, true);
+            n = lnv_ui_get_node_(self->ui, self->node);
+            if (n == NULL || n->widget_state == NULL) return true;
+            st = (LnvUiTextAreaState_ *)n->widget_state;
             lnv_wta_apply_drag_hit_(self, n, st, cr, event->position);
+            n = lnv_ui_get_node_(self->ui, self->node);
+            if (n == NULL || n->widget_state == NULL) return true;
+            st = (LnvUiTextAreaState_ *)n->widget_state;
             if (out_y || out_x) {
                 st->drag_scroll_armed = true;
                 if (self->ui->has_frame) {
@@ -2784,7 +2798,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         st->doc_ver++;
         st->caret_visible = true;
         lnv_wta_invalidate_vis_cache_(st);
-        lnv_wta_ensure_caret_visible_(self->ui, n, st);
+        if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
         lnv_wta_update_ime_rect_(self);
         lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
         return true;
@@ -2814,10 +2828,11 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (lnv_wta_apply_splice_(self->ui, st, s, e, clean != NULL ? clean : "", clean_len,
                                           next_c, next_c, true, kind) == LNV_OK) {
                     st->caret_visible = true;
-                    lnv_wta_ensure_caret_visible_(self->ui, n, st);
-                    lnv_te_arm_blink_(self, ro);
-                    lnv_wta_update_ime_rect_(self);
-                    lnv_wta_sync_events_(self->ui, self->node, true, true);
+                    if (lnv_wta_ensure_caret_visible_(self->ui, n, st)) {
+                        lnv_te_arm_blink_(self, ro);
+                        lnv_wta_update_ime_rect_(self);
+                        lnv_wta_sync_events_(self->ui, self->node, true, true);
+                    }
                 }
             }
             if (clean != NULL) lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
@@ -2875,7 +2890,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     uint32_t nc = (uint32_t)s + (uint32_t)ilen;
                     if (lnv_wta_apply_splice_(self->ui, st, s, e, ins, ilen, nc, nc, true,
                                               LNV_TE_EDIT_OTHER) == LNV_OK) {
-                        lnv_wta_ensure_caret_visible_(self->ui, n, st);
+                        if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
                         lnv_wta_update_ime_rect_(self);
                         lnv_wta_sync_events_(self->ui, self->node, true, true);
                     }
@@ -2914,7 +2929,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 }
                 if (lnv_wta_apply_splice_(self->ui, st, s, e, "", 0u, (uint32_t)s, (uint32_t)s, true,
                                           LNV_TE_EDIT_OTHER) == LNV_OK) {
-                    lnv_wta_ensure_caret_visible_(self->ui, n, st);
+                    if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
                     lnv_wta_update_ime_rect_(self);
                     lnv_wta_sync_events_(self->ui, self->node, true, true);
                 }
@@ -2939,7 +2954,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (e > s && lnv_wta_apply_splice_(self->ui, st, s, e, "", 0u, (uint32_t)s, (uint32_t)s, true,
                                                kind) == LNV_OK) {
                 st->caret_visible = true;
-                lnv_wta_ensure_caret_visible_(self->ui, n, st);
+                if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
                 lnv_te_arm_blink_(self, ro);
                 lnv_wta_update_ime_rect_(self);
                 lnv_wta_sync_events_(self->ui, self->node, true, true);
@@ -2952,7 +2967,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (e > s && lnv_wta_apply_splice_(self->ui, st, s, e, "", 0u, (uint32_t)s, (uint32_t)s, true,
                                                kind) == LNV_OK) {
                 st->caret_visible = true;
-                lnv_wta_ensure_caret_visible_(self->ui, n, st);
+                if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
                 lnv_te_arm_blink_(self, ro);
                 lnv_wta_update_ime_rect_(self);
                 lnv_wta_sync_events_(self->ui, self->node, true, true);
@@ -2969,7 +2984,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (lnv_wta_apply_splice_(self->ui, st, s, e, ins, ilen, nc, nc, true,
                                           LNV_TE_EDIT_OTHER) == LNV_OK) {
                     st->caret_visible = true;
-                    lnv_wta_ensure_caret_visible_(self->ui, n, st);
+                    if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
                     lnv_te_arm_blink_(self, ro);
                     lnv_wta_update_ime_rect_(self);
                     lnv_wta_sync_events_(self->ui, self->node, true, true);
@@ -2994,7 +3009,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (!shift) st->anchor = st->caret;
             st->has_preferred_x = false;
             st->caret_visible = true;
-            lnv_wta_ensure_caret_visible_(self->ui, n, st);
+            if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
             lnv_te_arm_blink_(self, ro);
             lnv_wta_update_ime_rect_(self);
             lnv_wta_sync_events_(self->ui, self->node, false, true);
@@ -3019,7 +3034,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 lnv_wta_move_vertical_(self->ui, n, st, step, shift);
             }
             st->caret_visible = true;
-            lnv_wta_ensure_caret_visible_(self->ui, n, st);
+            if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
             lnv_te_arm_blink_(self, ro);
             lnv_wta_update_ime_rect_(self);
             lnv_wta_sync_events_(self->ui, self->node, false, true);
@@ -3036,7 +3051,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (!shift) st->anchor = st->caret;
             st->has_preferred_x = false;
             st->caret_visible = true;
-            lnv_wta_ensure_caret_visible_(self->ui, n, st);
+            if (!lnv_wta_ensure_caret_visible_(self->ui, n, st)) return true;
             lnv_te_arm_blink_(self, ro);
             lnv_wta_update_ime_rect_(self);
             lnv_wta_sync_events_(self->ui, self->node, false, true);
@@ -3547,7 +3562,7 @@ LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node)
         if (!cont) break;
     }
     st->undo_break = true;
-    lnv_wta_ensure_caret_visible_(ui, n, st);
+    if (!lnv_wta_ensure_caret_visible_(ui, n, st)) return LNV_OK;
     lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, true, true);
     return LNV_OK;
@@ -3571,7 +3586,7 @@ LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node)
         if (st->undo_pos >= st->undo_count || !st->undo[st->undo_pos].group_cont) break;
     }
     st->undo_break = true;
-    lnv_wta_ensure_caret_visible_(ui, n, st);
+    if (!lnv_wta_ensure_caret_visible_(ui, n, st)) return LNV_OK;
     lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, true, true);
     return LNV_OK;
@@ -3915,8 +3930,9 @@ static LnvResult lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ 
     } else if (in->moves) {
         const LnvResult r = lnv_wta_apply_move_(ui, st, in->lo, in->hi, in->sel, in->text, in->len);
         if (r != LNV_OK) return r;
-        lnv_wta_ensure_caret_visible_(ui, n, st);
-        lnv_wta_sync_events_(ui, node, true, true);
+        if (lnv_wta_ensure_caret_visible_(ui, n, st)) {
+            lnv_wta_sync_events_(ui, node, true, true);
+        }
     } else { /* in->back: it had all of it already: neither maxLength nor the encoding has to be looked at */
         const uint32_t sel = (uint32_t)(in->lo + in->sel);
         const LnvResult r = lnv_wta_apply_splice_(ui, st, in->lo, in->hi, in->text, in->len,
@@ -3933,8 +3949,9 @@ static LnvResult lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ 
             }
             st->undo_break = true;
         }
-        lnv_wta_ensure_caret_visible_(ui, n, st);
-        lnv_wta_sync_events_(ui, node, true, true);
+        if (lnv_wta_ensure_caret_visible_(ui, n, st)) {
+            lnv_wta_sync_events_(ui, node, true, true);
+        }
     }
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL || n->widget_state == NULL) return LNV_OK;
@@ -4086,7 +4103,7 @@ static void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent
             st->caret = (uint32_t)lnv_wta_clamp_cp_boundary_(st, c_off);
             st->caret_visible = true;
         }
-        lnv_wta_ensure_caret_visible_(ui, n, st);
+        if (!lnv_wta_ensure_caret_visible_(ui, n, st)) return;
         lnv_te_arm_blink_(&self, ro);
         lnv_wta_update_ime_rect_(&self);
         lnv_wta_sync_events_(ui, node, changed, true);
@@ -4102,7 +4119,7 @@ static void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent
         st->anchor = (uint32_t)lnv_wta_clamp_cp_boundary_(st, a_off);
         st->caret = (uint32_t)lnv_wta_clamp_cp_boundary_(st, c_off);
         st->caret_visible = true;
-        lnv_wta_ensure_caret_visible_(ui, n, st);
+        if (!lnv_wta_ensure_caret_visible_(ui, n, st)) return;
         lnv_te_arm_blink_(&self, ro);
         if (late || lnv_te_ime_part_edited_(&self, &st->ime_part, tr->composing_start >= 0, next_mlen, (uint32_t)(c_off - origin), origin > 0u,
                                             (size_t)origin + next_mlen < st->len)) {
@@ -4118,7 +4135,7 @@ static void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent
     } else {
         st->doc_ver++;
         lnv_wta_invalidate_vis_cache_(st);
-        lnv_wta_ensure_caret_visible_(ui, n, st);
+        if (!lnv_wta_ensure_caret_visible_(ui, n, st)) return;
         lnv_te_arm_blink_(&self, ro);
         lnv_wta_update_ime_rect_(&self);
         if (changed) {
@@ -4136,7 +4153,7 @@ bool lnv_wta_select_(LnvUi *ui, LnvNode node, size_t from, size_t to)
     st->anchor = (uint32_t)lnv_wta_clamp_cp_boundary_(st, from);
     st->caret = (uint32_t)lnv_wta_clamp_cp_boundary_(st, to);
     st->has_preferred_x = false;
-    lnv_wta_ensure_caret_visible_(ui, n, st);
+    if (!lnv_wta_ensure_caret_visible_(ui, n, st)) return true;
     if (ui->focused_node.id == node.id) lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, false, true);
     return true;

@@ -24240,6 +24240,216 @@ static void test_pro_text_field_twoway_new_string_uaf(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+typedef struct ProQuarEntry_ {
+    void *ptr;
+    size_t size;
+    size_t align;
+} ProQuarEntry_;
+
+typedef struct ProQuarAlloc_ {
+    const LnvAllocator *base;
+    ProQuarEntry_ entries[1024];
+    uint32_t count;
+    uint32_t corrupted;
+} ProQuarAlloc_;
+
+static void *pro_quar_alloc_(void *user, size_t size, size_t align)
+{
+    ProQuarAlloc_ *q = (ProQuarAlloc_ *)user;
+    return q->base->alloc(q->base->user, size, align);
+}
+
+static void pro_quar_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    ProQuarAlloc_ *q = (ProQuarAlloc_ *)user;
+    if (ptr == NULL) return;
+    if (size > 0u) memset(ptr, 0xDD, size);
+    if (q->count < (uint32_t)LNV_ARRAY_COUNT(q->entries)) {
+        q->entries[q->count].ptr = ptr;
+        q->entries[q->count].size = size;
+        q->entries[q->count].align = align;
+        q->count++;
+        return;
+    }
+    q->base->free(q->base->user, ptr, size, align);
+}
+
+static void *pro_quar_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    ProQuarAlloc_ *q = (ProQuarAlloc_ *)user;
+    void *p = q->base->alloc(q->base->user, new_size, align);
+    if (p == NULL) return NULL;
+    if (ptr != NULL) {
+        memcpy(p, ptr, old_size < new_size ? old_size : new_size);
+        pro_quar_free_(user, ptr, old_size, align);
+    }
+    return p;
+}
+
+static void pro_quar_verify_and_drain_(ProQuarAlloc_ *q)
+{
+    uint32_t i;
+    for (i = 0u; i < q->count; ++i) {
+        const uint8_t *b = (const uint8_t *)q->entries[i].ptr;
+        size_t j;
+        for (j = 0u; j < q->entries[i].size; ++j) {
+            if (b[j] != 0xDDu) {
+                q->corrupted++;
+                break;
+            }
+        }
+        q->base->free(q->base->user, q->entries[i].ptr, q->entries[i].size, q->entries[i].align);
+    }
+    q->count = 0u;
+}
+
+typedef struct WtaScrollKill_ {
+    LnvNode ta;
+    uint32_t killed;
+    uint64_t ime_rev;
+} WtaScrollKill_;
+
+static void wta_kill_on_scroll_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    WtaScrollKill_ *k = (WtaScrollKill_ *)user;
+    (void)ev;
+    if (k->ta.id != 0u) {
+        LnvNode h = k->ta;
+        k->ta.id = 0u;
+        k->killed++;
+        (void)lnv_node_destroy(ui, h);
+    }
+}
+
+static LnvResult wta_kill_ime_cb_(void *user, LnvViewportId vp, const LnvTextInputConfig *cfg)
+{
+    WtaScrollKill_ *k = (WtaScrollKill_ *)user;
+    (void)vp;
+    if (cfg != NULL && cfg->enabled) k->ime_rev = cfg->revision;
+    return LNV_OK;
+}
+
+/* Destroying a TextArea inside its own LNV_UI_EVENT_SCROLL listener during TEXT_REPLACE or drag-scroll
+ * must not read or write freed widget state after lnv_wta_ensure_caret_visible_ / lnv_wta_scroll_to_. */
+static void test_pro_text_area_scroll_destroy_uaf(void)
+{
+    LnvTrackingAllocator ta;
+    ProQuarAlloc_ qa;
+    LnvAllocator qalloc = lnv_allocator_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices host;
+    LnvNode root, node = {0u};
+    WtaScrollKill_ kill;
+    LnvEvent ev;
+    LnvRect bounds;
+    LnvAllocStats st;
+    char doc[1024];
+    size_t pos = 0u;
+    int i;
+    int64_t ts = 1000000LL;
+
+    for (i = 0; i < 40; ++i) {
+        int n = snprintf(doc + pos, sizeof(doc) - pos, "line %02d text here\n", i);
+        LNV_REQUIRE(n > 0 && pos + (size_t)n < sizeof(doc));
+        pos += (size_t)n;
+    }
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, NULL) == LNV_OK);
+    memset(&qa, 0, sizeof(qa));
+    qa.base = &ta.iface;
+    qalloc.alloc = pro_quar_alloc_;
+    qalloc.realloc = pro_quar_realloc_;
+    qalloc.free = pro_quar_free_;
+    qalloc.user = &qa;
+    cd.allocator = &qalloc;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    memset(&kill, 0, sizeof(kill));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.set_text_input_ex = wta_kill_ime_cb_;
+    host.user = &kill;
+    ud.host = &host;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    /* Case 1: TEXT_REPLACE moves caret offscreen, triggering scroll -> destroy before lnv_te_ime_part_edited_. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, node, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, node, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_string_n(ui, node, LNV_PROP_TEXT, doc, pos));
+    LNV_CHECK_OK(lnv_node_append(ui, root, node));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, node, LNV_FOCUS_POINTER));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_REQUIRE(kill.ime_rev != 0u);
+
+    kill.ta = node;
+    LNV_CHECK_OK(lnv_node_on(ui, node, LNV_UI_EVENT_SCROLL, 0u, wta_kill_on_scroll_, &kill, NULL));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_REPLACE;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.text_replace.revision = kill.ime_rev;
+    ev.u.text_replace.replace_start = (uint32_t)pos;
+    ev.u.text_replace.replace_end = (uint32_t)pos;
+    ev.u.text_replace.selection_start = (uint32_t)pos + 1u;
+    ev.u.text_replace.selection_end = (uint32_t)pos + 1u;
+    ev.u.text_replace.composing_start = -1;
+    ev.u.text_replace.composing_end = -1;
+    ev.u.text_replace.text = "!";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(kill.killed, 1u);
+    pro_quar_verify_and_drain_(&qa);
+    LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+
+    /* Case 2: Pointer drag outside bottom edge triggers scroll -> destroy before apply_drag_hit_. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, node, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, node, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_string_n(ui, node, LNV_PROP_TEXT, doc, pos));
+    LNV_CHECK_OK(lnv_node_append(ui, root, node));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    bounds = lnv_node_window_bounds(ui, node);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = 1u;
+    ev.u.pointer.x = bounds.x + 20.0f;
+    ev.u.pointer.y = bounds.y + 15.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    kill.ta = node;
+    LNV_CHECK_OK(lnv_node_on(ui, node, LNV_UI_EVENT_SCROLL, 0u, wta_kill_on_scroll_, &kill, NULL));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.buttons = 1u;
+    ev.u.pointer.x = bounds.x + 20.0f;
+    ev.u.pointer.y = bounds.y + bounds.h + 40.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(kill.killed, 2u);
+    pro_quar_verify_and_drain_(&qa);
+    LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    pro_quar_verify_and_drain_(&qa);
+    LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+    lnv_tracking_allocator_stats(&ta, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_view_grid_cell_semantics", test_pro_table_view_grid_cell_semantics},
     {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
@@ -24435,5 +24645,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_scroll_binding_reentry", test_pro_table_scroll_binding_reentry},
     {"ui.pro.tree_scroll_binding_reentry", test_pro_tree_scroll_binding_reentry},
     {"ui.pro.text_field_twoway_new_string_uaf", test_pro_text_field_twoway_new_string_uaf},
+    {"ui.pro.text_area_scroll_destroy_uaf", test_pro_text_area_scroll_destroy_uaf},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
