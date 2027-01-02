@@ -40,10 +40,9 @@
 | Linux，监视很大的文件夹 | 第一次调用 `lnv_fs_watch_add` 时当场走完整棵树，几千个文件夹约 0.1 秒，慢的盘久得多（KI-369）；监视的过程中系统的监视数用完了，新建的文件夹不再监视，只来一次 `OVERFLOW`（KI-368） | 在另一个线程里加；收到 `OVERFLOW` 就重新读一遍 |
 | Windows，第一个实例用管理员身份运行，第二个不是 | 第二个得到 `LNV_ERR_ACCESS_DENIED`，打开的文件送不过去（KI-1100） | 告诉用户用同样的权限打开 |
 | Windows，用户在别的程序里换了键盘布局 | 用标点做的全局热键，要等我们的窗口下次得到焦点才跟着换。字母和数字不受影响（KI-2127） | 全局热键用字母、数字、F 键 |
-| Linux、安卓，窗口的第一帧还没画出来 | 露出来的是系统的颜色，不是 `lnv_platform_window_set_background` 给的（KI-301）。能力位 `window_background` | 第一帧尽快画 |
+| Linux 的 Wayland，窗口的第一帧还没画出来 | 露出来的是系统的颜色，不是 `lnv_platform_window_set_background` 给的（KI-301）。能力位 `window_background` | 第一帧尽快画 |
 | 透明窗口、点击穿透、整体不透明度、不抢焦点、置顶 | 不是每个系统都有：X11 要有合成器才透明；Wayland 没有置顶和不抢焦点；安卓和 iOS 都没有（KI-1106） | 先看 `window_transparent`、`window_click_through`、`window_opacity`、`window_no_activate`、`window_always_on_top` |
 | X11，服务器没有 XFixes 扩展（现在的桌面都有） | 别的程序复制了东西，没有 `LNV_EVENT_CLIPBOARD_CHANGED`（KI-2403） | 粘贴时再读一次 |
-| 用 Flatpak、Snap 装的程序，在 Wayland 上，没有用 `lnv_app_enable_drag_drop` 也没有装 `lnv_platform_set_drop_handler` | 从文件管理器拖来的文件收不到（KI-2056） | 装上其中一个 |
 | iOS，原来不用 Lunivect 的程序更新成用 Lunivect 的 | 见过一次：更新后打开的还是旧程序的画面，试了五种次序都没有再出现（KI-2292） | 从后台划掉再打开 |
 
 ## 11.5 声音和视频
