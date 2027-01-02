@@ -38,6 +38,20 @@ LnvResult dt_desk_drop_layer(const LnvPlatformWindow *window, bool on);
 /* How long it takes to wait for one millisecond, in the ways that there are; a line for each (KI-1115). */
 void dt_desk_waits(void (*tell)(void *user, const char *line), void *user);
 
+/* Metal stage waits measured during one live-resize drag on macOS (KI-2412). */
+typedef struct DtDeskResizeHw {
+    double wait_ms;            /* average display-queue wait per call */
+    double next_ms;            /* average nextDrawable per call */
+    double sched_ms;           /* average waitUntilScheduled per call */
+    uint32_t wait_calls;
+    uint32_t next_calls;
+    uint32_t sched_calls;
+} DtDeskResizeHw;
+
+/* Watches `window` for live resize start/end and measures Metal stage waits during it. `fn` runs on the main thread when a live resize
+ * begins (`ended == false`) and when it ends (`ended == true`). Pass `window == NULL` or `fn == NULL` to stop. */
+void dt_desk_resize_watch(const LnvPlatformWindow *window, void (*fn)(void *user, bool ended, const DtDeskResizeHw *hw), void *user);
+
 /* What nobody else shall read: the names of the user and of the computer. `tell` is called for each. */
 void dt_desk_names(void (*tell)(void *user, const char *name), void *user);
 

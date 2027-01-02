@@ -81,6 +81,15 @@ void dt_desk_say(DtPages *p, uint32_t what, const char *format, ...)
     if (text[0] != '\0') dt_report_line(p->report, "桌面：%s：%s", k_do[what].title, text);
 }
 
+void dt_desk_resize_tell(DtPages *p, const DtDeskResize *r)
+{
+    const double rate = r != NULL && r->avg_gap_ms > 0.0 ? 1000.0 / r->avg_gap_ms : 0.0;
+    if (p == NULL || r == NULL || r->steps == 0u) return;
+    dt_desk_say(p, DT_DESK_SIZE,
+                "共 %u 步（%.1f 步/秒），间隔平均 %.1f、最长 %.1f 毫秒；%u 帧每帧：等显示 %.2f、布局 %.2f、拿画布 %.2f、画 %.2f、等调度 %.2f、呈交 %.2f 毫秒",
+                r->steps, rate, r->avg_gap_ms, r->max_gap_ms, r->frames, r->wait_ms, r->layout_ms, r->next_ms, r->draw_ms, r->sched_ms, r->present_ms);
+}
+
 void dt_desk_head(DtPages *p, const char *text) { dt_pages_say(p, "desk.head", text); }
 
 void dt_desk_look(DtPages *p)

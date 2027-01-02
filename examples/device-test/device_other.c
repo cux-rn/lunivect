@@ -232,6 +232,13 @@ void dt_desk_waits(void (*tell)(void *user, const char *line), void *user)
     LNV_UNUSED(user);
 }
 
+void dt_desk_resize_watch(const LnvPlatformWindow *window, void (*fn)(void *user, bool ended, const DtDeskResizeHw *hw), void *user)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+}
+
 void dt_desk_names(void (*tell)(void *user, const char *name), void *user)
 {
     LNV_UNUSED(tell);

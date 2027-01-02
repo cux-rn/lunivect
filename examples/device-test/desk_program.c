@@ -51,6 +51,11 @@ static struct {
 
     int64_t gone_ns, back_ns;    /* 0: no */
     bool away;
+
+    bool resizing;               /* live resize drag in progress (KI-2412) */
+    int64_t resize_begin_ns, resize_last_ns, resize_gap_sum_ns, resize_gap_max_ns;
+    int32_t resize_w, resize_h;
+    uint32_t resize_steps, resize_gaps;
 } d;
 
 /* ==== The menus =============================================================================== */
@@ -408,9 +413,74 @@ void dt_desk_program_shown(int64_t shown_ns, int64_t taken_ns)
     }
 }
 
+static void dt_on_resize_live(void *user, bool ended, const DtDeskResizeHw *hw)
+{
+    LNV_UNUSED(user);
+    if (d.p == NULL) return;
+    if (!ended) {
+        d.resizing = true;
+        d.resize_begin_ns = lnv_time_now_ns();
+        d.resize_last_ns = d.resize_gap_sum_ns = d.resize_gap_max_ns = 0;
+        d.resize_steps = d.resize_gaps = 0u;
+        d.resize_w = d.resize_h = 0;
+        lnv_platform_window_size(d.w, &d.resize_w, &d.resize_h);
+        return;
+    }
+    d.resizing = false;
+    if (d.resize_steps == 0u) return;
+    {
+        static LnvFrameStats stats[256];
+        const uint32_t wid = lnv_window_id(d.window);
+        const uint32_t n = lnv_app_frame_stats(d.app, stats, (uint32_t)LNV_ARRAY_COUNT(stats));
+        uint32_t i, frames = 0u;
+        int64_t lay_acq_ns = 0, draw_ns = 0, present_ns = 0;
+        DtDeskResize sum;
+        memset(&sum, 0, sizeof(sum));
+        for (i = 0u; i < n; ++i) {
+            if (stats[i].window_id != wid || stats[i].t_input_ns < d.resize_begin_ns) continue;
+            if ((stats[i].flags & LNV_FRAME_STATS_LIVE_RESIZE) == 0u) continue;
+            if (stats[i].t_record_begin_ns >= stats[i].t_input_ns) lay_acq_ns += stats[i].t_record_begin_ns - stats[i].t_input_ns;
+            if (stats[i].t_submit_end_ns >= stats[i].t_record_begin_ns) draw_ns += stats[i].t_submit_end_ns - stats[i].t_record_begin_ns;
+            if (stats[i].t_present_end_ns >= stats[i].t_submit_end_ns) present_ns += stats[i].t_present_end_ns - stats[i].t_submit_end_ns;
+            frames += 1u;
+        }
+        sum.steps = d.resize_steps;
+        sum.frames = frames;
+        if (d.resize_gaps > 0u) sum.avg_gap_ms = (double)d.resize_gap_sum_ns / d.resize_gaps / 1e6;
+        sum.max_gap_ms = (double)d.resize_gap_max_ns / 1e6;
+        if (hw != NULL) {
+            sum.wait_ms = hw->wait_ms;
+            sum.next_ms = hw->next_ms;
+            sum.sched_ms = hw->sched_ms;
+        }
+        if (frames > 0u) {
+            const double lay_acq_ms = (double)lay_acq_ns / frames / 1e6;
+            sum.layout_ms = lay_acq_ms > sum.next_ms ? lay_acq_ms - sum.next_ms : 0.0;
+            sum.draw_ms = (double)draw_ns / frames / 1e6;
+            sum.present_ms = (double)present_ns / frames / 1e6;
+        }
+        dt_desk_resize_tell(d.p, &sum);
+    }
+}
+
 void dt_desk_program_event(const LnvEvent *event)
 {
     if (d.p == NULL || event->window_id != lnv_window_id(d.window)) return;
+    if (event->type == LNV_EVENT_WINDOW_RESIZED && d.resizing) {
+        if (event->u.window.width != d.resize_w || event->u.window.height != d.resize_h) {
+            const int64_t now = lnv_time_now_ns();
+            if (d.resize_steps > 0u) {
+                const int64_t gap = now - d.resize_last_ns;
+                d.resize_gap_sum_ns += gap;
+                if (gap > d.resize_gap_max_ns) d.resize_gap_max_ns = gap;
+                d.resize_gaps += 1u;
+            }
+            d.resize_last_ns = now;
+            d.resize_w = event->u.window.width;
+            d.resize_h = event->u.window.height;
+            d.resize_steps += 1u;
+        }
+    }
     if (event->type == LNV_EVENT_WINDOW_ENTER_FULLSCREEN && d.full == DT_FULL_COMES) d.full = DT_FULL_ON;
     if (event->type == LNV_EVENT_WINDOW_LEAVE_FULLSCREEN) {    /* also by the user, before there are two answers */
         d.full = DT_FULL_OFF;
@@ -443,6 +513,7 @@ LnvResult dt_desk_program_begin(LnvApp *app, LnvWindow *window, DtPages *pages, 
     d.menu_set = dt_menus();
     if (d.menu_set != LNV_OK) dt_report_line(pages->report, "菜单做不出来：%s", lnv_result_name(d.menu_set));
     dt_desk_watch(dt_on_gone, NULL);
+    dt_desk_resize_watch(d.w, dt_on_resize_live, NULL);
     return LNV_OK;
 }
 
@@ -450,6 +521,7 @@ void dt_desk_program_end(void)
 {
     uint32_t i;
     if (d.p == NULL) return;
+    dt_desk_resize_watch(NULL, NULL, NULL);
     dt_desk_watch(NULL, NULL);
     (void)dt_put_back(d.ours);                                 /* still what we have copied: nobody needs that any more */
     d.p = NULL;

@@ -7,6 +7,7 @@
 #include "device_desk.h"
 
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <mach/mach_time.h>
@@ -285,6 +286,146 @@ void dt_desk_waits(void (*tell)(void *user, const char *line), void *user)
         });
         if (held != nil) [[NSProcessInfo processInfo] endActivity:held];
     }
+}
+
+/* ==== Live-resize stage times (KI-2412) ======================================================= */
+
+typedef id (*DtRzNextImp_)(id, SEL);
+typedef void (*DtRzVoidImp_)(id, SEL);
+typedef bool (*DtRzRoomImp_)(id, SEL, int64_t);
+
+@interface DtResizeWatcher : NSObject
+@end
+
+static struct {
+    DtResizeWatcher *watcher;
+    NSWindow *window;
+    CAMetalLayer *layer;
+    void (*fn)(void *user, bool ended, const DtDeskResizeHw *hw);
+    void *user;
+    DtRzNextImp_ orig_next;
+    DtRzVoidImp_ orig_sched;
+    DtRzRoomImp_ orig_room;
+    bool hooked_next, hooked_sched, hooked_room;
+    bool active;
+    int64_t wait_ns, next_ns, sched_ns;
+    uint32_t wait_calls, next_calls, sched_calls;
+} g_dt_rz;
+
+static id dt_rz_next_(id self, SEL cmd)
+{
+    const int64_t t0 = lnv_time_now_ns();
+    id drawable = g_dt_rz.orig_next(self, cmd);
+    if (g_dt_rz.active && self == g_dt_rz.layer) {
+        g_dt_rz.next_ns += lnv_time_now_ns() - t0;
+        g_dt_rz.next_calls += 1u;
+    }
+    return drawable;
+}
+
+static void dt_rz_sched_(id self, SEL cmd)
+{
+    const int64_t t0 = lnv_time_now_ns();
+    g_dt_rz.orig_sched(self, cmd);
+    if (g_dt_rz.active) {
+        g_dt_rz.sched_ns += lnv_time_now_ns() - t0;
+        g_dt_rz.sched_calls += 1u;
+    }
+}
+
+static bool dt_rz_room_(id self, SEL cmd, int64_t timeout_ns)
+{
+    const int64_t t0 = lnv_time_now_ns();
+    const bool ok = g_dt_rz.orig_room(self, cmd, timeout_ns);
+    if (g_dt_rz.active) {
+        g_dt_rz.wait_ns += lnv_time_now_ns() - t0;
+        g_dt_rz.wait_calls += 1u;
+    }
+    return ok;
+}
+
+static void dt_rz_hook_(CAMetalLayer *layer)
+{
+    if (!g_dt_rz.hooked_next) {
+        Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
+        if (m != NULL) {
+            g_dt_rz.orig_next = (DtRzNextImp_)method_setImplementation(m, (IMP)dt_rz_next_);
+            g_dt_rz.hooked_next = true;
+        }
+    }
+    if (!g_dt_rz.hooked_sched && layer != nil && layer.device != nil) {
+        @autoreleasepool {
+            id<MTLCommandQueue> q = [layer.device newCommandQueue];
+            id<MTLCommandBuffer> cb = q != nil ? [q commandBuffer] : nil;
+            Method m = cb != nil ? class_getInstanceMethod([cb class], @selector(waitUntilScheduled)) : NULL;
+            if (m != NULL) {
+                g_dt_rz.orig_sched = (DtRzVoidImp_)method_setImplementation(m, (IMP)dt_rz_sched_);
+                g_dt_rz.hooked_sched = true;
+            }
+            [q release];
+        }
+    }
+    if (!g_dt_rz.hooked_room) {
+        Class cls = NSClassFromString(@"LnvMtlFeedbackBox_");
+        Method m = cls != Nil ? class_getInstanceMethod(cls, @selector(roomWithin:)) : NULL;
+        if (m != NULL) {
+            g_dt_rz.orig_room = (DtRzRoomImp_)method_setImplementation(m, (IMP)dt_rz_room_);
+            g_dt_rz.hooked_room = true;
+        }
+    }
+}
+
+@implementation DtResizeWatcher
+- (void)began:(NSNotification *)note
+{
+    DtDeskResizeHw zero;
+    LNV_UNUSED(note);
+    memset(&zero, 0, sizeof(zero));
+    if (g_dt_rz.layer == nil && g_dt_rz.window != nil) g_dt_rz.layer = dt_metal(g_dt_rz.window.contentView.layer);
+    dt_rz_hook_(g_dt_rz.layer);
+    g_dt_rz.wait_ns = g_dt_rz.next_ns = g_dt_rz.sched_ns = 0;
+    g_dt_rz.wait_calls = g_dt_rz.next_calls = g_dt_rz.sched_calls = 0u;
+    g_dt_rz.active = true;
+    if (g_dt_rz.fn != NULL) g_dt_rz.fn(g_dt_rz.user, false, &zero);
+}
+- (void)ended:(NSNotification *)note
+{
+    DtDeskResizeHw hw;
+    LNV_UNUSED(note);
+    g_dt_rz.active = false;
+    memset(&hw, 0, sizeof(hw));
+    hw.wait_calls = g_dt_rz.wait_calls;
+    hw.next_calls = g_dt_rz.next_calls;
+    hw.sched_calls = g_dt_rz.sched_calls;
+    if (hw.wait_calls > 0u) hw.wait_ms = (double)g_dt_rz.wait_ns / hw.wait_calls / 1e6;
+    if (hw.next_calls > 0u) hw.next_ms = (double)g_dt_rz.next_ns / hw.next_calls / 1e6;
+    if (hw.sched_calls > 0u) hw.sched_ms = (double)g_dt_rz.sched_ns / hw.sched_calls / 1e6;
+    if (g_dt_rz.fn != NULL) g_dt_rz.fn(g_dt_rz.user, true, &hw);
+}
+@end
+
+void dt_desk_resize_watch(const LnvPlatformWindow *window, void (*fn)(void *user, bool ended, const DtDeskResizeHw *hw), void *user)
+{
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (g_dt_rz.watcher != nil) {
+        [nc removeObserver:g_dt_rz.watcher];
+        [g_dt_rz.watcher release];
+        g_dt_rz.watcher = nil;
+    }
+    g_dt_rz.active = false;
+    g_dt_rz.window = nil;
+    g_dt_rz.layer = nil;
+    g_dt_rz.fn = NULL;
+    g_dt_rz.user = NULL;
+    if (window == NULL || fn == NULL) return;
+    g_dt_rz.window = dt_window(window);
+    if (g_dt_rz.window == nil) return;
+    g_dt_rz.layer = dt_metal(g_dt_rz.window.contentView.layer);
+    g_dt_rz.fn = fn;
+    g_dt_rz.user = user;
+    g_dt_rz.watcher = [[DtResizeWatcher alloc] init];
+    [nc addObserver:g_dt_rz.watcher selector:@selector(began:) name:NSWindowWillStartLiveResizeNotification object:g_dt_rz.window];
+    [nc addObserver:g_dt_rz.watcher selector:@selector(ended:) name:NSWindowDidEndLiveResizeNotification object:g_dt_rz.window];
 }
 
 /* ==== What is nobody's business =============================================================== */

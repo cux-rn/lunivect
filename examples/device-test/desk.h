@@ -53,8 +53,24 @@ void dt_desk_set(DtPages *p, const DtDeskHost *host);
 void dt_desk_done(DtPages *p, uint32_t what, uint32_t half);
 /* Nothing of it has happened. */
 void dt_desk_forget(DtPages *p, uint32_t what);
+/* Summary of one live-resize drag for DT_DESK_SIZE (KI-2412). */
+typedef struct DtDeskResize {
+    uint32_t steps;            /* distinct sizes seen during the drag */
+    uint32_t frames;           /* live-resize frames drawn during the drag */
+    double avg_gap_ms;         /* average interval between consecutive size changes */
+    double max_gap_ms;         /* longest interval between consecutive size changes */
+    double wait_ms;            /* average swapchain wait time per frame */
+    double layout_ms;          /* average UI layout/update time per frame */
+    double next_ms;            /* average nextDrawable time per frame */
+    double draw_ms;            /* average record + submit time per frame */
+    double sched_ms;           /* average waitUntilScheduled time per frame */
+    double present_ms;         /* average swapchain present time per frame */
+} DtDeskResize;
+
 /* What has been measured or has gone wrong: below it, and in the report. */
 void dt_desk_say(DtPages *p, uint32_t what, const char *format, ...) LNV_PRINTF_FORMAT(3, 4);
+/* Writes the one-line resize pacing summary below DT_DESK_SIZE and into the report. */
+void dt_desk_resize_tell(DtPages *p, const DtDeskResize *r);
 /* The other pages have got further: typing, sound and the screen reader. Cheap; now and then. */
 void dt_desk_look(DtPages *p);
 /* Two lines at the top of the page. */

@@ -1169,8 +1169,29 @@ static void test_desk_steps(void)
     fix_frame(&f);
     LNV_CHECK(strstr(desk_says(&f, DT_DESK_FULL), "✓") != NULL);
 
+    /* KI-2412: live-resize pacing summary appears under DT_DESK_SIZE and in the report. */
+    {
+        DtDeskResize rz;
+        memset(&rz, 0, sizeof(rz));
+        rz.steps = 24u;
+        rz.frames = 25u;
+        rz.avg_gap_ms = 12.5;
+        rz.max_gap_ms = 18.0;
+        rz.wait_ms = 0.05;
+        rz.layout_ms = 1.20;
+        rz.next_ms = 0.45;
+        rz.draw_ms = 0.35;
+        rz.sched_ms = 0.40;
+        rz.present_ms = 0.50;
+        dt_desk_resize_tell(&f.pages, &rz);
+        fix_frame(&f);
+        LNV_CHECK(says(&f, "desk.n7",
+                       "共 24 步（80.0 步/秒），间隔平均 12.5、最长 18.0 毫秒；25 帧每帧：等显示 0.05、布局 1.20、拿画布 0.45、画 0.35、等调度 0.40、呈交 0.50 毫秒"));
+    }
+
     text = read_text(lnv_strbuf_cstr(&f.report.path), &len);
     LNV_REQUIRE(text != NULL);
+    LNV_CHECK(strstr(text, "改大小：共 24 步（80.0 步/秒）") != NULL);
     LNV_CHECK(strstr(text, "能拖文件进来时：Composited；关掉以后：Direct") != NULL);
     LNV_CHECK(strstr(text, "收到 2 个，其中文件夹 1 个，打不开的 0 个") != NULL);
     LNV_CHECK(strstr(text, "全屏：做不了：LNV_ERR_UNSUPPORTED") != NULL);
