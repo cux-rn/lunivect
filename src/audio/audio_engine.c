@@ -1207,16 +1207,30 @@ static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
         lnv_atomic_store_ptr(&output->active_graph, NULL, LNV_ORDER_RELEASE);
         rr = output->engine->backend->output_reopen(output, NULL, lnv_audio_reopen_spec_(output));
         if (rr == LNV_OK) {
+            uint32_t si;
             LnvAudioEvent ev;
             LnvResult ar = lnv_audio_after_reopen_(output);
             if (ar != LNV_OK) result = ar;
+            for (si = 0u; si < LNV_AUDIO_MAX_STREAMS; si++) {
+                LnvAudioStreamRt_ *srt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&output->streams[si].rt_ptr,
+                                                                                  LNV_ORDER_RELAXED);
+                if (srt != NULL) srt->owner_disconnected_paused = false;
+            }
+            output->disconnected = false;
             memset(&ev, 0, sizeof(ev));
             ev.kind = LNV_AUDIO_EVENT_DEVICE_SWITCHED;
             if (!lnv_audio_dispatch_event_(output, &ev)) return result;
         } else {
+            LnvAudioEvent ev;
             if (!output->resampler_reconfig_pending) {
                 lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
             }
+            lnv_audio_pause_all_streams_on_disconnect_(output);
+            output->disconnected = true;
+            memset(&ev, 0, sizeof(ev));
+            ev.kind = LNV_AUDIO_EVENT_DEVICE_DISCONNECTED;
+            ev.value = (uint64_t)rr;
+            if (!lnv_audio_dispatch_event_(output, &ev)) return result;
         }
     }
 

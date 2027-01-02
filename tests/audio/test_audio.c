@@ -2795,10 +2795,98 @@ static void test_clock_history_while_written(void)
     free(b);
 }
 
+static LnvResult am2_fail_reopen_(LnvAudioOutput *output, const char *new_device_id, LnvAudioSpec req_spec)
+{
+    LNV_UNUSED(new_device_id);
+    LNV_UNUSED(req_spec);
+    if (output != NULL && output->engine != NULL && output->engine->backend != NULL &&
+        output->engine->backend->output_stop != NULL) {
+        output->engine->backend->output_stop(output);
+    }
+    return LNV_ERR_DEVICE_LOST;
+}
+
+typedef struct Am2EvLog_ {
+    uint32_t disconnected;
+    uint32_t switched;
+    uint64_t last_disc_val;
+} Am2EvLog_;
+
+static void am2_ev_cb_(LnvAudioOutput *output, const LnvAudioEvent *ev, void *user)
+{
+    Am2EvLog_ *log = (Am2EvLog_ *)user;
+    LNV_UNUSED(output);
+    if (ev->kind == LNV_AUDIO_EVENT_DEVICE_DISCONNECTED) {
+        log->disconnected++;
+        log->last_disc_val = ev->value;
+    } else if (ev->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED) {
+        log->switched++;
+    }
+}
+
+/* Audit AM2: when a system default-device switch fails in output_reopen (after miniaudio tore down the old device),
+ * audio_engine must pause streams, set output->disconnected = true, and emit DEVICE_DISCONNECTED; a later successful
+ * switch must clear output->disconnected. */
+static void test_default_switch_reopen_fail_disconnects(void)
+{
+    LnvContext *ctx = NULL;
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioStream s = { 0u };
+    LnvAudioPosition pos;
+    const LnvAudioBackendVtbl_ *orig_be = NULL;
+    LnvAudioBackendVtbl_ fail_be;
+    Am2EvLog_ evlog;
+
+    memset(&evlog, 0, sizeof(evlog));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_audio_engine_create_null_for_test_(ctx, &eng) == LNV_OK);
+    od.follow_default_device = true;
+    od.on_event = am2_ev_cb_;
+    od.user = &evlog;
+    LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+
+    sd.source_spec.format = LNV_AUDIO_FMT_F32;
+    sd.source_spec.sample_rate = 48000u;
+    sd.source_spec.channels = 2u;
+    sd.ring_capacity_frames = 4096u;
+    LNV_REQUIRE(lnv_audio_stream_create(out, &sd, &s) == LNV_OK);
+    LNV_REQUIRE(lnv_audio_stream_play(out, s) == LNV_OK);
+
+    orig_be = eng->backend;
+    fail_be = *orig_be;
+    fail_be.output_reopen = am2_fail_reopen_;
+    eng->backend = &fail_be;
+
+    lnv_atomic_store_u32(&out->backend_default_changed, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_audio_output_poll(out));
+    LNV_CHECK(out->disconnected);
+    LNV_CHECK_EQ_U64(evlog.disconnected, 1u);
+    LNV_CHECK_EQ_U64(evlog.last_disc_val, (uint64_t)LNV_ERR_DEVICE_LOST);
+    memset(&pos, 0, sizeof(pos));
+    LNV_CHECK_OK(lnv_audio_stream_position(out, s, &pos));
+    LNV_CHECK_EQ_INT(pos.state, LNV_AUDIO_STREAM_PAUSED);
+
+    /* Later default switch succeeds: clears disconnected and emits DEVICE_SWITCHED. */
+    eng->backend = orig_be;
+    lnv_atomic_store_u32(&out->backend_default_changed, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_audio_output_poll(out));
+    LNV_CHECK(!out->disconnected);
+    LNV_CHECK_EQ_U64(evlog.switched, 1u);
+
+    lnv_audio_stream_destroy(out, s);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(audio_concurrency) = {
     { "audio.concurrency.clock_history", test_clock_history_while_written },
     { "audio.concurrency.feeder_and_owner", test_feeder_owner_concurrency },
     { "audio.concurrency.tsan_null_device", test_tsan_null_device_real_callback },
     { "audio.concurrency.qa_reconfig_retry_tsan", test_qa_reconfig_retry_tsan },
+    { "audio.concurrency.default_switch_reopen_fail_disconnects", test_default_switch_reopen_fail_disconnects },
 };
 LNV_TEST_SUITE_COUNT(audio_concurrency);
