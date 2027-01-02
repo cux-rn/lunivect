@@ -234,6 +234,7 @@ typedef struct VorbisIo_ {
     LnvMediaReader_ *reader;
     int64_t          base_offset;
     int64_t          cur_pos;
+    bool             io_error;
 } VorbisIo_;
 
 static size_t vorbis_read_cb_(void *ptr, size_t size, size_t nmemb, void *datasource)
@@ -244,7 +245,11 @@ static size_t vorbis_read_cb_(void *ptr, size_t size, size_t nmemb, void *dataso
     if (size == 0u || nmemb == 0u) return 0u;
     if (lnv_mul_overflow_size(size, nmemb, &want)) return 0u;
     got = lnv_mr_read_(io->reader, ptr, want);
-    if (got <= 0) return 0u;
+    if (got < 0) {
+        io->io_error = true;
+        return 0u;
+    }
+    if (got == 0) return 0u;
     io->cur_pos += got;
     return (size_t)got / size;
 }
@@ -502,6 +507,7 @@ typedef struct OpusDecImpl_ {
     uint64_t         raw_decoded_pos;  /* cumulative raw 48 kHz samples decoded since stream start */
     uint64_t         cur_frame;        /* post-trim output frame cursor */
     bool             eof;
+    bool             io_error;         /* sticky reader I/O failure until seek */
     bool             link_mismatch;    /* a chained link cannot be delivered in the output layout */
 
     /* Buffered decoded float samples (max 120 ms = 5760 frames * 8 ch). */
@@ -701,6 +707,7 @@ static LnvResult opus_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 
     *out_read = 0u;
     if (imp->link_mismatch) return LNV_ERR_INVALID_DATA;
+    if (imp->io_error) return LNV_ERR_IO;
     while (written < max_frames) {
         if (imp->pcm_avail > 0u) {
             uint32_t take = max_frames - written;
@@ -717,7 +724,8 @@ static LnvResult opus_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
         if (imp->eof) break;
         {
             LnvResult r = opus_dec_pump_packet_(dec, imp);
-            if (imp->link_mismatch && written > 0u) break; /* deliver these frames, report on the next read */
+            if (r == LNV_ERR_IO) imp->io_error = true;
+            if ((imp->link_mismatch || imp->io_error) && written > 0u) break; /* deliver these frames, report on the next read */
             if (r != LNV_OK) return r;
             if (imp->pcm_avail == 0u && imp->eof) break;
         }
@@ -732,7 +740,7 @@ static LnvResult opus_dec_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame
     OpusDecImpl_ *imp = (OpusDecImpl_ *)dec->impl;
     uint64_t total = dec->source->track.total_frames;
     uint64_t clamped = (total > 0u && target_frame > total) ? total : target_frame;
-    uint64_t raw_target = clamped + (uint64_t)imp->pre_skip;
+    uint64_t raw_target = (clamped > UINT64_MAX - (uint64_t)imp->pre_skip) ? UINT64_MAX : (clamped + (uint64_t)imp->pre_skip);
     (void)mode;
 
     /* Reset cleanly to stream start and decode+skip with Opus pre-roll accuracy.
@@ -751,6 +759,7 @@ static LnvResult opus_dec_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame
     imp->pcm_avail = 0u;
     imp->raw_decoded_pos = 0u;
     imp->eof = false;
+    imp->io_error = false;
     imp->link_mismatch = false;
     imp->cur_page_granule = -1;
     imp->cur_page_eos = false;
@@ -800,7 +809,11 @@ static LnvResult opus_dec_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame
                 int64_t n;
                 if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
                 n = lnv_mr_read_(&dec->source->reader, buf, 4096u);
-                if (n <= 0) {
+                if (n < 0) {
+                    imp->io_error = true;
+                    return LNV_ERR_IO;
+                }
+                if (n == 0) {
                     imp->eof = true;
                     break;
                 }
@@ -859,12 +872,25 @@ static LnvResult vorbis_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pc
 
     *out_read = 0u;
     if (imp->link_mismatch) return LNV_ERR_INVALID_DATA;
+    if (imp->io.io_error) return LNV_ERR_IO;
     while (written < max_frames) {
         float **pcm = NULL;
         long got = ov_read_float(&imp->vf, &pcm, (int)(max_frames - written), &imp->bitstream);
-        if (got == 0) break;
+        if (got == 0) {
+            if (imp->io.io_error) {
+                if (written > 0u) break;
+                return LNV_ERR_IO;
+            }
+            break;
+        }
         if (got == OV_HOLE) continue;
-        if (got < 0) return LNV_ERR_INVALID_DATA;
+        if (got < 0) {
+            if (imp->io.io_error) {
+                if (written > 0u) break;
+                return LNV_ERR_IO;
+            }
+            return LNV_ERR_INVALID_DATA;
+        }
 
         {
             /* `pcm` has the channel count of the current logical stream. A chained link with another
@@ -937,10 +963,12 @@ static LnvResult vorbis_dec_seek_(LnvMediaAudioDecoder *dec, uint64_t target_fra
     VorbisDecImpl_ *imp = (VorbisDecImpl_ *)dec->impl;
     uint64_t total = dec->source->track.total_frames;
     uint64_t clamped = (total > 0u && target_frame > total) ? total : target_frame;
-    int rc = (mode == LNV_MEDIA_SEEK_FAST)
-           ? ov_pcm_seek_page(&imp->vf, (ogg_int64_t)clamped)
-           : ov_pcm_seek(&imp->vf, (ogg_int64_t)clamped);
-    if (rc != 0) return LNV_ERR_IO;
+    int rc;
+    imp->io.io_error = false;
+    rc = (mode == LNV_MEDIA_SEEK_FAST)
+       ? ov_pcm_seek_page(&imp->vf, (ogg_int64_t)clamped)
+       : ov_pcm_seek(&imp->vf, (ogg_int64_t)clamped);
+    if (rc != 0 || imp->io.io_error) return LNV_ERR_IO;
     imp->link_mismatch = false; /* re-checked on the next read */
     if (out_actual != NULL) {
         ogg_int64_t pos = ov_pcm_tell(&imp->vf);

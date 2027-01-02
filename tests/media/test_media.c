@@ -5750,6 +5750,68 @@ static void test_media_metadata_zero_length_blocks(void)
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_TEST_MEDIA_OGG) && defined(LNV_TEST_MEDIA_OPUS)
+/* Opus and Vorbis decoders must report reader I/O errors as sticky LNV_ERR_IO on both read and seek,
+ * deliver already-decoded frames before returning LNV_ERR_IO, and saturate raw_target on huge seek. */
+static void test_media_xiph_read_and_seek_errors(void)
+{
+    /* 1. Opus mid-stream read error (via ki310_check_format_) + seek fast-forward read error. */
+    {
+        size_t sz = 0u;
+        uint8_t *opus = tmed_make_ogg_opus_pages_(0x6101u, 120u, &sz);
+        LNV_REQUIRE(opus != NULL && sz > 1024u);
+        ki310_check_format_(opus, sz, sz / 2u);
+
+        /* Seek fast-forward I/O error must return LNV_ERR_IO instead of silently setting EOF. */
+        {
+            QaTrackCtx_ t;
+            HalfFailReader_ h;
+            LnvMediaReader mr;
+            LnvMediaSource *src = NULL;
+            LnvMediaAudioDecoder *dec = NULL;
+            qa_track_ctx_init_(&t);
+            memset(&h, 0, sizeof(h));
+            h.data = opus;
+            h.size = sz;
+            h.fail_at = SIZE_MAX;
+            memset(&mr, 0, sizeof(mr));
+            mr.size = (uint32_t)sizeof(mr);
+            mr.user = &h;
+            mr.read = hf_read_;
+            mr.seek = hf_seek_;
+            mr.total_size = hf_size_;
+            LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK);
+            dec = oa_f32_decoder_(src);
+            h.fail_at = sz / 2u;
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 90000u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+            qa_track_ctx_destroy_(&t);
+        }
+        free(opus);
+    }
+
+    /* 2. Vorbis mid-stream read error must yield sticky LNV_ERR_IO, not silent EOF. */
+    {
+        char path[512];
+        FILE *fp;
+        uint8_t in[16384];
+        size_t in_sz, ogg_sz = 0u;
+        uint8_t *ogg;
+        snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "ogg_vorbis_chained_2ch_then_1ch.ogg");
+        fp = fopen(path, "rb");
+        LNV_REQUIRE(fp != NULL);
+        in_sz = fread(in, 1u, sizeof(in), fp);
+        fclose(fp);
+        LNV_REQUIRE(in_sz > 0u);
+        ogg = oa_repeat_ogg_vorbis_(in, in_sz, 1u, 12u, 24000, &ogg_sz);
+        LNV_REQUIRE(ogg != NULL && ogg_sz > 1024u);
+        ki310_check_format_(ogg, ogg_sz, ogg_sz / 2u);
+        free(ogg);
+    }
+}
+#endif
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
@@ -5786,6 +5848,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.opus_long_trim_and_same_serial", test_media_opus_long_trim_and_same_serial },
     { "media.decode.opus_same_serial_chain", test_media_opus_same_serial_chain },
     { "media.decode.opus_length_of_long_files", test_media_opus_length_of_long_files },
+    { "media.decode.xiph_read_and_seek_errors", test_media_xiph_read_and_seek_errors },
 #endif
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
