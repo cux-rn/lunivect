@@ -2219,3 +2219,99 @@ machine: busy, for 208 ms, from armed by condition; moving: list.translateY, rin
 - 直接跳过去、不动：这一段的时长是 0，或者开着减少动画，或者节点还没有显示过。
 
 代价：没有打开的程序不带它的代码。C 里用多 37 KB；布局里用，只读 `.lnvlb` 多 54 KB，读文本多 87 KB。一千个同时在动的状态机，每帧约 0.6 毫秒。
+
+## 3.24 用户的图片（`LnvImageProvider`）
+
+程序自己的图标和封面，启动时解码一次就行。用户的图片不一样：有几千张，在磁盘或网上，滚动时要马上出来。图片提供者在别的线程读和解码，缩到要的大小，最近用过的留在内存里，
+滚出去的可以取消。完整的程序在 `examples/photo-folder/`，这里是最短的一份：
+
+```c
+#include "lunivect/core/url.h"
+#include "lunivect/image_provider.h"
+#include "lunivect/ui.h"
+
+typedef struct Cover {
+    LnvNode node;          /* an Image */
+    LnvRender2DImage image;
+    LnvImageReqId request; /* 0: nothing on its way */
+} Cover;
+
+typedef struct Covers {
+    LnvUi *ui;
+    LnvRender2D *render2d;
+    LnvImageProvider *provider;
+    Cover *items;
+    uint32_t count;
+} Covers;
+
+static void cover_arrived(Covers *cs, Cover *c, const LnvImageReadyView *ready)
+{
+    LnvRender2DImageDesc id = lnv_render2d_image_desc_default();
+    if (c != NULL) c->request = 0u;
+    if (ready->status != LNV_IMAGE_STATUS_READY) return; /* FAILED: `error` says why. There is nothing to release */
+    id.width = ready->width;
+    id.height = ready->height;
+    id.pixels = ready->rgba_pixels;
+    if (c != NULL && lnv_render2d_image_create(cs->render2d, &id, &c->image) == LNV_OK) {
+        const LnvValue v = lnv_value_image(c->image);
+        (void)lnv_node_set(cs->ui, c->node, LNV_PROP_SOURCE, &v);
+    }
+    lnv_image_provider_release(cs->provider, ready->req_id);
+}
+
+static void covers_take(LnvUi *ui, void *user)
+{
+    Covers *cs = (Covers *)user;
+    LnvImageReadyView ready = lnv_image_ready_view_init();
+    (void)ui;
+    while (lnv_image_provider_poll_ready(cs->provider, &ready)) {
+        uint32_t i = 0u;
+        while (i < cs->count && cs->items[i].request != ready.req_id) ++i;
+        cover_arrived(cs, i < cs->count ? &cs->items[i] : NULL, &ready);
+    }
+}
+
+/* On another thread: the rest is done on that of the UI, and the window draws a frame. */
+static void covers_ready(void *user) { (void)lnv_ui_post(((Covers *)user)->ui, covers_take, user); }
+
+/* `cs` with `ui`, `render2d` and `items`; it stays where it is until lnv_image_provider_destroy. */
+static LnvResult covers_open(LnvContext *ctx, Covers *cs)
+{
+    LnvImageProviderDesc pd = lnv_image_provider_desc_default();
+    LnvImageSchemeDesc sd = lnv_image_scheme_desc_default();
+    LnvResult r;
+    pd.on_ready = covers_ready;
+    pd.on_ready_user = cs;
+    pd.output_alpha = LNV_IMAGE_ALPHA_STRAIGHT;   /* what lnv_render2d_image_create wants */
+    pd.max_source_bytes = 64u * 1024u * 1024u;    /* photographs of a camera; without it 16 MiB */
+    r = lnv_image_provider_create(ctx, &pd, &cs->provider);
+    if (r != LNV_OK) return r;
+    sd.scheme = "file";
+    sd.fetch = lnv_image_fetch_local_file;        /* any file of this computer: the user has chosen them */
+    return lnv_image_provider_register_scheme(cs->provider, &sd);
+}
+
+/* `path`: a whole path, from a dialog, a folder or something that was dropped. `pixels`: how large it will be on the screen. */
+static LnvResult cover_ask(Covers *cs, Cover *c, const char *path, uint32_t pixels)
+{
+    LnvImageRequestDesc rd = lnv_image_request_desc_default();
+    LnvImageReadyView now = lnv_image_ready_view_init();
+    LnvStrBuf address;
+    LnvResult r;
+    lnv_strbuf_init(&address, NULL);
+    r = lnv_url_from_file_path(lnv_str_from_cstr(path), &address);
+    rd.uri = lnv_strbuf_cstr(&address);
+    rd.target_width = rd.target_height = pixels;
+    rd.fit_mode = 1u; /* a square from the middle */
+    if (r == LNV_OK) r = lnv_image_provider_request(cs->provider, &rd, &c->request, &now);
+    if (r == LNV_OK && now.status != LNV_IMAGE_STATUS_PENDING) cover_arrived(cs, c, &now); /* it was still there */
+    lnv_strbuf_destroy(&address);
+    return r;
+}
+```
+
+- **不要的时候**：还没到的 `lnv_image_provider_cancel(provider, c->request)`；已经在屏幕上的先把节点的 `LNV_PROP_SOURCE` 换成空的图，再 `lnv_render2d_image_destroy`。
+- **上限**：默认只收 16 MiB 的文件（`max_source_bytes`），解码后合计也有上限（`max_decode_bytes`）。相机的照片常常超过，超过的得到 `LNV_ERR_LIMIT_EXCEEDED`。
+- **谁能写地址**：`lnv_image_fetch_local_file` 读得了这台电脑上的任何文件，只在文件是用户自己选的时候登记它。地址来自网页、歌单或别人给的文件时，用 `lnv_image_fetch_file`，
+  把 `user` 设成 `lnv_dir_file_system_create` 打开的那个文件夹，地址就出不了它。
+- 网上的图自己写一个 `LnvImageSchemeFetchFn`，登记成 `https`；它在别的线程里运行，要不时看一眼 `cancel_flag`。

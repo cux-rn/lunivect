@@ -141,7 +141,7 @@ def macos(folder, required):
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     for key, want in (("CFBundleName", WANT["name"]), ("CFBundleDisplayName", WANT["name"]), ("CFBundleIdentifier", WANT["id"]), ("CFBundleVersion", WANT["version"]),
                       ("CFBundleShortVersionString", WANT["version"]), ("NSHumanReadableCopyright", WANT["copyright"]),
-                      ("LSApplicationCategoryType", "public.app-category.music")):
+                      ("LSApplicationCategoryType", "public.app-category.music"), ("CFBundleExecutable", WANT["target"])):
         check(info.get(key) == want, f"{key} is {info.get(key)!r}, and not {want!r}")
     check(info["CFBundleDocumentTypes"][0]["CFBundleTypeExtensions"] == ["flac", "mp3", "probe9"], "the types of files")
     with tempfile.TemporaryDirectory() as td:

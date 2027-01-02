@@ -151,6 +151,8 @@ LNV_API void lnv_fs_view_close(LnvFileView *view);
 /**
  * Read a whole file. The buffer is allocated from `allocator` with one extra NUL byte
  * (not counted in *out_size); free it with lnv_free(allocator, data, size + 1, 1).
+ * A file of this computer, by its path: `lnv_fs_read_all(lnv_native_file_system(), path, ...)`. NULL is not taken for it, so
+ * that a program that forgets the folder that it has to stay in does not read from everywhere. lnv_fs_write_all takes a path.
  * @param max_size Files larger than this fail with LNV_ERR_LIMIT_EXCEEDED.
  * @thread any-thread (if `fs` and `allocator` are thread-safe)
  * @ownership Caller owns `*out_data`; free with `lnv_free(allocator, data, size + 1, 1)`.

@@ -91,7 +91,7 @@ iconc icon.svg --png 16 small.png --png 256 large.png --ico app.ico
 | 系统 | 装出来的 |
 |---|---|
 | Windows | `my-player.exe`：里面有图标、版本信息和清单。有了清单，窗口在每个屏幕上都清楚，`main` 收到的参数是 UTF-8，路径可以超过 260 个字符（系统里也要打开“长路径”）。没有黑色的控制台窗口 |
-| macOS | `My Player.app`：`Info.plist`、图标 |
+| macOS | `My Player.app`：`Info.plist`、图标。里面的程序叫 `my-player`（目标的名字）：名字里有 ö、é 这类字母时，苹果的 `codesign` 签不好它 |
 | Linux | `bin/my-player`；`share` 里有 `.desktop`、九种大小的图标、给软件中心看的说明、自己的文件类型 |
 | iOS | `my-player.app`：`Info.plist`、图标 |
 | 安卓 | 工程里要的那个 `.so`，见 17.8 |

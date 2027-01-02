@@ -146,6 +146,8 @@ lnv_dir_file_system_destroy(res_fs);
 lnv_store_destroy(store);
 ```
 
+- 绑定的值不是马上就到控件：`lnv_store_set_…` 以后，下一次 `lnv_ui_update` 才到。所以“把输入框显示出来，再把焦点给它”用绑定做不到，那时它还藏着，`lnv_node_focus` 会失败。
+  这样的两步直接改节点：`lnv_node_set_enum(ui, node, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_VISIBLE)`，再给焦点。
 - 生产环境可将 `layoutc build` 生成的 `.lnvlb` 通过 `lnv_layout_load_binary` 加载，跳过文本词法/语法分析（实测 1000 节点仅约 1.6 ms，且与 `.lnvl` 渲染逐像素一致）；
 - 开发期在文件变化时重新加载 `new_doc` 并调用 `lnv_layout_apply_patch(inst, new_doc, ...)` 进行**差量热重载**：相同 `id` 的 `TextField` 文本/光标、`ScrollView` 滚动位置与当前焦点会自动保留；带 `key` 的 `Repeat` 在项模板未变化时也会按 `key` 原地修补并保留焦点与未提交输入（模板变化或无 `key` 时重建）。
 

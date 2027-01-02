@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 1 | [快速开始：构建、SDK 与合并发行版](01-getting-started.md) | 源码预设、`find_package(Lunivect)`（静态/动态）、`amalgamate` 单文件接入、最小应用骨架、读写 JSON | [`examples/hello-quad/`](../../examples/hello-quad/) · [`examples/hello-ui/`](../../examples/hello-ui/) |
 | 2 | [Render2D 与 Text 绘制](02-render2d-and-text.md) | 2D 图元/渐变/阴影/矢量路径/图层裁剪/自定义着色器、文本排版、多脚本系统字体与彩色 Emoji | [`examples/hello-ui/`](../../examples/hello-ui/) · [`apps/gallery/`](../../apps/gallery/) |
-| 3 | [UI 控件、主题与无障碍](03-ui-and-themes.md) | 保留模式节点树、8 层属性与动画、内置主题/密度、分组登记的内置控件、命令与弹出层、`ListView` 虚拟化、广色域和 HDR、SVG 图标和插图 | [`examples/hello-ui/`](../../examples/hello-ui/) · [`apps/gallery/`](../../apps/gallery/) |
+| 3 | [UI 控件、主题与无障碍](03-ui-and-themes.md) | 保留模式节点树、8 层属性与动画、内置主题/密度、分组登记的内置控件、命令与弹出层、`ListView` 虚拟化、广色域和 HDR、SVG 图标和插图、用户的图片 | [`examples/hello-ui/`](../../examples/hello-ui/) · [`apps/gallery/`](../../apps/gallery/) |
 | 4 | [Layout 声明式布局与工具链](04-layout-workflow.md) | `.lnvl` 语法（Lua 5.4 子集）、附加属性、`Component`/`Theme`/`Repeat`/`when`、`LnvStore` 绑定、`layoutc` 与 `lnvl-ls` | [`examples/layout-demo/`](../../examples/layout-demo/) |
 | 5 | [Audio 音频播放与时钟同步](05-audio-and-clocks.md) | `STANDARD`/`LOW_LATENCY`/`BITPERFECT`/`CREATIVE` 模式、音频线程铁律、总线/EQ/限幅/频谱抽头、`LnvClockMap` 与 `@stability experimental` 边界 | [`apps/player-demo/`](../../apps/player-demo/) |
 | 6 | [嵌入既有 D3D11 / Vulkan / Metal / OpenGL 引擎](06-embedding.md) | 导入宿主 GPU 设备与纹理、`LnvUiHostServices`、帧内录制与设备丢失恢复、稳态零分配约定 | [`examples/embed-d3d11/`](../../examples/embed-d3d11/) · [`examples/embed-vulkan/`](../../examples/embed-vulkan/) · [`examples/embed-ui/`](../../examples/embed-ui/) |
