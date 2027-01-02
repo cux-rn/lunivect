@@ -416,6 +416,16 @@ static void r2d_fail_path(LnvCanvas *c, LnvResult res, const char *fn)
 /* At most this many vertices in one item, so that the items can be uploaded in several parts. */
 #define R2D_ITEM_VERTS (3u << 18)
 
+static uint32_t r2d_path_item_verts_(void)
+{
+    uint32_t limit = R2D_ITEM_VERTS;
+    if (lnv_r2d_part_for_test_ != 0u && lnv_r2d_part_for_test_ <= (UINT32_MAX / 1024u)) {
+        uint32_t test_lim = (lnv_r2d_part_for_test_ * 1024u / 3u) * 3u;
+        if (test_lim >= 3u && test_lim < limit) limit = test_lim;
+    }
+    return limit;
+}
+
 /* The mesh is moved by `at`. */
 static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const float at[2], const LnvPaint *paint,
                                uint32_t target_pass, const uint32_t scissor[4], uint32_t clip_chunk,
@@ -485,13 +495,16 @@ static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const 
     item.pass_idx = target_pass;
     item.mask_tex_id = mask_tex_id;
     item.draw_kind = LNV_R2D_DRAW_PATH;
-    for (k = 0u; k < vcount; k += item.path_vtx_count) {
-        item.path_vtx_first = first_vtx + k;
-        item.path_vtx_count = vcount - k > R2D_ITEM_VERTS ? R2D_ITEM_VERTS : vcount - k;
-        res = lnv_r2d_push_item_(c->r2d, &item);
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_fail_(c, res, "render2d: out of memory recording path draw item");
-            return;
+    {
+        uint32_t max_verts = r2d_path_item_verts_();
+        for (k = 0u; k < vcount; k += item.path_vtx_count) {
+            item.path_vtx_first = first_vtx + k;
+            item.path_vtx_count = vcount - k > max_verts ? max_verts : vcount - k;
+            res = lnv_r2d_push_item_(c->r2d, &item);
+            if (res != LNV_OK) {
+                lnv_r2d_canvas_fail_(c, res, "render2d: out of memory recording path draw item");
+                return;
+            }
         }
     }
 }
@@ -3095,18 +3108,22 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
 void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
                                      float offset_px_x, float offset_px_y, LnvColor8 color)
 {
-    uint32_t vcount, first = 0u, i;
+    uint32_t vcount, first = 0u, i, k, max_verts;
     LnvR2dPathVertex_ *dst;
     LnvR2dDrawItem_ item;
     float p0[4];
     LnvResult res;
 
     if (mesh == NULL || mesh->tri_count == 0u || c->scissor_empty) return;
+    if (mesh->tri_count > UINT32_MAX / 3u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "glyph path: too many vertices");
+        return;
+    }
     vcount = mesh->tri_count * 3u;
     r2d_ink_color(c, color, p0);
 
     /* Ensure capacity and append shifted solid-color path vertices directly (zero extra copy). */
-    if (c->r2d->path_vert_count + vcount > c->r2d->path_vert_capacity) {
+    if (vcount > c->r2d->path_vert_capacity - c->r2d->path_vert_count) {
         LnvR2dPathVertex_ *tmp = (LnvR2dPathVertex_ *)lnv_arena_alloc(
             &c->r2d->frame_arena, (size_t)vcount * sizeof(LnvR2dPathVertex_), LNV_R2D_ALIGNOF(LnvR2dPathVertex_));
         if (tmp == NULL) {
@@ -3161,13 +3178,16 @@ void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
     item.clip_chunk = c->clip_chunk;
     item.pass_idx = c->current_pass;
     item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
-    item.path_vtx_first = first;
-    item.path_vtx_count = vcount;
     if (c->has_mask_clip) c->mask_used = true;
-    res = lnv_r2d_push_item_(c->r2d, &item);
-    if (res != LNV_OK) {
-        lnv_r2d_canvas_fail_(c, res, "glyph path: out of memory pushing draw item");
-        return;
+    max_verts = r2d_path_item_verts_();
+    for (k = 0u; k < vcount; k += item.path_vtx_count) {
+        item.path_vtx_first = first + k;
+        item.path_vtx_count = vcount - k > max_verts ? max_verts : vcount - k;
+        res = lnv_r2d_push_item_(c->r2d, &item);
+        if (res != LNV_OK) {
+            lnv_r2d_canvas_fail_(c, res, "glyph path: out of memory pushing draw item");
+            return;
+        }
     }
 }
 

@@ -1149,6 +1149,7 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
                                          uint8_t array_idx, uint16_t layer_idx, bool is_rgba, LnvColor8 color);
 void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
                                      float offset_px_x, float offset_px_y, LnvColor8 color);
+extern uint32_t lnv_r2d_part_for_test_;
 
 #if defined(LNV_HAS_TEXT)
 struct LnvTextDecorationRect;

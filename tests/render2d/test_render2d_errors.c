@@ -924,8 +924,100 @@ static void run_errors_parts(LnvGpuBackend backend)
     sf_destroy(&f);
     free(want);
 }
+
+/* Large glyph outline meshes must split into chunks <= R2D_ITEM_VERTS (and <= test path_part) so
+ * lnv_render2d_end never memcpy's past a transient GPU vertex buffer part. */
+static void er_build_glyph_mesh(LnvR2dTessVert_ *verts, uint32_t tri_count)
+{
+    uint32_t i;
+    for (i = 0u; i < tri_count; ++i) {
+        float x = 10.0f + (float)(i % 120u);
+        float y = 10.0f + (float)((i / 120u) % 90u);
+        verts[i * 3u + 0u].px = x;
+        verts[i * 3u + 0u].py = y;
+        verts[i * 3u + 0u].cov = 1.0f;
+        verts[i * 3u + 1u].px = x + 1.0f;
+        verts[i * 3u + 1u].py = y;
+        verts[i * 3u + 1u].cov = 1.0f;
+        verts[i * 3u + 2u].px = x;
+        verts[i * 3u + 2u].py = y + 1.0f;
+        verts[i * 3u + 2u].cov = 1.0f;
+    }
+}
+
+static void er_draw_glyph_mesh(LnvCanvas *c, void *user)
+{
+    const LnvR2dTessMesh_ *mesh = (const LnvR2dTessMesh_ *)user;
+    lnv_r2d_canvas_emit_glyph_mesh_(c, mesh, 2.0f, 3.0f, er_red);
+}
+
+static void run_errors_glyph_mesh_parts(LnvGpuBackend backend)
+{
+    const uint32_t small_tris = 600u;     /* 1800 verts > 1024 test path_part */
+    const uint32_t large_tris = 270000u;  /* 810000 verts > R2D_ITEM_VERTS (786432) */
+    LnvR2dTessVert_ *verts = (LnvR2dTessVert_ *)malloc((size_t)large_tris * 3u * sizeof(LnvR2dTessVert_));
+    unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    SfFx f;
+    LnvR2dTessMesh_ mesh;
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    uint32_t i;
+
+    if (verts == NULL || want == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(verts);
+        free(want);
+        return;
+    }
+    er_build_glyph_mesh(verts, large_tris);
+
+    /* 1. Small forced part size (path_part = 1024): every emitted item must fit in one part and render identically. */
+    mesh.verts = verts;
+    mesh.tri_count = small_tris;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_glyph_mesh, &mesh));
+    sf_read(&f);
+    memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f.rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = er_white;
+    t.content_scale = 1.0f;
+    lnv_r2d_part_for_test_ = 1u;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+    lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, 2.0f, 3.0f, er_red);
+    LNV_CHECK(f.r2d->item_count >= 2u);
+    for (i = 0u; i < f.r2d->item_count; ++i) {
+        LNV_CHECK(f.r2d->items[i].path_vtx_count <= 1024u);
+        LNV_CHECK_EQ_INT(f.r2d->items[i].path_vtx_count % 3u, 0u);
+    }
+    LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    lnv_r2d_part_for_test_ = 0u;
+    sf_read(&f);
+    sf_expect_near(&f, want, "glyph mesh split", 0);
+
+    /* 2. Default production part size: > R2D_ITEM_VERTS (786432) vertices must split into multiple DRAW_PATH items. */
+    mesh.tri_count = large_tris;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+    lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, 2.0f, 3.0f, er_red);
+    LNV_CHECK(f.r2d->item_count >= 2u);
+    for (i = 0u; i < f.r2d->item_count; ++i) {
+        LNV_CHECK(f.r2d->items[i].path_vtx_count <= (3u << 18));
+        LNV_CHECK_EQ_INT(f.r2d->items[i].path_vtx_count % 3u, 0u);
+    }
+    LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    sf_destroy(&f);
+    free(want);
+    free(verts);
+}
 #else
 static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
+static void run_errors_glyph_mesh_parts(LnvGpuBackend backend) { (void)backend; }
 #endif
 
 /* ---- KI-2242: primitives scaled near or to zero ------------------------------------------------ */
@@ -1490,6 +1582,7 @@ static void run_errors_dense_path(LnvGpuBackend backend)
     static void er_##name##_huge(void) { run_errors_huge(backend_enum); }                            \
     static void er_##name##_long(void) { run_errors_long(backend_enum); }                            \
     static void er_##name##_parts(void) { run_errors_parts(backend_enum); }                          \
+    static void er_##name##_glyph_mesh_parts(void) { run_errors_glyph_mesh_parts(backend_enum); }    \
     static void er_##name##_thin_scale(void) { run_errors_thin_scale(backend_enum); }                \
     static void er_##name##_dense_path(void) { run_errors_dense_path(backend_enum); }                \
     LNV_TEST_SUITE(render2d_errors_##name) = {                                                       \
@@ -1501,6 +1594,7 @@ static void run_errors_dense_path(LnvGpuBackend backend)
         {"render2d." #name ".far_corners", er_##name##_huge},                                        \
         {"render2d." #name ".errors_long", er_##name##_long},                                        \
         {"render2d." #name ".errors_parts", er_##name##_parts},                                      \
+        {"render2d." #name ".errors_glyph_mesh_parts", er_##name##_glyph_mesh_parts},                \
         {"render2d." #name ".errors_thin_scale", er_##name##_thin_scale},                            \
         {"render2d." #name ".errors_dense_path", er_##name##_dense_path},                            \
     };                                                                                               \

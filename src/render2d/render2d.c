@@ -2292,9 +2292,28 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             uint32_t end = 0u;
             for (i = 0u; i < exec_count; ++i) {
                 uint32_t vc = exec_items[i].draw_kind == LNV_R2D_DRAW_PATH ? exec_items[i].path_vtx_count : 0u;
-                if (end % path_part + vc > path_part) end += path_part - end % path_part;
-                if (vc > 0u) item_gpu_off[i] = end;
-                end += vc;
+                uint32_t rem;
+                if (vc > path_part) {
+                    r2d_layer_pool_finish_canvas(r, true);
+                    return lnv_r2d_fail_(r, LNV_ERR_LIMIT_EXCEEDED, "lnv_render2d_end: path draw item exceeds part capacity");
+                }
+                rem = end % path_part;
+                if (rem != 0u && rem + vc > path_part) {
+                    uint32_t pad = path_part - rem;
+                    if (end > UINT32_MAX - pad) {
+                        r2d_layer_pool_finish_canvas(r, true);
+                        return lnv_r2d_fail_(r, LNV_ERR_LIMIT_EXCEEDED, "lnv_render2d_end: path vertex count overflow");
+                    }
+                    end += pad;
+                }
+                if (vc > 0u) {
+                    if (end > UINT32_MAX - vc) {
+                        r2d_layer_pool_finish_canvas(r, true);
+                        return lnv_r2d_fail_(r, LNV_ERR_LIMIT_EXCEEDED, "lnv_render2d_end: path vertex count overflow");
+                    }
+                    item_gpu_off[i] = end;
+                    end += vc;
+                }
             }
             res = r2d_alloc_parts(r, end, path_part, (uint32_t)sizeof(LnvR2dPathVertex_), &path_trs);
             if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
