@@ -121,11 +121,11 @@ static dispatch_source_t lnv_cocoa_wake_at_signal_(int sig, LnvCocoaSysPrefsHold
 }
 
 /* The event of the system that says that `button` (SDL's number) has been released; it stays in the queue. The system tells that the button is up
- * before the event gets here, 27 ms on a busy Mac: so this waits a little. Nil: it does not come, somebody else has it. */
+ * before the event gets here, up to 27 ms on a busy Mac: so this waits a little. Nil: it does not come, somebody else has it. */
 static NSEvent *lnv_cocoa_release_event_(uint8_t button)
 {
     const NSEventMask mask = button == SDL_BUTTON_LEFT ? NSEventMaskLeftMouseUp : button == SDL_BUTTON_RIGHT ? NSEventMaskRightMouseUp : NSEventMaskOtherMouseUp;
-    const int64_t until = lnv_time_now_ns() + 100 * LNV_NS_PER_MS;
+    const int64_t until = lnv_time_now_ns() + 200 * LNV_NS_PER_MS;
     for (;;) {
         NSEvent *const up = [NSApp nextEventMatchingMask:mask untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:NO];
         /* Of the other buttons only the first event is seen: SDL's number is one more than the system's, but the middle one is 2 for both. */
@@ -137,7 +137,7 @@ static NSEvent *lnv_cocoa_release_event_(uint8_t button)
 
 /*
  * KI-2315: SDL asks the system which buttons are down now, and says that one has been released before it goes on with the movements that are
- * still waiting: at the place where the pointer was some steps ago. A program that was busy for a moment let go of things there. The event of the
+ * still waiting, or with the entering of another window: at the place where the pointer was some steps ago. A program that was busy for a moment let go of things there. The event of the
  * release waits behind the movements and has the right place: the pointer goes there first, and is released then. With two buttons held, each
  * has an event of its own.
  */
@@ -155,7 +155,7 @@ static bool SDLCALL lnv_cocoa_release_watch_(void *user, SDL_Event *event)
         const uint8_t button = event->button.button;
         NSEvent *up;
         int height = 0;
-        if (ns == nil || now == nil || (now.type != NSEventTypeMouseMoved && now.type != NSEventTypeLeftMouseDragged &&
+        if (ns == nil || now == nil || (now.type != NSEventTypeMouseMoved && now.type != NSEventTypeMouseEntered && now.type != NSEventTypeLeftMouseDragged &&
                                         now.type != NSEventTypeRightMouseDragged && now.type != NSEventTypeOtherMouseDragged)) {
             return true;
         }

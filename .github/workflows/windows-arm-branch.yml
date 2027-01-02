@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Where the button came up (branch)
+name: Closed windows and late releases on a Mac (branch)
 on:
   push:
     branches: [claude/win-arm64-ci]
@@ -9,20 +9,35 @@ jobs:
     permissions:
       contents: read
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      LNV_TEST_MOUSE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Late
-        env:
-          LNV_TEST_MOUSE: "1"
+      - name: As it is
         run: |
           command -v ninja >/dev/null || brew install ninja
-          echo "LS0tIGEvc3JjL3BsYXRmb3JtL3N5c3RlbV9wcmVmc19jb2NvYS5tCisrKyBiL3NyYy9wbGF0Zm9ybS9zeXN0ZW1fcHJlZnNfY29jb2EubQpAQCAtMjIsNiArMjIsNyBAQAogI2luY2x1ZGUgImx1bml2ZWN0L2NvcmUvdGltZS5oIgogCiAjaW5jbHVkZSA8c2lnbmFsLmg+CisjaW5jbHVkZSA8c3RkaW8uaD4KICNpbmNsdWRlIDxzdHJpbmcuaD4KIAogdHlwZWRlZiBzdHJ1Y3QgTG52Q29jb2FTeXNQcmVmc18gewpAQCAtMTU1LDYgKzE1NiwxOSBAQAogICAgICAgICBjb25zdCB1aW50OF90IGJ1dHRvbiA9IGV2ZW50LT5idXR0b24uYnV0dG9uOwogICAgICAgICBOU0V2ZW50ICp1cDsKICAgICAgICAgaW50IGhlaWdodCA9IDA7CisgICAgICAgIHsKKyAgICAgICAgICAgIE5TRXZlbnQgKm8gPSBuaWw7IGludCBrOyBjb25zdCBpbnQ2NF90IHQwID0gbG52X3RpbWVfbm93X25zKCk7CisgICAgICAgICAgICBmcHJpbnRmKHN0ZGVyciwgInJlbGVhc2U6IGV2ZW50ICVkIHdpbmRvdyAlZCBhdCAlLjFmICUuMWYsIGFnZSAlLjBmIG1zLCBkb3duICVkOyIsIG5vdyAhPSBuaWwgPyAoaW50KW5vdy50eXBlIDogLTEsIG5vdy53aW5kb3cgPT0gbnMsCisgICAgICAgICAgICAgICAgICAgIChkb3VibGUpZXZlbnQtPmJ1dHRvbi54LCAoZG91YmxlKWV2ZW50LT5idXR0b24ueSwgbm93ICE9IG5pbCA/IChOU1Byb2Nlc3NJbmZvLnByb2Nlc3NJbmZvLnN5c3RlbVVwdGltZSAtIG5vdy50aW1lc3RhbXApICogMTAwMC4wIDogMC4wLAorICAgICAgICAgICAgICAgICAgICAoaW50KVtOU0V2ZW50IHByZXNzZWRNb3VzZUJ1dHRvbnNdKTsKKyAgICAgICAgICAgIGZvciAoayA9IDA7IGsgPCAyMDAgJiYgbyA9PSBuaWw7ICsraykgeworICAgICAgICAgICAgICAgIG8gPSBbTlNBcHAgbmV4dEV2ZW50TWF0Y2hpbmdNYXNrOk5TRXZlbnRNYXNrTGVmdE1vdXNlVXAgdW50aWxEYXRlOltOU0RhdGUgZGlzdGFudFBhc3RdIGluTW9kZTpOU0RlZmF1bHRSdW5Mb29wTW9kZSBkZXF1ZXVlOk5PXTsKKyAgICAgICAgICAgICAgICBpZiAobyA9PSBuaWwgJiYgbm93LnR5cGUgIT0gTlNFdmVudFR5cGVMZWZ0TW91c2VVcCkgbG52X3NsZWVwX25zKExOVl9OU19QRVJfTVMpOyBlbHNlIGJyZWFrOworICAgICAgICAgICAgfQorICAgICAgICAgICAgZnByaW50ZihzdGRlcnIsICIgdXAgJWQgYWZ0ZXIgJS4xZiBtcyIsIG8gIT0gbmlsLCAoZG91YmxlKShsbnZfdGltZV9ub3dfbnMoKSAtIHQwKSAvIDFlNik7CisgICAgICAgICAgICBpZiAobyAhPSBuaWwpIGZwcmludGYoc3RkZXJyLCAiIGF0ICUuMWYgJS4xZiBpbiAlZFxuIiwgby5sb2NhdGlvbkluV2luZG93LngsIG5zLmNvbnRlbnRWaWV3LmZyYW1lLnNpemUuaGVpZ2h0IC0gby5sb2NhdGlvbkluV2luZG93LnksIG8ud2luZG93ID09IG5zKTsKKyAgICAgICAgICAgIGVsc2UgZnByaW50ZihzdGRlcnIsICJcbiIpOworICAgICAgICB9CiAgICAgICAgIGlmIChucyA9PSBuaWwgfHwgbm93ID09IG5pbCB8fCAobm93LnR5cGUgIT0gTlNFdmVudFR5cGVNb3VzZU1vdmVkICYmIG5vdy50eXBlICE9IE5TRXZlbnRUeXBlTGVmdE1vdXNlRHJhZ2dlZCAmJgogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIG5vdy50eXBlICE9IE5TRXZlbnRUeXBlUmlnaHRNb3VzZURyYWdnZWQgJiYgbm93LnR5cGUgIT0gTlNFdmVudFR5cGVPdGhlck1vdXNlRHJhZ2dlZCkpIHsKICAgICAgICAgICAgIHJldHVybiB0cnVlOwo=" | base64 -d > trace.patch
-          git apply trace.patch
-          cmake --preset macos-clang-debug > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
-          cmake --build --preset macos-clang-debug --target lnv_platform_tests lnv_app_tests > build.log 2>&1 || { tail -60 build.log; exit 1; }
-          P=$(find build/macos-clang-debug -name lnv_platform_tests -type f -perm +111 | head -1); A=$(find build/macos-clang-debug -name lnv_app_tests -type f -perm +111 | head -1)
-          for i in $(seq 1 10); do echo "==== late $i"; "$P" conformance.platform.cocoa.release_late 2>&1 | grep -a 'tests,\|release' || true; done
-          for i in 1 2 3 4 5; do echo "==== drag $i"; "$A" conformance.app.macos_drag 2>&1 | grep -a 'FAIL\|tests,\|^release\|^  ' || true; done
+          echo "LS0tIGEvc3JjL3BsYXRmb3JtL3N5c3RlbV9wcmVmc19jb2NvYS5tCisrKyBiL3NyYy9wbGF0Zm9ybS9zeXN0ZW1fcHJlZnNfY29jb2EubQpAQCAtMTI1LDcgKzEyNSw3IEBACiBzdGF0aWMgTlNFdmVudCAqbG52X2NvY29hX3JlbGVhc2VfZXZlbnRfKHVpbnQ4X3QgYnV0dG9uKQogewogICAgIGNvbnN0IE5TRXZlbnRNYXNrIG1hc2sgPSBidXR0b24gPT0gU0RMX0JVVFRPTl9MRUZUID8gTlNFdmVudE1hc2tMZWZ0TW91c2VVcCA6IGJ1dHRvbiA9PSBTRExfQlVUVE9OX1JJR0hUID8gTlNFdmVudE1hc2tSaWdodE1vdXNlVXAgOiBOU0V2ZW50TWFza090aGVyTW91c2VVcDsKLSAgICBjb25zdCBpbnQ2NF90IHVudGlsID0gbG52X3RpbWVfbm93X25zKCkgKyAyMDAgKiBMTlZfTlNfUEVSX01TOworICAgIGNvbnN0IGludDY0X3QgdW50aWwgPSBsbnZfdGltZV9ub3dfbnMoKSArIDAgKiBMTlZfTlNfUEVSX01TOwogICAgIGZvciAoOzspIHsKICAgICAgICAgTlNFdmVudCAqY29uc3QgdXAgPSBbTlNBcHAgbmV4dEV2ZW50TWF0Y2hpbmdNYXNrOm1hc2sgdW50aWxEYXRlOltOU0RhdGUgZGlzdGFudFBhc3RdIGluTW9kZTpOU0RlZmF1bHRSdW5Mb29wTW9kZSBkZXF1ZXVlOk5PXTsKICAgICAgICAgLyogT2YgdGhlIG90aGVyIGJ1dHRvbnMgb25seSB0aGUgZmlyc3QgZXZlbnQgaXMgc2VlbjogU0RMJ3MgbnVtYmVyIGlzIG9uZSBtb3JlIHRoYW4gdGhlIHN5c3RlbSdzLCBidXQgdGhlIG1pZGRsZSBvbmUgaXMgMiBmb3IgYm90aC4gKi8K" | base64 -d > nowait.patch; echo "LS0tIGEvc3JjL3BsYXRmb3JtL3N5c3RlbV9wcmVmc19jb2NvYS5tCisrKyBiL3NyYy9wbGF0Zm9ybS9zeXN0ZW1fcHJlZnNfY29jb2EubQpAQCAtMTU1LDcgKzE1NSw3IEBACiAgICAgICAgIGNvbnN0IHVpbnQ4X3QgYnV0dG9uID0gZXZlbnQtPmJ1dHRvbi5idXR0b247CiAgICAgICAgIE5TRXZlbnQgKnVwOwogICAgICAgICBpbnQgaGVpZ2h0ID0gMDsKLSAgICAgICAgaWYgKG5zID09IG5pbCB8fCBub3cgPT0gbmlsIHx8IChub3cudHlwZSAhPSBOU0V2ZW50VHlwZU1vdXNlTW92ZWQgJiYgbm93LnR5cGUgIT0gTlNFdmVudFR5cGVNb3VzZUVudGVyZWQgJiYgbm93LnR5cGUgIT0gTlNFdmVudFR5cGVMZWZ0TW91c2VEcmFnZ2VkICYmCisgICAgICAgIGlmIChucyA9PSBuaWwgfHwgbm93ID09IG5pbCB8fCAobm93LnR5cGUgIT0gTlNFdmVudFR5cGVNb3VzZU1vdmVkICYmIG5vdy50eXBlICE9IE5TRXZlbnRUeXBlTGVmdE1vdXNlRHJhZ2dlZCAmJgogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIG5vdy50eXBlICE9IE5TRXZlbnRUeXBlUmlnaHRNb3VzZURyYWdnZWQgJiYgbm93LnR5cGUgIT0gTlNFdmVudFR5cGVPdGhlck1vdXNlRHJhZ2dlZCkpIHsKICAgICAgICAgICAgIHJldHVybiB0cnVlOwogICAgICAgICB9Cg==" | base64 -d > noenter.patch; echo "LS0tIGEvc3JjL2FwcC9hcHAuYworKysgYi9zcmMvYXBwL2FwcC5jCkBAIC05MTEsNyArOTExLDYgQEAKICAgICBpZiAody0+c2MgPT0gTlVMTCkgcmV0dXJuOwogI2lmIGRlZmluZWQoX19BUFBMRV9fKSAmJiBUQVJHRVRfT1NfT1NYCiAgICAgLyogVGhlIHdpbmRvdyBpcyBhYm91dCB0byBiZSBoaWRkZW4gb3IgZGVzdHJveWVkLCBvciB0aGlzIHdvdWxkIG5vdCBoYXBwZW4gb24gYSBNYWMuIE5vYm9keSBpcyB0byBzZWUgdGhhdCBpdHMgcGljdHVyZSBnb2VzIChLSS0yMzE0KS4gKi8KLSAgICBpZiAoIXctPmZ1bGxfc2NyZWVuKSAodm9pZClsbnZfcGxhdGZvcm1fd2luZG93X2hpZGUody0+cHcpOwogI2VuZGlmCiAgICAgbG52X2dwdV9zd2FwY2hhaW5fZGVzdHJveSh3LT5zYyk7CiAgICAgdy0+c2MgPSBOVUxMOwo=" | base64 -d > nohide.patch; echo "LS0tIGEvc3JjL2dwdS9tZXRhbC9tZXRhbC5tCisrKyBiL3NyYy9ncHUvbWV0YWwvbWV0YWwubQpAQCAtMjQ4Myw3ICsyNDgzLDcgQEAKICAgICAgICAgICAgIGNvbnN0IGJvb2wgb3VycyA9IHMtPm93bnNfbGF5ZXIgJiYgcy0+YXR0YWNoZWRfdmlldyAhPSBuaWwgJiYgW3MtPmF0dGFjaGVkX3ZpZXcgbGF5ZXJdID09IHMtPmxheWVyOwogICAgICAgICAgICAgY29uc3QgYm9vbCB1bnNlZW4gPSBvdXJzIHx8IGxudl9tdGxfbGF5ZXJfaXNfaGlkZGVuXyhzLT5sYXllcik7ICAgICAgIC8qIGluIGEgd2luZG93IHRoYXQgaXMgc2hvd24gdGhlIGxhc3QgcGljdHVyZSBzdGF5cyAqLwogICAgICAgICAgICAgaWYgKG91cnMpIFtzLT5hdHRhY2hlZF92aWV3IHNldExheWVyOm5pbF07Ci0gICAgICAgICAgICBpZiAodW5zZWVuICYmICFkLT5kZXZpY2VfbG9zdCkgbG52X210bF9mb3JnZXRfcGljdHVyZV8ocy0+bGF5ZXIsIGQtPnF1ZXVlKTsKKyAgICAgICAgICAgICh2b2lkKXVuc2VlbjsKICAgICAgICAgfQogICAgICAgICBzLT5hdHRhY2hlZF92aWV3ID0gbmlsOwogI2VuZGlmCg==" | base64 -d > nopic.patch
+          cat > make.sh <<'SH'
+          cmake --build --preset macos-clang-release --target lnv_app_tests lnv_platform_tests lnv_gpu_tests lnv_soak > build.log 2>&1 || { tail -60 build.log; exit 1; }
+          SH
+          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          bash make.sh
+          f() { find build/macos-clang-release -name "$1" -type f -perm +111 | head -1; }
+          A=$(f lnv_app_tests); P=$(f lnv_platform_tests); G=$(f lnv_gpu_tests); S=$(f lnv_soak)
+          for i in 1 2 3 4 5 6 7 8; do echo "==== closed $i"; "$A" conformance.app.macos_closed_windows 2>&1 | grep -a 'windows:\|FAIL' || true; done
+          for i in 1 2 3 4 5 6 7 8; do echo "==== release $i"; "$P" conformance.platform.cocoa.release 2>&1 | grep -a 'FAIL\|tests,\|released' || true; done
+          for i in $(seq 1 12); do echo "==== drag $i"; "$A" conformance.app.macos_drag > t.txt 2>&1 || true; grep -a 'FAIL\|tests,\|new window\|other window' t.txt; done
+          echo "==== gpu"; "$G" gpu.metal. 2>&1 | grep -a 'FAIL\|tests,' || true
+          echo "==== app"; "$A" conformance.app. 2>&1 | grep -a 'FAIL\|tests,\|windows:' || true
+          echo "==== cocoa"; "$P" conformance.platform.cocoa. 2>&1 | grep -a 'FAIL\|tests,' || true
+          echo "==== soak windows"; "$S" --minutes 1.5 --only windows 2>&1 | grep -a 'process bytes\|^passed\|^FAILED' || true
+          echo "==== soak 4 minutes"; "$S" --minutes 4 2>&1 | grep -v '^\[' || true
+      - name: Broken
+        run: |
+          f() { find build/macos-clang-release -name "$1" -type f -perm +111 | head -1; }
+          A=$(f lnv_app_tests); P=$(f lnv_platform_tests)
+          for v in nowait noenter; do git apply $v.patch; bash make.sh; for i in 1 2 3; do echo "==== $v $i"; "$P" conformance.platform.cocoa.release_late 2>&1 | grep -a 'FAIL\|tests,\|released' || true; done; git apply -R $v.patch; done
+          for v in nohide nopic; do git apply $v.patch; bash make.sh; for i in 1 2 3; do echo "==== $v $i"; "$A" conformance.app.macos_closed_windows 2>&1 | grep -a 'windows:\|FAIL' || true; done; git apply -R $v.patch; done

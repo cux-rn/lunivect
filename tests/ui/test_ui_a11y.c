@@ -1457,13 +1457,14 @@ static void ki2149_noop_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t
     if (seen != NULL) *seen += count;
 }
 
+/* The fastest of the rounds: a machine that does something else at the same time only makes them slower. */
 static double ki2149_measure_depth_ms_(uint32_t depth, bool with_observer)
 {
     enum { N = 1000, ROUNDS = 5 };
     PkUi f;
     LnvNode parent, sliders[N];
     uint32_t d, i, r, seen = 0u;
-    int64_t t0, t1;
+    int64_t best = INT64_MAX;
     if (!pk_open(&f, false)) return 0.0;
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
     parent = lnv_ui_root(f.ui);
@@ -1480,19 +1481,21 @@ static double ki2149_measure_depth_ms_(uint32_t depth, bool with_observer)
     pk_step(&f);
     if (with_observer) LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, ki2149_noop_obs_, &seen));
 
-    t0 = lnv_time_now_ns();
     for (r = 0u; r < ROUNDS; ++r) {
         const float val = (float)(r + 1u);
+        const int64_t t0 = lnv_time_now_ns();
+        int64_t took;
         for (i = 0u; i < N; ++i) {
             (void)lnv_node_set_float(f.ui, sliders[i], LNV_PROP_VALUE, val);
         }
         pk_step(&f);
+        took = lnv_time_now_ns() - t0;
+        if (took < best) best = took;
     }
-    t1 = lnv_time_now_ns();
     LNV_CHECK(!f.ui->sem_any_hidden);
     if (with_observer) LNV_CHECK_EQ_U64(seen, (uint64_t)N * ROUNDS);
     pk_close(&f);
-    return (double)(t1 - t0) / (1e6 * (double)ROUNDS);
+    return (double)best / 1e6;
 }
 
 static void test_a11y_hidden_fast_path(void)
