@@ -378,6 +378,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A property of the application with `LNV_PROP_INHERITS` can be on any widget, for those below it, as in C.
   - `layoutc check`, `layoutc build` and `lnvl-ls` read them from a file: `--widgets ui/widgets.json`, written by `lnv_layout_schema_write_json`.
   - Programs that call neither do not contain them.
+- A list of what 1.0 is known not to do, or to do in another way than one would expect, with what to do about it: `docs/guides/11-known-limits.md`.
 - A guide on writing widgets of one's own, `docs/guides/07-custom-widgets.md` (`T5-UI-13`, RFC-0043 §12): from one of 60 lines to hex viewers, terminals and timelines, with code that CI compiles.
   - `examples/custom-widget`: a log of ten million lines with selection, keys, fingers, screen readers and themes, used in a layout. `examples/widget-test-host`: two files to copy into a project that test widgets without a window: input, frames, pictures, leaks.
   - `docs/api/theme-tokens.md`: every token of the themes, what it is for and its values; generated.
