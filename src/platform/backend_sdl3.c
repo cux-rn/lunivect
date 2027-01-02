@@ -4402,6 +4402,10 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
             if (drv != NULL && strcmp(drv, "wayland") == 0) {
                 s->is_wayland = true;
                 s->drag_state = lnv_wayland_drag_init_(p, first);
+            } else if (lnv_x11c_is_x11_driver_()) {
+                /* This keeps libX11 loaded. SDL_Quit would unload it, and libX11 does not free its tables of the locale then:
+                 * 50 KB for every platform that is made and destroyed. */
+                (void)lnv_x11c_api_();
             }
         }
 #endif
