@@ -121,24 +121,29 @@ static double mm_megabytes(void)
     return (double)m.phys_footprint / (1024.0 * 1024.0);
 }
 
-/* A picture of 800 x 600 has 1.8 MB. The system used to keep the last one of every window that was closed. */
+/* A picture of 800 x 600 has 1.8 MB. The system keeps the last one of every window that is closed, if nobody tells it not to (KI-2314). */
 static void test_macos_closed_windows(void)
 {
     MmFx f;
     double before = 0.0, after;
+    int64_t slowest = 0;
     int i;
     if (!mm_open(&f)) return;
     (void)mm_window(&f, "stays", 200, 150);
     for (i = 0; i < 25; ++i) {
         LnvWindow *w = mm_window(&f, "closed", 800, 600);
+        int64_t took;
         mm_run(&f, 6);
+        took = lnv_time_now_ns();
         lnv_window_destroy(w);
+        took = lnv_time_now_ns() - took;
+        if (took > slowest) slowest = took;
         mm_run(&f, 6);
         if (i == 4) before = mm_megabytes();
     }
     mm_run(&f, 30);
     after = mm_megabytes();
-    printf("  20 windows: %.1f MB before, %.1f MB after\n", before, after);
+    printf("  20 windows: %.1f MB before, %.1f MB after; %.1f ms to close the slowest\n", before, after, (double)slowest / 1e6);
     LNV_CHECK(after - before < 15.0);
     lnv_app_destroy(f.app);
     lnv_context_destroy(f.ctx);
