@@ -29,7 +29,16 @@ bool lnv_hotkeys_pressed_(LnvPlatform *p, uint32_t serial);
 
 /* LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_UNSUPPORTED. They have the error of lnv_context_last_error set. */
 #if defined(_WIN32)
+typedef struct LnvWin32HotkeyOps_ {
+    void *(*active_layout)(void *user);
+    int16_t (*vk_scan)(uint16_t ch, void *layout, void *user);
+    LnvResult (*reg)(uint32_t serial, uint32_t code, LnvKeyMods mods, void *user);
+    void (*unreg)(uint32_t serial, void *user);
+} LnvWin32HotkeyOps_;
 LnvResult lnv_win32_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state);
+LnvResult lnv_win32_hotkeys_open_for_test_(LnvPlatform *p, const LnvWin32HotkeyOps_ *ops, void *ops_user,
+                                           const LnvHotkeySystem_ **out_system, void **out_state);
+bool lnv_win32_hotkeys_deliver_for_test_(LnvPlatform *p, uint32_t serial);
 uint32_t lnv_win32_hotkey_code_(LnvKey key, LnvKeyMods mods);
 void *lnv_win32_hotkeys_window_for_test_(const LnvPlatform *p);
 #elif defined(LNV_PLATFORM_MACOS)

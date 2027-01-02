@@ -498,8 +498,9 @@ Hotkeys that are in the old list too, with the same key, keep working without a 
 everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was taken: one hotkey can still fail alone,
 see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
 A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
-LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now. If the user does that in another program, they
-may move only when a window of this one gets a key next: on Windows those with punctuation.
+LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now. If the user does that in another program, Windows
+sends no background notification, so punctuation hotkeys refresh on the next hotkey press or when a window of this program gets
+focus/input again.
 Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
 changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
 should be set.

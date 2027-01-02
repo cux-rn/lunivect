@@ -39,7 +39,7 @@
 | 资源文件夹在某些网络盘、虚拟盘上（Windows） | 系统说不出文件的真名，`lnv_dir_file_system_create` 的文件全部返回 `LNV_ERR_IO`：不能核对大小写和链接时，宁可不开（KI-012） | 把资源打进资源包，或者放在本机的盘上 |
 | Linux，监视很大的文件夹 | 第一次调用 `lnv_fs_watch_add` 时当场走完整棵树，几千个文件夹约 0.1 秒，慢的盘久得多（KI-369）；监视的过程中系统的监视数用完了，新建的文件夹不再监视，只来一次 `OVERFLOW`（KI-368） | 在另一个线程里加；收到 `OVERFLOW` 就重新读一遍 |
 | Windows，第一个实例用管理员身份运行，第二个不是 | 第二个得到 `LNV_ERR_ACCESS_DENIED`，打开的文件送不过去（KI-1100） | 告诉用户用同样的权限打开 |
-| Windows，用户在别的程序里换了键盘布局 | 用标点做的全局热键，要等我们的窗口下次得到焦点才跟着换。字母和数字不受影响（KI-2127） | 全局热键用字母、数字、F 键 |
+| Windows，用户在别的程序里换了键盘布局 | Windows 不给后台程序发切换通知，用标点做的全局热键在下一次触发任意热键或窗口重新获得焦点时跟着刷新；字母、数字、F 键不受影响（KI-2127） | 全局热键优先用字母、数字、F 键 |
 | Linux 的 Wayland，窗口的第一帧还没画出来 | 露出来的是系统的颜色，不是 `lnv_platform_window_set_background` 给的（KI-301）。能力位 `window_background` | 第一帧尽快画 |
 | 透明窗口、点击穿透、整体不透明度、不抢焦点、置顶 | 不是每个系统都有：X11 要有合成器才透明；Wayland 没有置顶和不抢焦点；安卓和 iOS 都没有（KI-1106） | 先看 `window_transparent`、`window_click_through`、`window_opacity`、`window_no_activate`、`window_always_on_top` |
 | X11，服务器没有 XFixes 扩展（现在的桌面都有） | 别的程序复制了东西，没有 `LNV_EVENT_CLIPBOARD_CHANGED`（KI-2403） | 粘贴时再读一次 |

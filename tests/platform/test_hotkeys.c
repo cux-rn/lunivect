@@ -746,6 +746,161 @@ static void test_hotkeys_ctrl_pause(void)
     fx_close(&f);
 }
 
+#if defined(_WIN32)
+typedef struct FakeWin32Hk_ {
+    uintptr_t hkl;
+    FakeKey ours[LNV_HOTKEYS_MAX];
+    uint32_t count;
+    uint32_t regs, unregs, bad;
+} FakeWin32Hk_;
+
+static void *fw32_active_layout_(void *user)
+{
+    return (void *)((const FakeWin32Hk_ *)user)->hkl;
+}
+
+/* Layout 1 (US-like): ';' -> 0xBA, '/' -> 0xBF.
+ * Layout 2 (DE-like): ';' -> 0xBC (Shift+,), '/' -> 0x37 (Shift+7).
+ * Layout 3 (missing ';'): ';' -> -1, '/' -> 0xBF. */
+static int16_t fw32_vk_scan_(uint16_t ch, void *layout, void *user)
+{
+    const uintptr_t id = (uintptr_t)layout;
+    LNV_UNUSED(user);
+    if (ch == (uint16_t)';') {
+        if (id == 1u) return 0x00BA;
+        if (id == 2u) return 0x01BC;
+        return -1;
+    }
+    if (ch == (uint16_t)'/') {
+        if (id == 2u) return 0x0137;
+        return 0x00BF;
+    }
+    return -1;
+}
+
+static LnvResult fw32_reg_(uint32_t serial, uint32_t code, LnvKeyMods mods, void *user)
+{
+    FakeWin32Hk_ *fw = (FakeWin32Hk_ *)user;
+    ++fw->regs;
+    if (serial == 0u || code == 0u || fw->count >= LNV_HOTKEYS_MAX || fake_find(fw->ours, fw->count, code, mods)) {
+        ++fw->bad;
+        return LNV_ERR_ALREADY_EXISTS;
+    }
+    fw->ours[fw->count].serial = serial;
+    fw->ours[fw->count].code = code;
+    fw->ours[fw->count].mods = mods;
+    ++fw->count;
+    return LNV_OK;
+}
+
+static void fw32_unreg_(uint32_t serial, void *user)
+{
+    FakeWin32Hk_ *fw = (FakeWin32Hk_ *)user;
+    uint32_t i;
+    ++fw->unregs;
+    for (i = 0u; i < fw->count && fw->ours[i].serial != serial; ++i) {}
+    if (i == fw->count) {
+        ++fw->bad;
+        return;
+    }
+    fw->ours[i] = fw->ours[--fw->count];
+}
+
+static uint32_t fw32_serial_for_vk_(const FakeWin32Hk_ *fw, uint32_t code, LnvKeyMods mods)
+{
+    uint32_t i;
+    for (i = 0u; i < fw->count; ++i) {
+        if (fw->ours[i].code == code && fw->ours[i].mods == mods) return fw->ours[i].serial;
+    }
+    return 0u;
+}
+
+/* KI-2127: Windows sends no WM_INPUTLANGCHANGE to unfocused apps; check the foreground layout when
+ * any hotkey arrives so punctuation hotkeys follow layout switches made in another application. */
+static void test_hotkeys_win32_layout_on_press(void)
+{
+    static const LnvWin32HotkeyOps_ k_ops = {fw32_active_layout_, fw32_vk_scan_, fw32_reg_, fw32_unreg_};
+    const LnvHotkeySystem_ *sys = NULL;
+    void *st = NULL;
+    FakeWin32Hk_ fw;
+    LnvHotkey list[2];
+    Fx f;
+    uint32_t ser_a, ser_semi_old, ser_semi_new;
+
+    if (!fx_open(&f)) return;
+    memset(&fw, 0, sizeof(fw));
+    fw.hkl = 1u; /* US-like */
+    LNV_REQUIRE(lnv_win32_hotkeys_open_for_test_(f.p, &k_ops, &fw, &sys, &st) == LNV_OK);
+    lnv_hotkeys_use_for_test_(sys, st);
+
+    list[0] = hk(1u, 'a', CA, "letter_a");
+    list[1] = hk(2u, ';', CA, "semi");
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 2u));
+    LNV_CHECK_EQ_INT(fw.count, 2);
+    LNV_CHECK(state_of(&f, 1u) == LNV_OK && state_of(&f, 2u) == LNV_OK);
+    ser_a = fw32_serial_for_vk_(&fw, 'A', CA);
+    ser_semi_old = fw32_serial_for_vk_(&fw, 0xBAu, CA);
+    LNV_CHECK(ser_a != 0u && ser_semi_old != 0u);
+
+    /* User switches layout in another program (no WM_INPUTLANGCHANGE to us). */
+    fw.hkl = 2u; /* DE-like: ';' moves from 0xBA to 0xBC */
+    /* Pressing unchanged 'a' refreshes layout, dispatches 'a', and moves ';' to 0xBC. */
+    LNV_CHECK(lnv_win32_hotkeys_deliver_for_test_(f.p, ser_a));
+    LNV_CHECK_EQ_INT(next_event(&f), 1u);
+    LNV_CHECK_EQ_INT(next_event(&f), 0u);
+    LNV_CHECK(fw32_serial_for_vk_(&fw, 'A', CA) == ser_a);
+    LNV_CHECK(fw32_serial_for_vk_(&fw, 0xBAu, CA) == 0u);
+    ser_semi_new = fw32_serial_for_vk_(&fw, 0xBCu, CA);
+    LNV_CHECK(ser_semi_new != 0u && ser_semi_new != ser_semi_old);
+    LNV_CHECK(lnv_win32_hotkeys_deliver_for_test_(f.p, ser_semi_new));
+    LNV_CHECK_EQ_INT(next_event(&f), 2u);
+
+    /* Switch back to layout 1 and press the stale 0xBC physical key: must move ';' back to 0xBA
+     * WITHOUT falsely firing ';' for the stale key press, then pressing 0xBA fires ';'. */
+    fw.hkl = 1u;
+    LNV_CHECK(!lnv_win32_hotkeys_deliver_for_test_(f.p, ser_semi_new));
+    LNV_CHECK_EQ_INT(next_event(&f), 0u);
+    ser_semi_old = fw32_serial_for_vk_(&fw, 0xBAu, CA);
+    LNV_CHECK(ser_semi_old != 0u && fw32_serial_for_vk_(&fw, 0xBCu, CA) == 0u);
+    LNV_CHECK(lnv_win32_hotkeys_deliver_for_test_(f.p, ser_semi_old));
+    LNV_CHECK_EQ_INT(next_event(&f), 2u);
+
+    /* Switch to layout 3 where ';' does not exist: pressing 'a' updates ';' to UNSUPPORTED and queues HOTKEYS_CHANGED. */
+    fw.hkl = 3u;
+    LNV_CHECK(lnv_win32_hotkeys_deliver_for_test_(f.p, ser_a));
+    LNV_CHECK_EQ_INT(state_of(&f, 2u), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(fw.count, 1);
+    {
+        uint32_t ev1 = next_event(&f), ev2 = next_event(&f);
+        LNV_CHECK((ev1 == 1000u && ev2 == 1u) || (ev1 == 1u && ev2 == 1000u));
+    }
+    LNV_CHECK_EQ_INT(next_event(&f), 0u);
+
+    /* Switch back to layout 1: pressing 'a' restores ';' to LNV_OK and queues HOTKEYS_CHANGED. */
+    fw.hkl = 1u;
+    LNV_CHECK(lnv_win32_hotkeys_deliver_for_test_(f.p, ser_a));
+    LNV_CHECK_EQ_INT(state_of(&f, 2u), LNV_OK);
+    LNV_CHECK(fw32_serial_for_vk_(&fw, 0xBAu, CA) != 0u);
+    {
+        uint32_t ev1 = next_event(&f), ev2 = next_event(&f);
+        LNV_CHECK((ev1 == 1000u && ev2 == 1u) || (ev1 == 1u && ev2 == 1000u));
+    }
+
+    LNV_CHECK_EQ_INT(fw.bad, 0);
+    {
+        LnvAllocStats st_mem;
+        lnv_platform_destroy(f.p);
+        lnv_context_destroy(f.ctx);
+        lnv_hotkeys_use_for_test_(NULL, NULL);
+        LNV_CHECK_EQ_INT(fw.count, 0);
+        LNV_CHECK_EQ_INT(fw.bad, 0);
+        lnv_tracking_allocator_stats(&f.tr, &st_mem);
+        LNV_CHECK_EQ_U64(st_mem.live_count, 0u);
+        lnv_tracking_allocator_destroy(&f.tr);
+    }
+}
+#endif
+
 LNV_TEST_SUITE(platform_hotkeys) = {
     {"platform.hotkeys.refused", test_hotkeys_refused},
     {"platform.hotkeys.taken", test_hotkeys_taken},
@@ -760,5 +915,8 @@ LNV_TEST_SUITE(platform_hotkeys) = {
     {"platform.hotkeys.numbers", test_hotkeys_numbers},
     {"platform.hotkeys.state", test_hotkeys_state},
     {"platform.hotkeys.ctrl_pause", test_hotkeys_ctrl_pause},
+#if defined(_WIN32)
+    {"platform.hotkeys.win32_layout_on_press", test_hotkeys_win32_layout_on_press},
+#endif
 };
 LNV_TEST_SUITE_COUNT(platform_hotkeys);
