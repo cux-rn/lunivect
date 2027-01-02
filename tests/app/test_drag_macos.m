@@ -135,15 +135,6 @@ static void am_drag(AmFx *f, double x0, double y0, double x1, double y1)
     }
 }
 
-/* SDL keeps the click for itself that brings a window to the front. */
-static void am_click(AmFx *f, double x, double y)
-{
-    mac_mouse(kCGEventMouseMoved, x, y);
-    mac_mouse(kCGEventLeftMouseDown, x, y);
-    mac_mouse(kCGEventLeftMouseUp, x, y);
-    am_run(f, 400);
-}
-
 static LnvNode am_panel(AmFx *f, LnvUi *ui, LnvColor8 color, bool box)
 {
     LnvNode n = {0u};
@@ -172,6 +163,22 @@ static NSWindow *am_ns(LnvPlatformWindow *w)
     LnvNativeSurface s;
     if (w == NULL || lnv_platform_window_native_surface(w, &s) != LNV_OK) return nil;
     return ((NSView *)s.window).window;
+}
+
+/* The system keeps the click for itself that brings a window to the front. So the first window is there before anything is dragged from it. */
+static void am_click(AmFx *f, double x, double y)
+{
+    NSWindow *const ns = am_ns(lnv_window_platform(f->w[0]));
+    int i;
+    for (i = 0; i < 5; ++i) {
+        mac_mouse(kCGEventMouseMoved, x, y);
+        mac_mouse(kCGEventLeftMouseDown, x, y);
+        mac_mouse(kCGEventLeftMouseUp, x, y);
+        am_run(f, 400);
+        if (NSApp.active && ns.keyWindow) return;
+        printf("  the first window is not at the front after click %d\n", i + 1);
+    }
+    LNV_CHECK(NSApp.active && ns.keyWindow);
 }
 
 static bool am_open(AmFx *f)
