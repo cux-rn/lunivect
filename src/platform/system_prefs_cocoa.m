@@ -33,6 +33,8 @@ typedef struct LnvCocoaSysPrefs_ {
     id ws_observer;
     id color_observer;
     dispatch_source_t signals[2];       /* SIGTERM, SIGINT */
+    CFRunLoopObserverRef loops;
+    bool other_loop;                    /* since a button was pressed the system has had the events to itself: a menu, a window that is resized */
 } LnvCocoaSysPrefs_;
 
 @interface LnvCocoaSysPrefsHolder_ : NSObject {
@@ -120,12 +122,19 @@ static dispatch_source_t lnv_cocoa_wake_at_signal_(int sig, LnvCocoaSysPrefsHold
     return source;
 }
 
+static void lnv_cocoa_loop_entered_(CFRunLoopObserverRef observer, CFRunLoopActivity activity, void *info)
+{
+    LNV_UNUSED(observer);
+    LNV_UNUSED(activity);
+    ((LnvCocoaSysPrefs_ *)info)->other_loop = true;
+}
+
 /* The event of the system that says that `button` (SDL's number) has been released; it stays in the queue. The system tells that the button is up
- * before the event gets here, up to 27 ms on a busy Mac: so this waits a little. Nil: it does not come, somebody else has it. */
-static NSEvent *lnv_cocoa_release_event_(uint8_t button)
+ * before the event gets here, up to 27 ms on a busy Mac: so this waits a little. Not if somebody else may have taken it (`gone`). Nil: it is not there. */
+static NSEvent *lnv_cocoa_release_event_(uint8_t button, bool gone)
 {
     const NSEventMask mask = button == SDL_BUTTON_LEFT ? NSEventMaskLeftMouseUp : button == SDL_BUTTON_RIGHT ? NSEventMaskRightMouseUp : NSEventMaskOtherMouseUp;
-    const int64_t until = lnv_time_now_ns() + 200 * LNV_NS_PER_MS;
+    const int64_t until = gone ? 0 : lnv_time_now_ns() + 200 * LNV_NS_PER_MS;
     for (;;) {
         NSEvent *const up = [NSApp nextEventMatchingMask:mask untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:NO];
         /* Of the other buttons only the first event is seen: SDL's number is one more than the system's, but the middle one is 2 for both. */
@@ -143,7 +152,8 @@ static NSEvent *lnv_cocoa_release_event_(uint8_t button)
  */
 static bool SDLCALL lnv_cocoa_release_watch_(void *user, SDL_Event *event)
 {
-    LNV_UNUSED(user);
+    LnvCocoaSysPrefs_ *const st = (LnvCocoaSysPrefs_ *)user;
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) st->other_loop = false;
     if (event->type != SDL_EVENT_MOUSE_BUTTON_UP || event->button.which == SDL_TOUCH_MOUSEID || event->button.which == SDL_PEN_MOUSEID ||
         ![NSThread isMainThread]) {
         return true;
@@ -159,7 +169,7 @@ static bool SDLCALL lnv_cocoa_release_watch_(void *user, SDL_Event *event)
                                         now.type != NSEventTypeRightMouseDragged && now.type != NSEventTypeOtherMouseDragged)) {
             return true;
         }
-        up = lnv_cocoa_release_event_(button);
+        up = lnv_cocoa_release_event_(button, st->other_loop);
         if (up != nil && SDL_GetWindowSize(window, NULL, &height)) {
             NSPoint at = up.locationInWindow;       /* on the screen, if it has no window */
             SDL_Event move;
@@ -228,7 +238,17 @@ void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
         }
         st->signals[0] = lnv_cocoa_wake_at_signal_(SIGTERM, holder);
         st->signals[1] = lnv_cocoa_wake_at_signal_(SIGINT, holder);
-        (void)SDL_AddEventWatch(lnv_cocoa_release_watch_, st);      /* no memory: as SDL does it */
+        {
+            CFRunLoopObserverContext of_st;
+            memset(&of_st, 0, sizeof(of_st));
+            of_st.info = st;
+            st->loops = CFRunLoopObserverCreate(NULL, kCFRunLoopEntry, true, 0, lnv_cocoa_loop_entered_, &of_st);
+        }
+        if (st->loops != NULL) {
+            CFRunLoopAddObserver(CFRunLoopGetMain(), st->loops, (CFStringRef)NSEventTrackingRunLoopMode);
+            CFRunLoopAddObserver(CFRunLoopGetMain(), st->loops, (CFStringRef)NSModalPanelRunLoopMode);
+            (void)SDL_AddEventWatch(lnv_cocoa_release_watch_, st);  /* no memory: as SDL does it */
+        }
     }
     [pool drain];
     return st;
@@ -242,6 +262,11 @@ void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
     if (st == NULL) return;
 
     SDL_RemoveEventWatch(lnv_cocoa_release_watch_, st);
+    if (st->loops != NULL) {
+        CFRunLoopObserverInvalidate(st->loops);
+        CFRelease(st->loops);
+        st->loops = NULL;
+    }
     for (i = 0u; i < sizeof(st->signals) / sizeof(st->signals[0]); ++i) {
         if (st->signals[i] == NULL) continue;
         dispatch_source_cancel(st->signals[i]);
