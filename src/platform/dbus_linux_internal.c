@@ -51,6 +51,7 @@ struct LnvLinuxDBus_ {
     bool has_mu;
     bool has_cb_done;
     bool task_cap_warned;
+    bool woken_in_call;     /* worker only: a waiting call took a wake-up that was meant for the loop */
     LnvThread *thread;
     LnvMutex mu;
     LnvCondVar cb_done;
@@ -205,7 +206,9 @@ static bool lnv_dbus_wait_stopping_(void *ctx)
 
 static void lnv_dbus_wait_on_wake_(void *ctx)
 {
-    lnv_dbus_drain_wake_pipe_((LnvLinuxDBus_ *)ctx);
+    LnvLinuxDBus_ *bus = (LnvLinuxDBus_ *)ctx;
+    lnv_dbus_drain_wake_pipe_(bus);
+    bus->woken_in_call = true;
 }
 
 static void lnv_dbus_wait_on_other_msg_(void *ctx, LnvDBusMessage_ *msg)
@@ -268,6 +271,7 @@ static void lnv_dbus_worker_thread_(void *arg)
         int wait_ms = -1;
         int prc;
 
+        bus->woken_in_call = false;
         for (i = 0u; i < 2u && !lnv_linux_dbus_stopping_(bus); ++i) {
             LnvDBusClientHooks_ h;
             uint32_t g = 0u;
@@ -297,6 +301,9 @@ static void lnv_dbus_worker_thread_(void *arg)
             lnv_dbus_dispatch_msg_(bus, m);
         }
         if (lnv_linux_dbus_stopping_(bus)) break;
+        /* A handler above may have made a call of its own. While it waited, it emptied the pipe and put messages aside: what came in
+           that way is done now, no one will wake this thread for it again (KI-2413). */
+        if (bus->woken_in_call || bus->pending_head != NULL) continue;
 
         for (i = 0u; i < 2u; ++i) {
             LnvDBusClientHooks_ h;

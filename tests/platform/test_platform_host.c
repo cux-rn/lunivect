@@ -7571,6 +7571,100 @@ static void test_host_linux_dbus_flood_during_a_call(void)
     lnv_context_destroy(f.ctx);
 }
 
+/* A handler that makes a call of its own, like the one of the system settings: a task that is posted and a message that comes while it
+ * waits for the answer have to be done right after it, without anything else waking the thread (KI-2413). */
+typedef struct SwallowFx_ {
+    LnvAtomicU32 task_ran;
+    LnvAtomicU32 late_seen;
+    LnvAtomicU32 in_call;
+    LnvAtomicU32 answered;
+    int pops;            /* worker only: how often the running call has looked for messages */
+    int msgs[4];         /* 0: what starts the handler, 1: the call, 2: its answer, 3: a message that comes before the answer */
+} SwallowFx_;
+static SwallowFx_ g_swallow_;
+static LnvAtomicU32 g_swallow_first_;
+
+static LnvDBusMessage_ *swallow_pop_(LnvDBusConnection_ *conn)
+{
+    LNV_UNUSED(conn);
+    if (lnv_atomic_load_u32(&g_swallow_.in_call, LNV_ORDER_ACQUIRE) == 0u) {
+        return lnv_atomic_exchange_u32(&g_swallow_first_, 0u, LNV_ORDER_ACQ_REL) != 0u ? (LnvDBusMessage_ *)&g_swallow_.msgs[0] : NULL;
+    }
+    switch (g_swallow_.pops++) {
+    case 1: return (LnvDBusMessage_ *)&g_swallow_.msgs[3];
+    case 2: return (LnvDBusMessage_ *)&g_swallow_.msgs[2];
+    default: return NULL;    /* the first look finds nothing, so that the call goes to sleep and takes the wake-up */
+    }
+}
+static uint32_t swallow_serial_(LnvDBusMessage_ *m) { return m == (LnvDBusMessage_ *)&g_swallow_.msgs[2] ? 7u : 0u; }
+static void swallow_unref_(LnvDBusMessage_ *m) { LNV_UNUSED(m); }
+static void swallow_task_(LnvLinuxDBus_ *bus, void *ctx)
+{
+    LNV_UNUSED(bus);
+    LNV_UNUSED(ctx);
+    lnv_atomic_store_u32(&g_swallow_.task_ran, 1u, LNV_ORDER_RELEASE);
+}
+static void swallow_on_message_(LnvLinuxDBus_ *bus, void *ctx, LnvDBusMessage_ *msg)
+{
+    bool aborted = true;
+    LNV_UNUSED(ctx);
+    if (msg == (LnvDBusMessage_ *)&g_swallow_.msgs[3]) lnv_atomic_store_u32(&g_swallow_.late_seen, 1u, LNV_ORDER_RELEASE);
+    if (msg != (LnvDBusMessage_ *)&g_swallow_.msgs[0]) return;
+    g_swallow_.pops = 0;
+    lnv_atomic_store_u32(&g_swallow_.in_call, 1u, LNV_ORDER_RELEASE);
+    if (lnv_linux_dbus_post_task_(bus, swallow_task_, NULL, NULL) == LNV_OK &&
+        lnv_linux_dbus_call_(bus, (LnvDBusMessage_ *)&g_swallow_.msgs[1], 2000, &aborted) == (LnvDBusMessage_ *)&g_swallow_.msgs[2] &&
+        !aborted) {
+        lnv_atomic_store_u32(&g_swallow_.answered, 1u, LNV_ORDER_RELEASE);
+    }
+    lnv_atomic_store_u32(&g_swallow_.in_call, 0u, LNV_ORDER_RELEASE);
+}
+
+static void test_host_linux_dbus_wake_during_a_call(void)
+{
+    HostFx f;
+    LnvDBusApi_ api;
+    DiscFakeConn_ dc;
+    LnvDBusClientHooks_ hooks;
+    LnvLinuxDBus_ *bus;
+    int quiet[2] = {-1, -1};    /* a descriptor on which nothing ever comes: only the wake-up ends a wait */
+    int tries;
+
+    LNV_REQUIRE(hfx_init(&f, false));
+    LNV_REQUIRE(pipe(quiet) == 0);
+    memset(&api, 0, sizeof(api));
+    api.conn_read_write = disc_rw_;
+    api.conn_pop_message = swallow_pop_;
+    api.conn_get_unix_fd = disc_get_fd_;
+    api.conn_send = flood_send_;
+    api.msg_get_reply_serial = swallow_serial_;
+    api.msg_unref = swallow_unref_;
+    memset(&dc, 0, sizeof(dc));
+    dc.fake_fd = quiet[0];
+    memset(&g_swallow_, 0, sizeof(g_swallow_));
+    lnv_atomic_store_u32(&g_swallow_first_, 0u, LNV_ORDER_RELEASE);
+    bus = lnv_linux_dbus_create_fake_for_test_(f.p, &api, (LnvDBusConnection_ *)&dc, 200, true);
+    LNV_REQUIRE(bus != NULL);
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.on_message = swallow_on_message_;
+    lnv_linux_dbus_set_client_(bus, 0u, &hooks);
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);    /* the thread is asleep again: the next wake-up is the only one */
+    lnv_atomic_store_u32(&g_swallow_first_, 1u, LNV_ORDER_RELEASE);
+    lnv_linux_dbus_wake_(bus);
+    for (tries = 0; tries < 400 && (lnv_atomic_load_u32(&g_swallow_.task_ran, LNV_ORDER_ACQUIRE) == 0u ||
+                                    lnv_atomic_load_u32(&g_swallow_.late_seen, LNV_ORDER_ACQUIRE) == 0u); ++tries) {
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_INT((int)lnv_atomic_load_u32(&g_swallow_.answered, LNV_ORDER_ACQUIRE), 1);
+    LNV_CHECK_EQ_INT((int)lnv_atomic_load_u32(&g_swallow_.task_ran, LNV_ORDER_ACQUIRE), 1);
+    LNV_CHECK_EQ_INT((int)lnv_atomic_load_u32(&g_swallow_.late_seen, LNV_ORDER_ACQUIRE), 1);
+    lnv_linux_dbus_destroy_(f.p, bus);
+    close(quiet[0]);
+    close(quiet[1]);
+    lnv_platform_destroy(f.p);
+    lnv_context_destroy(f.ctx);
+}
+
 static void test_host_linux_dbus_disconnect_and_name(void)
 {
     HostFx f;
@@ -8160,6 +8254,55 @@ static void test_host_linux_dbus_handshake_and_queue_cap(void)
 
 /* Regression for dbus_client_linux.c peer_hup: a 20 KiB reply followed by immediate peer close
  * must be drained completely across multiple libdbus read passes instead of failing after 1 pass. */
+/* The answers of the bus always come before the next pass of libdbus: each second pass then reads and leaves our next line unsent. */
+static int (*g_slow_rw_real_)(LnvDBusConnection_ *conn, int timeout_ms);
+static int slow_rw_(LnvDBusConnection_ *conn, int timeout_ms)
+{
+    const int ok = g_slow_rw_real_(conn, timeout_ms);
+    lnv_sleep_ns(20 * LNV_NS_PER_MS);
+    return ok;
+}
+
+static void test_host_linux_dbus_handshake_slow_passes(void)
+{
+    static uint32_t seq = 0u;
+    const LnvDBusApi_ *real = lnv_dbus_client_api_();
+    LnvDBusApi_ api;
+    char dir[128], sock[160], addr[200];
+    DBusMockSrv_ srv;
+    LnvThread *sth = NULL;
+    LnvDBusConnection_ *conn;
+    bool broken = false;
+
+    if (real == NULL) return; /* libdbus-1.so.3 unavailable */
+    api = *real;
+    g_slow_rw_real_ = real->conn_read_write;
+    api.conn_read_write = slow_rw_;
+    snprintf(dir, sizeof(dir), "/tmp/lnv-dbus-slow-%d-%u", (int)getpid(), ++seq);
+    (void)mkdir(dir, 0700);
+    snprintf(sock, sizeof(sock), "%s/bus", dir);
+    snprintf(addr, sizeof(addr), "unix:path=%s", sock);
+
+    memset(&srv, 0, sizeof(srv));
+    srv.mode = 3;
+    srv.listen_fd = dbus_mock_make_listener_(sock);
+    LNV_REQUIRE(srv.listen_fd >= 0);
+    LNV_REQUIRE(lnv_thread_create(NULL, dbus_mock_srv_fn_, &srv, "dbus-slow", &sth) == LNV_OK);
+
+    conn = lnv_dbus_client_connect_(&api, addr, lnv_time_now_ns() + 3000 * LNV_NS_PER_MS, NULL, &broken);
+    LNV_CHECK(conn != NULL && !broken);
+    if (conn != NULL) {
+        api.conn_close(conn);
+        api.conn_unref(conn);
+    }
+
+    lnv_atomic_store_u32(&srv.stop, 1u, LNV_ORDER_RELEASE);
+    lnv_thread_join(sth);
+    close(srv.listen_fd);
+    (void)unlink(sock);
+    (void)rmdir(dir);
+}
+
 static void test_host_linux_dbus_large_reply_hup(void)
 {
     static uint32_t seq = 0u;
@@ -9685,6 +9828,8 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
     {"platform.host.linux_dbus_flood_during_a_call", test_host_linux_dbus_flood_during_a_call},
+    {"platform.host.linux_dbus_wake_during_a_call", test_host_linux_dbus_wake_during_a_call},
+    {"platform.host.linux_dbus_handshake_slow_passes", test_host_linux_dbus_handshake_slow_passes},
     {"platform.host.linux_dbus_handshake_and_queue_cap", test_host_linux_dbus_handshake_and_queue_cap},
     {"platform.host.linux_dbus_large_reply_hup", test_host_linux_dbus_large_reply_hup},
 #endif
