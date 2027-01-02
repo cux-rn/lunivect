@@ -3007,6 +3007,34 @@ static void run_custom_shaders(LnvGpuBackend backend)
     LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_STALE_HANDLE);
     LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    /* 7. Recovery must re-zero empty_clip_buf and empty_custom_ubuf so shaders with uniform_size == 0
+     * never observe uninitialized VRAM after lnv_gpu_device_recover. */
+    {
+        LnvRender2DShaderDesc sd0 = sd;
+        LnvRender2DShader sh0 = {0};
+        R2dCustomUbuf poison;
+        sd0.uniform_size = 0u;
+        LNV_REQUIRE(lnv_render2d_shader_create(f.r2d, &sd0, &sh0) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_device_simulate_loss(f.dev), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_OK);
+
+        memset(&poison, 0, sizeof(poison));
+        poison.tint[0] = 1.0f; poison.tint[3] = 1.0f;
+        poison.params[0] = 0.0f; poison.params[1] = 1.0f; poison.params[2] = 1.0f; poison.params[3] = 1.0f;
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_buffer_update(f.dev, f.r2d->empty_custom_ubuf, 0u, &poison, sizeof(poison)), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_custom(c, lnv_rect(0, 0, 32, 32), sh0, NULL, zero_tex, zero_tex);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK_EQ_INT(px[16u * R2D_PITCH + 16u * 4u + 0u], 0u);
+        lnv_render2d_shader_destroy(f.r2d, sh0);
+    }
+#endif
+
     lnv_gpu_texture_destroy(f.dev, tex0);
     r2d_fx_destroy(&f);
 }

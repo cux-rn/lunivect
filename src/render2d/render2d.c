@@ -1581,6 +1581,8 @@ static LnvResult r2d_reinit_dummies_after_recovery(LnvRender2D *r)
 {
     uint8_t zero4[4] = {0u, 0u, 0u, 0u};
     uint8_t ff1[1] = {255u};
+    uint8_t zero256[LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE];
+    uint8_t *zero_clip;
     LnvGpuTextureRegion reg;
     LnvResult res;
     memset(&reg, 0, sizeof(reg));
@@ -1593,6 +1595,15 @@ static LnvResult r2d_reinit_dummies_after_recovery(LnvRender2D *r)
     res = lnv_gpu_texture_update(r->device, r->dummy_rgba_2d, &reg, zero4, 4u);
     if (res != LNV_OK) return res;
     res = lnv_gpu_texture_update(r->device, r->dummy_r8_2d, &reg, ff1, 1u);
+    if (res != LNV_OK) return res;
+    /* Re-zero GPU-resident empty uniform buffers recreated without initial data on device recovery. */
+    zero_clip = (uint8_t *)lnv_r2d_alloc_zero_(r->alloc, LNV_R2D_CLIP_BUF_BYTES, 16u);
+    if (zero_clip == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    res = lnv_gpu_buffer_update(r->device, r->empty_clip_buf, 0u, zero_clip, LNV_R2D_CLIP_BUF_BYTES);
+    lnv_free(r->alloc, zero_clip, LNV_R2D_CLIP_BUF_BYTES, 16u);
+    if (res != LNV_OK) return res;
+    memset(zero256, 0, sizeof(zero256));
+    res = lnv_gpu_buffer_update(r->device, r->empty_custom_ubuf, 0u, zero256, sizeof(zero256));
     if (res != LNV_OK) return res;
     r->dummy_dirty = false;
     return LNV_OK;
