@@ -9,6 +9,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- An application keeps the times of its last 600 frames and no longer of 10,000, which took 860 KB in every program (KI-2316). Set `LnvAppDesc::frame_stats_capacity` for more.
+- Vulkan: an index of a draw that is not in the vertex buffer no longer can take the device away (`robustBufferAccess`, KI-015). On a phone the GPU needs 0.4 % more time on average. With Metal and OpenGL ES an application still has to check a mesh of somebody else.
 - Fixed: on Windows the modules of Media Foundation stay loaded until the program ends. `mfreadwrite.dll` was unloaded with the last decoder, while a thread of the system could still be in it (KI-1256).
 - Fixed: a program crashed, or its memory was overwritten, when a screen reader set the value of a widget of the application that says it is a list of tabs (KI-2308).
 - Fixed, iOS: a file that another program opens with this one, and an address of its own, come as `LNV_EVENT_OPEN_FILES`, also when that is what starts the program (KI-2289).
@@ -368,6 +370,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### UI widgets & DockSpace
 
+- A `Toast` as large as the window no longer keeps the pointer from everything under it: only where a toast is does it take a click (KI-2317).
+- `lnv_value_image()` makes the value of an image property, as there was for the other types. `LNV_KEY_F2` to `LNV_KEY_F12`.
 - A program has the code of TextField, TextArea, ListView, TabView, ToolBar, StatusBar, SplitView and MenuBar only if it registers them: `hello-ui` is 84 KB smaller, and so is every other program without them (KI-2278).
 - First batch of pro widgets: `TextArea`, `ComboBox`, `Toast`, `SpinBox`, read-only `RichText`, string overrides, Windows UIA rich text (#290, #292–#297); reopened and completed against RFC-0023 Revision 5: `TextArea` with a shared edit core (#335), `ComboBox`/`Toast` (#338), editable/filterable `ComboBox` (#344) — `T5-UI-05` stays `in progress` until KI-280–KI-282 are closed.
 - `TreeView`, `TableView` (background sort), `PropertyGrid` (#299, #300), completed with `RichText`/`SpinBox` and review fixes (#341).
@@ -438,6 +442,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Core
 
+- `lnv_date_time_from_unix_ns()`: the date and time of day, in the time zone of the computer, of a time such as `LnvFileInfo.modified_ns`.
+- The address of a picture (`LnvImageRequestDesc.uri`) can have 4096 bytes instead of 1024: a long file name that is not English did not fit.
+- New examples: `photo-folder`, a whole small program (a folder of pictures, with its interface in a layout file), and `embed-gles3`, Lunivect in the OpenGL context of another program.
 - On ARM the position of a playing stream could be read from an entry that the audio thread was just writing over: the barrier before that was missing (KI-2304).
 - Settings store: exporting a layer to a path other than its bound path always merges into the destination file even when `LNV_SETTINGS_SAVE_REPLACE` is set (KI-1202); non-regular files (pipes, FIFOs, devices) are opened non-blocking and rejected with `LNV_ERR_IO` without renaming or modifying them (KI-1204); streaming version probing stops at `LNV_SETTINGS_MAX_JSON_BYTES`, guards nesting depth against overflow (KI-1205), and accepts only JSON integers with optional decimals while treating exponents and malformed version tokens as unclear (KI-1213); re-entrant layer loads inside migration callbacks preserve outer migration rules across nested loads (KI-1210); `lnv_settings_set_string_array` validates the key, owner thread, and `destroy_pending` before allocating (KI-1211).
 - Filesystem helpers: `files_rename_by_steps_` rolls back using the confirmed target identity once `files_look_` succeeds (KI-1203); Windows `lnv_fs_remove_tree` reopens a concurrently replaced non-empty directory with `FILE_LIST_DIRECTORY` before failing (KI-1206); Windows `lnv_fs_write_all` replaces directory symlinks and junctions without modifying their targets while still returning `LNV_ERR_ALREADY_EXISTS` for real directories (KI-1208); Windows `lnv_fs_make_dir` normalizes `..` segments before walking parent directories (KI-1209); Windows `lnv_fs_disk_space` returns `LNV_ERR_LIMIT_EXCEEDED` without modifying output fields when `GetFinalPathNameByHandleW` exceeds the internal path buffer (KI-1212).
@@ -458,6 +465,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Quality, security & CI
 
+- Added the CMake function `lnv_add_app` (ADR-0024 §5, `docs/guides/17-shipping.md`): a program with its name, its version and one picture as the icon. It makes what each system wants: the `.ico`, the version information and the manifest for Windows, the `.app` for macOS and iOS, the `.desktop` file, the icons and the descriptions for Linux. `cmake --install` then makes a folder that runs on other computers, with the license texts of the parts that are in the program and of no others. The package has it, and the tool `iconc`, which draws the icons without a graphics card.
+- Added the examples `photo-folder` (a program around the files of a folder, made with `lnv_add_app`) and `embed-gles3`.
 - Gemini review fixes (`T5-QA-01`) across tools, Core, Platform, App, Game2D, Animation, UI, Text, Audio, Media, Layout, GPU, Render2D (#224, #227–#237, #241–#243, #247, #249–#253, #256–#261, #270–#272); known issues split into one file per entry (#246, #248).
 - Gemini review batch 3 fixes (`T5-QA-02` / `T6-QA-02`): UI memory safety (#329), Scene3D/Render3D (#330), ModelImport (#331, #339, #342), D3D12 (#332), platform and clipboard (#333), DockSpace/viewports (#336), KI-247 and error handling (#337), accessibility/UIA (#354), Layout `when`/`Repeat` re-entrancy (#355, KI-299), UIA probe message pumping (#346), quieter fallback probe logging (#360), doc follow-ups (#340).
 - CodeQL and OpenSSF Scorecard (#220); private vulnerability reporting channel (#222); G-07 fuzz round 2–3 archives, 27/27 PASS (#223, #240).

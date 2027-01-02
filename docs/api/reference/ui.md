@@ -488,6 +488,19 @@ LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
 ;
 ```
 
+#### `lnv_value_image`
+
+```c
+LNV_INLINE LnvValue lnv_value_image(LnvRender2DImage image)
+;
+```
+
+A picture, for LNV_PROP_SOURCE of an Image.
+@thread any-thread
+@ownership Borrows the image: it must live until the property has another value. `{0}`: none.
+@return The value.
+@stability stable
+
 #### `lnv_value_color_wide`
 
 ```c

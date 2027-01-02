@@ -294,6 +294,8 @@ jobs:
           # Fontconfig + DejaVu fonts for Text module system font discovery on Linux (T2-TEXT-01, ADR-0005).
           # Lua 5.4 for verifying Layout v1 positive corpus is valid Lua syntax (T3-LAY-01, RFC-0015 §9).
           sudo apt-get install -y -qq xvfb weston dbus libfontconfig-dev fonts-dejavu-core lua5.4 locales
+          # What the program of lnv_add_app is checked with (tools/checks/check_app.py).
+          sudo apt-get install -y -qq desktop-file-utils appstream shared-mime-info
           # Number parsing and printing must not follow the C locale: tests switch to one with decimal commas and
           # skip themselves where none is installed. Chinese is for the order of strings (RFC-0042).
           sudo locale-gen de_DE.UTF-8 zh_CN.UTF-8

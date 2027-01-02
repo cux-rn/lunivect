@@ -4,7 +4,7 @@
 Installs a built Lunivect tree to a fresh temporary prefix, verifies the installed layout
 (headers, CMake config, CLI tools, notices), and configures/builds/runs tests/install/ in
 both static (module targets + private lunivect-deps closure) and shared (Lunivect::Lunivect)
-modes outside the source and build trees. Also builds and runs examples/custom-widget as an application developer
+modes outside the source and build trees, and a program of lnv_add_app in both. Also builds and runs examples/custom-widget as an application developer
 would: from the files of the SDK archive, with the CMakeLists.txt that comes with it.
 
 Usage:
@@ -23,6 +23,9 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_SRC = ROOT / "tests" / "install"
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import check_app  # noqa: E402
 
 
 def run(cmd, cwd=None, env=None):
@@ -54,6 +57,7 @@ def verify_installed_files(prefix):
         prefix / "bin" / f"layoutc{exe}",
         prefix / "bin" / f"lnvl-ls{exe}",
         prefix / "bin" / f"svgc{exe}",
+        prefix / "bin" / f"iconc{exe}",
         prefix / "share" / "doc" / "lunivect" / "LICENSE",
         prefix / "share" / "doc" / "lunivect" / "TRADEMARK.md",
         prefix / "share" / "doc" / "lunivect" / "THIRD_PARTY_NOTICES.txt",
@@ -93,6 +97,19 @@ def run_consumer(mode, prefix, work_dir, cache, build_type):
     run(["cmake", "--build", str(bdir)])
     exe = bdir / ("lnv_install_smoke.exe" if os.name == "nt" else "lnv_install_smoke")
     run([exe])
+
+
+def run_app(mode, prefix, work_dir, cache, build_type):
+    """A program of lnv_add_app: built with the package, installed into a folder of its own, looked at with the tools of the system."""
+    bdir, folder = work_dir / f"app-{mode}", work_dir / f"app-{mode}-installed"
+    cmd = ["cmake", "-S", str(SMOKE_SRC / "app"), "-B", str(bdir), "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={build_type}", f"-DCMAKE_PREFIX_PATH={prefix}",
+           f"-DLNV_SMOKE_MODE={mode}"]
+    cmd += [f"-D{name}={cache[name]}" for name in ("CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER") if cache.get(name)]
+    run(cmd)
+    run(["cmake", "--build", str(bdir)])
+    run(["cmake", "--install", str(bdir), "--component", "app-smoke", "--prefix", str(folder)])
+    check_app.check_folder(folder, mode == "shared", bool(os.environ.get("CI")))
+    print(f"install smoke: the program of lnv_add_app PASS ({mode})", flush=True)
 
 
 def run_example(sdk_dir, work_dir, cache, build_type):
@@ -298,10 +315,12 @@ def main(argv=None):
 
         # Out-of-tree static consumption (verifies KI-024 + all lunivect-deps closure).
         run_consumer("static", prefix, work_dir, cache, build_type)
+        run_app("static", prefix, work_dir, cache, build_type)
 
         # Out-of-tree shared consumption (Lunivect::Lunivect).
         if has_shared:
             run_consumer("shared", prefix, work_dir, cache, build_type)
+            run_app("shared", prefix, work_dir, cache, build_type)
         else:
             print("install smoke: LNV_BUILD_SHARED=OFF in build dir; skipping shared mode")
 

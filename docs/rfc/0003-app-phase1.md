@@ -49,7 +49,7 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
    LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);
    ```
    给出系统在"应用还没有绘制到的区域"显示的颜色：第一帧之前，以及放大时某一帧晚到的边缘。`a == 0` 表示不设置，其他 alpha 当作不透明。`TRANSPARENT` 窗口不受影响。
-3. `LnvPlatformCapsEx` 尾部增加 `window_background` 与 `resize_ahead`，没有实现的后端返回 `LNV_ERR_UNSUPPORTED`（KI-301）。底色：Windows，macOS（2027-01-01 起，要有 Metal 的交换链，底色由它的层来画）。提前调用：只有 Windows。macOS 用不着：拖边框时边框会等 `fn` 返回，期间交出去的那一帧和新的边框一起出现（`CAMetalLayer.presentsWithTransaction`，只在拖动时打开）；画得慢，边框就跟着慢，不会脱开。
+3. `LnvPlatformCapsEx` 尾部增加 `window_background` 与 `resize_ahead`，没有实现的后端返回 `LNV_ERR_UNSUPPORTED`（KI-301）。底色：Windows、macOS（2027-01-01 起，要有 Metal 的交换链，底色由它的层来画）、Linux X11（2027-01-02 起，`XSetWindowBackground`，不 `XClearWindow`）、iOS、Android（2027-01-02 起，`ColorDrawable` 经 `LnvSystem.background`）；Linux Wayland 与 host 后端返回 `LNV_ERR_UNSUPPORTED`。提前调用：只有 Windows。macOS 用不着：拖边框时边框会等 `fn` 返回，期间交出去的那一帧和新的边框一起出现（`CAMetalLayer.presentsWithTransaction`，只在拖动时打开）；画得慢，边框就跟着慢，不会脱开。
 4. **App**：对有 UI 的窗口（含浮动窗口）自动使用主题的 `window.background`，主题变化后随下一帧更新；平台不支持时不调用。没有 UI 的窗口由应用自己绘制，App 不知道它的底色，因此不设置，应用可以自己调用上面的函数。
 
 没有采用的做法及其测量结果见 KI-300。
@@ -86,7 +86,7 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
 
 **设备丢失**（RFC-0001）：任何 GPU 调用返回 `LNV_ERR_DEVICE_LOST` 后，App 发出 `LNV_EVENT_GPU_DEVICE_LOST`（应用在此销毁导入的纹理），然后调用 `lnv_gpu_device_recover`：成功则发出 `LNV_EVENT_GPU_DEVICE_RESTORED`、所有窗口重绘；驱动还在重置时每 250 ms 重试；后端不能恢复（`LNV_ERR_NOT_IMPLEMENTED`/`LNV_ERR_UNSUPPORTED`，例如 Phase 1 的 Vulkan）时 `lnv_app_run`/`lnv_app_poll` 返回 `LNV_ERR_DEVICE_LOST`。
 
-**帧统计**（09 §10）：每帧一条 `LnvFrameStats`：窗口 id、帧号、等待名额结束、事件采样、录制开始与结束、提交结束、present 返回、预测呈现时间、是否实时调整尺寸。环形缓冲默认 10 000 帧，可导出 CSV。09 §10 里的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数需要 RHI 的时间戳查询与计数器，Phase 1 **不记录**（不填假值），在 feature-matrix 登记。
+**帧统计**（09 §10）：每帧一条 `LnvFrameStats`：窗口 id、帧号、等待名额结束、事件采样、录制开始与结束、提交结束、present 返回、预测呈现时间、是否实时调整尺寸。环形缓冲默认 600 帧（2027-01-02 以前是 10 000 帧，每个程序都要多拿 860 KB，KI-2316），要更多的设 `frame_stats_capacity`；可导出 CSV。09 §10 里的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数需要 RHI 的时间戳查询与计数器，Phase 1 **不记录**（不填假值），在 feature-matrix 登记。
 
 **平台范围**：App 需要能创建窗口的平台后端（Phase 1 是 SDL3：Windows、Linux，macOS 未测）。没有这样的后端时（Android，host）`lnv_app_create` 返回 `LNV_ERR_UNSUPPORTED`。
 

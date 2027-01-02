@@ -247,7 +247,7 @@ static void test_scheme_and_uri_bounds(void)
     LnvImageSchemeDesc sd = lnv_image_scheme_desc_default();
     LnvImageRequestDesc rd = lnv_image_request_desc_default();
     LnvImageReqId id = 0u;
-    char long_uri[1030];
+    char long_uri[4100];
     char sname[8];
     uint32_t i;
 
@@ -297,9 +297,12 @@ static void test_scheme_and_uri_bounds(void)
     long_uri[0] = 's';
     long_uri[1] = '1';
     long_uri[2] = ':';
-    long_uri[1025] = '\0';
+    long_uri[4097] = '\0';
     rd.uri = long_uri;
     LNV_CHECK(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_ERR_INVALID_ARGUMENT);
+    long_uri[4096] = '\0'; /* the longest: a name of 255 characters is over 2000 bytes as %XX */
+    LNV_CHECK_OK(lnv_image_provider_request(p, &rd, &id, NULL));
+    lnv_image_provider_cancel(p, id);
     rd.uri = "missing://ok";
     LNV_CHECK(lnv_image_provider_request(p, &rd, &id, NULL) == LNV_ERR_UNSUPPORTED);
     rd.uri = "s1://ok";

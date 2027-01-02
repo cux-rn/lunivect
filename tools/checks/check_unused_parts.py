@@ -119,10 +119,16 @@ FUNCTION_PARTS = {
     "ui_layout_only": {g: p for g, p in WIDGET_GROUPS.items() if g != "LNV_WIDGETS_LAYOUT"} | WAVES | CODE_OF_WIDGETS | CODE_OF_TEXT_FIELD,
     "ui_basic_only": {g: p for g, p in WIDGET_GROUPS.items() if g not in ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC")} | WAVES | CODE_OF_WIDGETS,
     "layout_binary": {"the checker of layouts": r"\b_?(?:lnvl_sema_analyze_with_|sema_parse_(?:machine|typed_value|style_block)_|lnvl_bind_compile)\b"},
+    # Outgoing drag-and-drop stays out of Linux programs that never call lnv_platform_start_drag (KI-2408).
+    "linux_drag_out": {
+        "X11 outgoing drag motion": r"\b_?lnv_x11_handle_motion_\b",
+        "X11 outgoing drag hit-test": r"\b_?lnv_x11_find_target_at_\b",
+        "Wayland outgoing drag lazy sends": r"\b_?lnv_wl_drain_lazy_sends_\b",
+    },
 }
 # What the bridges of iOS, macOS and Android share has no place in a program for Windows or Linux (RFC-0059 section 2).
 APP_PARTS = {"what a screen reader stops at": r"\b_?lnv_a11y_(?:tree_init|stops|news|reached|number)_\b"}
-ALL_PARTS = {"app": APP_PARTS, "ui_layout_only": {}, "ui_basic_only": {}, "layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
+ALL_PARTS = {"app": APP_PARTS, "linux_drag_out": {}, "ui_layout_only": {}, "ui_basic_only": {}, "layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
              "drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 

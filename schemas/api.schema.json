@@ -2829,6 +2829,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_date_time_from_unix_ns",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_date_style_default",
           "header": "lunivect/core/date.h",
           "signature": "LNV_API const LnvDateStyle *lnv_date_style_default(void);",
@@ -6342,6 +6348,66 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_SCANCODE_F2",
+          "header": "lunivect/core/event.h",
+          "value": "59u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F3",
+          "header": "lunivect/core/event.h",
+          "value": "60u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F4",
+          "header": "lunivect/core/event.h",
+          "value": "61u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F5",
+          "header": "lunivect/core/event.h",
+          "value": "62u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F6",
+          "header": "lunivect/core/event.h",
+          "value": "63u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F7",
+          "header": "lunivect/core/event.h",
+          "value": "64u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F8",
+          "header": "lunivect/core/event.h",
+          "value": "65u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F9",
+          "header": "lunivect/core/event.h",
+          "value": "66u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F10",
+          "header": "lunivect/core/event.h",
+          "value": "67u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SCANCODE_F11",
+          "header": "lunivect/core/event.h",
+          "value": "68u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_SCANCODE_F12",
           "header": "lunivect/core/event.h",
           "value": "69u",
@@ -6459,6 +6525,72 @@
           "name": "LNV_KEY_F1",
           "header": "lunivect/core/event.h",
           "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F2",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F2)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F3",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F3)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F4",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F4)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F5",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F5)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F6",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F6)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F7",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F7)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F8",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F8)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F9",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F9)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F10",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F10)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F11",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F11)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_KEY_F12",
+          "header": "lunivect/core/event.h",
+          "value": "LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F12)",
           "stability": "stable"
         },
         {

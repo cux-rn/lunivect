@@ -151,7 +151,10 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 ## 3.3 命令、快捷键与弹出层
 
 - 通过 `lnv_ui_command_create` 注册命名命令与快捷键，通过 `lnv_ui_find_command(ui, "window.close", scope, &cmd)` 按作用域链查找（`Lunivect::App` 自动注册 `window.minimize` / `window.maximize` / `window.close`）；
-- `Menu`、`Dialog`、`Tooltip` 均走统一的弹出层系统，自动从锚点（无锚点时从根节点）继承主题、字体与 RTL 方向；`LNV_POPUP_BELOW` 与 `LNV_POPUP_ABOVE` 统一对齐锚点的起始边（LTR 对齐左边，RTL 对齐右边）。
+- `Menu`、`Dialog`、`Tooltip` 均走统一的弹出层系统，自动从锚点（无锚点时从根节点）继承主题、字体与 RTL 方向；`LNV_POPUP_BELOW` 与 `LNV_POPUP_ABOVE` 统一对齐锚点的起始边（LTR 对齐左边，RTL 对齐右边）；
+- 命令有作用范围（`LnvCommandDesc.scope`）：焦点在那个节点里面时才生效。窗口自己的命令（Delete 删除选中的文件、F2 改名）把 `scope` 设成窗口内容的最外层，打开对话框以后它们就不响应了，不会隔着对话框删掉文件；
+- 短消息用 `Toast`：把它放在窗口内容的最上面一层，`width`、`height` 都是 `"fill"`，`placement` 选一个角，用 `lnv_toast_host_push` 发消息。只有消息所在的地方接鼠标，别处都到底下的控件；
+- 在布局里绑定的值，下一次 `lnv_ui_update` 才到控件。要“显示一块东西，马上把焦点放进去”时，直接改节点的 `LNV_PROP_VISIBILITY` 或 `LNV_PROP_ENABLED`，再调用 `lnv_node_focus`；只改绑定的值，这时节点还是看不见的，`lnv_node_focus` 返回 `LNV_ERR_PRECONDITION`。
 
 ## 3.4 大列表虚拟化（`ListView`）
 
@@ -162,6 +165,8 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 - 列表上面浮着半透明的工具栏或播放栏时，用 `contentInsets` 留出它们的高度：内容仍从它们后面滚过，滚到两端时第一行和最后一行不被挡住，键盘和滚动条也避开它们。`ScrollView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 同样有这个属性；
 - 希望超出视口的内容在两端平滑淡出时，设 `edgeFade`（单位 DIP，默认 0，可绑定、可动画、可写进样式和主题）：每边渐隐宽度为 `min(edgeFade, 该方向剩余可滚距离)`，滚到头或拉过头的那一边自动不淡，背景、边框、焦点框、滚动条与 `TableView` 表头保持原样；宽度全为 0 时不增加图层。`ScrollView`、`ListView`、`TreeView`、`TableView`、`TextArea`、`ScrollArea` 及其派生类都支持；
 - 详见 [`docs/api/widgets/ListView.md`](../api/widgets/ListView.md)。
+
+从头到尾的例子是 [`examples/photo-folder`](../../examples/photo-folder/photos.c)：看一个文件夹里的图片。界面写在 `photo-folder.lnvl`，缩略图在别的线程里读和缩小，按名字（中文按拼音）或日期排，改名能撤销，别的程序改了文件夹会自己更新，窗口大小和排序记得住。看本机照片时把 `LnvImageProviderDesc.max_source_bytes` 设大：默认只收 16 MiB 的文件。自己拿像素去建 `LnvRender2DImage` 时，`output_alpha` 要写 `LNV_IMAGE_ALPHA_STRAIGHT`。
 
 ## 3.5 自己画：Canvas 和自己的控件
 

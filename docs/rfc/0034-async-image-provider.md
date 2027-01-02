@@ -133,7 +133,7 @@ LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
 
 typedef struct LnvImageRequestDesc {
     uint32_t size;                        /* = sizeof(LnvImageRequestDesc) */
-    const char *uri;                      /* 必填，UTF-8，<= 1024 B，必须含 "scheme:" */
+    const char *uri;                      /* 必填，UTF-8，<= 4096 B，必须含 "scheme:" */
     uint32_t target_width;                /* 目标物理像素宽（0 = 按比例推算；均 0 = 原始尺寸；超过 max_target_dim 时按比例缩小） */
     uint32_t target_height;               /* 目标物理像素高（保持纵横比 contain/cover） */
     uint32_t fit_mode;                    /* 0 = contain (<= target), 1 = cover */
@@ -382,7 +382,7 @@ LNV_EXTERN_C_END
    - 除立即命中（`out_immediate` 返回 `READY` 或缓存 `FAILED`）外，每个 `req_id` 在 `poll_ready` 中**恰好产生一个终态结果**（`READY` / `FAILED` / `CANCELLED`），包括被取消及队列满时被淘汰的 `LOW` 请求（报 `CANCELLED`）。
    - 仅 `READY` 需要 `release`，对其他 `id` 调用 `release` 为无害空操作。
 6. **不可信输入边界**：
-   - `uri` ≤ 1024 B、合法 UTF-8、禁止控制字符；`scheme` ≤ 32 B。
+   - `uri` ≤ 4096 B（一个中文长文件名编码以后有 2300 B）、合法 UTF-8、禁止控制字符；`scheme` ≤ 32 B。
    - `fetch` 返回字节数 > `max_source_bytes` 时立即释放并返回 `LNV_ERR_LIMIT_EXCEEDED`。
    - 所有字节计算经 `lnv_mul_overflow_size` / `lnv_add_overflow_size` 保护。
    - （2026-12-25 补，`KI-2051`）`lnv_image_fetch_file` 去掉 `file://` 和一个 `/` 之后解码 `%XX`；地址相对资源根，不是本地路径。

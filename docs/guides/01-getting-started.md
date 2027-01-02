@@ -65,6 +65,8 @@ cmake -S my_app -B my_app/build -DCMAKE_PREFIX_PATH=/path/to/dist
    target_link_libraries(my_app PRIVATE Lunivect::App Lunivect::Layout)
    ```
 
+   要给程序一个名字、版本和图标，把 `add_executable` 换成 `lnv_add_app`，见[第 17 章](17-shipping.md)。
+
    **macOS**：SDK 里的库是给 macOS 12.0 和以后的系统编的。你的工程不写目标版本时，编出来的程序只能在和你一样新的系统上打开，所以在 `project()` 之前写上：
 
    ```cmake
@@ -341,7 +343,7 @@ lnv_strbuf_destroy(&path);
 LnvPlatform *platform = NULL;                   /* the one of your application */
 LnvHotkey keys[2] = {
     {1u, 'r', LNV_MOD_CTRL | LNV_MOD_ALT, "toggle-recording", "Start or stop the recording"},
-    {2u, LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1 + 8u), 0u, "marker", "Set a marker"},   /* F9 */
+    {2u, LNV_KEY_F9, 0u, "marker", "Set a marker"},
 };
 LnvEvent ev;
 uint32_t i;

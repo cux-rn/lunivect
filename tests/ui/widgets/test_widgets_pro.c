@@ -10166,6 +10166,42 @@ static void test_pro_toast_e2e_keyboard(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* A host as large as the window, over everything else: only where a toast is does it stand in the way (KI-2317). */
+static void test_pro_toast_lets_through(void)
+{
+    ProFx_ f;
+    LnvNode below = {0u}, host = {0u};
+    LnvToastDesc d = lnv_toast_desc_default();
+    int64_t ts = 9000000LL;
+    uint64_t id = 0u;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &below) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOAST, &host) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, below, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, below, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, below));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, host));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, host, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_BOTTOM_RIGHT));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_window_bounds(f.ui, host).h > 399.0f);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(300.0f, 200.0f)).id, below.id);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(500.0f, 360.0f)).id, below.id);
+
+    d.message_utf8 = "Saved";
+    d.duration_ms = 0u;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, host, &d, &id));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(300.0f, 100.0f)).id, below.id);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(500.0f, 360.0f)).id, host.id);
+    LNV_CHECK_OK(lnv_toast_host_dismiss(f.ui, host, id));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(500.0f, 360.0f)).id, below.id);
+    pro_fx_destroy_(&f);
+}
+
 static void test_pro_toast_e2e_mouse(void)
 {
     ProFx_ f;
@@ -24185,6 +24221,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_e2e_mouse", test_pro_combo_box_e2e_mouse},
     {"ui.pro.toast_e2e_keyboard", test_pro_toast_e2e_keyboard},
     {"ui.pro.toast_e2e_mouse", test_pro_toast_e2e_mouse},
+    {"ui.pro.toast_lets_through", test_pro_toast_lets_through},
     {"ui.pro.pr3_table_view_prH_and_focus", test_pro_pr3_table_view_prH_and_focus},
     {"ui.pro.pr3_tree_view_prH_and_semantics", test_pro_pr3_tree_view_prH_and_semantics},
     {"ui.pro.pr3_property_grid_prH_and_nav", test_pro_pr3_property_grid_prH_and_nav},

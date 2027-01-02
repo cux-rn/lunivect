@@ -13,7 +13,7 @@
 
 ## 10.1 做出安装包
 
-Lunivect 给安卓的是一个 AAR，里面有编好的库（`arm64-v8a` 给手机，`x86_64` 给电脑上的模拟器）、头文件，和几个 Java 类。
+Lunivect 给安卓的是一个 AAR，里面有编好的库（`arm64-v8a` 给手机，`x86_64` 给电脑上的模拟器）、头文件，和几个 Java 类。图标的各种大小可以用 `iconc` 从一张 `.svg` 画，见[第 17 章](17-shipping.md)。
 
 现在还没有发布下载，自己做一次。要 Python 3.10、CMake、Ninja，环境变量 `ANDROID_NDK_HOME` 指向上面的 NDK：
 

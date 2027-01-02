@@ -955,6 +955,74 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, VkCommandBuffer host_cb, float 
     return res != LNV_OK ? res : e;
 }
 
+/* ---- an index that is not in the vertex buffer (KI-015) --------------------------------------------- */
+
+void lnv_vk_choose_features_for_test_(const VkPhysicalDeviceFeatures *have, VkPhysicalDeviceFeatures *want);
+
+/* What the driver has and we use is asked for, and nothing that it does not have. */
+static void test_vulkan_device_features(void)
+{
+    VkPhysicalDeviceFeatures have, want;
+    memset(&have, 0, sizeof(have));
+    memset(&want, 0, sizeof(want));
+    lnv_vk_choose_features_for_test_(&have, &want);
+    LNV_CHECK(memcmp(&have, &want, sizeof(want)) == 0);
+    have.robustBufferAccess = have.independentBlend = have.geometryShader = VK_TRUE;
+    lnv_vk_choose_features_for_test_(&have, &want);
+    LNV_CHECK(want.robustBufferAccess == VK_TRUE && want.independentBlend == VK_TRUE);
+    LNV_CHECK(want.geometryShader == VK_FALSE && want.samplerAnisotropy == VK_FALSE);
+}
+
+/* The mesh of somebody else: the picture is nobody's business, but the device is there afterwards and draws as before. */
+static void test_vulkan_index_out_of_range(void)
+{
+    static const uint32_t indices[12] = {0u, 1u, 6u, 2u, 65535u, 1000000u, 0x7FFFFFFFu, 5u, 4u, 0u, 1u, 2u};
+    RenderFx f;
+    Vtx v[6];
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer vb = {0}, ib = {0};
+    LnvGpuCommandBuffer *cmd;
+    Params p;
+    unsigned char px[RT_SIZE * RT_SIZE * 4];
+    int i;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    render_quad(v, -0.5f, -0.5f, 0.5f, 0.5f);
+    bd = lnv_gpu_buffer_desc_default();
+    bd.byte_size = sizeof(v);
+    bd.usage = LNV_GPU_BUFFER_VERTEX;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, v, &vb) == LNV_OK);
+    bd.byte_size = sizeof(indices);
+    bd.usage = LNV_GPU_BUFFER_INDEX;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, indices, &ib) == LNV_OK);
+    memset(&p, 0, sizeof(p));
+    p.color[1] = p.color[3] = 1.0f;
+    for (i = 0; i < 3; ++i) {
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        cmd = render_begin_rt_pass(&f, 0.0f, 0.0f, 0.0f, 1.0f);
+        LNV_REQUIRE(cmd != NULL);
+        lnv_gpu_cmd_set_pipeline(cmd, f.color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, &p, sizeof(p));
+        if (i < 2) {
+            lnv_gpu_cmd_set_index_buffer(cmd, ib, 0u, LNV_GPU_INDEX_U32);
+            lnv_gpu_cmd_draw_indexed(cmd, 12u, 1u, 0u, i == 0 ? 0 : 0x10000000, 0u);
+        } else {
+            lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+        }
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK(render_read_rt(&f, px));
+    }
+    CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+    CHECK_PX(px, 4, 4, 0, 0, 0, 255);
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
+    lnv_gpu_buffer_destroy(f.dev, ib);
+    lnv_gpu_buffer_destroy(f.dev, vb);
+    render_fx_destroy(&f, __LINE__);
+}
+
 /* ---- the descriptor pools of a frame (KI-2407) ------------------------------------------------------ */
 
 enum { POOLS_MOST = 32 };
@@ -2073,6 +2141,8 @@ LNV_TEST_SUITE(gpu_vulkan) = {
 #endif
     {"gpu.vulkan.recover", test_vulkan_recover},
     {"gpu.vulkan.descriptor_pools_reset", test_vulkan_descriptor_pools_reset},
+    {"gpu.vulkan.device_features", test_vulkan_device_features},
+    {"gpu.vulkan.index_out_of_range", test_vulkan_index_out_of_range},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},
     {"gpu.vulkan.ki2162_swapchain_wait_no_present_wait", test_vulkan_ki2162_swapchain_wait_no_present_wait},

@@ -365,6 +365,7 @@ int main(int argc, char **argv)
     }
     if (lnv_context_create(st.enabled ? &cd : NULL, &ctx) != LNV_OK) return 1;
     ad.app_name = "Lunivect hello-quad";
+    if (stats != NULL) ad.frame_stats_capacity = 10000u; /* the file is to have more than the last ten seconds */
     ad.gpu = &gd;
     ad.callbacks.user = &hq;
     ad.callbacks.event = hq_event;

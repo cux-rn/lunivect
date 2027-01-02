@@ -565,9 +565,13 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     shaderc_py = root / "tools" / "shaderc" / "shaderc.py"
     if shaderc_py.is_file():
         idents.update(re.findall(r"#define\s+(LNV_SHADERC_[A-Z0-9_]+)\b", shaderc_py.read_text(encoding="utf-8", errors="replace")))
-    svg_cmake = root / "cmake" / "LunivectSvg.cmake"        # installed: its function is for applications, too
-    if svg_cmake.is_file():
-        idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", svg_cmake.read_text(encoding="utf-8", errors="replace"), re.M))
+    for name in ("LunivectSvg.cmake", "LunivectApp.cmake"):  # installed: their functions are for applications, too
+        p = root / "cmake" / name
+        if p.is_file():
+            idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", p.read_text(encoding="utf-8", errors="replace"), re.M))
+    app_info = root / "cmake" / "app" / "lnv_app_info.h.in"  # the header that lnv_add_app makes for a program
+    if app_info.is_file():
+        idents.update(["lnv_app_info", *re.findall(r"^#define\s+(LNV_APP_INFO_[A-Z]+) ", app_info.read_text(encoding="utf-8", errors="replace"), re.M)])
     # An Android application names these in its manifest and its CMakeLists.txt.
     for p in (root / "src" / "platform" / "android" / "java").rglob("*.java"):
         idents.update(re.findall(r"^public (?:final )?class (Lnv\w+)", p.read_text(encoding="utf-8", errors="replace"), re.M))

@@ -169,6 +169,17 @@ LNV_API LnvResult lnv_date_time_to_iso(LnvDateTime value, LnvDateParts parts, ch
 LNV_API LnvResult lnv_date_time_now(LnvDateTime *out_now);
 
 /**
+ * A moment in time as the clock of this computer showed it, in its time zone, or will show it: for LnvFileInfo::modified_ns and the
+ * time stamps of other programs. In summer time if that applied on that day, whatever applies today. What is left of a second is cut off.
+ * @param unix_ns Nanoseconds since 1970-01-01 00:00 UTC; before that, below 0.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`out_value` is NULL), LNV_ERR_IO (the system does not say).
+ * @ownership Writes to caller-provided `out_value`, only on LNV_OK.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
+
+/**
  * How a language writes dates. All strings are UTF-8 and never NULL.
  * The patterns are made of: yyyy (year, four digits), M MM (month), MMMM (its name), d dd (day), dddd (name of the day of
  * the week), H HH (hour 0..23), h hh (hour 1..12), mm (minute), ss (second), tt (am or pm). Two letters always write two

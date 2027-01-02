@@ -280,6 +280,24 @@ jobs:
             sips -s format png "shots/$scheme.bmp" --out "shots/$scheme.png" >/dev/null && rm "shots/$scheme.bmp"
           done
           exit "$result"
+      # The same program as in tools/checks/check_install_smoke.py, for a device and for the simulator that runs already.
+      - name: A program of lnv_add_app
+        run: |
+          set -o pipefail
+          cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_APPS=OFF \
+            -DLNV_BUILD_BENCHMARKS=OFF 2>&1 | tee -a app.log | tail -n 3
+          cmake --build build/host --target iconc 2>&1 | tee -a app.log | tail -n 3
+          for kind in device sim-arm64; do
+            sdk="$PWD/build/ios-package-$kind/sdk"
+            sysroot=iphoneos; launch=()
+            if [ "$kind" != device ]; then sysroot=iphonesimulator; launch=(--launch); fi
+            cmake -S tests/install/app -B "build/app-$kind" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sysroot" \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DLunivect_DIR="$(dirname "$(find "$sdk" -name LunivectConfig.cmake)")" \
+              -DLNV_ICONC="$PWD/build/host/tools/iconc/iconc" 2>&1 | tee -a app.log
+            cmake --build "build/app-$kind" 2>&1 | tee -a app.log
+            cmake --install "build/app-$kind" --component app-smoke --prefix "build/app-$kind-installed" 2>&1 | tee -a app.log
+            python3 tools/checks/check_app.py --folder "build/app-$kind-installed" --ios "${launch[@]}" 2>&1 | tee -a app.log
+          done
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -297,6 +315,7 @@ jobs:
           path: |
             shots/
             package.log
+            app.log
             xcodebuild.log
           retention-days: 14
           if-no-files-found: ignore

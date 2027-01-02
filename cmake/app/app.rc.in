@@ -1,0 +1,29 @@
+/* Made by lnv_add_app. Do not edit: change what CMakeLists.txt says. */
+1 ICON "app.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION @numbers@
+PRODUCTVERSION @numbers@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "000004b0"
+        BEGIN
+@company@            VALUE "FileDescription", L"@NAME@"
+            VALUE "FileVersion", L"@VERSION@"
+            VALUE "InternalName", L"@target@"
+@legal@            VALUE "OriginalFilename", L"@target@.exe"
+            VALUE "ProductName", L"@NAME@"
+            VALUE "ProductVersion", L"@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0, 1200
+    END
+END

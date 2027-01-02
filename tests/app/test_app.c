@@ -512,6 +512,42 @@ static void test_app_create_fails_with_name(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* What an app takes for the statistics of its frames: ten seconds at 60 Hz, and as much as is asked for. It was 860 KB in
+ * every program, which looked like a leak until ten thousand frames had been drawn (KI-2316). */
+static void test_app_stats_memory(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvAllocStats before, after;
+    LnvApp *app = NULL;
+    const size_t a_frame = sizeof(LnvFrameStats) + sizeof(uint64_t);
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+#if defined(_WIN32)
+    gd.backend = LNV_GPU_BACKEND_METAL;
+#else
+    gd.backend = LNV_GPU_BACKEND_D3D11;
+#endif
+    d.callbacks.frame = null_frame;
+    d.gpu = &gd; /* not there: the app gets as far as its own memory, and gives it back */
+    lnv_tracking_allocator_stats(&tr, &before);
+    LNV_CHECK(lnv_app_create(ctx, &d, &app) != LNV_OK && app == NULL);
+    lnv_tracking_allocator_stats(&tr, &after);
+    printf("  the most at once: %.1f KB\n", (double)(after.peak_bytes - before.live_bytes) / 1024.0);
+    LNV_CHECK(after.peak_bytes >= before.live_bytes + 600u * a_frame);
+    LNV_CHECK(after.peak_bytes < before.live_bytes + 600u * a_frame + 65536u);
+    d.frame_stats_capacity = 10000u;
+    LNV_CHECK(lnv_app_create(ctx, &d, &app) != LNV_OK && app == NULL);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK(after.peak_bytes >= before.live_bytes + 10000u * a_frame);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 /* ==== conformance.app ============================================================================ */
 
 static void test_modes_requests_animation(void)
@@ -795,7 +831,7 @@ static void test_frame_stats(void)
     }
     LNV_CHECK_EQ_U64(st[n - 1].frame_number, s.frames);   /* ends with the newest */
     LNV_CHECK_OK(lnv_app_write_frame_stats_csv(f.app, csv));
-    LNV_CHECK_EQ_INT(count_lines(csv), (int)s.frames + 1);   /* header + every frame (capacity 10000) */
+    LNV_CHECK_EQ_INT(count_lines(csv), (int)s.frames + 1);   /* header + every frame: fewer than are kept */
     {
         FILE *fp = fopen(csv, "rb");
         char line[512];
@@ -1764,6 +1800,13 @@ static void test_window_background(void)
     LNV_CHECK_OK(lnv_platform_caps_ex(lnv_app_platform(f.app), &cx));
 #if defined(_WIN32)
     LNV_CHECK(cx.window_background);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        LnvPlatformCaps pc;
+        lnv_platform_caps(lnv_app_platform(f.app), &pc);
+        if (strcmp(pc.video_driver, "x11") == 0) LNV_CHECK(cx.window_background);
+        else LNV_CHECK(!cx.window_background);
+    }
 #endif
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light) == LNV_OK);
@@ -7443,6 +7486,7 @@ LNV_TEST_SUITE(app) = {
     {"app.args.drag_start_cancels_button_press", test_drag_start_cancels_button_press},
     {"app.oom.create_theme", test_app_create_oom_theme},
     {"app.oom.create_with_name", test_app_create_fails_with_name},
+    {"app.oom.stats_memory", test_app_stats_memory},
     {"app.oom.acquire_backoff", test_app_acquire_backoff},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},

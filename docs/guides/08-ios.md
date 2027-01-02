@@ -85,6 +85,8 @@ static int run(int argc, char **argv)     /* main calls it */
 
 ## 8.5 编译和打包
 
+用 CMake 建工程的，名字、版本、图标和 `Info.plist` 可以交给 `lnv_add_app`，见[第 17 章](17-shipping.md)。下面是不用它的做法。
+
 在 Mac 上（Xcode 16 或更新）：
 
 ```sh

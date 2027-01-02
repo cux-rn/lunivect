@@ -206,12 +206,41 @@ LnvResult lnv_and_window_request_headroom(LnvPlatform *p, LnvPlatformWindow *w, 
                         wanted ? JNI_TRUE : JNI_FALSE);
 }
 
+static void *lnv_ands_jni_get_static_(void *env, void *cls, const char *name, const char *sig)
+{
+    JNIEnv *e = (JNIEnv *)env;
+    jmethodID m = LNV_JNI_(e)->GetStaticMethodID(e, (jclass)cls, name, sig);
+    return lnv_android_threw_(e) ? NULL : (void *)m;
+}
+
+static void lnv_ands_jni_call_bg_(void *env, void *cls, void *mid, void *activity, int32_t argb, bool dark)
+{
+    JNIEnv *e = (JNIEnv *)env;
+    LNV_JNI_(e)->CallStaticVoidMethod(e, (jclass)cls, (jmethodID)mid, (jobject)activity,
+                                      (jint)argb, dark ? JNI_TRUE : JNI_FALSE);
+}
+
+static bool lnv_ands_jni_threw_(void *env)
+{
+    return lnv_android_threw_((JNIEnv *)env);
+}
+
 LnvResult lnv_and_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
 {
-    const uint32_t argb = 0xFF000000u | (uint32_t)color.r << 16 | (uint32_t)color.g << 8 | color.b;
+    LnvAndJava_ j;
+    LnvMobileBgJni_ jni;
+    LnvResult r;
     LNV_UNUSED(w);
-    return lnv_ands_do_(p, "lnv_platform_window_set_background", "background", "(Landroid/app/Activity;IZ)V", lnv_and_activity_(p, NULL),
-                        (jint)argb, lnv_mobile_dark_(color) ? JNI_TRUE : JNI_FALSE);
+    if (!lnv_and_java_(p, &j)) return lnv_ands_no_java_(p, "lnv_platform_window_set_background");
+    jni.env = j.env;
+    jni.system_class = j.system;
+    jni.activity = j.activity;
+    jni.get_static_method = lnv_ands_jni_get_static_;
+    jni.call_static_void_i_b = lnv_ands_jni_call_bg_;
+    jni.threw = lnv_ands_jni_threw_;
+    r = lnv_mobile_android_set_bg_(p, &jni, color);
+    lnv_and_java_end_(&j);
+    return r;
 }
 
 LnvResult lnv_and_open_url(LnvPlatform *p, const char *url)

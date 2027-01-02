@@ -1,0 +1,58 @@
+--! lnvl 1
+-- The window of photo-folder: a bar, the pictures of the folder as tiles, and over them one picture when it is opened.
+-- `bind "ui.…"` is what photos.c writes into its store, `cmd "…"` are its commands: they have a shortcut, and a button whose command
+-- is off is off as well.
+{ Stack; width = "fill"; height = "fill"; background = theme "window.background";
+
+    { Column; id = "browser"; width = "fill"; height = "fill";
+        { Row; width = "fill"; padding = { 16, 12 }; gap = 8; crossAlign = "center";
+            { Button; id = "open"; text = "打开文件夹…"; variant = "primary"; command = cmd "photos.open"; };
+            { Button; text = "撤销"; command = cmd "photos.undo"; };
+            { Button; text = "重做"; command = cmd "photos.redo"; };
+            { Button; text = "改名…"; command = cmd "photos.rename"; };
+            { Button; text = "删到回收站"; command = cmd "photos.trash"; };
+            { Row; width = "fill"; }; -- what is left between the two sides
+            { CheckBox; id = "byDate"; text = "新的在前"; checked = bind "ui.byDate"; onChange = "onByDate"; };
+            { CheckBox; id = "hotkey"; text = "全局热键 Ctrl+Shift+F9"; checked = bind "ui.hotkey"; onChange = "onHotkey";
+              toolTip = "在别的程序里按它，这个窗口就到最前面来"; };
+        };
+        { Row; width = "fill"; padding = { 16, 0, 16, 8 }; gap = 12;
+            { Text; id = "folder"; text = bind "ui.folder"; width = "fill"; textOverflow = "ellipsisMiddle"; foreground = theme "color.textMuted"; };
+            { Text; id = "count"; text = bind "ui.count"; foreground = theme "color.textMuted"; fontFeatures = "tnum"; };
+        };
+        { Stack; width = "fill"; height = "fill";
+            { ListView; id = "photos"; width = "fill"; height = "fill"; selectionMode = "single"; minTileExtent = 168; tileAspect = 1; itemExtent = 40;
+              gap = 12; crossGap = 12; contentInsets = { 16, 4, 16, 16 }; onItemActivate = "onOpenPhoto"; onSelectionChange = "onSelect";
+              accessibleName = "图片"; };
+            { Text; text = bind "ui.empty"; visibility = bind "if(ui.empty == '', 'collapsed', 'visible')"; hAlign = "center"; vAlign = "center";
+              foreground = theme "color.textMuted"; hitTestVisible = false; };
+        };
+    };
+
+    { Panel; id = "viewer"; focusable = true; accessibleName = bind "view.name"; width = "fill"; height = "fill"; background = "#101014F2"; visibility = "collapsed";
+    { Column; width = "fill"; height = "fill"; padding = 16; gap = 12;
+        { Image; id = "picture"; width = "fill"; height = "fill"; fit = "contain"; accessibleName = bind "view.name"; };
+        { Row; width = "fill"; gap = 8; crossAlign = "center";
+            { Column; width = "fill"; gap = 2;
+                { Text; id = "viewName"; text = bind "view.name"; foreground = "#FFFFFF"; fontWeight = 600; width = "fill"; textOverflow = "ellipsisMiddle"; };
+                { Text; id = "viewInfo"; text = bind "view.info"; foreground = "#FFFFFFB0"; fontFeatures = "tnum"; };
+            };
+            { Button; id = "heart"; text = bind "if(view.heart, '♥ 喜欢', '♡ 喜欢')"; onClick = "onHeart"; };
+            { Button; id = "previous"; text = "上一张"; command = cmd "view.previous"; };
+            { Button; id = "next"; text = "下一张"; command = cmd "view.next"; };
+            { Button; id = "close"; text = "关闭"; command = cmd "view.close"; };
+        };
+    };
+    };
+
+    -- The question for a new name. photos.c takes it out of the window and opens it with lnv_dialog_open.
+    { Dialog; id = "renameDialog"; title = "改名"; width = 420;
+        { Column; width = "fill"; padding = 16; gap = 14;
+            { TextField; id = "newName"; width = "fill"; accessibleName = "新名字"; autocorrect = false; onSubmit = "onRenameDone"; };
+            { Text; id = "renameError"; text = bind "rename.error"; visibility = bind "if(rename.error == '', 'collapsed', 'visible')"; foreground = theme "color.danger"; };
+            { Button; id = "renameOk"; text = "改名"; variant = "primary"; hAlign = "end"; onClick = "onRenameDone"; };
+        };
+    };
+
+    { Toast; id = "toasts"; width = "fill"; height = "fill"; placement = "bottomRight"; };
+}

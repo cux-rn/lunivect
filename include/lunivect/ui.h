@@ -366,6 +366,20 @@ LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
     return out;
 }
 /**
+ * A picture, for LNV_PROP_SOURCE of an Image.
+ * @thread any-thread
+ * @ownership Borrows the image: it must live until the property has another value. `{0}`: none.
+ * @return The value.
+ * @stability stable
+ */
+LNV_INLINE LnvValue lnv_value_image(LnvRender2DImage image)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_IMAGE;
+    out.u.image = image;
+    return out;
+}
+/**
  * A color of any gamut and brightness, for a property or a theme token of the type COLOR or BRUSH, for example
  * lnv_value_color_wide(lnv_color_p3(1.0f, 0.3f, 0.1f, 1.0f)). What a node itself draws - its `background` and border, the text of a
  * Text - has this color in a window with LnvWindowDesc::color on a display that can show it. Everywhere else, and in what the
