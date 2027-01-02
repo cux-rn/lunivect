@@ -907,9 +907,10 @@ static LnvResult lnv_d3d_upload_twin_(LnvD3D11_ *d, LnvD3DBuffer_ *b, bool const
         return LNV_OK;
     }
     if (*valid < b->flushed_end) {
-        /* Constant buffers update in 16-byte units; the extra bytes come from the same CPU copy. */
-        uint64_t lo = *valid & ~(uint64_t)15u;
-        uint64_t hi = (b->flushed_end + 15u) & ~(uint64_t)15u;
+        /* Constant buffers update in 16-byte units; VB/IB twins update exact flushed byte ranges
+         * so NO_OVERWRITE never overlaps an earlier sub-16B-aligned draw in the same frame. */
+        uint64_t lo = constant ? (*valid & ~(uint64_t)15u) : *valid;
+        uint64_t hi = constant ? ((b->flushed_end + 15u) & ~(uint64_t)15u) : b->flushed_end;
         D3D11_BOX box;
         if (hi > b->size) hi = b->size;
         box.left = (UINT)lo;

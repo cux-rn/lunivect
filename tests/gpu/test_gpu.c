@@ -4700,6 +4700,71 @@ static void test_recovery_clears_needs_resize(void)
     fx_destroy(&f);
 }
 
+/* H1: Destroying a swapchain while an open render pass uses its image as MSAA resolve_texture
+ * must invalidate the command buffer via pass_resolve_textures even if img->native is 0. */
+static void test_swapchain_resolve_destroy_invalidates_cmd(void)
+{
+    Fx f;
+    LnvGpuSwapchainDesc sd = color_space_desc();
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture msaa = {0}, back = {0};
+    LnvGpuTextureDesc td;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTextureRec_ *img_rec;
+
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    tb_init(&f.tb, false);
+    f.tb.caps.max_msaa_samples = 4u;
+    LNV_REQUIRE(lnv_gpu_device_create_custom(f.ctx, &dd, &f.tb.iface, &f.tb, &f.dev) == LNV_OK);
+    sd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    sd.width = 64u;
+    sd.height = 64u;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = sd.format;
+    td.width = sd.width;
+    td.height = sd.height;
+    td.mip_levels = 1u;
+    td.array_layers = 1u;
+    td.sample_count = 4u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &msaa) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = msaa;
+    att.resolve_texture = back;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_DONT_CARE;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+
+    /* Simulate zero native handle so only the pass_resolve_textures[] handle check can match. */
+    img_rec = (LnvGpuTextureRec_ *)lnv_handle_table_get(&f.dev->textures, sc->image.id);
+    LNV_REQUIRE(img_rec != NULL);
+    img_rec->native = 0;
+
+    lnv_gpu_swapchain_destroy(sc);
+    LNV_CHECK_EQ_INT(cmd->error, LNV_ERR_STALE_HANDLE);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    lnv_gpu_texture_destroy(f.dev, msaa);
+    fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -4734,5 +4799,6 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.unseen", test_unseen},
     {"gpu.frames.unseen_queue", test_unseen_queue},
     {"gpu.frames.recovery_clears_needs_resize", test_recovery_clears_needs_resize},
+    {"gpu.frames.swapchain_resolve_destroy_invalidates_cmd", test_swapchain_resolve_destroy_invalidates_cmd},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

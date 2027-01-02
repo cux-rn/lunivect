@@ -1674,6 +1674,106 @@ static void test_d3d11_transparent_swapchain(void)
     printf("  executed (T5-OPUS-A): gpu.d3d11.transparent_swapchain (DComp PREMULTIPLIED + opacity + 12x resize)\n");
 }
 
+/* H6: Two sub-16-byte-aligned index slices allocated from the same upload chunk across two submits
+ * in one frame must render accurately without overlapping NO_OVERWRITE updates. */
+static void test_d3d11_upload_twin_sub_16b_multi_submit(void)
+{
+    RenderFx f;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    LnvGpuBuffer cb_red = {0}, cb_green = {0};
+    LnvGpuBufferDesc bd;
+    LnvGpuTransient vt, i1, i2;
+    LnvGpuCommandBuffer *cmd1 = NULL, *cmd2 = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuBindGroupEntry bge;
+    LnvGpuBindGroupDesc bg;
+    Params p;
+    uint16_t *idx1, *idx2;
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(Params);
+    bd.usage = LNV_GPU_BUFFER_UNIFORM;
+    bd.memory = LNV_GPU_MEMORY_GPU;
+    memset(&p, 0, sizeof(p));
+    p.color[0] = 1.0f; p.color[3] = 1.0f;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, &p, &cb_red) == LNV_OK);
+    memset(&p, 0, sizeof(p));
+    p.color[1] = 1.0f; p.color[3] = 1.0f;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, &p, &cb_green) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+
+    /* Allocate 8 vertices (left quad + right quad share the vertex buffer). */
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 8u * sizeof(Vtx), 16u, &vt) == LNV_OK);
+    {
+        Vtx *v = (Vtx *)vt.data;
+        memset(v, 0, 8u * sizeof(Vtx));
+        v[0].x = -1.0f; v[0].y = -1.0f;
+        v[1].x =  0.0f; v[1].y = -1.0f;
+        v[2].x =  0.0f; v[2].y =  1.0f;
+        v[3].x = -1.0f; v[3].y =  1.0f;
+        v[4].x =  0.0f; v[4].y = -1.0f;
+        v[5].x =  1.0f; v[5].y = -1.0f;
+        v[6].x =  1.0f; v[6].y =  1.0f;
+        v[7].x =  0.0f; v[7].y =  1.0f;
+    }
+
+    /* Submit 1: 12-byte (non-16B-aligned) index slice for left red quad. */
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(uint16_t), 4u, &i1) == LNV_OK);
+    idx1 = (uint16_t *)i1.data;
+    idx1[0] = 0u; idx1[1] = 1u; idx1[2] = 2u; idx1[3] = 0u; idx1[4] = 2u; idx1[5] = 3u;
+
+    cmd1 = render_begin_rt_pass(&f, 0.0f, 0.0f, 0.0f, 1.0f);
+    LNV_REQUIRE(cmd1 != NULL);
+    lnv_gpu_cmd_set_pipeline(cmd1, f.color);
+    lnv_gpu_cmd_set_vertex_buffer(cmd1, 0u, vt.buffer, vt.offset);
+    lnv_gpu_cmd_set_index_buffer(cmd1, i1.buffer, i1.offset, LNV_GPU_INDEX_U16);
+    memset(&bge, 0, sizeof(bge));
+    bge.binding = 0u; bge.buffer = cb_red; bge.range = sizeof(Params);
+    bg.entries = &bge; bg.entry_count = 1u;
+    lnv_gpu_cmd_set_bind_group(cmd1, 0u, &bg);
+    lnv_gpu_cmd_draw_indexed(cmd1, 6u, 1u, 0u, 0, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd1);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd1));
+
+    /* Submit 2 in same frame: second 12-byte slice immediately following i1 (non-16B offset). */
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(uint16_t), 4u, &i2) == LNV_OK);
+    LNV_CHECK(i2.buffer.id == i1.buffer.id && (i2.offset & 15u) != 0u);
+    idx2 = (uint16_t *)i2.data;
+    idx2[0] = 4u; idx2[1] = 5u; idx2[2] = 6u; idx2[3] = 4u; idx2[4] = 6u; idx2[5] = 7u;
+
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd2) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = f.rt;
+    att.load = LNV_GPU_LOAD_LOAD;
+    att.store = LNV_GPU_STORE_STORE;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd2, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd2, f.color);
+    lnv_gpu_cmd_set_vertex_buffer(cmd2, 0u, vt.buffer, vt.offset);
+    lnv_gpu_cmd_set_index_buffer(cmd2, i2.buffer, i2.offset, LNV_GPU_INDEX_U16);
+    bge.buffer = cb_green;
+    lnv_gpu_cmd_set_bind_group(cmd2, 0u, &bg);
+    lnv_gpu_cmd_draw_indexed(cmd2, 6u, 1u, 0u, 0, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd2);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd2));
+
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 10, 32, 255, 0, 0, 255);
+    CHECK_PX(px, 50, 32, 0, 255, 0, 255);
+
+    lnv_gpu_buffer_destroy(f.dev, cb_green);
+    lnv_gpu_buffer_destroy(f.dev, cb_red);
+    render_fx_destroy(&f, __LINE__);
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
@@ -1688,5 +1788,6 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.present_modes", test_d3d11_present_modes},
     {"gpu.d3d11.qa_audit_regressions", test_d3d11_qa_audit_regressions},
     {"gpu.d3d11.transparent_swapchain", test_d3d11_transparent_swapchain},
+    {"gpu.d3d11.upload_twin_sub_16b_multi_submit", test_d3d11_upload_twin_sub_16b_multi_submit},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);

@@ -188,7 +188,7 @@ static bool lnv_gpu_cmd_refs_swapchain_img_(const LnvGpuCommandBuffer *cmd, uint
     uint32_t k;
     size_t i;
     for (k = 0; k < cmd->pass_count; ++k) {
-        if (cmd->pass_textures[k] == tex_id) return true;
+        if (cmd->pass_textures[k] == tex_id || cmd->pass_resolve_textures[k] == tex_id) return true;
     }
     if (img_native == 0) return false;
     for (i = 0; i < cmd->cmds.count; ++i) {
@@ -535,15 +535,32 @@ static int lnv_gpu_x11_trap_(void *dpy, void *ev)
     return 0;
 }
 
+static LnvOnce g_lnv_gpu_x11_once_ = LNV_ONCE_INIT;
+static LnvGpuXOpenFn_ g_lnv_gpu_x11_open_ = NULL;
+static LnvGpuXCloseFn_ g_lnv_gpu_x11_close_ = NULL;
+static LnvGpuXAttrsFn_ g_lnv_gpu_x11_attrs_ = NULL;
+static LnvGpuXVisIdFn_ g_lnv_gpu_x11_vid_ = NULL;
+static LnvGpuXSyncFn_ g_lnv_gpu_x11_sync_ = NULL;
+static LnvGpuXSetErrFn_ g_lnv_gpu_x11_set_err_ = NULL;
+
+static void lnv_gpu_x11_probe_(void *user)
+{
+    void *lib;
+    LNV_UNUSED(user);
+    lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (lib != NULL) {
+        void *s;
+        s = dlsym(lib, "XOpenDisplay"); memcpy(&g_lnv_gpu_x11_open_, &s, sizeof(s));
+        s = dlsym(lib, "XCloseDisplay"); memcpy(&g_lnv_gpu_x11_close_, &s, sizeof(s));
+        s = dlsym(lib, "XGetWindowAttributes"); memcpy(&g_lnv_gpu_x11_attrs_, &s, sizeof(s));
+        s = dlsym(lib, "XVisualIDFromVisual"); memcpy(&g_lnv_gpu_x11_vid_, &s, sizeof(s));
+        s = dlsym(lib, "XSync"); memcpy(&g_lnv_gpu_x11_sync_, &s, sizeof(s));
+        s = dlsym(lib, "XSetErrorHandler"); memcpy(&g_lnv_gpu_x11_set_err_, &s, sizeof(s));
+    }
+}
+
 bool lnv_gpu_x11_window_visual_depth32_(void *dpy, uint64_t win_id, unsigned long *out_visual_id)
 {
-    static bool probed = false;
-    static LnvGpuXOpenFn_ p_open = NULL;
-    static LnvGpuXCloseFn_ p_close = NULL;
-    static LnvGpuXAttrsFn_ p_attrs = NULL;
-    static LnvGpuXVisIdFn_ p_vid = NULL;
-    static LnvGpuXSyncFn_ p_sync = NULL;
-    static LnvGpuXSetErrFn_ p_set_err = NULL;
     void *use_dpy = dpy;
     bool own_dpy = false;
     LnvGpuXWinAttr_ wa;
@@ -553,48 +570,36 @@ bool lnv_gpu_x11_window_visual_depth32_(void *dpy, uint64_t win_id, unsigned lon
 
     if (out_visual_id != NULL) *out_visual_id = 0ul;
     if (win_id == 0u) return false;
-    if (!probed) {
-        void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-        probed = true;
-        if (lib != NULL) {
-            void *s;
-            s = dlsym(lib, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
-            s = dlsym(lib, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
-            s = dlsym(lib, "XGetWindowAttributes"); memcpy(&p_attrs, &s, sizeof(s));
-            s = dlsym(lib, "XVisualIDFromVisual"); memcpy(&p_vid, &s, sizeof(s));
-            s = dlsym(lib, "XSync"); memcpy(&p_sync, &s, sizeof(s));
-            s = dlsym(lib, "XSetErrorHandler"); memcpy(&p_set_err, &s, sizeof(s));
-        }
-    }
-    if (p_attrs == NULL || p_sync == NULL || p_set_err == NULL) return false;
-    if (out_visual_id != NULL && p_vid == NULL) return false;
+    lnv_once(&g_lnv_gpu_x11_once_, lnv_gpu_x11_probe_, NULL);
+    if (g_lnv_gpu_x11_attrs_ == NULL || g_lnv_gpu_x11_sync_ == NULL || g_lnv_gpu_x11_set_err_ == NULL) return false;
+    if (out_visual_id != NULL && g_lnv_gpu_x11_vid_ == NULL) return false;
     if (use_dpy == NULL) {
-        if (p_open == NULL || p_close == NULL) return false;
-        use_dpy = p_open(NULL);
+        if (g_lnv_gpu_x11_open_ == NULL || g_lnv_gpu_x11_close_ == NULL) return false;
+        use_dpy = g_lnv_gpu_x11_open_(NULL);
         if (use_dpy == NULL) return false;
         own_dpy = true;
     }
 
-    (void)p_sync(use_dpy, 0);
+    (void)g_lnv_gpu_x11_sync_(use_dpy, 0);
     lnv_atomic_store_u32(&g_lnv_gpu_x11_trap_err_, 0u, LNV_ORDER_RELAXED);
-    before = p_set_err(lnv_gpu_x11_trap_);
+    before = g_lnv_gpu_x11_set_err_(lnv_gpu_x11_trap_);
     if (before != lnv_gpu_x11_trap_) lnv_gpu_x11_store_prev_(before);
     lnv_atomic_store_ptr(&g_lnv_gpu_x11_trap_dpy_, use_dpy, LNV_ORDER_RELEASE);
 
     memset(&wa, 0, sizeof(wa));
-    rc = p_attrs(use_dpy, (unsigned long)win_id, &wa);
-    (void)p_sync(use_dpy, 0);
+    rc = g_lnv_gpu_x11_attrs_(use_dpy, (unsigned long)win_id, &wa);
+    (void)g_lnv_gpu_x11_sync_(use_dpy, 0);
 
     prev_saved = lnv_gpu_x11_load_prev_();
     lnv_atomic_store_ptr(&g_lnv_gpu_x11_trap_dpy_, NULL, LNV_ORDER_RELEASE);
-    (void)p_set_err(prev_saved != NULL ? prev_saved : before);
+    (void)g_lnv_gpu_x11_set_err_(prev_saved != NULL ? prev_saved : before);
 
     if (lnv_atomic_load_u32(&g_lnv_gpu_x11_trap_err_, LNV_ORDER_ACQUIRE) == 0u &&
         rc != 0 && wa.depth == 32 && wa.visual != NULL) {
-        if (out_visual_id != NULL) *out_visual_id = p_vid(wa.visual);
+        if (out_visual_id != NULL) *out_visual_id = g_lnv_gpu_x11_vid_(wa.visual);
         ok = true;
     }
-    if (own_dpy) (void)p_close(use_dpy);
+    if (own_dpy) (void)g_lnv_gpu_x11_close_(use_dpy);
     return ok;
 }
 #endif

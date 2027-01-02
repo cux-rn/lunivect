@@ -2618,6 +2618,7 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
     d->pipeline = NULL;
     d->compute_pipeline = NULL;
     lnv_vk_emit_inits_(d);
+    if (d->exec_error != LNV_OK) r = d->exec_error;
     {
         bool in_pass = false;
         while (i < count && r == LNV_OK) {
