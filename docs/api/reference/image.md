@@ -170,8 +170,8 @@ sizes before deciding to decode. Works for PNG, JPEG, GIF and WebP without passi
 #### `lnv_image_decode`
 
 ```c
-LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
-                                   LnvImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                                                  LnvImage *out_image);
 ```
 
 Decode an image file held in memory into RGBA8. PNG and JPEG work out of the box; pass
@@ -327,8 +327,8 @@ LNV_INLINE LnvWideImage lnv_wide_image_init(void)
 #### `lnv_image_decode_wide`
 
 ```c
-LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
-                                        LnvWideImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                                                       LnvWideImage *out_image);
 ```
 
 As lnv_image_decode with lnv_image_color_wide(), whatever `desc->color` says.
@@ -411,9 +411,9 @@ One frame of it, put together with the ones before. @stability experimental
 #### `lnv_image_animation_create`
 
 ```c
-LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size,
-                                             const LnvImageAnimationDesc *desc,
-                                             LnvImageAnimation **out_animation);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size,
+                                                            const LnvImageAnimationDesc *desc,
+                                                            LnvImageAnimation **out_animation);
 ```
 
 Open an image in memory for frame-by-frame composited decoding (APNG, GIF, animated WebP, or a
@@ -745,9 +745,9 @@ LNV_INLINE LnvImageProviderStats lnv_image_provider_stats_init(void)
 #### `lnv_image_provider_create`
 
 ```c
-LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx,
-                                            const LnvImageProviderDesc *desc,
-                                            LnvImageProvider **out);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx,
+                                                           const LnvImageProviderDesc *desc,
+                                                           LnvImageProvider **out);
 ```
 
 Create an asynchronous image provider bound to `ctx`. Does not spawn threads on create.
@@ -910,20 +910,20 @@ Snapshot cache, queue, decode, and memory statistics.
 #### `lnv_image_fetch_file`
 
 ```c
-LNV_API LnvResult lnv_image_fetch_file(void *user,
-                                       const char *uri,
-                                       const LnvAtomicU32 *cancel_flag,
-                                       size_t max_source_bytes,
-                                       const LnvAllocator *allocator,
-                                       uint8_t **out_bytes,
-                                       size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_fetch_file(void *user,
+                                                      const char *uri,
+                                                      const LnvAtomicU32 *cancel_flag,
+                                                      size_t max_source_bytes,
+                                                      const LnvAllocator *allocator,
+                                                      uint8_t **out_bytes,
+                                                      size_t *out_size);
 ```
 
 Optional built-in `LnvImageSchemeFetchFn` backed by `lnv_fs_read_all`.
 `user` must be a non-NULL borrowed `const LnvFileSystem *` (e.g. from `lnv_dir_file_system_create`).
 Strips the `"file://"` prefix and one `'/'`, checks `cancel_flag`, and enforces `max_source_bytes` before reading.
 What is left is a name in that file system ("file:///icons/a.png" and "file://icons/a.png" are "icons/a.png"), not a
-path of this computer: the address that `lnv_url_from_file_path` makes is not for this function. `%XX` in it stands for
+path of this computer: for the address that `lnv_url_from_file_path` makes take `lnv_image_fetch_local_file`. `%XX` in it stands for
 a byte ("my%20cover.png" is "my cover.png"), so a '%' of the name is written "%25"; '?' and '#' belong to the name.
 Only linked into static binaries when explicitly referenced.
 @ownership Borrows `user`, `uri`, `cancel_flag`, and `allocator`; caller frees `*out_bytes` via `lnv_free`.
@@ -931,6 +931,32 @@ Only linked into static binaries when explicitly referenced.
         (the name is not UTF-8 or has U+0000 in it, or the file is empty), LNV_ERR_CANCELLED, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED (also "..", written as it is or as "%2E%2E", that leaves the folder),
         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
+@thread worker thread
+@stability experimental
+
+#### `lnv_image_fetch_local_file`
+
+```c
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_fetch_local_file(void *user,
+                                                            const char *uri,
+                                                            const LnvAtomicU32 *cancel_flag,
+                                                            size_t max_source_bytes,
+                                                            const LnvAllocator *allocator,
+                                                            uint8_t **out_bytes,
+                                                            size_t *out_size);
+```
+
+The same for pictures anywhere on this computer: the address is the one that `lnv_url_from_file_path` makes of a whole path
+("file:///C:/Photos/a%20b.jpg", "file:///home/me/a.png"). For a program in which the user chooses the files. **Do not
+register it when addresses come from a document, a web page or another person**: whoever writes the address decides which
+file is read. `lnv_image_fetch_file` reads only what is in one folder.
+Files of other computers ("file://server/share/a.png") are refused on Windows, because to open one sends the sign-in of the
+user there. Devices and pipes are refused, too.
+@param user Not used; NULL.
+@ownership Borrows `uri`, `cancel_flag`, and `allocator`; caller frees `*out_bytes` via `lnv_free`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a file: address, no whole path, a device or a pipe), LNV_ERR_UNSUPPORTED (another
+        computer), LNV_ERR_PARSE, LNV_ERR_INVALID_DATA (the file is empty; an encoded '/' or U+0000), LNV_ERR_CANCELLED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND (also for a
+        folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 @thread worker thread
 @stability experimental
 

@@ -145,7 +145,7 @@ LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
 #### `lnv_app_create`
 
 ```c
-LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);
+LNV_MUST_CHECK LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);
 ```
 
 Create the platform (SDL3) and the GPU device.
@@ -173,7 +173,7 @@ Destroys remaining windows (reported as leaks), the device and the platform. Acc
 #### `lnv_app_run`
 
 ```c
-LNV_API LnvResult lnv_app_run(LnvApp *app);
+LNV_MUST_CHECK LNV_API LnvResult lnv_app_run(LnvApp *app);
 ```
 
 Run the main loop until lnv_app_quit, LNV_EVENT_TERMINATING (non-cancellable), a QUIT_REQUESTED
@@ -187,7 +187,7 @@ Returns at once if there is no window.
 #### `lnv_app_poll`
 
 ```c
-LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
+LNV_MUST_CHECK LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
 ```
 
 One iteration without sleeping: handle the pending events and render the windows that need a
@@ -498,7 +498,7 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
 #### `lnv_window_create`
 
 ```c
-LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
+LNV_MUST_CHECK LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
 ```
 
 Create a window with a swapchain; its first frame is requested.
@@ -789,7 +789,7 @@ typedef struct LnvA11yWin32Bridge LnvA11yWin32Bridge;
 #### `lnv_a11y_win32_create`
 
 ```c
-LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
+LNV_MUST_CHECK LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
 ```
 
 Attach the built-in Windows UIA accessibility bridge to `ui` and host `hwnd` (RFC-0017 §5).

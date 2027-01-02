@@ -408,8 +408,7 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
-    memset(&target, 0, sizeof(target));
-    target.size = (uint32_t)sizeof(target);
+    target = lnv_render2d_target_default();
     target.texture = rt;
     target.load = LNV_GPU_LOAD_CLEAR;
     target.clear_color = lnv_color8(245u, 247u, 250u, 255u);

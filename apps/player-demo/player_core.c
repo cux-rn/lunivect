@@ -16,43 +16,6 @@
 
 /* ==== Small Helpers ========================================================================== */
 
-static LnvValue pv_i32_(int32_t v)
-{
-    LnvValue r;
-    memset(&r, 0, sizeof(r));
-    r.type = LNV_VALUE_INT32;
-    r.u.i = v;
-    return r;
-}
-
-static LnvValue pv_f32_(float v)
-{
-    LnvValue r;
-    memset(&r, 0, sizeof(r));
-    r.type = LNV_VALUE_FLOAT;
-    r.u.f = v;
-    return r;
-}
-
-static LnvValue pv_bool_(bool v)
-{
-    LnvValue r;
-    memset(&r, 0, sizeof(r));
-    r.type = LNV_VALUE_BOOL;
-    r.u.b = v;
-    return r;
-}
-
-static LnvValue pv_str_(const char *s)
-{
-    LnvValue r;
-    memset(&r, 0, sizeof(r));
-    r.type = LNV_VALUE_STRING;
-    r.u.str.ptr = s != NULL ? s : "";
-    r.u.str.len = strlen(r.u.str.ptr);
-    return r;
-}
-
 static void wr_u16le_(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -423,51 +386,46 @@ static void sync_chain_to_store_(LnvPlayerState *st)
     } else {
         badge = "[STANDARD]";
     }
-    (void)lnv_store_set(st->store, "chain.badge", &(LnvValue){ .type = LNV_VALUE_STRING, .u.str = { badge, strlen(badge) } });
-    (void)lnv_store_set(st->store, "chain.summary", &(LnvValue){ .type = LNV_VALUE_STRING,
-                        .u.str = { st->chain_info.summary, strlen(st->chain_info.summary) } });
-    (void)lnv_store_set(st->store, "chain.status", &(LnvValue){ .type = LNV_VALUE_STRING,
-                        .u.str = { st->chain_status, strlen(st->chain_status) } });
+    (void)lnv_store_set_string(st->store, "chain.badge", badge);
+    (void)lnv_store_set_string(st->store, "chain.summary", st->chain_info.summary);
+    (void)lnv_store_set_string(st->store, "chain.status", st->chain_status);
 }
 
 static void sync_dsp_to_store_(LnvPlayerState *st)
 {
     char tbuf[32], pbuf[32];
-    LnvValue v;
     (void)snprintf(tbuf, sizeof(tbuf), "Speed %.2fx", (double)st->tempo_pct / 100.0);
     (void)snprintf(pbuf, sizeof(pbuf), "Pitch %+.0fst", (double)st->pitch_st);
-    v = pv_f32_(st->volume_pct);  (void)lnv_store_set(st->store, "dsp.volume_pct", &v);
-    v = pv_bool_(st->bitperfect); (void)lnv_store_set(st->store, "dsp.bitperfect", &v);
-    v = pv_bool_(st->eq_enabled); (void)lnv_store_set(st->store, "dsp.eq_enabled", &v);
-    v = pv_f32_(st->tempo_pct);   (void)lnv_store_set(st->store, "dsp.tempo_pct", &v);
-    v = pv_f32_(st->pitch_st);    (void)lnv_store_set(st->store, "dsp.pitch_st", &v);
-    v = pv_str_(tbuf);            (void)lnv_store_set(st->store, "dsp.tempo_label", &v);
-    v = pv_str_(pbuf);            (void)lnv_store_set(st->store, "dsp.pitch_label", &v);
+    (void)lnv_store_set_float(st->store, "dsp.volume_pct", st->volume_pct);
+    (void)lnv_store_set_bool(st->store, "dsp.bitperfect", st->bitperfect);
+    (void)lnv_store_set_bool(st->store, "dsp.eq_enabled", st->eq_enabled);
+    (void)lnv_store_set_float(st->store, "dsp.tempo_pct", st->tempo_pct);
+    (void)lnv_store_set_float(st->store, "dsp.pitch_st", st->pitch_st);
+    (void)lnv_store_set_string(st->store, "dsp.tempo_label", tbuf);
+    (void)lnv_store_set_string(st->store, "dsp.pitch_label", pbuf);
 }
 
 static void sync_transport_to_store_(LnvPlayerState *st)
 {
-    LnvValue v;
     float permille = (st->dur_sec > 0.0) ? (float)((st->pos_sec / st->dur_sec) * 1000.0) : 0.0f;
     if (permille < 0.0f) permille = 0.0f;
     if (permille > 1000.0f) permille = 1000.0f;
-    v = pv_str_(st->playing ? "Pause" : "Play"); (void)lnv_store_set(st->store, "transport.play_label", &v);
-    v = pv_f32_(permille);                       (void)lnv_store_set(st->store, "transport.seek_permille", &v);
-    v = pv_i32_((int32_t)st->pos_sec);           (void)lnv_store_set(st->store, "transport.pos_sec", &v);
-    v = pv_i32_((int32_t)st->dur_sec);           (void)lnv_store_set(st->store, "transport.dur_sec", &v);
+    (void)lnv_store_set_string(st->store, "transport.play_label", st->playing ? "Pause" : "Play");
+    (void)lnv_store_set_float(st->store, "transport.seek_permille", permille);
+    (void)lnv_store_set_int(st->store, "transport.pos_sec", (int32_t)st->pos_sec);
+    (void)lnv_store_set_int(st->store, "transport.dur_sec", (int32_t)st->dur_sec);
 }
 
 static void sync_now_playing_to_store_(LnvPlayerState *st)
 {
     const LnvPlayerTrack *t = &st->tracks[st->current_track_idx];
     char sub[128], fmt[128];
-    LnvValue v;
     (void)snprintf(sub, sizeof(sub), "%s  |  %s", t->artist, t->album);
     (void)snprintf(fmt, sizeof(fmt), "%s  |  %u Hz / %u-bit  |  %u BPM",
                    t->format_tag, (unsigned)t->sample_rate, (unsigned)t->bit_depth, (unsigned)t->bpm);
-    v = pv_str_(t->title); (void)lnv_store_set(st->store, "now.title", &v);
-    v = pv_str_(sub);      (void)lnv_store_set(st->store, "now.subtitle", &v);
-    v = pv_str_(fmt);      (void)lnv_store_set(st->store, "now.format", &v);
+    (void)lnv_store_set_string(st->store, "now.title", t->title);
+    (void)lnv_store_set_string(st->store, "now.subtitle", sub);
+    (void)lnv_store_set_string(st->store, "now.format", fmt);
 }
 
 /* ==== Audio + Media Pipeline Setup / Teardown ================================================ */
@@ -921,10 +879,9 @@ LnvResult lnv_player_init(LnvContext *ctx, LnvUi *ui, const LnvPlayerOptions *op
 
     /* Populate initial store keys before Layout instantiation. */
     {
-        LnvValue v;
-        v = pv_i32_((int32_t)st->track_count);    (void)lnv_store_set(st->store, "lib.total", &v);
-        v = pv_i32_((int32_t)st->filtered_count); (void)lnv_store_set(st->store, "lib.filtered", &v);
-        v = pv_str_("Filter: 0.0 ms");            (void)lnv_store_set(st->store, "lib.search_ms_text", &v);
+        (void)lnv_store_set_int(st->store, "lib.total", (int32_t)st->track_count);
+        (void)lnv_store_set_int(st->store, "lib.filtered", (int32_t)st->filtered_count);
+        (void)lnv_store_set_string(st->store, "lib.search_ms_text", "Filter: 0.0 ms");
         sync_dsp_to_store_(st);
         sync_now_playing_to_store_(st);
         sync_transport_to_store_(st);
@@ -1056,7 +1013,6 @@ LnvResult lnv_player_set_filter(LnvPlayerState *st, const char *query, double *o
     int64_t t0, t1;
     uint32_t i, out_n = 0u;
     char lbuf[48];
-    LnvValue v;
 
     if (st == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (query == NULL) query = "";
@@ -1095,8 +1051,8 @@ LnvResult lnv_player_set_filter(LnvPlayerState *st, const char *query, double *o
     if (out_elapsed_ms != NULL) *out_elapsed_ms = st->last_search_ms;
 
     (void)snprintf(lbuf, sizeof(lbuf), "Filter: %.2f ms", st->last_search_ms);
-    v = pv_i32_((int32_t)st->filtered_count); (void)lnv_store_set(st->store, "lib.filtered", &v);
-    v = pv_str_(lbuf);                        (void)lnv_store_set(st->store, "lib.search_ms_text", &v);
+    (void)lnv_store_set_int(st->store, "lib.filtered", (int32_t)st->filtered_count);
+    (void)lnv_store_set_string(st->store, "lib.search_ms_text", lbuf);
     return LNV_OK;
 }
 

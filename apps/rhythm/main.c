@@ -189,8 +189,7 @@ static bool on_rhythm_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
     }
     (void)rhythm_session_update(&ra->session, now_ns, fr->present_time_ns);
 
-    memset(&rt, 0, sizeof(rt));
-    rt.size = (uint32_t)sizeof(rt);
+    rt = lnv_render2d_target_default();
     rt.texture = fr->target;
     rt.load = LNV_GPU_LOAD_CLEAR;
     rt.clear_color = lnv_color8(11u, 14u, 23u, 255u);

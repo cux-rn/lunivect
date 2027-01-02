@@ -91,8 +91,8 @@ LNV_INLINE LnvMenuModelItem lnv_menu_model_item_default(void)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus,
-                                        uint32_t count, LnvMenuModel **out_model);
+LNV_MUST_CHECK LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus,
+                                                       uint32_t count, LnvMenuModel **out_model);
 
 /**
  * Atomically replace all items in `model` and notify all bound `MenuBar`s and `LnvApp`.
@@ -273,6 +273,7 @@ LNV_API LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn
  * Unsubscribe a command listener. Unknown/zero ID is a no-op; safe to call reentrantly from inside a listener.
  * @thread owner-thread
  * @ownership Borrows `ui`.
+ * @return None.
  * @stability experimental
  */
 LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);

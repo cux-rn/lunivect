@@ -77,7 +77,7 @@ LNV_INLINE LnvRender2DDesc lnv_render2d_desc_default(void)
  * @thread owner thread of the device
  * @stability stable
  */
-LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);
 
 /**
  * Destroy a Render2D and release its GPU and host resources. Accepts NULL.
@@ -108,6 +108,20 @@ typedef struct LnvRender2DTarget {
 } LnvRender2DTarget;
 
 /**
+ * @thread any-thread
+ * @ownership None.
+ * @return A zeroed LnvRender2DTarget with `size` set; the texture is cleared to transparent, a DIP is a pixel.
+ * @stability experimental
+ */
+LNV_INLINE LnvRender2DTarget lnv_render2d_target_default(void)
+{
+    LnvRender2DTarget d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
+/**
  * Start recording for `target`. Needs an open GPU frame (lnv_gpu_begin_frame). One canvas per
  * Render2D can be open at a time; several begin/end pairs per GPU frame are fine.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (no open GPU frame, or a canvas
@@ -116,7 +130,7 @@ typedef struct LnvRender2DTarget {
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);
 
 /**
  * Finish recording: batch the canvas and record it as one render pass on the target. With `cmd`
@@ -129,7 +143,7 @@ LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTar
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);
 
 /**
  * Size of the canvas in DIP (target size / content_scale). Returns {0, 0} for NULL.
@@ -156,7 +170,7 @@ LNV_API float lnv_canvas_content_scale(const LnvCanvas *canvas);
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
+LNV_MUST_CHECK LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
 
 /* ==== State stack ============================================================================= */
 
@@ -412,15 +426,16 @@ LNV_INLINE LnvCubeLut lnv_cube_lut_default(void)
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
-                                     const LnvAllocator *alloc,
-                                     const void *data,
-                                     size_t data_size,
-                                     LnvCubeLut *out_lut);
+LNV_MUST_CHECK LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
+                                                    const LnvAllocator *alloc,
+                                                    const void *data,
+                                                    size_t data_size,
+                                                    LnvCubeLut *out_lut);
 
 /**
  * Free pixels owned by `lut` and reset it to empty. Safe on NULL or zeroed/empty structs.
  * @ownership Releases `lut->pixels` using `lut->alloc`.
+ * @return None.
  * @thread any-thread
  * @stability experimental
  */
@@ -507,6 +522,16 @@ typedef struct LnvFilterEffect {
     const char *debug_name;                /* optional */
     const void *internal;                  /* NULL */
 } LnvFilterEffect;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvFilterEffect with `size` set and one pass. @stability experimental */
+LNV_INLINE LnvFilterEffect lnv_filter_effect_default(void)
+{
+    LnvFilterEffect d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.passes = 1u;
+    return d;
+}
 
 #define LNV_FILTER_CUSTOM_MAX_OUTSET 256.0f
 #define LNV_FILTER_CUSTOM_WHOLE 0x1u       /* the shader looks at any place of the layer, not only within `outset` */
@@ -1225,8 +1250,8 @@ LNV_INLINE LnvRender2DShaderDesc lnv_render2d_shader_desc_default(void)
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc,
-                                             LnvRender2DShader *out_shader);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc,
+                                                            LnvRender2DShader *out_shader);
 
 /**
  * Destroy a custom fragment shader handle and release its pipelines and GPU shader.
@@ -1299,8 +1324,8 @@ LNV_INLINE LnvRender2DImageDesc lnv_render2d_image_desc_default(void)
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc,
-                                            LnvRender2DImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc,
+                                                           LnvRender2DImage *out_image);
 
 /**
  * lnv_render2d_image_create for an RGBA16F picture that is brighter than white in places. lnv_canvas_draw_image maps it to the headroom
@@ -1311,8 +1336,8 @@ LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRend
  * @thread owner thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
-                                                LnvRender2DImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
+                                                               LnvRender2DImage *out_image);
 
 /**
  * Replace a pixel region of `image`. Pixels are copied and uploaded at the next lnv_render2d_begin.

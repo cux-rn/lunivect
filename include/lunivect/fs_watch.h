@@ -136,14 +136,15 @@ LNV_INLINE LnvFsWatchDesc lnv_fs_watch_desc_default(void)
  * @return LNV_OK, LNV_ERR_UNSUPPORTED (on platforms without native watcher such as Android/iOS),
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  */
-LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc,
-                                      LnvFsWatch **out_watch);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc,
+                                                     LnvFsWatch **out_watch);
 
 /**
  * Stops the background thread, closes all OS handles, and releases all memory (NULL-safe).
  * Guarantees `wake_fn` will never be invoked after this function returns.
  * @thread owner-thread
  * @ownership Consumes `watch`.
+ * @return None.
  */
 LNV_API void lnv_fs_watch_destroy(LnvFsWatch *watch);
 
@@ -170,6 +171,7 @@ LNV_API LnvResult lnv_fs_watch_add(LnvFsWatch *watch, const char *path_utf8,
  * (idempotent; safe with `id == 0`, already-removed id, or after `LNV_FS_WATCH_ROOT_GONE`).
  * @thread owner-thread
  * @ownership None.
+ * @return None.
  */
 LNV_API void lnv_fs_watch_remove(LnvFsWatch *watch, LnvFsWatchId id);
 

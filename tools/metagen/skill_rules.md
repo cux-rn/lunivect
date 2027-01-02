@@ -759,17 +759,12 @@ LnvResult app_bind_and_canvas(LnvContext *ctx, LnvUi *ui, LnvNode parent, LnvSto
 {
     LnvStore *store = NULL;
     LnvNode label = {0u}, canvas_node = {0u};
-    LnvValue v;
     LnvBindingDesc bd = lnv_binding_desc_default();
     LnvResult r = LNV_OK;
 
     TRY_GOTO(lnv_store_create(ctx, NULL, &store));
 
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_STRING;
-    v.u.str.ptr = "Bound text from LnvStore";
-    v.u.str.len = strlen(v.u.str.ptr);
-    TRY_GOTO(lnv_store_set(store, "status.text", &v));
+    TRY_GOTO(lnv_store_set_string(store, "status.text", "Bound text from LnvStore"));
 
     bd.model = lnv_store_model(store);
     bd.path = "status.text";
@@ -811,16 +806,11 @@ fail:
 static void on_greet_click(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvStore *store = (LnvStore *)user;
-    LnvValue v;
     LnvResult r;
     LNV_UNUSED(ui);
     LNV_UNUSED(ev);
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_STRING;
-    v.u.str.ptr = "Clicked!";
-    v.u.str.len = strlen(v.u.str.ptr);
     /* Void event callback: log error to stderr if store update fails. */
-    r = lnv_store_set(store, "msg", &v);
+    r = lnv_store_set_string(store, "msg", "Clicked!");
     if (r != LNV_OK) fprintf(stderr, "lnv_store_set failed: %d\n", (int)r);
 }
 
@@ -842,16 +832,11 @@ LnvResult app_load_and_patch_layout(LnvContext *ctx, LnvUi *ui)
     LnvLayoutDoc *doc1 = NULL, *doc2 = NULL;
     LnvLayoutInstance *inst = NULL;
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
-    LnvValue v;
     bool handler_reg = false;
     LnvResult r = LNV_OK;
 
     TRY_GOTO(lnv_store_create(ctx, NULL, &store));
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_STRING;
-    v.u.str.ptr = "Ready";
-    v.u.str.len = 5u;
-    TRY_GOTO(lnv_store_set(store, "msg", &v));
+    TRY_GOTO(lnv_store_set_string(store, "msg", "Ready"));
 
     TRY_GOTO(lnv_ui_register_handler(ui, "onGreet", on_greet_click, store));
     handler_reg = true;

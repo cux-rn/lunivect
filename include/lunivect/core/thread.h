@@ -31,7 +31,7 @@ typedef union LnvCondVar {
 } LnvCondVar;
 
 /** Must be destroyed with lnv_mutex_destroy. @thread any-thread @ownership Initializes caller-owned `mutex`. @return LNV_OK or LNV_ERR_UNSUPPORTED. */
-LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
+LNV_MUST_CHECK LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
 /** @thread any-thread (exclusive; no thread holding or waiting on `mutex`) @ownership Releases resources held by `mutex`. @return None. */
 LNV_API void lnv_mutex_destroy(LnvMutex *mutex);
 /** @thread any-thread @ownership Borrows `mutex`. @return None. */
@@ -42,7 +42,7 @@ LNV_API bool lnv_mutex_try_lock(LnvMutex *mutex);
 LNV_API void lnv_mutex_unlock(LnvMutex *mutex);
 
 /** @thread any-thread @ownership Initializes caller-owned `cond`. @return LNV_OK or LNV_ERR_UNSUPPORTED. */
-LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);
+LNV_MUST_CHECK LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);
 /** @thread any-thread (exclusive; no waiters) @ownership Releases resources held by `cond`. @return None. */
 LNV_API void lnv_cond_destroy(LnvCondVar *cond);
 /** Atomically unlocks `mutex` and waits. Spurious wake-ups are possible; always wait in a loop. @thread any-thread (holding `mutex`) @ownership Borrows `cond` and `mutex`. @return None. */
@@ -62,7 +62,7 @@ typedef struct LnvSemaphore {
 } LnvSemaphore;
 
 /** @thread any-thread @ownership Initializes caller-owned `sem`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY. */
-LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
 /** Precondition: no thread is waiting. @thread any-thread (exclusive) @ownership Releases resources held by `sem`. @return None. */
 LNV_API void lnv_semaphore_destroy(LnvSemaphore *sem);
 /** Add `count` permits and wake up to `count` waiters. The count saturates at UINT32_MAX. @thread any-thread @ownership Borrows `sem`. @return None. */
@@ -93,8 +93,8 @@ typedef void (*LnvThreadFn)(void *user);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED (thread creation failed).
  * @thread any-thread
  */
-LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user,
-                                    const char *name, LnvThread **out_thread);
+LNV_MUST_CHECK LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user,
+                                                   const char *name, LnvThread **out_thread);
 /** Wait for the thread to finish and release it. Accepts NULL. @thread any-thread (not the thread itself; join exactly once) @ownership Consumes `thread`. @return None. */
 LNV_API void lnv_thread_join(LnvThread *thread);
 

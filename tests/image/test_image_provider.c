@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT
  * Asynchronous image provider tests (T5-OPUS-I, RFC-0034).
  */
+#include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/image_provider.h"
@@ -480,6 +481,77 @@ static void test_fetch_file_encoded(void)
     lnv_tracking_allocator_stats(&t, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
     lnv_tracking_allocator_destroy(&t);
+}
+
+/* The addresses that lnv_url_from_file_path makes are files of this computer, whatever is in their names, and nothing that is not a file is opened. */
+static void test_fetch_local_file(void)
+{
+    static const char *const names[] = { "a.png", "my cover #1 100%.png", "\xE5\x9B\xBE?\xE7\x89\x87.png", "a+b&c=d.png" };
+    FilesFolder dir;
+    LnvTrackingAllocator t;
+    LnvAllocStats st;
+    LnvAtomicU32 cancel;
+    LnvStrBuf uri;
+    LnvResult r;
+    uint8_t *out = NULL;
+    size_t size = 0u, i;
+    int fail;
+    LNV_REQUIRE(files_folder_begin(&dir, "fetch_local"));
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&t, lnv_default_allocator()));
+    lnv_strbuf_init(&uri, NULL);
+    lnv_atomic_store_u32(&cancel, 0u, LNV_ORDER_RELAXED);
+    for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) {
+        const char *path = files_in(&dir, names[i]);
+#if defined(_WIN32)
+        if (strchr(names[i], '?') != NULL) continue; /* no name for a file there */
+#endif
+        LNV_REQUIRE(files_put(path, "abc"));
+        LNV_CHECK_OK(lnv_url_from_file_path(lnv_str_from_cstr(path), &uri));
+        r = lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), &cancel, 3u, &t.iface, &out, &size);
+        if (r != LNV_OK || size != 3u || memcmp(out, "abc", 3u) != 0) lnv_test_failf(__FILE__, __LINE__, "%s: %s", lnv_strbuf_cstr(&uri), lnv_result_name(r));
+        if (out != NULL) lnv_free(&t.iface, out, size, 1u);
+        LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), &cancel, 2u, &t.iface, &out, &size), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(out == NULL && size == 0u);
+    }
+    LNV_REQUIRE(files_put(files_in(&dir, "empty.png"), ""));
+    LNV_CHECK_OK(lnv_url_from_file_path(lnv_str_from_cstr(files_in(&dir, "empty.png")), &uri));
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_OK(lnv_url_from_file_path(lnv_str_from_cstr(files_in(&dir, "none.png")), &uri));
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), NULL, 99u, &t.iface, &out, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_url_from_file_path(lnv_str_from_cstr(dir.path), &uri));
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), NULL, 99u, &t.iface, &out, &size), LNV_ERR_NOT_FOUND);
+    /* Not a path from the folder that the program happens to be in, no other computer, no device, and nothing but files. */
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, "file:a.png", NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, "a.png", NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, "https://example.org/a.png", NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, "file://example.org/share/a.png", NULL, 99u, &t.iface, &out, &size), LNV_ERR_UNSUPPORTED);
+#if defined(_WIN32)
+    LNV_CHECK(lnv_image_fetch_local_file(NULL, "file:///C:/NUL", NULL, 99u, &t.iface, &out, &size) != LNV_OK && out == NULL);
+#else
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, "file:///dev/zero", NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_ARGUMENT);
+    LNV_REQUIRE(mkfifo(files_in(&dir, "pipe"), 0600) == 0); /* nobody writes to it: to open it would wait for ever */
+    LNV_CHECK_OK(lnv_url_from_file_path(lnv_str_from_cstr(files_in(&dir, "pipe")), &uri));
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_ARGUMENT);
+#endif
+    LNV_CHECK_OK(lnv_url_from_file_path(lnv_str_from_cstr(files_in(&dir, "a.png")), &uri));
+    for (fail = 0; fail < 12; ++fail) {
+        lnv_tracking_allocator_fail_after(&t, fail);
+        r = lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), NULL, 99u, &t.iface, &out, &size);
+        lnv_tracking_allocator_fail_after(&t, -1);
+        if (r == LNV_OK) break;
+        LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY && out == NULL && size == 0u);
+    }
+    LNV_CHECK(r == LNV_OK && fail >= 3);
+    if (r == LNV_OK) lnv_free(&t.iface, out, size, 1u);
+    lnv_atomic_store_u32(&cancel, 1u, LNV_ORDER_RELAXED);
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), &cancel, 99u, &t.iface, &out, &size), LNV_ERR_CANCELLED);
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, NULL, NULL, 99u, &t.iface, &out, &size), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_image_fetch_local_file(NULL, lnv_strbuf_cstr(&uri), NULL, 99u, &t.iface, NULL, &size), LNV_ERR_INVALID_ARGUMENT);
+    lnv_strbuf_destroy(&uri);
+    lnv_tracking_allocator_stats(&t, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&t);
+    files_folder_end(&dir);
 }
 
 /* ---- 4. on_ready notify & lock-free AB-BA deadlock regression (PR #398 pattern) ------------- */
@@ -3236,6 +3308,7 @@ LNV_TEST_SUITE(image_provider) = {
     {"image_provider.scheme_and_uri_bounds", test_scheme_and_uri_bounds},
     {"image_provider.fetch_file_sandbox", test_fetch_file_sandbox},
     {"image_provider.fetch_file_encoded", test_fetch_file_encoded},
+    {"image_provider.fetch_local_file", test_fetch_local_file},
     {"image_provider.on_ready_and_deadlock", test_on_ready_and_deadlock},
     {"image_provider.executor_and_lazy_pool", test_executor_and_lazy_pool},
     {"image_provider.dedup_and_exact_results", test_dedup_and_exact_results},

@@ -836,7 +836,7 @@ endif()
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
     add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_color.c image/test_image_anim.c
-                   image/test_image_colors.c image/test_image_provider.c unit/lnv_test_runner.c)
+                   image/test_image_colors.c image/test_image_provider.c unit/files_fixture.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
     if(ANDROID)

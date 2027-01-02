@@ -46,42 +46,42 @@ LNV_API void lnv_vec_destroy(LnvVec *v);
  * @ownership Borrows `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
 /**
  * Grow (new elements zeroed) or shrink `v` to `count`.
  * @thread owner-thread (unsynchronized)
  * @ownership Borrows `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
 /**
  * Append a copy of `elem` to `v`. `elem` may be an element of `v`.
  * @thread owner-thread (unsynchronized)
  * @ownership Copies bytes from `elem` into `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
 /**
  * Append `n` contiguous elements from `elems` to `v`. They may be elements of `v`.
  * @thread owner-thread (unsynchronized)
  * @ownership Copies bytes from `elems` into `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
 /**
  * Append a zeroed element and return a pointer to it via `out_elem`.
  * @thread owner-thread (unsynchronized)
  * @ownership Returned `*out_elem` is borrowed from `v` and invalidated by reallocation or destroy.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
 /**
  * Insert a copy of `elem` at `index`, shifting subsequent elements right. `elem` may be an element of `v`.
  * @thread owner-thread (unsynchronized)
  * @ownership Copies bytes from `elem` into `v`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW, or LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
 /**
  * Order-preserving removal at `index`.
  * @thread owner-thread (unsynchronized)
@@ -162,14 +162,14 @@ LNV_API void lnv_hashmap_u64_clear(LnvHashMapU64 *m);
  * @ownership Borrows `m`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
  */
-LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
 /**
  * Insert or overwrite `key` with `value`. On LNV_ERR_OUT_OF_MEMORY the map is unchanged.
  * @thread owner-thread (unsynchronized)
  * @ownership Borrows `m`.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
  */
-LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);
+LNV_MUST_CHECK LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);
 /**
  * Look up `key` in `m`.
  * @thread owner-thread (unsynchronized; concurrent reads safe if unmodified)
@@ -218,7 +218,7 @@ typedef struct LnvSpscRing {
  * @ownership Initializes caller-owned `r`; `allocator` (if non-NULL) must outlive `r`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, or LNV_ERR_OUT_OF_MEMORY.
  */
-LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
+LNV_MUST_CHECK LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
 /**
  * Release the ring buffer storage.
  * @thread owner-thread (exclusive; no producer/consumer in flight)
@@ -276,7 +276,7 @@ typedef struct LnvMpmcQueue {
  * @ownership Initializes caller-owned `q`; `allocator` (if non-NULL) must outlive `q`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, or LNV_ERR_OUT_OF_MEMORY.
  */
-LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
+LNV_MUST_CHECK LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
 /**
  * Release queue storage.
  * @thread owner-thread (exclusive; no producers/consumers in flight)

@@ -67,7 +67,7 @@ LNV_INLINE LnvDrawingDesc lnv_drawing_desc_default(void)
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);
+LNV_MUST_CHECK LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);
 
 /** One reference more. @param drawing NULL is ignored. @return void. @ownership The caller has to release it once more.
  * @thread any-thread @stability experimental */
@@ -136,7 +136,7 @@ LNV_API void lnv_canvas_draw_drawing(LnvCanvas *canvas, const LnvDrawing *drawin
  * @thread owner thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);
 
 LNV_EXTERN_C_END
 

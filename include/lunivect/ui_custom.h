@@ -557,8 +557,8 @@ LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyl
  * @thread owner-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
-                                       LnvTextLayout **out_layout);
+LNV_MUST_CHECK LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
+                                                      LnvTextLayout **out_layout);
 
 /**
  * Pixels per DIP where `node` is shown; windows on different monitors can differ. A change measures everything again.

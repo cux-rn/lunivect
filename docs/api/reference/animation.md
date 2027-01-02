@@ -508,8 +508,8 @@ LNV_INLINE LnvAnimDriverDesc lnv_anim_driver_desc_default(void)
 #### `lnv_anim_driver_create`
 
 ```c
-LNV_API LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc,
-                                         LnvAnimDriver **out_driver);
+LNV_MUST_CHECK LNV_API LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc,
+                                                        LnvAnimDriver **out_driver);
 ```
 
 Create an animation driver belonging to `ctx`'s owner thread.
@@ -604,7 +604,7 @@ LNV_INLINE LnvAnimDesc lnv_anim_desc_default(void)
 #### `lnv_anim_create`
 
 ```c
-LNV_API LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAnim *out_anim);
+LNV_MUST_CHECK LNV_API LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAnim *out_anim);
 ```
 
 Create an animation in `driver`. Starts immediately (RUNNING or DELAYED) unless
@@ -986,9 +986,9 @@ LNV_INLINE LnvTimelineMarkerDesc lnv_timeline_marker_desc_default(void)
 #### `lnv_storyboard_builder_create`
 
 ```c
-LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx,
-                                                const LnvStoryboardBuilderDesc *desc,
-                                                LnvStoryboardBuilder **out_builder);
+LNV_MUST_CHECK LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx,
+                                                               const LnvStoryboardBuilderDesc *desc,
+                                                               LnvStoryboardBuilder **out_builder);
 ```
 
 Create a mutable storyboard builder associated with `ctx`.
@@ -1055,8 +1055,8 @@ Add a timeline marker attached to `desc->parent_group` at local single-iteration
 #### `lnv_storyboard_builder_build`
 
 ```c
-LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder,
-                                               LnvStoryboard **out_storyboard);
+LNV_MUST_CHECK LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder,
+                                                              LnvStoryboard **out_storyboard);
 ```
 
 Validate the full hierarchy, compute flattened group/track/marker schedules with overflow checks,
@@ -1322,8 +1322,8 @@ typedef uint32_t LnvTimelineSeekMode;
 #### `lnv_timeline_create`
 
 ```c
-LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb,
-                                      const LnvTimelineDesc *desc, LnvTimeline *out_tl);
+LNV_MUST_CHECK LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb,
+                                                     const LnvTimelineDesc *desc, LnvTimeline *out_tl);
 ```
 
 Instantiate an immutable LnvStoryboard on `driver`. Retains `sb` until the timeline is destroyed.

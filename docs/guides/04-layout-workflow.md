@@ -100,7 +100,6 @@ LnvStore *store = NULL;
 LnvLayoutDoc *doc = NULL;
 LnvLayoutInstance *inst = NULL;
 LnvLayoutDiagList *diags = NULL;
-LnvValue val;
 LnvResult r;
 
 r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
@@ -110,17 +109,9 @@ if (r != LNV_OK) goto fail;
 r = lnv_store_create(ctx, NULL, &store);
 if (r != LNV_OK) goto fail;
 
-memset(&val, 0, sizeof(val));
-val.type = LNV_VALUE_STRING;
-val.u.str.ptr = "Lunivect Demo";
-val.u.str.len = strlen(val.u.str.ptr);
-r = lnv_store_set(store, "app.title", &val);
+r = lnv_store_set_string(store, "app.title", "Lunivect Demo");
 if (r != LNV_OK) goto fail;
-
-memset(&val, 0, sizeof(val));
-val.type = LNV_VALUE_INT32;
-val.u.i = 0;
-r = lnv_store_set(store, "count", &val);
+r = lnv_store_set_int(store, "count", 0);
 if (r != LNV_OK) goto fail;
 
 /* onClick = "on_inc" calls the handler registered under that name when the event fires. */

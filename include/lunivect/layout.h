@@ -114,7 +114,7 @@ LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);
  * @thread owner-thread of `ui`
  * @stability experimental
  */
-LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);
 
 /** @return None. @ownership Adds a reference; NULL is a no-op. @thread any-thread @stability experimental */
 LNV_API void lnv_layout_schema_retain(LnvLayoutSchema *schema);
@@ -170,10 +170,10 @@ LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)
  * @thread any-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
-                                       const LnvLayoutLoadDesc *desc,
-                                       LnvLayoutDoc **out_doc,
-                                       LnvLayoutDiagList **out_diags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
+                                                      const LnvLayoutLoadDesc *desc,
+                                                      LnvLayoutDoc **out_doc,
+                                                      LnvLayoutDiagList **out_diags);
 
 /**
  * Validate and load a compiled `.lnvlb` binary buffer into an immutable `LnvLayoutDoc`.
@@ -186,10 +186,10 @@ LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t
  * @thread any-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
-                                         const LnvLayoutLoadDesc *desc,
-                                         LnvLayoutDoc **out_doc,
-                                         LnvLayoutDiagList **out_diags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
+                                                        const LnvLayoutLoadDesc *desc,
+                                                        LnvLayoutDoc **out_doc,
+                                                        LnvLayoutDiagList **out_diags);
 
 /**
  * Load a layout document from a `res://` URI through `desc->fs` (must be non-NULL).
@@ -200,10 +200,10 @@ LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, siz
  * @thread any-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
-                                      const LnvLayoutLoadDesc *desc,
-                                      LnvLayoutDoc **out_doc,
-                                      LnvLayoutDiagList **out_diags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
+                                                     const LnvLayoutLoadDesc *desc,
+                                                     LnvLayoutDoc **out_doc,
+                                                     LnvLayoutDiagList **out_diags);
 
 /**
  * Increment the atomic reference count of `doc` (NULL is a no-op).
@@ -240,8 +240,8 @@ LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);
  * @thread any-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override,
-                                              LnvTheme **out_theme);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override,
+                                                             LnvTheme **out_theme);
 
 /* ==== Instantiation, Binding Evaluation & Hot Reload (RFC-0015 §6.3) ========================= */
 
@@ -332,9 +332,9 @@ LNV_API LnvResult lnv_layout_enable_machines_binary(LnvUi *ui);
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
-                                         const LnvLayoutInstantiateDesc *desc,
-                                         LnvLayoutInstance **out_instance);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
+                                                        const LnvLayoutInstantiateDesc *desc,
+                                                        LnvLayoutInstance **out_instance);
 
 /**
  * Destroy an instantiated layout, cancelling all model/UI subscriptions and destroying its created

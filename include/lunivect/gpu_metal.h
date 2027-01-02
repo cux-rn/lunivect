@@ -24,6 +24,15 @@ typedef struct LnvGpuMetalImport {
     uint32_t flags;                /* 0 */
 } LnvGpuMetalImport;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuMetalImport with `size` set. @stability experimental */
+LNV_INLINE LnvGpuMetalImport lnv_gpu_metal_import_default(void)
+{
+    LnvGpuMetalImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /**
  * Wrap a host's Metal device (Embedded mode, 05-context §4.1). Lunivect never creates a command
  * queue, never commits and never waits: in every frame it records into the command buffer the host
@@ -38,8 +47,8 @@ typedef struct LnvGpuMetalImport {
  *            (every command buffer that holds Lunivect's work completed) before lnv_gpu_device_destroy.
  * @thread owner thread of `ctx`
  */
-LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 
 /**
  * Embedded mode: the command buffer the open frame records into (id<MTLCommandBuffer>, borrowed).
@@ -73,6 +82,21 @@ typedef struct LnvGpuMetalTextureImport {
 } LnvGpuMetalTextureImport;
 
 /**
+ * @thread any-thread
+ * @ownership None.
+ * @return A zeroed LnvGpuMetalTextureImport with `size` set, for a texture that is only sampled.
+ * @stability experimental
+ */
+LNV_INLINE LnvGpuMetalTextureImport lnv_gpu_metal_texture_import_default(void)
+{
+    LnvGpuMetalTextureImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.usage = LNV_GPU_TEXTURE_SAMPLED;
+    return d;
+}
+
+/**
  * Wrap a texture of this device as a Lunivect texture; works on standalone and imported Metal
  * devices. It must be MTLTextureType2D, one sample, in a pixel format Lunivect knows; the format,
  * size and mip count are read from the texture. `usage` must be allowed by the texture:
@@ -85,8 +109,8 @@ typedef struct LnvGpuMetalTextureImport {
  * @ownership Lunivect retains `texture` until the texture's retirement finishes after lnv_gpu_texture_destroy.
  * @thread owner thread
  */
-LNV_API LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 
 /**
  * The device's id<MTLDevice>.

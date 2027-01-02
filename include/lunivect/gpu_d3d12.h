@@ -34,6 +34,15 @@ typedef struct LnvGpuD3D12Import {
     uint64_t timestamp_frequency;      /* optional host queue ticks/sec (0 = disable GPU timestamps; Rev-OQ-1) */
 } LnvGpuD3D12Import;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuD3D12Import with `size` set. @stability experimental */
+LNV_INLINE LnvGpuD3D12Import lnv_gpu_d3d12_import_default(void)
+{
+    LnvGpuD3D12Import d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /** Frozen 1.0 minimum byte size of LnvGpuD3D12Import (RFC-0021, ADR-0019 §6.1). Never update when appending 1.1+ fields. */
 #if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_GPU_D3D12_IMPORT_SIZE_1_0)
 #  define LNV_GPU_D3D12_IMPORT_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGpuD3D12Import, timestamp_frequency))
@@ -60,8 +69,8 @@ typedef struct LnvGpuD3D12Import {
  * @thread owner thread of `ctx`
  * @stability stable
  */
-LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 
 /**
  * Embedded mode, after lnv_gpu_device_lost: adopt the host's new ID3D12Device and recreate every
@@ -111,6 +120,22 @@ typedef struct LnvGpuD3D12TextureImport {
     const char *debug_name;            /* optional, copied */
 } LnvGpuD3D12TextureImport;
 
+/**
+ * @thread any-thread
+ * @ownership None.
+ * @return A zeroed LnvGpuD3D12TextureImport with `size` set, for an RGBA8_UNORM texture that is only sampled, in the state COMMON before and after.
+ * @stability experimental
+ */
+LNV_INLINE LnvGpuD3D12TextureImport lnv_gpu_d3d12_texture_import_default(void)
+{
+    LnvGpuD3D12TextureImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    d.usage = LNV_GPU_TEXTURE_SAMPLED;
+    return d;
+}
+
 /** Frozen 1.0 minimum byte size of LnvGpuD3D12TextureImport (RFC-0021, ADR-0019 §6.1). */
 #if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_GPU_D3D12_TEXTURE_IMPORT_SIZE_1_0)
 #  define LNV_GPU_D3D12_TEXTURE_IMPORT_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGpuD3D12TextureImport, debug_name))
@@ -131,8 +156,8 @@ typedef struct LnvGpuD3D12TextureImport {
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 
 /**
  * Descriptor for planar NV12/P010 SRV zero-copy import from a host ID3D12Resource (ADR-0019 §6.1, RFC-0019).
@@ -148,6 +173,15 @@ typedef struct LnvGpuD3D12TexturePlaneImport {
     uint32_t final_state;              /* D3D12_RESOURCE_STATES */
     const char *debug_name;            /* optional, copied */
 } LnvGpuD3D12TexturePlaneImport;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuD3D12TexturePlaneImport with `size` set. @stability experimental */
+LNV_INLINE LnvGpuD3D12TexturePlaneImport lnv_gpu_d3d12_texture_plane_import_default(void)
+{
+    LnvGpuD3D12TexturePlaneImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 /** Frozen 1.0 minimum byte size of LnvGpuD3D12TexturePlaneImport (RFC-0021, ADR-0019 §6.1). */
 #if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_GPU_D3D12_TEXTURE_PLANE_IMPORT_SIZE_1_0)
@@ -167,9 +201,9 @@ typedef struct LnvGpuD3D12TexturePlaneImport {
  * @thread owner thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device,
-                                                     const LnvGpuD3D12TexturePlaneImport *import,
-                                                     LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device,
+                                                                    const LnvGpuD3D12TexturePlaneImport *import,
+                                                                    LnvGpuTexture *out_texture);
 
 /**
  * Return the device's underlying ID3D12Device (borrowed, no AddRef), or NULL if `device` is NULL,

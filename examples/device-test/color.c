@@ -598,7 +598,7 @@ bool dt_color_prove(DtPages *p, DtColorProof *out, const char **out_why)
     memset(still, 0, sizeof(still));
     memset(films, 0, sizeof(films));
     memset(&bd, 0, sizeof(bd));
-    memset(&rt, 0, sizeof(rt));
+    rt = lnv_render2d_target_default();
     memset(&region, 0, sizeof(region));
     r = gpu == NULL ? LNV_ERR_UNSUPPORTED : LNV_OK;
     if (r == LNV_OK) {
@@ -633,7 +633,6 @@ bool dt_color_prove(DtPages *p, DtColorProof *out, const char **out_why)
         r = lnv_gpu_begin_frame(gpu, NULL);
         framed = r == LNV_OK;
     }
-    rt.size = (uint32_t)sizeof(rt);
     rt.texture = drawn;
     rt.load = LNV_GPU_LOAD_CLEAR;
     rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);

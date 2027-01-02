@@ -57,7 +57,7 @@ LNV_INLINE LnvTextEngineDesc lnv_text_engine_desc_default(void)
 #### `lnv_text_engine_create`
 
 ```c
-LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);
+LNV_MUST_CHECK LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);
 ```
 
 Create a text engine: FreeType, the caches, and the default font collection (system fonts).
@@ -149,8 +149,8 @@ Fonts of the system that the collection loads go when it goes (for previews); ot
 #### `lnv_font_collection_create`
 
 ```c
-LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc,
-                                             LnvFontCollection **out_collection);
+LNV_MUST_CHECK LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc,
+                                                            LnvFontCollection **out_collection);
 ```
 
 Create an immutable font collection. Application sources in `desc->sources` are validated
@@ -218,11 +218,20 @@ typedef struct LnvFontFamilyInfo {
 
 One font family. @stability experimental
 
+#### `lnv_font_family_info_default`
+
+```c
+LNV_INLINE LnvFontFamilyInfo lnv_font_family_info_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvFontFamilyInfo with `size` set. @stability experimental
+
 #### `lnv_font_family_list_create`
 
 ```c
-LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang,
-                                              LnvFontFamilyList **out_list);
+LNV_MUST_CHECK LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang,
+                                                             LnvFontFamilyList **out_list);
 ```
 
 List the font families that `collection` can use: those of its sources first, then those of the system, each part sorted
@@ -618,8 +627,8 @@ One piece of text that moves as a whole. @stability experimental
 #### `lnv_text_layout_create`
 
 ```c
-LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc,
-                                         LnvTextLayout **out_layout);
+LNV_MUST_CHECK LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc,
+                                                        LnvTextLayout **out_layout);
 ```
 
 Lay out UTF-8 text: paragraphs, bidi (UAX #9), script itemization, font selection and fallback,

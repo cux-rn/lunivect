@@ -130,8 +130,8 @@ LNV_API LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size,
  * @ownership The caller owns `out_image->pixels`; release them with lnv_image_free.
  * @thread any-thread
  */
-LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
-                                   LnvImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                                                  LnvImage *out_image);
 
 /** Release the pixels and zero the struct. Accepts NULL and a zeroed image. @thread any-thread @ownership Consumes `image->pixels`. @return None. */
 LNV_API void lnv_image_free(LnvImage *image);
@@ -255,8 +255,8 @@ LNV_INLINE LnvWideImage lnv_wide_image_init(void)
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
-                                        LnvWideImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                                                       LnvWideImage *out_image);
 
 /** Release the pixels; the struct is then as from lnv_wide_image_init. Accepts NULL. @thread any-thread @ownership Consumes `image->pixels`. @return None. @stability experimental */
 LNV_API void lnv_wide_image_free(LnvWideImage *image);
@@ -321,9 +321,9 @@ typedef struct LnvImageFrame {
  *         LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size,
-                                             const LnvImageAnimationDesc *desc,
-                                             LnvImageAnimation **out_animation);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size,
+                                                            const LnvImageAnimationDesc *desc,
+                                                            LnvImageAnimation **out_animation);
 
 /** Destroy an animation and release its buffers. Accepts NULL. @thread any-thread (exclusive) @ownership Consumes `animation`. @return None. @stability experimental */
 LNV_API void lnv_image_animation_destroy(LnvImageAnimation *animation);

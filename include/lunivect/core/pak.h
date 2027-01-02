@@ -83,8 +83,8 @@ typedef struct LnvPakEntryInfo {
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @stability stable
  */
-LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
-                                  const LnvPakOpenDesc *desc, LnvPak **out_pak);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
+                                                 const LnvPakOpenDesc *desc, LnvPak **out_pak);
 
 /**
  * Open and validate a .lnvpak v1 archive from an in-memory buffer.
@@ -96,8 +96,8 @@ LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, cons
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @stability stable
  */
-LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
-                                      const LnvPakOpenDesc *desc, LnvPak **out_pak);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
+                                                     const LnvPakOpenDesc *desc, LnvPak **out_pak);
 
 /**
  * Destroy an opened .lnvpak archive and release all mappings/memory. Accepts NULL.
@@ -150,8 +150,8 @@ LNV_API LnvResult lnv_pak_find(const LnvPak *pak, const char *canonical_path, ui
  *         LNV_ERR_INVALID_DATA (CRC mismatch), LNV_ERR_IO.
  * @stability stable
  */
-LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
-                                     size_t *out_bytes_read);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
+                                                    size_t *out_bytes_read);
 
 /**
  * Return a borrowed read-only LnvFileSystem view over `pak`.
@@ -190,7 +190,7 @@ LNV_API bool lnv_pak_file_crc_verified(const LnvFile *file);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
  * @stability stable
  */
-LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
 
 /**
  * Destroy a .lnvpak builder and free all staged entries. Accepts NULL.
@@ -226,7 +226,7 @@ LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @stability stable
  */
-LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);
 
 /**
  * Serialize the staged entries into a newly allocated memory buffer from `allocator`
@@ -237,8 +237,8 @@ LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @stability stable
  */
-LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator,
-                                               uint8_t **out_data, size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator,
+                                                              uint8_t **out_data, size_t *out_size);
 
 LNV_EXTERN_C_END
 

@@ -36,6 +36,15 @@ typedef struct LnvGpuVulkanImport {
     uint32_t flags;                                  /* LNV_GPU_VULKAN_IMPORT_* */
 } LnvGpuVulkanImport;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuVulkanImport with `size` set. @stability experimental */
+LNV_INLINE LnvGpuVulkanImport lnv_gpu_vulkan_import_default(void)
+{
+    LnvGpuVulkanImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /**
  * Wrap a host's Vulkan device (Embedded mode, 05-context §4.1). Lunivect never submits to a
  * queue and never waits: in every frame it records into the command buffer the host passes to
@@ -48,8 +57,8 @@ typedef struct LnvGpuVulkanImport {
  *            and the host must make the GPU idle before lnv_gpu_device_destroy.
  * @thread owner thread of `ctx`
  */
-LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import,
-                                               const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import,
+                                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 
 /**
  * Embedded mode: the command buffer the open frame records into. Call after lnv_gpu_begin_frame
@@ -76,6 +85,22 @@ typedef struct LnvGpuVulkanImageImport {
 } LnvGpuVulkanImageImport;
 
 /**
+ * @thread any-thread
+ * @ownership None.
+ * @return A zeroed LnvGpuVulkanImageImport with `size` set, for an RGBA8_UNORM texture that is only sampled. The two layouts have no default.
+ * @stability experimental
+ */
+LNV_INLINE LnvGpuVulkanImageImport lnv_gpu_vulkan_image_import_default(void)
+{
+    LnvGpuVulkanImageImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    d.usage = LNV_GPU_TEXTURE_SAMPLED;
+    return d;
+}
+
+/**
  * Wrap a host image as a Lunivect texture (borrowed). Lunivect creates its own image views.
  * Every lnv_gpu_submit that uses the texture assumes it is in `initial_layout` and transitions it
  * to `final_layout` at the end; between those, Lunivect tracks the layout itself.
@@ -85,8 +110,8 @@ typedef struct LnvGpuVulkanImageImport {
  *         lacks the features `usage` needs), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @thread owner thread
  */
-LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
-                                                LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
+                                                               LnvGpuTexture *out_texture);
 
 /**
  * Descriptor for planar Android AHardwareBuffer import into Vulkan (RFC-0019 §2.4).
@@ -101,6 +126,15 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
     uint32_t     crop_x, crop_y;   /* the part that is a picture, in pixels of plane 0 (even numbers): decoders round the size up */
     uint32_t     width, height;    /* its size; 0 = the whole buffer. The texture of plane 1 is half as large, rounded up */
 } LnvGpuVulkanAhbPlaneImport;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuVulkanAhbPlaneImport with `size` set. @stability experimental */
+LNV_INLINE LnvGpuVulkanAhbPlaneImport lnv_gpu_vulkan_ahb_plane_import_default(void)
+{
+    LnvGpuVulkanAhbPlaneImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 /**
  * Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan
@@ -119,9 +153,9 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
  *         LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
-                                                          const LnvGpuVulkanAhbPlaneImport *import,
-                                                          LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
+                                                                         const LnvGpuVulkanAhbPlaneImport *import,
+                                                                         LnvGpuTexture *out_texture);
 
 /** Native `VkInstance` (borrowed); `VK_NULL_HANDLE` if `device` is not a Vulkan device. @thread owner thread @ownership Borrowed from `device`. @return `VkInstance` or `VK_NULL_HANDLE`. */
 LNV_API VkInstance lnv_gpu_vulkan_instance(const LnvGpuDevice *device);

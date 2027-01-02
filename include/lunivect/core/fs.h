@@ -108,8 +108,8 @@ LNV_API const LnvFileSystem *lnv_native_file_system(void);
  * @ownership Caller owns `*out_fs`; release with `lnv_dir_file_system_destroy`. `allocator` must outlive it.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  */
-LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
-                                             LnvFileSystem **out_fs);
+LNV_MUST_CHECK LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
+                                                            LnvFileSystem **out_fs);
 
 /**
  * Destroy a file system created by `lnv_dir_file_system_create`. Accepts NULL.
@@ -143,8 +143,8 @@ typedef struct LnvFileView {
  * @ownership Release with lnv_fs_view_close; `fs` must outlive the view.
  * @thread any-thread (if `fs` is thread-safe; returned view is single-threaded)
  */
-LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
-                                   const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
+                                                  const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
 /** Release a view; resets it to empty. Accepts a zeroed view. @thread owner-thread @ownership Releases storage or mapping owned by `view`. @return None. */
 LNV_API void lnv_fs_view_close(LnvFileView *view);
 
@@ -157,8 +157,8 @@ LNV_API void lnv_fs_view_close(LnvFileView *view);
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_IO, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_INVALID_ARGUMENT.
  */
-LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator,
-                                  size_t max_size, void **out_data, size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator,
+                                                 size_t max_size, void **out_data, size_t *out_size);
 
 LNV_EXTERN_C_END
 

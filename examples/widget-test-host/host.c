@@ -241,8 +241,7 @@ void host_frame(Host *h, uint32_t ms)
     info.width = (float)h->width;
     info.height = (float)h->height;
     info.content_scale = h->scale;
-    memset(&target, 0, sizeof(target));
-    target.size = (uint32_t)sizeof(target);
+    target = lnv_render2d_target_default();
     target.texture = h->target;
     target.load = LNV_GPU_LOAD_CLEAR;
     target.clear_color = lnv_color8(0u, 0u, 0u, 255u);

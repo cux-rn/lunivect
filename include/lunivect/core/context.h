@@ -72,7 +72,7 @@ LNV_INLINE LnvContextDesc lnv_context_desc_default(void)
  * @ownership Caller owns the context; destroy with lnv_context_destroy on the owner thread.
  * @thread any-thread (the calling thread becomes the owner)
  */
-LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);
+LNV_MUST_CHECK LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);
 
 /**
  * Destroy a context. Precondition: every object created from it has been destroyed.

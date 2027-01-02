@@ -158,6 +158,20 @@ typedef struct LnvUiHostServices {
     bool (*has_clipboard_text)(void *user);
 } LnvUiHostServices;
 
+/**
+ * @thread any-thread
+ * @ownership None.
+ * @return A zeroed LnvUiHostServices with `size` set; fill in what the host can do.
+ * @stability experimental
+ */
+LNV_INLINE LnvUiHostServices lnv_ui_host_services_default(void)
+{
+    LnvUiHostServices d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
 
 typedef uint32_t LnvValueType;
@@ -856,6 +870,15 @@ typedef struct LnvModelVtbl {
     void (*unsubscribe)(LnvModel *model, uint64_t token);
 } LnvModelVtbl;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvModelVtbl with `size` set. @stability experimental */
+LNV_INLINE LnvModelVtbl lnv_model_vtbl_default(void)
+{
+    LnvModelVtbl d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 struct LnvModel {
     const LnvModelVtbl *vtbl;         /* embed as the first member of your model */
 };
@@ -1262,7 +1285,7 @@ typedef void (*LnvUiTaskFn)(LnvUi *ui, void *user);
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
 
 /**
  * Destroy a UI instance, all live nodes, and its internal animation driver (accepts NULL).
@@ -1292,7 +1315,7 @@ LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
 
 /**
  * Run posted tasks, advance the UI animation clock, and reconcile dirty inherited/effective properties (RFC-0011 §2).
@@ -1303,7 +1326,7 @@ LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_ui_update(LnvUi *ui);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_update(LnvUi *ui);
 
 /**
  * Return whether the UI needs another frame now; if false, writes the earliest future wake deadline (or INT64_MAX).
@@ -1370,7 +1393,7 @@ LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);
+LNV_MUST_CHECK LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);
 
 /**
  * Create a detached node by registered class name (RFC-0011 §3).
@@ -1380,7 +1403,7 @@ LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *o
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);
+LNV_MUST_CHECK LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);
 
 /**
  * Destroy `node` and its entire subtree, cancelling its animations (RFC-0011 §3).
@@ -1469,8 +1492,8 @@ LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
  *         built-in class ID, or class mismatch), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
-                                        LnvWidgetClassId expected_class, void **out_state);
+LNV_MUST_CHECK LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
+                                                       LnvWidgetClassId expected_class, void **out_state);
 
 /**
  * Set or clear (`name == NULL` or `""`) a node's lookup name (copied, valid UTF-8, must not contain '/';
@@ -1946,7 +1969,7 @@ LNV_API bool lnv_node_has_class(const LnvUi *ui, LnvNode node, const char *style
  * @thread any-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);
+LNV_MUST_CHECK LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);
 
 /**
  * Create one of the generated built-in themes (Light, Dark, High Contrast) with optional accent and density (RFC-0011 §8).
@@ -1955,8 +1978,8 @@ LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, Ln
  * @thread any-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which,
-                                           const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);
+LNV_MUST_CHECK LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which,
+                                                          const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);
 
 /**
  * Increment the reference count of `theme` (RFC-0011 §8). NULL is a no-op.
@@ -2187,6 +2210,7 @@ LNV_API void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, 
  * RFC-0025 §5.1).
  * @thread owner-thread
  * @ownership Borrows `self` and `cfg` for the duration of the call.
+ * @return None.
  * @stability experimental
  */
 LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);
@@ -2244,7 +2268,7 @@ LNV_API bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move);
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);
 
 /**
  * Destroy a registered command (RFC-0011 §7.4). Stale/null handle is a no-op.
@@ -2318,7 +2342,7 @@ LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, ch
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
 
 /**
  * Query the custom window-chrome region under viewport DIP `point` using the last layout (RFC-0011 §15.2).
@@ -2426,7 +2450,7 @@ LNV_API LnvResult lnv_ui_set_semantic_observer_v2(LnvUi *ui, LnvSemanticObserver
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
+LNV_MUST_CHECK LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
 
 /**
  * Destroy a store created by `lnv_store_create` (RFC-0011 §9). NULL is a no-op.
@@ -2463,6 +2487,32 @@ LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValu
  * @stability stable
  */
 LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);
+
+/** lnv_store_set of a bool. @thread owner-thread @ownership Borrows `path`. @return As lnv_store_set. @stability stable */
+LNV_INLINE LnvResult lnv_store_set_bool(LnvStore *store, const char *path, bool v)
+{
+    const LnvValue value = lnv_value_bool(v);
+    return lnv_store_set(store, path, &value);
+}
+/** lnv_store_set of an integer. @thread owner-thread @ownership Borrows `path`. @return As lnv_store_set. @stability stable */
+LNV_INLINE LnvResult lnv_store_set_int(LnvStore *store, const char *path, int32_t v)
+{
+    const LnvValue value = lnv_value_int(v);
+    return lnv_store_set(store, path, &value);
+}
+/** lnv_store_set of a number. @thread owner-thread @ownership Borrows `path`. @return As lnv_store_set. @stability stable */
+LNV_INLINE LnvResult lnv_store_set_float(LnvStore *store, const char *path, float v)
+{
+    const LnvValue value = lnv_value_float(v);
+    return lnv_store_set(store, path, &value);
+}
+/** lnv_store_set of a text; NULL is "". @thread owner-thread @ownership Copies `utf8`. @return As lnv_store_set. @stability stable */
+LNV_INLINE LnvResult lnv_store_set_string(LnvStore *store, const char *path, const char *utf8)
+{
+    const LnvStr s = lnv_str_from_cstr(utf8);
+    const LnvValue value = lnv_value_string(s.ptr, s.len);
+    return lnv_store_set(store, path, &value);
+}
 
 /**
  * Bind `prop` on `node` to `desc->model` at `desc->path` (RFC-0011 §9).
@@ -2790,6 +2840,15 @@ typedef struct LnvListModelVtbl {
     LnvResult (*subscribe)(LnvListModel *model, LnvListModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvListModel *model, uint64_t token);
 } LnvListModelVtbl;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvListModelVtbl with `size` set. @stability experimental */
+LNV_INLINE LnvListModelVtbl lnv_list_model_vtbl_default(void)
+{
+    LnvListModelVtbl d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 struct LnvListModel {
     const LnvListModelVtbl *vtbl;     /* embed as the first member of your list model */
@@ -3120,6 +3179,15 @@ typedef struct LnvUiFrames {
     LnvResult (*next)(void *user, bool restart, LnvUiFrame *out_frame);
     void (*release)(void *user);           /* optional; called once when the widget no longer needs it */
 } LnvUiFrames;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvUiFrames with `size` set. @stability experimental */
+LNV_INLINE LnvUiFrames lnv_ui_frames_default(void)
+{
+    LnvUiFrames d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 /**
  * Attach an animated frame source to an `AnimatedImage` node, or pass NULL to clear it.

@@ -83,7 +83,7 @@ No data. @return Value. @ownership Value return. @thread any-thread @stability e
 #### `lnv_drawing_create`
 
 ```c
-LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);
+LNV_MUST_CHECK LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);
 ```
 
 Make a drawing. All of the data is checked first, so it may come from a file that nobody knows.
@@ -186,7 +186,7 @@ Takes up to 32 places of the state stack and 6 layers; if they are not there, it
 #### `lnv_render2d_image_from_drawing`
 
 ```c
-LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);
 ```
 
 An image whose content is a drawing, for whatever takes an image: the Image control, lnv_canvas_draw_image. Its size is that of

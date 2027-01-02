@@ -127,6 +127,18 @@
 
 #define LNV_INLINE static inline
 
+/* In front of a function whose result must not be forgotten: without it there is no object, no file, no picture. The compiler
+ * warns when a call throws it away; `(void)lnv_...` says that it is meant. C17 has it only in Clang: GCC would warn about
+ * the `(void)`, too, and MSVC has nothing. */
+#if (defined(__cplusplus) && __cplusplus >= 201703L) || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L) || \
+    (!defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && !defined(_MSC_VER))
+#  define LNV_MUST_CHECK [[nodiscard]]
+#elif defined(__clang__)
+#  define LNV_MUST_CHECK __attribute__((warn_unused_result))
+#else
+#  define LNV_MUST_CHECK
+#endif
+
 #if defined(LNV_COMPILER_GNU_LIKE)
 #  define LNV_LIKELY(x) __builtin_expect(!!(x), 1)
 #  define LNV_UNLIKELY(x) __builtin_expect(!!(x), 0)

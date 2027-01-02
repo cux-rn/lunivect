@@ -29,6 +29,8 @@
 #include "lunivect/core/context.h"
 #include "lunivect/core/native.h"
 
+#include <string.h>
+
 LNV_EXTERN_C_BEGIN
 
 /* ==== Objects ================================================================================ */
@@ -284,7 +286,7 @@ LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
  *         LNV_ERR_NOT_IMPLEMENTED (the backend is not written yet; see docs/status/feature-matrix.md).
  * @ownership Caller owns the device; destroy with lnv_gpu_device_destroy before the context.
  */
-LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 
 /**
  * Wait for the GPU, release every resource still alive (reported as leaks, by debug name, through
@@ -347,7 +349,7 @@ LNV_API LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device);
  *         resetting): the device stays lost, nothing leaks, and the call can be repeated later.
  * @thread owner thread
  */
-LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);
 
 /**
  * Embedded mode (05-context §4.2): the host reports that its device is lost. Lunivect releases every
@@ -406,7 +408,7 @@ typedef struct LnvGpuFrameInfo {
  *         LNV_ERR_BUSY (host-reported completion only: the frame frames_in_flight back has not been
  *         reported complete with lnv_gpu_frame_completed yet; nothing changed, try again later).
  */
-LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);
 
 /**
  * Finish the frame: the backend makes its completion observable (fence). Every acquired
@@ -416,7 +418,7 @@ LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out
  * @return LNV_OK, LNV_ERR_PRECONDITION (no open frame, or unsubmitted command buffers, which
  *         are discarded), LNV_ERR_DEVICE_LOST.
  */
-LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
 
 /**
  * Embedded mode with a host-owned queue (05-context-and-embedding.md §4.1): the host reports
@@ -514,8 +516,8 @@ LNV_INLINE LnvGpuBufferDesc lnv_gpu_buffer_desc_default(void)
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
  * @ownership Destroy with lnv_gpu_buffer_destroy.
  */
-LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *desc, const void *initial_data,
-                                        LnvGpuBuffer *out_buffer);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *desc, const void *initial_data,
+                                                       LnvGpuBuffer *out_buffer);
 /** Invalidate the handle now; the GPU object is released after its last possible use. Accepts stale/null handles. @thread owner thread @ownership Releases `buffer`. @return None. */
 LNV_API void lnv_gpu_buffer_destroy(LnvGpuDevice *device, LnvGpuBuffer buffer);
 
@@ -613,8 +615,8 @@ typedef struct LnvGpuTextureRegion {
 } LnvGpuTextureRegion;
 
 /** @thread owner thread @return like lnv_gpu_buffer_create. @ownership Destroy with lnv_gpu_texture_destroy. */
-LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc,
-                                         const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc,
+                                                        const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);
 /** Invalidate the handle now; the GPU object is released after its last possible use. Accepts stale/null handles. @thread owner thread @ownership Releases `texture`. @return None. */
 LNV_API void lnv_gpu_texture_destroy(LnvGpuDevice *device, LnvGpuTexture texture);
 
@@ -719,6 +721,15 @@ typedef struct LnvGpuYuvFrame {
     LnvHdrMetadata    hdr;         /* RFC-0055; for PQ */
 } LnvGpuYuvFrame;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuYuvFrame with `size` set. @stability experimental */
+LNV_INLINE LnvGpuYuvFrame lnv_gpu_yuv_frame_default(void)
+{
+    LnvGpuYuvFrame d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /* ==== Samplers ================================================================================ */
 
 typedef uint32_t LnvGpuFilter;
@@ -776,7 +787,7 @@ LNV_INLINE LnvGpuSamplerDesc lnv_gpu_sampler_desc_default(void)
 }
 
 /** Create a sampler object. @thread owner thread @ownership Caller owns `*out_sampler`; destroy with `lnv_gpu_sampler_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
-LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
 /** Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `sampler`. @return None. */
 LNV_API void lnv_gpu_sampler_destroy(LnvGpuDevice *device, LnvGpuSampler sampler);
 
@@ -859,7 +870,7 @@ LNV_INLINE LnvGpuShaderDesc lnv_gpu_shader_desc_default(void)
 }
 
 /** Create a shader object from compiled bytecode/source. @thread owner thread @ownership Caller owns `*out_shader`; destroy with `lnv_gpu_shader_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
-LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
 /** Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `shader`. @return None. */
 LNV_API void lnv_gpu_shader_destroy(LnvGpuDevice *device, LnvGpuShader shader);
 
@@ -1030,8 +1041,8 @@ LNV_INLINE LnvGpuPipelineDesc lnv_gpu_pipeline_desc_default(void)
  * @ownership Caller owns `*out_pipeline`; destroy with `lnv_gpu_pipeline_destroy`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
  */
-LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc,
-                                          LnvGpuPipeline *out_pipeline);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc,
+                                                         LnvGpuPipeline *out_pipeline);
 /** Invalidate the handle now; released after last possible GPU use. @thread owner thread @ownership Releases `pipeline`. @return None. */
 LNV_API void lnv_gpu_pipeline_destroy(LnvGpuDevice *device, LnvGpuPipeline pipeline);
 
@@ -1068,9 +1079,9 @@ LNV_INLINE LnvGpuComputePipelineDesc lnv_gpu_compute_pipeline_desc_default(void)
  * @thread owner thread
  * @stability stable
  */
-LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device,
-                                                  const LnvGpuComputePipelineDesc *desc,
-                                                  LnvGpuComputePipeline *out_pipeline);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device,
+                                                                 const LnvGpuComputePipelineDesc *desc,
+                                                                 LnvGpuComputePipeline *out_pipeline);
 
 /**
  * Invalidate the compute pipeline handle now; native object released after last possible GPU use (RFC-0022).
@@ -1122,8 +1133,8 @@ LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
 }
 
 /** Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` on Windows, DirectComposition hosts the swapchain and `LNV_GPU_PRESENT_IMMEDIATE` presents tear-free (no `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`). @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
-LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,
-                                           LnvGpuSwapchain **out_swapchain);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,
+                                                          LnvGpuSwapchain **out_swapchain);
 /** Accepts NULL. Must not be called between acquire and present in the same frame. macOS: if the window is closed next, hide it first (`lnv_platform_window_hide`, `-[NSWindow orderOut:]`), or the system keeps its last picture in memory; `lnv_window_destroy` does. @thread owner thread @ownership Consumes `swapchain`. @return None. */
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 /**
@@ -1181,9 +1192,9 @@ LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t tim
  * @return LNV_OK, LNV_ERR_BUSY (surface not presentable now, e.g. minimized: skip rendering),
  *         LNV_ERR_PRECONDITION (no open frame, or already acquired), LNV_ERR_DEVICE_LOST.
  */
-LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);
 /** Present the acquired image after the commands rendering to it were submitted. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
-LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);
 
 /* ==== Swapchain presentation feedback (RFC-0033 §2.3) ========================================== */
 
@@ -1341,7 +1352,7 @@ typedef struct LnvGpuDispatchIndirectArgs {
  * @return LNV_OK, LNV_ERR_PRECONDITION (no open frame), LNV_ERR_LIMIT_EXCEEDED (LNV_GPU_MAX_COMMAND_BUFFERS unsubmitted),
  *         LNV_ERR_DEVICE_LOST.
  */
-LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);
 
 /**
  * Submit and release the command buffer. Pending buffer/texture updates are applied first.
@@ -1350,10 +1361,10 @@ LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCom
  * @return LNV_OK; the first recording error of `cmd` (nothing of it executes; see lnv_context_last_error);
  *         LNV_ERR_PRECONDITION (render pass, compute pass, or timing scope still open); LNV_ERR_DEVICE_LOST.
  */
-LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd);
 
 /** First recording error so far (LNV_OK if none). @thread owner thread @ownership Borrows `cmd`. @return First sticky `LnvResult` on `cmd`. */
-LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);
 
 /** Begin a render pass described by `desc`. @thread owner thread @ownership Borrows `cmd` and `desc` for the call. @return None (errors recorded on `cmd`). */
 LNV_API void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderPassDesc *desc);

@@ -351,6 +351,10 @@ LNV_API LnvResult lnv_image_fetch_file(void *user,
                                        uint8_t **out_bytes,
                                        size_t *out_size);
 
+/** The same for any file of this computer; `user` is not used. 2027-01-02, see below. */
+LNV_API LnvResult lnv_image_fetch_local_file(void *user, const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes,
+                                             const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_IMAGE_PROVIDER_H */
@@ -386,6 +390,8 @@ LNV_EXTERN_C_END
    - `fetch` 返回字节数 > `max_source_bytes` 时立即释放并返回 `LNV_ERR_LIMIT_EXCEEDED`。
    - 所有字节计算经 `lnv_mul_overflow_size` / `lnv_add_overflow_size` 保护。
    - （2026-12-25 补，`KI-2051`）`lnv_image_fetch_file` 去掉 `file://` 和一个 `/` 之后解码 `%XX`；地址相对资源根，不是本地路径。
+   - （2027-01-02 补）`lnv_image_fetch_local_file` 读这台电脑上的任何文件，地址就是 `lnv_url_from_file_path` 给的那种；给让用户自己选文件夹的程序用。
+     它是另一个函数，不是“`user` 给 `NULL` 就是整台电脑”：忘了填就等于把所有文件开放给地址。别的电脑（Windows 的网络共享）、设备、管道都拒绝。单独一个源文件，不用就不进程序。
    - `lnv_image_fetch_file` 要求传入沙箱化 `const LnvFileSystem *` 并在读取前传递 `max_source_bytes` 给 `lnv_fs_read_all`。
 
 ### 3.1 跨平台实现与能力边界

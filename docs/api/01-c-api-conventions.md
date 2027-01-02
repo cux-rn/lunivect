@@ -76,6 +76,25 @@ LNV_API void      lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);  /* 返回
 LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
 ```
 
+`@thread`、`@return`、`@ownership` 三样，每个 `LNV_API` 函数都要有，`tools/checks/check_repo.py` 会查。头文件里的小函数（`LNV_INLINE`）只算一个值、
+填一份默认值的可以不写，意思是：任何线程都能调用，不涉及所有权。
+
+### 2.5 不看返回值就是错的函数
+
+得到一个对象、读写一个文件、提交一帧、要到内存以后马上就写的函数，前面写 `LNV_MUST_CHECK`：
+
+```c
+LNV_MUST_CHECK LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
+```
+
+调用时丢掉返回值，编译器就警告；真的不在乎，写 `(void)lnv_...`。C++17、C23 和 Clang 的 C17 里有效；GCC 的 C17 里是空的（它连 `(void)` 也警告），MSVC 的 C 里
+也是空的。别的函数不标：标得太多，大家就到处写 `(void)`，等于没有标。
+
+### 2.6 默认值
+
+第一个成员是 `size` 的结构都由一个函数给出：多数是 `lnv_<名字>_default()`，有的是带参数的（`lnv_paint_solid`、`lnv_canvas_shape_…`）。从它开始写，不要自己填 `size`。
+例外只有框架自己填写、传给回调的。`check_repo.py` 的规则 18 会查。
+
 ## 3. 稳定性等级
 
 | 等级 | 含义 | 头文件标记 |

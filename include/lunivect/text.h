@@ -11,6 +11,8 @@
 
 #include "lunivect/core.h"
 
+#include <string.h>
+
 LNV_EXTERN_C_BEGIN
 
 /* ==== Engine and font collections ============================================================= */
@@ -47,7 +49,7 @@ LNV_INLINE LnvTextEngineDesc lnv_text_engine_desc_default(void)
  * @thread owner thread of `ctx`
  * @stability stable
  */
-LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);
+LNV_MUST_CHECK LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);
 
 /**
  * Destroy a text engine. Accepts NULL.
@@ -117,8 +119,8 @@ LNV_INLINE LnvFontCollectionDesc lnv_font_collection_desc_default(void)
  * @thread owner thread of the engine
  * @stability stable
  */
-LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc,
-                                             LnvFontCollection **out_collection);
+LNV_MUST_CHECK LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc,
+                                                            LnvFontCollection **out_collection);
 
 /**
  * Increment the reference count of `collection`. Accepts NULL.
@@ -154,6 +156,15 @@ typedef struct LnvFontFamilyInfo {
     const char *local_name;          /* to show; the same as `name` if the font has none in the language */
 } LnvFontFamilyInfo;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvFontFamilyInfo with `size` set. @stability experimental */
+LNV_INLINE LnvFontFamilyInfo lnv_font_family_info_default(void)
+{
+    LnvFontFamilyInfo d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /**
  * List the font families that `collection` can use: those of its sources first, then those of the system, each part sorted
  * by the name to show, every name once. It does not load the fonts of the system. Names of more than 127 bytes and what
@@ -165,8 +176,8 @@ typedef struct LnvFontFamilyInfo {
  * @thread any
  * @stability experimental
  */
-LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang,
-                                              LnvFontFamilyList **out_list);
+LNV_MUST_CHECK LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang,
+                                                             LnvFontFamilyList **out_list);
 
 /**
  * The number of families.
@@ -446,8 +457,8 @@ typedef struct LnvGlyphPiece {
  * @thread any (concurrent calls on one engine are allowed)
  * @stability stable
  */
-LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc,
-                                         LnvTextLayout **out_layout);
+LNV_MUST_CHECK LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc,
+                                                        LnvTextLayout **out_layout);
 
 /**
  * Destroy an immutable text layout and release its font collection reference. Accepts NULL.

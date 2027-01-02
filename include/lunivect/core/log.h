@@ -104,7 +104,7 @@ typedef struct LnvLogRing {
  * @ownership Initializes caller-owned `ring`; `allocator` and `module` must outlive `ring`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
  */
-LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
+LNV_MUST_CHECK LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
 /** Release ring storage. @thread owner-thread (exclusive) @ownership Releases storage owned by `ring`. @return None. */
 LNV_API void lnv_log_ring_destroy(LnvLogRing *ring);
 

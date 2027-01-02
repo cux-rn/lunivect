@@ -300,8 +300,7 @@ int main(int argc, char **argv)
     card_shadow.spread = 0.0f;
     card_shadow.color = lnv_color8(15, 24, 48, 48);
 
-    memset(&target, 0, sizeof(target));
-    target.size = (uint32_t)sizeof(target);
+    target = lnv_render2d_target_default();
     target.texture = rt;
     target.load = LNV_GPU_LOAD_CLEAR;
     target.clear_color = lnv_color8(240, 243, 248, 255);

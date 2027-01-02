@@ -13,6 +13,8 @@
 
 #include "lunivect/core/context.h"
 
+#include <string.h>
+
 LNV_EXTERN_C_BEGIN
 
 typedef struct LnvUndoStack LnvUndoStack;
@@ -36,6 +38,15 @@ typedef struct LnvUndoCommandVtbl {
     void (*destroy)(void *cmd_user, const LnvAllocator *allocator);
 } LnvUndoCommandVtbl;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvUndoCommandVtbl with `size` set. @stability experimental */
+LNV_INLINE LnvUndoCommandVtbl lnv_undo_command_vtbl_default(void)
+{
+    LnvUndoCommandVtbl d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 typedef struct LnvUndoCommandDesc {
     uint32_t size;                    /* = sizeof(LnvUndoCommandDesc) */
     const LnvUndoCommandVtbl *vtbl;   /* required; must outlive stack (typically static const) */
@@ -57,6 +68,15 @@ typedef struct LnvUndoStateSnapshot {
     const char *undo_label;           /* borrowed until next stack mutation; NULL if !can_undo */
     const char *redo_label;           /* borrowed until next stack mutation; NULL if !can_redo */
 } LnvUndoStateSnapshot;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvUndoStateSnapshot with `size` set. @stability experimental */
+LNV_INLINE LnvUndoStateSnapshot lnv_undo_state_snapshot_default(void)
+{
+    LnvUndoStateSnapshot d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 typedef void (*LnvUndoListenerFn)(LnvUndoStack *stack, const LnvUndoStateSnapshot *state, void *user);
 
@@ -97,8 +117,8 @@ LNV_INLINE LnvUndoCommandDesc lnv_undo_command_desc_default(void)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc,
-                                        LnvUndoStack **out_stack);
+LNV_MUST_CHECK LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc,
+                                                       LnvUndoStack **out_stack);
 
 /**
  * Destroy `stack` and invoke `destroy` on every retained command. Accepts NULL.

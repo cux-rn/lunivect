@@ -389,6 +389,7 @@ static bool lnv_draw(Lnv *l, LnvGpuTexture target, uint32_t frame)
     LnvGpuTransient vt;
     Params p;
     LnvResult r = lnv_gpu_begin_frame(l->dev, NULL), ended;
+    memset(&vt, 0, sizeof(vt));
     if (r != LNV_OK) return lnv_failed(l, "lnv_gpu_begin_frame", r);
     r = lnv_gpu_acquire_command_buffer(l->dev, &cmd);
     if (r == LNV_OK) r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);

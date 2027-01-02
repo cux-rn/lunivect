@@ -67,7 +67,7 @@
         {
           "name": "lnv_anim_driver_create",
           "header": "lunivect/animation.h",
-          "signature": "LNV_API LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc, LnvAnimDriver **out_driver);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc, LnvAnimDriver **out_driver);",
           "stability": "stable"
         },
         {
@@ -91,7 +91,7 @@
         {
           "name": "lnv_anim_create",
           "header": "lunivect/animation.h",
-          "signature": "LNV_API LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAnim *out_anim);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAnim *out_anim);",
           "stability": "stable"
         },
         {
@@ -199,7 +199,7 @@
         {
           "name": "lnv_storyboard_builder_create",
           "header": "lunivect/animation.h",
-          "signature": "LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx, const LnvStoryboardBuilderDesc *desc, LnvStoryboardBuilder **out_builder);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx, const LnvStoryboardBuilderDesc *desc, LnvStoryboardBuilder **out_builder);",
           "stability": "experimental"
         },
         {
@@ -229,7 +229,7 @@
         {
           "name": "lnv_storyboard_builder_build",
           "header": "lunivect/animation.h",
-          "signature": "LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder, LnvStoryboard **out_storyboard);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder, LnvStoryboard **out_storyboard);",
           "stability": "experimental"
         },
         {
@@ -289,7 +289,7 @@
         {
           "name": "lnv_timeline_create",
           "header": "lunivect/animation.h",
-          "signature": "LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb, const LnvTimelineDesc *desc, LnvTimeline *out_tl);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb, const LnvTimelineDesc *desc, LnvTimeline *out_tl);",
           "stability": "experimental"
         },
         {
@@ -1034,7 +1034,7 @@
         {
           "name": "lnv_app_create",
           "header": "lunivect/app.h",
-          "signature": "LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);",
           "stability": "stable"
         },
         {
@@ -1046,13 +1046,13 @@
         {
           "name": "lnv_app_run",
           "header": "lunivect/app.h",
-          "signature": "LNV_API LnvResult lnv_app_run(LnvApp *app);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_app_run(LnvApp *app);",
           "stability": "stable"
         },
         {
           "name": "lnv_app_poll",
           "header": "lunivect/app.h",
-          "signature": "LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);",
           "stability": "stable"
         },
         {
@@ -1154,7 +1154,7 @@
         {
           "name": "lnv_window_create",
           "header": "lunivect/app.h",
-          "signature": "LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);",
           "stability": "stable"
         },
         {
@@ -1256,7 +1256,7 @@
         {
           "name": "lnv_a11y_win32_create",
           "header": "lunivect/app.h",
-          "signature": "LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);",
           "stability": "stable"
         },
         {
@@ -1504,7 +1504,7 @@
         {
           "name": "lnv_audio_engine_create",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc, LnvAudioEngine **out_engine);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc, LnvAudioEngine **out_engine);",
           "stability": "stable"
         },
         {
@@ -1528,7 +1528,7 @@
         {
           "name": "lnv_audio_output_open",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc, LnvAudioOutput **out_output);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc, LnvAudioOutput **out_output);",
           "stability": "stable"
         },
         {
@@ -1570,7 +1570,7 @@
         {
           "name": "lnv_audio_stream_create",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc, LnvAudioStream *out_stream);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc, LnvAudioStream *out_stream);",
           "stability": "stable"
         },
         {
@@ -1654,7 +1654,7 @@
         {
           "name": "lnv_audio_bus_create",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc, LnvAudioBus *out_bus);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc, LnvAudioBus *out_bus);",
           "stability": "stable"
         },
         {
@@ -1678,7 +1678,7 @@
         {
           "name": "lnv_audio_dsp_create",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc, LnvAudioDsp *out_dsp);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc, LnvAudioDsp *out_dsp);",
           "stability": "stable"
         },
         {
@@ -1708,7 +1708,7 @@
         {
           "name": "lnv_audio_tap_create",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc, LnvAudioTap *out_tap);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc, LnvAudioTap *out_tap);",
           "stability": "stable"
         },
         {
@@ -1738,7 +1738,7 @@
         {
           "name": "lnv_audio_waveform_builder_create",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc, uint32_t channels, LnvAudioWaveformBuilder **out_builder);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc, uint32_t channels, LnvAudioWaveformBuilder **out_builder);",
           "stability": "experimental"
         },
         {
@@ -1750,7 +1750,7 @@
         {
           "name": "lnv_audio_waveform_builder_finish",
           "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b, LnvAudioWaveform **out_waveform);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b, LnvAudioWaveform **out_waveform);",
           "stability": "experimental"
         },
         {
@@ -2471,37 +2471,37 @@
         {
           "name": "lnv_vec_reserve",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);",
           "stability": "stable"
         },
         {
           "name": "lnv_vec_resize",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);",
           "stability": "stable"
         },
         {
           "name": "lnv_vec_push",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);",
           "stability": "stable"
         },
         {
           "name": "lnv_vec_push_n",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);",
           "stability": "stable"
         },
         {
           "name": "lnv_vec_emplace",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);",
           "stability": "stable"
         },
         {
           "name": "lnv_vec_insert",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);",
           "stability": "stable"
         },
         {
@@ -2549,13 +2549,13 @@
         {
           "name": "lnv_hashmap_u64_reserve",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);",
           "stability": "stable"
         },
         {
           "name": "lnv_hashmap_u64_set",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);",
           "stability": "stable"
         },
         {
@@ -2585,7 +2585,7 @@
         {
           "name": "lnv_spsc_ring_init",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);",
           "stability": "stable"
         },
         {
@@ -2621,7 +2621,7 @@
         {
           "name": "lnv_mpmc_queue_init",
           "header": "lunivect/core/containers.h",
-          "signature": "LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);",
           "stability": "stable"
         },
         {
@@ -2645,7 +2645,7 @@
         {
           "name": "lnv_context_create",
           "header": "lunivect/core/context.h",
-          "signature": "LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);",
           "stability": "stable"
         },
         {
@@ -2813,7 +2813,7 @@
         {
           "name": "lnv_date_time_parse",
           "header": "lunivect/core/date.h",
-          "signature": "LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);",
           "stability": "experimental"
         },
         {
@@ -2831,7 +2831,7 @@
         {
           "name": "lnv_date_time_from_unix_ns",
           "header": "lunivect/core/date.h",
-          "signature": "LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);",
           "stability": "experimental"
         },
         {
@@ -2945,7 +2945,7 @@
         {
           "name": "lnv_dir_open",
           "header": "lunivect/core/files.h",
-          "signature": "LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);",
           "stability": "experimental"
         },
         {
@@ -2981,7 +2981,7 @@
         {
           "name": "lnv_fs_rename",
           "header": "lunivect/core/files.h",
-          "signature": "LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);",
           "stability": "experimental"
         },
         {
@@ -2993,7 +2993,7 @@
         {
           "name": "lnv_fs_copy_file",
           "header": "lunivect/core/files.h",
-          "signature": "LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);",
           "stability": "experimental"
         },
         {
@@ -3005,7 +3005,7 @@
         {
           "name": "lnv_fs_write_all",
           "header": "lunivect/core/files.h",
-          "signature": "LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);",
           "stability": "experimental"
         },
         {
@@ -3041,7 +3041,7 @@
         {
           "name": "lnv_dir_file_system_create",
           "header": "lunivect/core/fs.h",
-          "signature": "LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root, LnvFileSystem **out_fs);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root, LnvFileSystem **out_fs);",
           "stability": "stable"
         },
         {
@@ -3053,7 +3053,7 @@
         {
           "name": "lnv_fs_view_open",
           "header": "lunivect/core/fs.h",
-          "signature": "LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags, const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags, const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);",
           "stability": "stable"
         },
         {
@@ -3065,13 +3065,13 @@
         {
           "name": "lnv_fs_read_all",
           "header": "lunivect/core/fs.h",
-          "signature": "LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator, size_t max_size, void **out_data, size_t *out_size);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator, size_t max_size, void **out_data, size_t *out_size);",
           "stability": "stable"
         },
         {
           "name": "lnv_job_group_init",
           "header": "lunivect/core/job.h",
-          "signature": "LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);",
           "stability": "stable"
         },
         {
@@ -3095,7 +3095,7 @@
         {
           "name": "lnv_job_submit",
           "header": "lunivect/core/job.h",
-          "signature": "LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);",
           "stability": "stable"
         },
         {
@@ -3119,7 +3119,7 @@
         {
           "name": "lnv_job_pool_create",
           "header": "lunivect/core/job.h",
-          "signature": "LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);",
           "stability": "stable"
         },
         {
@@ -3137,13 +3137,13 @@
         {
           "name": "lnv_job_parallel_for",
           "header": "lunivect/core/job.h",
-          "signature": "LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain, LnvJobRangeFn fn, void *user);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain, LnvJobRangeFn fn, void *user);",
           "stability": "stable"
         },
         {
           "name": "lnv_json_parse",
           "header": "lunivect/core/json.h",
-          "signature": "LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len, const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len, const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);",
           "stability": "experimental"
         },
         {
@@ -3353,7 +3353,7 @@
         {
           "name": "lnv_log_ring_init",
           "header": "lunivect/core/log.h",
-          "signature": "LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);",
           "stability": "stable"
         },
         {
@@ -3629,7 +3629,7 @@
         {
           "name": "lnv_pool_init",
           "header": "lunivect/core/memory.h",
-          "signature": "LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align, size_t items_per_chunk);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align, size_t items_per_chunk);",
           "stability": "stable"
         },
         {
@@ -3659,7 +3659,7 @@
         {
           "name": "lnv_handle_table_init",
           "header": "lunivect/core/memory.h",
-          "signature": "LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size, size_t payload_align, uint32_t type_tag, uint32_t max_slots);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size, size_t payload_align, uint32_t type_tag, uint32_t max_slots);",
           "stability": "stable"
         },
         {
@@ -3671,7 +3671,7 @@
         {
           "name": "lnv_handle_table_create",
           "header": "lunivect/core/memory.h",
-          "signature": "LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);",
           "stability": "stable"
         },
         {
@@ -3731,13 +3731,13 @@
         {
           "name": "lnv_pak_open_fs",
           "header": "lunivect/core/pak.h",
-          "signature": "LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path, const LnvPakOpenDesc *desc, LnvPak **out_pak);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path, const LnvPakOpenDesc *desc, LnvPak **out_pak);",
           "stability": "stable"
         },
         {
           "name": "lnv_pak_open_memory",
           "header": "lunivect/core/pak.h",
-          "signature": "LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size, const LnvPakOpenDesc *desc, LnvPak **out_pak);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size, const LnvPakOpenDesc *desc, LnvPak **out_pak);",
           "stability": "stable"
         },
         {
@@ -3767,7 +3767,7 @@
         {
           "name": "lnv_pak_read_entry",
           "header": "lunivect/core/pak.h",
-          "signature": "LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size, size_t *out_bytes_read);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size, size_t *out_bytes_read);",
           "stability": "stable"
         },
         {
@@ -3785,7 +3785,7 @@
         {
           "name": "lnv_pak_builder_create",
           "header": "lunivect/core/pak.h",
-          "signature": "LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);",
           "stability": "stable"
         },
         {
@@ -3803,13 +3803,13 @@
         {
           "name": "lnv_pak_builder_write_file",
           "header": "lunivect/core/pak.h",
-          "signature": "LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);",
           "stability": "stable"
         },
         {
           "name": "lnv_pak_builder_write_memory",
           "header": "lunivect/core/pak.h",
-          "signature": "LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator, uint8_t **out_data, size_t *out_size);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator, uint8_t **out_data, size_t *out_size);",
           "stability": "stable"
         },
         {
@@ -3827,31 +3827,31 @@
         {
           "name": "lnv_path_boolean",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc, const LnvPathData *a, LnvFillRule a_rule, const LnvPathData *b, LnvFillRule b_rule, LnvPathBoolOp op, float tolerance, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc, const LnvPathData *a, LnvFillRule a_rule, const LnvPathData *b, LnvFillRule b_rule, LnvPathBoolOp op, float tolerance, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_offset",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc, const LnvPathData *path, LnvFillRule fill_rule, float distance, LnvStrokeJoin join, float miter_limit, float tolerance, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc, const LnvPathData *path, LnvFillRule fill_rule, float distance, LnvStrokeJoin join, float miter_limit, float tolerance, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_stroke_to_outline",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc, const LnvPathData *path, const LnvPathStrokeDesc *desc, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc, const LnvPathData *path, const LnvPathStrokeDesc *desc, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_simplify",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc, const LnvPathData *path, float epsilon, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc, const LnvPathData *path, float epsilon, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_measure_create",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc, const LnvPathData *path, float tolerance, LnvPathMeasure **out_measure);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc, const LnvPathData *path, float tolerance, LnvPathMeasure **out_measure);",
           "stability": "experimental"
         },
         {
@@ -3875,37 +3875,37 @@
         {
           "name": "lnv_path_measure_segment",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure, float start_distance, float end_distance, bool append, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure, float start_distance, float end_distance, bool append, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_interpolate",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc, const LnvPathData *a, const LnvPathData *b, float t, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc, const LnvPathData *a, const LnvPathData *b, float t, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_make_polygon",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc, const LnvPathPolygonDesc *desc, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc, const LnvPathPolygonDesc *desc, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_make_star",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc, const LnvPathStarDesc *desc, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc, const LnvPathStarDesc *desc, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_path_make_arc",
           "header": "lunivect/core/path_ops.h",
-          "signature": "LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc, const LnvPathArcDesc *desc, LnvPathOwned *out_path);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc, const LnvPathArcDesc *desc, LnvPathOwned *out_path);",
           "stability": "experimental"
         },
         {
           "name": "lnv_settings_create",
           "header": "lunivect/core/settings.h",
-          "signature": "LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc, LnvSettings **out_settings);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc, LnvSettings **out_settings);",
           "stability": "experimental"
         },
         {
@@ -4019,7 +4019,7 @@
         {
           "name": "lnv_settings_save_file",
           "header": "lunivect/core/settings.h",
-          "signature": "LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8);",
           "stability": "experimental"
         },
         {
@@ -4115,7 +4115,7 @@
         {
           "name": "lnv_strbuf_reserve",
           "header": "lunivect/core/text.h",
-          "signature": "LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);",
           "stability": "stable"
         },
         {
@@ -4265,7 +4265,7 @@
         {
           "name": "lnv_mutex_init",
           "header": "lunivect/core/thread.h",
-          "signature": "LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);",
           "stability": "stable"
         },
         {
@@ -4295,7 +4295,7 @@
         {
           "name": "lnv_cond_init",
           "header": "lunivect/core/thread.h",
-          "signature": "LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);",
           "stability": "stable"
         },
         {
@@ -4331,7 +4331,7 @@
         {
           "name": "lnv_semaphore_init",
           "header": "lunivect/core/thread.h",
-          "signature": "LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);",
           "stability": "stable"
         },
         {
@@ -4373,7 +4373,7 @@
         {
           "name": "lnv_thread_create",
           "header": "lunivect/core/thread.h",
-          "signature": "LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user, const char *name, LnvThread **out_thread);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user, const char *name, LnvThread **out_thread);",
           "stability": "stable"
         },
         {
@@ -4457,7 +4457,7 @@
         {
           "name": "lnv_undo_stack_create",
           "header": "lunivect/core/undo.h",
-          "signature": "LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc, LnvUndoStack **out_stack);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc, LnvUndoStack **out_stack);",
           "stability": "experimental"
         },
         {
@@ -4535,7 +4535,7 @@
         {
           "name": "lnv_url_parse",
           "header": "lunivect/core/url.h",
-          "signature": "LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);",
           "stability": "experimental"
         },
         {
@@ -8301,7 +8301,7 @@
         {
           "name": "lnv_drawing_create",
           "header": "lunivect/drawing.h",
-          "signature": "LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);",
           "stability": "experimental"
         },
         {
@@ -8337,7 +8337,7 @@
         {
           "name": "lnv_render2d_image_from_drawing",
           "header": "lunivect/drawing.h",
-          "signature": "LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);",
           "stability": "experimental"
         }
       ],
@@ -9558,7 +9558,7 @@
         {
           "name": "lnv_gpu_device_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
           "stability": "stable"
         },
         {
@@ -9606,7 +9606,7 @@
         {
           "name": "lnv_gpu_device_recover",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);",
           "stability": "stable"
         },
         {
@@ -9636,13 +9636,13 @@
         {
           "name": "lnv_gpu_begin_frame",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_end_frame",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);",
           "stability": "stable"
         },
         {
@@ -9672,7 +9672,7 @@
         {
           "name": "lnv_gpu_buffer_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *desc, const void *initial_data, LnvGpuBuffer *out_buffer);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *desc, const void *initial_data, LnvGpuBuffer *out_buffer);",
           "stability": "stable"
         },
         {
@@ -9702,7 +9702,7 @@
         {
           "name": "lnv_gpu_texture_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);",
           "stability": "stable"
         },
         {
@@ -9726,7 +9726,7 @@
         {
           "name": "lnv_gpu_sampler_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);",
           "stability": "stable"
         },
         {
@@ -9738,7 +9738,7 @@
         {
           "name": "lnv_gpu_shader_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);",
           "stability": "stable"
         },
         {
@@ -9756,7 +9756,7 @@
         {
           "name": "lnv_gpu_pipeline_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc, LnvGpuPipeline *out_pipeline);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc, LnvGpuPipeline *out_pipeline);",
           "stability": "stable"
         },
         {
@@ -9768,7 +9768,7 @@
         {
           "name": "lnv_gpu_compute_pipeline_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device, const LnvGpuComputePipelineDesc *desc, LnvGpuComputePipeline *out_pipeline);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device, const LnvGpuComputePipelineDesc *desc, LnvGpuComputePipeline *out_pipeline);",
           "stability": "stable"
         },
         {
@@ -9780,7 +9780,7 @@
         {
           "name": "lnv_gpu_swapchain_create",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc, LnvGpuSwapchain **out_swapchain);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc, LnvGpuSwapchain **out_swapchain);",
           "stability": "stable"
         },
         {
@@ -9822,13 +9822,13 @@
         {
           "name": "lnv_gpu_swapchain_acquire",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_swapchain_present",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);",
           "stability": "stable"
         },
         {
@@ -9852,19 +9852,19 @@
         {
           "name": "lnv_gpu_acquire_command_buffer",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_submit",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_cmd_error",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);",
           "stability": "stable"
         },
         {
@@ -10026,7 +10026,7 @@
         {
           "name": "lnv_gpu_device_import_d3d11",
           "header": "lunivect/gpu_d3d11.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
           "stability": "stable"
         },
         {
@@ -10038,13 +10038,13 @@
         {
           "name": "lnv_gpu_texture_import_d3d11",
           "header": "lunivect/gpu_d3d11.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import, LnvGpuTexture *out_texture);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_texture_import_d3d11_plane",
           "header": "lunivect/gpu_d3d11.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device, const LnvGpuD3D11TexturePlaneImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device, const LnvGpuD3D11TexturePlaneImport *import, LnvGpuTexture *out_texture);",
           "stability": "experimental"
         },
         {
@@ -10062,7 +10062,7 @@
         {
           "name": "lnv_gpu_device_import_d3d12",
           "header": "lunivect/gpu_d3d12.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
           "stability": "stable"
         },
         {
@@ -10080,13 +10080,13 @@
         {
           "name": "lnv_gpu_texture_import_d3d12",
           "header": "lunivect/gpu_d3d12.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import, LnvGpuTexture *out_texture);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_texture_import_d3d12_plane",
           "header": "lunivect/gpu_d3d12.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device, const LnvGpuD3D12TexturePlaneImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device, const LnvGpuD3D12TexturePlaneImport *import, LnvGpuTexture *out_texture);",
           "stability": "experimental"
         },
         {
@@ -10104,7 +10104,7 @@
         {
           "name": "lnv_gpu_device_import_gles3",
           "header": "lunivect/gpu_gles3.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
           "stability": "experimental"
         },
         {
@@ -10116,19 +10116,19 @@
         {
           "name": "lnv_gpu_texture_import_gles3",
           "header": "lunivect/gpu_gles3.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device, const LnvGpuGles3TextureImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device, const LnvGpuGles3TextureImport *import, LnvGpuTexture *out_texture);",
           "stability": "experimental"
         },
         {
           "name": "lnv_gpu_texture_import_gles3_fbo",
           "header": "lunivect/gpu_gles3.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device, const LnvGpuGles3FboImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device, const LnvGpuGles3FboImport *import, LnvGpuTexture *out_texture);",
           "stability": "experimental"
         },
         {
           "name": "lnv_gpu_device_import_metal",
           "header": "lunivect/gpu_metal.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
           "stability": "stable"
         },
         {
@@ -10146,7 +10146,7 @@
         {
           "name": "lnv_gpu_texture_import_metal",
           "header": "lunivect/gpu_metal.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import, LnvGpuTexture *out_texture);",
           "stability": "stable"
         },
         {
@@ -10164,7 +10164,7 @@
         {
           "name": "lnv_gpu_device_import_vulkan",
           "header": "lunivect/gpu_vulkan.h",
-          "signature": "LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
           "stability": "stable"
         },
         {
@@ -10176,13 +10176,13 @@
         {
           "name": "lnv_gpu_texture_import_vulkan",
           "header": "lunivect/gpu_vulkan.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import, LnvGpuTexture *out_texture);",
           "stability": "stable"
         },
         {
           "name": "lnv_gpu_texture_import_vulkan_ahb_plane",
           "header": "lunivect/gpu_vulkan.h",
-          "signature": "LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const LnvGpuVulkanAhbPlaneImport *import, LnvGpuTexture *out_texture);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const LnvGpuVulkanAhbPlaneImport *import, LnvGpuTexture *out_texture);",
           "stability": "experimental"
         },
         {
@@ -12358,7 +12358,7 @@
         {
           "name": "lnv_image_decode",
           "header": "lunivect/image.h",
-          "signature": "LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvImage *out_image);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvImage *out_image);",
           "stability": "stable"
         },
         {
@@ -12394,7 +12394,7 @@
         {
           "name": "lnv_image_decode_wide",
           "header": "lunivect/image.h",
-          "signature": "LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvWideImage *out_image);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvWideImage *out_image);",
           "stability": "experimental"
         },
         {
@@ -12406,7 +12406,7 @@
         {
           "name": "lnv_image_animation_create",
           "header": "lunivect/image.h",
-          "signature": "LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size, const LnvImageAnimationDesc *desc, LnvImageAnimation **out_animation);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size, const LnvImageAnimationDesc *desc, LnvImageAnimation **out_animation);",
           "stability": "experimental"
         },
         {
@@ -12448,7 +12448,7 @@
         {
           "name": "lnv_image_provider_create",
           "header": "lunivect/image_provider.h",
-          "signature": "LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx, const LnvImageProviderDesc *desc, LnvImageProvider **out);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx, const LnvImageProviderDesc *desc, LnvImageProvider **out);",
           "stability": "experimental"
         },
         {
@@ -12520,7 +12520,13 @@
         {
           "name": "lnv_image_fetch_file",
           "header": "lunivect/image_provider.h",
-          "signature": "LNV_API LnvResult lnv_image_fetch_file(void *user, const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes, const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_image_fetch_file(void *user, const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes, const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_fetch_local_file",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_image_fetch_local_file(void *user, const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes, const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);",
           "stability": "experimental"
         }
       ],
@@ -12943,7 +12949,7 @@
         {
           "name": "lnv_layout_schema_create",
           "header": "lunivect/layout.h",
-          "signature": "LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);",
           "stability": "experimental"
         },
         {
@@ -12967,19 +12973,19 @@
         {
           "name": "lnv_layout_load_text",
           "header": "lunivect/layout.h",
-          "signature": "LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
           "stability": "stable"
         },
         {
           "name": "lnv_layout_load_binary",
           "header": "lunivect/layout.h",
-          "signature": "LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
           "stability": "stable"
         },
         {
           "name": "lnv_layout_load_uri",
           "header": "lunivect/layout.h",
-          "signature": "LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
           "stability": "stable"
         },
         {
@@ -13003,7 +13009,7 @@
         {
           "name": "lnv_layout_doc_create_theme",
           "header": "lunivect/layout.h",
-          "signature": "LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme);",
           "stability": "stable"
         },
         {
@@ -13021,7 +13027,7 @@
         {
           "name": "lnv_layout_instantiate",
           "header": "lunivect/layout.h",
-          "signature": "LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);",
           "stability": "stable"
         },
         {
@@ -14799,7 +14805,7 @@
         {
           "name": "lnv_collator_create",
           "header": "lunivect/collate.h",
-          "signature": "LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);",
           "stability": "experimental"
         },
         {
@@ -14841,7 +14847,7 @@
         {
           "name": "lnv_fs_watch_create",
           "header": "lunivect/fs_watch.h",
-          "signature": "LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc, LnvFsWatch **out_watch);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc, LnvFsWatch **out_watch);",
           "stability": "experimental"
         },
         {
@@ -14883,7 +14889,7 @@
         {
           "name": "lnv_media_controls_create",
           "header": "lunivect/media_controls.h",
-          "signature": "LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window, const LnvMediaControlsDesc *desc, LnvMediaControls **out);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window, const LnvMediaControlsDesc *desc, LnvMediaControls **out);",
           "stability": "experimental"
         },
         {
@@ -14919,7 +14925,7 @@
         {
           "name": "lnv_platform_create",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);",
           "stability": "stable"
         },
         {
@@ -14979,7 +14985,7 @@
         {
           "name": "lnv_platform_window_create",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc, LnvPlatformWindow **out_window);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc, LnvPlatformWindow **out_window);",
           "stability": "stable"
         },
         {
@@ -15261,7 +15267,7 @@
         {
           "name": "lnv_platform_clipboard_get_data",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type, uint8_t **out_data, size_t *out_size);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type, uint8_t **out_data, size_t *out_size);",
           "stability": "experimental"
         },
         {
@@ -15351,7 +15357,7 @@
         {
           "name": "lnv_platform_file_open_uri",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);",
           "stability": "experimental"
         },
         {
@@ -15369,19 +15375,19 @@
         {
           "name": "lnv_platform_file_read",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);",
           "stability": "experimental"
         },
         {
           "name": "lnv_platform_file_write",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);",
           "stability": "experimental"
         },
         {
           "name": "lnv_platform_file_seek",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);",
           "stability": "experimental"
         },
         {
@@ -15393,13 +15399,13 @@
         {
           "name": "lnv_platform_file_close",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);",
           "stability": "experimental"
         },
         {
           "name": "lnv_platform_tray_create",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc, LnvPlatformTray **out_tray);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc, LnvPlatformTray **out_tray);",
           "stability": "experimental"
         },
         {
@@ -15555,7 +15561,7 @@
         {
           "name": "lnv_single_instance_acquire",
           "header": "lunivect/platform.h",
-          "signature": "LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx, const LnvSingleInstanceDesc *desc, LnvSingleInstance **out_handle, bool *out_is_primary);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx, const LnvSingleInstanceDesc *desc, LnvSingleInstance **out_handle, bool *out_is_primary);",
           "stability": "experimental"
         },
         {
@@ -16948,7 +16954,7 @@
         {
           "name": "lnv_render2d_create",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);",
           "stability": "stable"
         },
         {
@@ -16960,13 +16966,13 @@
         {
           "name": "lnv_render2d_begin",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);",
           "stability": "stable"
         },
         {
           "name": "lnv_render2d_end",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);",
           "stability": "stable"
         },
         {
@@ -16984,7 +16990,7 @@
         {
           "name": "lnv_canvas_error",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);",
           "stability": "stable"
         },
         {
@@ -17038,7 +17044,7 @@
         {
           "name": "lnv_cube_lut_parse",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);",
           "stability": "experimental"
         },
         {
@@ -17194,7 +17200,7 @@
         {
           "name": "lnv_render2d_shader_create",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc, LnvRender2DShader *out_shader);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc, LnvRender2DShader *out_shader);",
           "stability": "stable"
         },
         {
@@ -17212,13 +17218,13 @@
         {
           "name": "lnv_render2d_image_create",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, LnvRender2DImage *out_image);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, LnvRender2DImage *out_image);",
           "stability": "stable"
         },
         {
           "name": "lnv_render2d_image_create_hdr",
           "header": "lunivect/render2d.h",
-          "signature": "LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image);",
           "stability": "experimental"
         },
         {
@@ -19660,7 +19666,7 @@
         {
           "name": "lnv_text_engine_create",
           "header": "lunivect/text.h",
-          "signature": "LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);",
           "stability": "stable"
         },
         {
@@ -19684,7 +19690,7 @@
         {
           "name": "lnv_font_collection_create",
           "header": "lunivect/text.h",
-          "signature": "LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc, LnvFontCollection **out_collection);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc, LnvFontCollection **out_collection);",
           "stability": "stable"
         },
         {
@@ -19702,7 +19708,7 @@
         {
           "name": "lnv_font_family_list_create",
           "header": "lunivect/text.h",
-          "signature": "LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang, LnvFontFamilyList **out_list);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang, LnvFontFamilyList **out_list);",
           "stability": "experimental"
         },
         {
@@ -19750,7 +19756,7 @@
         {
           "name": "lnv_text_layout_create",
           "header": "lunivect/text.h",
-          "signature": "LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc, LnvTextLayout **out_layout);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc, LnvTextLayout **out_layout);",
           "stability": "stable"
         },
         {
@@ -20473,7 +20479,7 @@
         {
           "name": "lnv_ui_create",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);",
           "stability": "stable"
         },
         {
@@ -20491,13 +20497,13 @@
         {
           "name": "lnv_ui_begin_frame",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);",
           "stability": "stable"
         },
         {
           "name": "lnv_ui_update",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_ui_update(LnvUi *ui);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_ui_update(LnvUi *ui);",
           "stability": "stable"
         },
         {
@@ -20539,13 +20545,13 @@
         {
           "name": "lnv_node_create",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);",
           "stability": "stable"
         },
         {
           "name": "lnv_node_create_by_name",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);",
           "stability": "stable"
         },
         {
@@ -20629,7 +20635,7 @@
         {
           "name": "lnv_node_widget_state",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state);",
           "stability": "experimental"
         },
         {
@@ -20935,13 +20941,13 @@
         {
           "name": "lnv_theme_create",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);",
           "stability": "stable"
         },
         {
           "name": "lnv_theme_create_builtin",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which, const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which, const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);",
           "stability": "stable"
         },
         {
@@ -21103,7 +21109,7 @@
         {
           "name": "lnv_ui_command_create",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);",
           "stability": "stable"
         },
         {
@@ -21145,7 +21151,7 @@
         {
           "name": "lnv_ui_draw",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);",
           "stability": "stable"
         },
         {
@@ -21205,7 +21211,7 @@
         {
           "name": "lnv_store_create",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);",
           "stability": "stable"
         },
         {
@@ -21619,7 +21625,7 @@
         {
           "name": "lnv_widget_make_text",
           "header": "lunivect/ui_custom.h",
-          "signature": "LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height, LnvTextLayout **out_layout);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height, LnvTextLayout **out_layout);",
           "stability": "experimental"
         },
         {
@@ -22189,7 +22195,7 @@
         {
           "name": "lnv_property_source_from_ui_node",
           "header": "lunivect/ui_pro.h",
-          "signature": "LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);",
           "stability": "experimental"
         },
         {
@@ -22633,7 +22639,7 @@
         {
           "name": "lnv_menu_model_create",
           "header": "lunivect/ui_workbench.h",
-          "signature": "LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus, uint32_t count, LnvMenuModel **out_model);",
+          "signature": "LNV_MUST_CHECK LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus, uint32_t count, LnvMenuModel **out_model);",
           "stability": "experimental"
         },
         {

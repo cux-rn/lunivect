@@ -99,7 +99,7 @@ LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
 }
 
 /** @thread any-thread @ownership Initializes caller-owned `group`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY. */
-LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
 /** Precondition: no job of this group is pending (wait first). Accepts NULL. @thread any-thread (exclusive) @ownership Releases resources held by `group`. @return None. */
 LNV_API void lnv_job_group_destroy(LnvJobGroup *group);
 /** True if every job submitted with this group has finished. @thread any-thread @ownership Borrows `group`. @return true if done, false otherwise. */
@@ -123,7 +123,7 @@ LNV_API void lnv_job_group_wait(LnvJobGroup *group, const LnvJobExecutor *execut
  *         and the group is unchanged.
  * @thread any-thread
  */
-LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);
 
 /** For executor implementations: run `job` and signal its group. Call exactly once per job. @thread any-thread @ownership Consumes `job`. @return None. */
 LNV_API void lnv_job_run(LnvJob *job);
@@ -167,7 +167,7 @@ LNV_API uint32_t lnv_job_pool_default_thread_count(void);
  * @ownership Caller owns the pool; destroy with lnv_job_pool_destroy.
  * @thread any-thread
  */
-LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);
 
 /**
  * Run every job still queued (including jobs those jobs submit), then stop and join the workers.
@@ -194,8 +194,8 @@ typedef void (*LnvJobRangeFn)(void *user, size_t begin, size_t end);
  * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
  * @thread any-thread (blocks)
  */
-LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain,
-                                       LnvJobRangeFn fn, void *user);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain,
+                                                      LnvJobRangeFn fn, void *user);
 #define LNV_JOB_PARALLEL_MAX_JOBS 64u
 
 LNV_EXTERN_C_END

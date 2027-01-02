@@ -38,7 +38,8 @@ Checks:
      `@ownership`, and `@return` doc tags (API conventions §2.4);
  18. every public `typedef struct Lnv*Desc` with a `uint32_t size;` field provides a matching
      `lnv_*_desc_default(void)` or `lnv_*_desc_init(void)` inline helper (allowlisting non-input
-     descriptors like `LnvWidgetClassDesc`);
+     descriptors like `LnvWidgetClassDesc`); and every other public struct that begins with `uint32_t size;` is what some
+     public function returns, so that nobody has to fill in `size` by hand (_SIZED_BY_OTHERS: who else does it);
  19. new decision records live in `docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md` with a
      first non-empty line matching `<YYYY-MM-DD> · <who>：<decision>` (or `:` / `·`), and root
      `DECISIONS.md` contains no entries dated 2026-12-23 or later.
@@ -788,6 +789,17 @@ def check_stable_doc_tags(root, errors):
 
 _DESC_STRUCT_RE = re.compile(r"\bstruct\s+(Lnv[A-Za-z0-9_]*Desc)\s*\{([^}]*)\}", re.S)
 _DESC_DEFAULT_ALLOWLIST = {"LnvWidgetClassDesc"}
+_SIZED_STRUCT_RE = re.compile(r"\btypedef\s+struct\s+(Lnv\w+)\s*\{\s*uint32_t\s+size\s*;")
+_RETURNED_RE = re.compile(r"\b(?:LNV_API|LNV_INLINE|static\s+inline)\s+(?:const\s+)?(Lnv\w+)\s*\*?\s*lnv_\w+\s*\(")
+_SIZED_BY_OTHERS = {
+    # Lunivect fills them in and hands them to a callback.
+    "LnvPresentInfo", "LnvSemanticEventV2", "LnvWidgetPrepare", "LnvDragFinishEventArgs", "LnvDragOverEventArgs",
+    "LnvDragPrepareEventArgs", "LnvDropEventArgs", "LnvToastEventArgs",
+    # Tables of somebody who writes a whole GPU backend, and of the entry of Android, which Lunivect has.
+    "LnvGpuBackendInterface", "LnvAndroidAgdkOps",
+    # Experimental (ADR-0024).
+    "LnvMediaReader", "LnvMediaVideoCapsQuery",
+}
 
 
 def _camel_to_snake_desc(name):
@@ -821,6 +833,13 @@ def check_desc_defaults(root, errors):
                     f"{rel_p}: versioned descriptor '{tname}' is missing inline helper "
                     f"'{sn}_default(void)' (or '{sn}_init(void)')"
                 )
+    returned = set(_RETURNED_RE.findall(strip_c_comments(all_text)))
+    for p in headers:
+        for tname in _SIZED_STRUCT_RE.findall(strip_c_comments(p.read_text(encoding="utf-8"))):
+            if tname.endswith("Desc") or tname in returned or tname in _SIZED_BY_OTHERS:
+                continue
+            errors.append(f"{p.relative_to(root).as_posix()}: no function returns a '{tname}', which begins with `size`: "
+                          f"add '{_camel_to_snake_desc(tname)}_default(void)'")
 
 
 # ---- check 20: a property is set with its own type (KI-2044) -----------------------------------

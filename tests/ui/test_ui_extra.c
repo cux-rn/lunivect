@@ -243,6 +243,33 @@ static LnvResult half_scale_convert(void *user, const LnvValue *in, LnvValue *ou
     return LNV_OK;
 }
 
+/* lnv_store_set without a LnvValue around the value. */
+static void test_store_set_of_each_type(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvStore *st = NULL;
+    LnvValue v;
+    char text[8] = "wei\xC3\x9F";
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    LNV_CHECK_OK(lnv_store_set_bool(st, "a.on", true));
+    LNV_CHECK(lnv_store_get(st, "a.on", &v) == LNV_OK && v.type == LNV_VALUE_BOOL && v.u.b);
+    LNV_CHECK_OK(lnv_store_set_int(st, "a.count", -7));
+    LNV_CHECK(lnv_store_get(st, "a.count", &v) == LNV_OK && v.type == LNV_VALUE_INT32 && v.u.i == -7);
+    LNV_CHECK_OK(lnv_store_set_float(st, "a.part", 0.25f));
+    LNV_CHECK(lnv_store_get(st, "a.part", &v) == LNV_OK && v.type == LNV_VALUE_FLOAT && v.u.f == 0.25f);
+    LNV_CHECK_OK(lnv_store_set_string(st, "a.name", text));
+    text[0] = 'x'; /* it has been copied */
+    LNV_CHECK(lnv_store_get(st, "a.name", &v) == LNV_OK && v.type == LNV_VALUE_STRING && v.u.str.len == 5u && memcmp(v.u.str.ptr, "wei\xC3\x9F", 5u) == 0);
+    LNV_CHECK_OK(lnv_store_set_string(st, "a.name", NULL));
+    LNV_CHECK(lnv_store_get(st, "a.name", &v) == LNV_OK && v.type == LNV_VALUE_STRING && v.u.str.len == 0u);
+    LNV_CHECK(lnv_store_set_string(st, "a.name", "\xFF") != LNV_OK); /* as lnv_store_set */
+    LNV_CHECK_EQ_INT(lnv_store_set_int(NULL, "a", 1), LNV_ERR_INVALID_ARGUMENT);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+}
+
 /* [10#8] Store strings are validated as UTF-8 only, so they may contain NUL bytes. They must be freed with the
    size they were allocated with (the tracking allocator panics otherwise), not with strlen() + 1. */
 static void test_store_string_with_nul_bytes(void)
@@ -5223,6 +5250,7 @@ static void test_draw_after_update_oom(void)
 
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
+    {"ui.binding.store_set_of_each_type", test_store_set_of_each_type},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
     {"ui.binding.binding_queue_oom", test_binding_queue_oom},
     {"ui.binding.apply_oom", test_binding_apply_oom},

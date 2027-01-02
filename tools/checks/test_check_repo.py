@@ -632,6 +632,20 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertEqual(self.t.errors(), [])
 
+    def test_every_struct_with_a_size_comes_from_a_function(self):
+        struct = ("/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+                  "typedef struct LnvGpuYuvFrame {\n    uint32_t size; /* of it */\n    uint32_t flags;\n} LnvGpuYuvFrame;\n")
+        self.t.write("include/lunivect/core/sample.h", struct)
+        self.assertFlags("add 'lnv_gpu_yuv_frame_default(void)'")
+        # A function that takes one does not make one.
+        self.t.write("include/lunivect/core/sample.h", struct + "LNV_INLINE bool lnv_is_it(const LnvGpuYuvFrame *f) { return f->flags != 0u; }\n")
+        self.assertFlags("add 'lnv_gpu_yuv_frame_default(void)'")
+        self.t.write("include/lunivect/core/sample.h",
+                     struct + "LNV_INLINE LnvGpuYuvFrame lnv_gpu_yuv_frame_default(void) { LnvGpuYuvFrame f = {sizeof(f), 0u}; return f; }\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("include/lunivect/core/sample.h", struct.replace("LnvGpuYuvFrame", "LnvPresentInfo"))
+        self.assertEqual(self.t.errors(), [])
+
     # ---- check 17: docs/status/parity/*.md symbol and task ID verification ----------------------
 
     def test_parity_tables_rule(self):
@@ -865,7 +879,8 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("ui.h:4: LNV_UI_EVENT_OTHER is registered neither in")
 
     def test_sized_structs(self):
-        self.t.write("include/lunivect/core.h", SPDX + "typedef struct LnvCaps {\n    uint32_t size; /* = sizeof */\n    int a;\n} LnvCaps;\n")
+        self.t.write("include/lunivect/core.h", SPDX + "typedef struct LnvCaps {\n    uint32_t size; /* = sizeof */\n    int a;\n} LnvCaps;\n"
+                     "LNV_INLINE LnvCaps lnv_caps_init(void) { LnvCaps c = {8u, 0}; return c; }\n")
         self.t.write("src/core/caps.c", SPDX + "LnvResult lnv_caps_get(int d, LnvCaps *out)\n{\n    if (out->size < 4u) return 1;\n    return d;\n}\n"
                                                "LnvResult lnv_caps_all(LnvCaps *out)\n{\n    memset(out, 0, sizeof(*out));\n    out->size = 8u;\n    return 0;\n}\n")
         use = SPDX + "static int f(void)\n{\n    LnvCaps caps%s;\n%s    return lnv_caps_get(g(1), &caps) != 0;\n}\n"

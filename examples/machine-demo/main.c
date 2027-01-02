@@ -189,8 +189,7 @@ static bool demo_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
         }
         waits = waits || demo.due_ns[i] != 0;
     }
-    memset(&rt, 0, sizeof(rt)); /* the layout covers all of it */
-    rt.size = (uint32_t)sizeof(rt);
+    rt = lnv_render2d_target_default(); /* the layout covers all of it */
     rt.texture = fr->target;
     rt.load = LNV_GPU_LOAD_CLEAR;
     rt.content_scale = fr->scale;

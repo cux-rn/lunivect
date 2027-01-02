@@ -19,6 +19,8 @@
 
 #include "lunivect/core.h"
 
+#include <string.h>
+
 LNV_EXTERN_C_BEGIN
 
 typedef struct LnvPlatform LnvPlatform;
@@ -235,7 +237,7 @@ typedef struct LnvPlatformCaps {
  * @ownership Caller owns the platform; destroy it with lnv_platform_destroy.
  * @thread owner thread of `ctx`; becomes the platform's thread
  */
-LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);
 /** Destroys remaining windows (reported as leaks). Accepts NULL. @thread platform thread @ownership Consumes `platform`. @return None. */
 LNV_API void lnv_platform_destroy(LnvPlatform *platform);
 /** Copy platform capabilities into `*out_caps`. @thread platform thread @ownership Borrows `platform`; writes caller-owned `*out_caps`. @return None. */
@@ -510,8 +512,8 @@ LNV_INLINE LnvPlatformWindowDesc lnv_platform_window_desc_default(void)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
  * @ownership Destroy with lnv_platform_window_destroy before the platform.
  */
-LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc,
-                                             LnvPlatformWindow **out_window);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc,
+                                                            LnvPlatformWindow **out_window);
 /** Accepts NULL. Events already queued for it are dropped. @thread platform thread @ownership Consumes `window`. @return None. */
 LNV_API void lnv_platform_window_destroy(LnvPlatformWindow *window);
 /** Non-zero, unique among this platform's live windows; LnvEvent::window_id. @thread platform thread @ownership Borrows `window`. @return Window id or 0. */
@@ -1052,14 +1054,15 @@ LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
  *         On error sets `*out_data = NULL` and `*out_size = 0` (when non-NULL).
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
-                                                  uint8_t **out_data, size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
+                                                                 uint8_t **out_data, size_t *out_size);
 
 /**
  * Release a buffer returned by `lnv_platform_clipboard_get_data` or `lnv_platform_clipboard_get_image_rgba8`.
  * Accepts NULL (RFC-0026 §3.3).
  * @thread platform-thread
  * @ownership Consumes `ptr` (must have been allocated by `platform`).
+ * @return None.
  * @stability experimental
  */
 LNV_API void lnv_platform_clipboard_free(LnvPlatform *platform, void *ptr);
@@ -1472,7 +1475,7 @@ typedef uint32_t LnvSeekOrigin;
  *         has no org.lunivect.platform.LnvSystem), LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
 
 /**
  * The name of such a file for people, for a title bar or a list of recent files. On the desktop that is the last part of the path, whether
@@ -1503,7 +1506,7 @@ LNV_API LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const cha
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not opened for it), or LNV_ERR_IO.
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);
 
 /**
  * Write `size` bytes. `out_written` (may be NULL) is less only after an error.
@@ -1512,7 +1515,7 @@ LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not opened for it), LNV_ERR_NO_SPACE, or LNV_ERR_IO.
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);
 
 /**
  * Where the next read or write is. `out_pos` (may be NULL) gets it from the beginning of the file.
@@ -1521,7 +1524,7 @@ LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: before the beginning), LNV_ERR_UNSUPPORTED (a pipe or the like), or LNV_ERR_IO.
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);
 
 /**
  * How large it is, with what has been written.
@@ -1541,7 +1544,7 @@ LNV_API LnvResult lnv_platform_file_size(LnvPlatformFile *file, uint64_t *out_si
  * @return LNV_OK, LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, or LNV_ERR_IO.
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 
 /* ==== System Tray (RFC-0026 §5, @stability experimental) ======================================= */
 
@@ -1612,13 +1615,14 @@ LNV_INLINE LnvTrayDesc lnv_tray_desc_default(void)
  *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
-                                           LnvPlatformTray **out_tray);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
+                                                          LnvPlatformTray **out_tray);
 
 /**
  * Destroy a tray icon and drop queued LNV_EVENT_TRAY_ACTIVATED events for its tray_id. Accepts NULL.
  * @thread platform-thread
  * @ownership Consumes `tray`.
+ * @return None.
  * @stability experimental
  */
 LNV_API void lnv_platform_tray_destroy(LnvPlatformTray *tray);
@@ -1920,6 +1924,15 @@ typedef struct LnvPlatformRawInputCaps {
     uint32_t max_capacity;                   /* Always <= LNV_RAW_INPUT_MAX_CAPACITY */
 } LnvPlatformRawInputCaps;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvPlatformRawInputCaps with `size` set. @stability experimental */
+LNV_INLINE LnvPlatformRawInputCaps lnv_platform_raw_input_caps_default(void)
+{
+    LnvPlatformRawInputCaps d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /** Frozen 1.0 minimum byte size of LnvPlatformRawInputCaps (RFC-0021 §4.2, KI-073). Never update when appending fields. */
 #if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0)
 #  define LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPlatformRawInputCaps, max_capacity))
@@ -1960,6 +1973,15 @@ typedef struct LnvRawInputStats {
     LnvRawInputTimestampSource time_source;  /* Active timestamp source (NONE when disabled) */
     bool active;                             /* True while enabled */
 } LnvRawInputStats;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvRawInputStats with `size` set. @stability experimental */
+LNV_INLINE LnvRawInputStats lnv_raw_input_stats_default(void)
+{
+    LnvRawInputStats d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 /**
  * Query high-precision raw input capabilities of `platform` (RFC-0018, RFC-0022 OQ-1 / KI-073).
@@ -2120,10 +2142,10 @@ LNV_INLINE LnvSingleInstanceDesc lnv_single_instance_desc_default(void)
  *         LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
-                                              const LnvSingleInstanceDesc *desc,
-                                              LnvSingleInstance **out_handle,
-                                              bool *out_is_primary);
+LNV_MUST_CHECK LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
+                                                             const LnvSingleInstanceDesc *desc,
+                                                             LnvSingleInstance **out_handle,
+                                                             bool *out_is_primary);
 
 /**
  * Attach an LnvPlatform to begin dispatching LNV_EVENT_OPEN_FILES on the platform event loop (RFC-0032 §2.2).

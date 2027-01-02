@@ -215,12 +215,11 @@ static void b3_model_frame(B3 *b, uint32_t f)
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
     memset(&o, 0, sizeof(o));
-    memset(&t, 0, sizeof(t));
+    t = lnv_render2d_target_default();
     o.distance = 31.0f;
     o.yaw_rad = 0.01f * (float)f;
     o.pitch_rad = 0.6f;
     (void)b3_ok(lnv_viewport3d_set_orbit(b->ui, b->view, &o, false), "the camera");
-    t.size = (uint32_t)sizeof(t);
     t.texture = b->target;
     t.load = LNV_GPU_LOAD_CLEAR;
     t.content_scale = 1.0f;
@@ -392,10 +391,9 @@ static void b3_hud(B3 *b, uint32_t f)
     LnvStroke stroke;
     LnvCanvas *c = NULL;
     uint32_t i;
-    memset(&t, 0, sizeof(t));
+    t = lnv_render2d_target_default();
     memset(&stroke, 0, sizeof(stroke));
     stroke.width = 2.0f;
-    t.size = (uint32_t)sizeof(t);
     t.texture = b->target;
     t.load = LNV_GPU_LOAD_LOAD;
     t.content_scale = 1.0f;

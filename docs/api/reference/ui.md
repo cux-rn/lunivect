@@ -225,6 +225,18 @@ typedef struct LnvUiHostServices {
 } LnvUiHostServices;
 ```
 
+#### `lnv_ui_host_services_default`
+
+```c
+LNV_INLINE LnvUiHostServices lnv_ui_host_services_default(void)
+;
+```
+
+@thread any-thread
+@ownership None.
+@return A zeroed LnvUiHostServices with `size` set; fill in what the host can do.
+@stability experimental
+
 ### Value Types & Property Metadata (RFC-0011 §4)
 
 #### `LnvValueType`
@@ -1145,6 +1157,15 @@ typedef struct LnvModelVtbl {
 } LnvModelVtbl;
 ```
 
+#### `lnv_model_vtbl_default`
+
+```c
+LNV_INLINE LnvModelVtbl lnv_model_vtbl_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvModelVtbl with `size` set. @stability experimental
+
 #### `LnvModel`
 
 ```c
@@ -1652,7 +1673,7 @@ typedef void (*LnvUiTaskFn)(LnvUi *ui, void *user);
 #### `lnv_ui_create`
 
 ```c
-LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
 ```
 
 Create a UI instance with built-in Node, Control, and Root classes and a Root node (RFC-0011 §2).
@@ -1691,7 +1712,7 @@ Passing NULL reverts to the text engine's system font collection. All text nodes
 #### `lnv_ui_begin_frame`
 
 ```c
-LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
 ```
 
 Begin a UI frame with viewport metrics and predicted present timestamp (RFC-0011 §2).
@@ -1703,7 +1724,7 @@ Begin a UI frame with viewport metrics and predicted present timestamp (RFC-0011
 #### `lnv_ui_update`
 
 ```c
-LNV_API LnvResult lnv_ui_update(LnvUi *ui);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_update(LnvUi *ui);
 ```
 
 Run posted tasks, advance the UI animation clock, and reconcile dirty inherited/effective properties (RFC-0011 §2).
@@ -1792,7 +1813,7 @@ Borrow the LnvContext associated with `ui`.
 #### `lnv_node_create`
 
 ```c
-LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);
+LNV_MUST_CHECK LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);
 ```
 
 Create a detached node of registered class `widget` (RFC-0011 §3).
@@ -1805,7 +1826,7 @@ If the widget's `init` callback destroys the node itself, returns LNV_ERR_STALE_
 #### `lnv_node_create_by_name`
 
 ```c
-LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);
+LNV_MUST_CHECK LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);
 ```
 
 Create a detached node by registered class name (RFC-0011 §3).
@@ -1949,8 +1970,8 @@ LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
 #### `lnv_node_widget_state`
 
 ```c
-LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
-                                        LnvWidgetClassId expected_class, void **out_state);
+LNV_MUST_CHECK LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
+                                                       LnvWidgetClassId expected_class, void **out_state);
 ```
 
 Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6, §12.6 errata).
@@ -2627,7 +2648,7 @@ Test whether `node` currently has `style_class` attached (RFC-0011 §8).
 #### `lnv_theme_create`
 
 ```c
-LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);
+LNV_MUST_CHECK LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);
 ```
 
 Create an immutable, reference-counted theme (RFC-0011 §8).
@@ -2640,8 +2661,8 @@ Tokens and rules are deep-copied; `desc->base` (if non-NULL) is retained and lay
 #### `lnv_theme_create_builtin`
 
 ```c
-LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which,
-                                           const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);
+LNV_MUST_CHECK LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which,
+                                                          const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);
 ```
 
 Create one of the generated built-in themes (Light, Dark, High Contrast) with optional accent and density (RFC-0011 §8).
@@ -2950,6 +2971,7 @@ by UI and forwarded to `LnvUiHostServices::set_text_input_ex` or legacy `set_tex
 RFC-0025 §5.1).
 @thread owner-thread
 @ownership Borrows `self` and `cfg` for the duration of the call.
+@return None.
 @stability experimental
 
 #### `lnv_widget_request_timer`
@@ -3012,7 +3034,7 @@ Does nothing during layout and draw, and returns false.
 #### `lnv_ui_command_create`
 
 ```c
-LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);
 ```
 
 Register a scoped or global UI command with optional keyboard shortcut (RFC-0011 §7.4).
@@ -3107,7 +3129,7 @@ Passing `buf == NULL` or `cap == 0` queries the required byte length (excluding 
 #### `lnv_ui_draw`
 
 ```c
-LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
+LNV_MUST_CHECK LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
 ```
 
 Record the UI tree and open overlay popups onto `canvas` in DIP coordinates (RFC-0011 §2).
@@ -3246,7 +3268,7 @@ Replaces any previously registered observer (v1 or v2).
 #### `lnv_store_create`
 
 ```c
-LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
+LNV_MUST_CHECK LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
 ```
 
 Create a standard path-based observable key-value store (RFC-0011 §9).
@@ -3302,6 +3324,42 @@ Read the value stored at `path` (RFC-0011 §9).
 @ownership Returned views (strings, brush stops, tracks) are borrowed and valid until the next `lnv_store_set` or destroy.
 @thread owner-thread
 @stability stable
+
+#### `lnv_store_set_bool`
+
+```c
+LNV_INLINE LnvResult lnv_store_set_bool(LnvStore *store, const char *path, bool v)
+;
+```
+
+lnv_store_set of a bool. @thread owner-thread @ownership Borrows `path`. @return As lnv_store_set. @stability stable
+
+#### `lnv_store_set_int`
+
+```c
+LNV_INLINE LnvResult lnv_store_set_int(LnvStore *store, const char *path, int32_t v)
+;
+```
+
+lnv_store_set of an integer. @thread owner-thread @ownership Borrows `path`. @return As lnv_store_set. @stability stable
+
+#### `lnv_store_set_float`
+
+```c
+LNV_INLINE LnvResult lnv_store_set_float(LnvStore *store, const char *path, float v)
+;
+```
+
+lnv_store_set of a number. @thread owner-thread @ownership Borrows `path`. @return As lnv_store_set. @stability stable
+
+#### `lnv_store_set_string`
+
+```c
+LNV_INLINE LnvResult lnv_store_set_string(LnvStore *store, const char *path, const char *utf8)
+;
+```
+
+lnv_store_set of a text; NULL is "". @thread owner-thread @ownership Copies `utf8`. @return As lnv_store_set. @stability stable
 
 #### `lnv_node_bind`
 
@@ -3772,6 +3830,15 @@ notifications; defer model changes to an event handler or the next update.
 makes the view ask again, and the UI is drawn for ever.
 @stability stable
 
+#### `lnv_list_model_vtbl_default`
+
+```c
+LNV_INLINE LnvListModelVtbl lnv_list_model_vtbl_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvListModelVtbl with `size` set. @stability experimental
+
 #### `LnvListModel`
 
 ```c
@@ -4208,6 +4275,15 @@ typedef struct LnvUiFrames {
     void (*release)(void *user);           /* optional; called once when the widget no longer needs it */
 } LnvUiFrames;
 ```
+
+#### `lnv_ui_frames_default`
+
+```c
+LNV_INLINE LnvUiFrames lnv_ui_frames_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvUiFrames with `size` set. @stability experimental
 
 #### `lnv_animated_image_set_frames`
 
@@ -4967,8 +5043,8 @@ another one. Between a change and the next lnv_ui_update, and before the first o
 #### `lnv_widget_make_text`
 
 ```c
-LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
-                                       LnvTextLayout **out_layout);
+LNV_MUST_CHECK LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
+                                                      LnvTextLayout **out_layout);
 ```
 
 Lay out text in the style that is in effect on the widget, as in lnv_node_text_style, with the fonts of the UI. Draw it with
@@ -6744,6 +6820,15 @@ notifications; defer model changes to an event handler or the next update.
 each time it is asked logs a warning once.
 @stability experimental
 
+#### `lnv_tree_model_vtbl_default`
+
+```c
+LNV_INLINE LnvTreeModelVtbl lnv_tree_model_vtbl_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvTreeModelVtbl with `size` set. @stability experimental
+
 #### `LnvTreeModel`
 
 ```c
@@ -7256,6 +7341,15 @@ without copying them; those strings must remain valid until the next `lnv_proper
 are read synchronously during layout/draw/query and must remain valid until the next UI call or
 mutation on the owner thread.
 
+#### `lnv_property_source_vtbl_default`
+
+```c
+LNV_INLINE LnvPropertySourceVtbl lnv_property_source_vtbl_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvPropertySourceVtbl with `size` set. @stability experimental
+
 #### `LnvPropertySource`
 
 ```c
@@ -7353,7 +7447,7 @@ Edit property `prop_id` through `property_grid`, validating read-only/range and 
 #### `lnv_property_source_from_ui_node`
 
 ```c
-LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);
+LNV_MUST_CHECK LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);
 ```
 
 Create a built-in `LnvPropertySource` reflecting `target`'s `metagen`-registered UI properties.
@@ -7371,6 +7465,7 @@ LNV_API void lnv_property_source_destroy(LnvPropertySource *source);
 Destroy a property source created by `lnv_property_source_from_ui_node` (NULL-safe).
 @thread ui-thread
 @ownership Transfers ownership of `source` back to Lunivect for destruction.
+@return None.
 @stability experimental
 
 ### DockSpace (RFC-0023 §2.7, Steps 1–3: layout tree, JSON save/load & floating windows)
@@ -8975,8 +9070,8 @@ LNV_INLINE LnvMenuModelItem lnv_menu_model_item_default(void)
 #### `lnv_menu_model_create`
 
 ```c
-LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus,
-                                        uint32_t count, LnvMenuModel **out_model);
+LNV_MUST_CHECK LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus,
+                                                       uint32_t count, LnvMenuModel **out_model);
 ```
 
 Create a declarative menu model by validating and deep-copying `top_menus`.
@@ -9212,6 +9307,7 @@ LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);
 Unsubscribe a command listener. Unknown/zero ID is a no-op; safe to call reentrantly from inside a listener.
 @thread owner-thread
 @ownership Borrows `ui`.
+@return None.
 @stability experimental
 
 ### §1.4 Application custom icon registration

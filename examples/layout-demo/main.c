@@ -27,27 +27,19 @@ typedef struct DemoState {
 static void on_play_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     DemoState *ds = (DemoState *)user;
-    LnvValue v;
     LNV_UNUSED(ui);
     LNV_UNUSED(ev);
     ds->play_clicks++;
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_INT32;
-    v.u.i = (int32_t)(120 + (int)ds->play_clicks * 15);
-    if (lnv_store_set(ds->store, "elapsed", &v) != LNV_OK) ds->store_errors++;
+    if (lnv_store_set_int(ds->store, "elapsed", (int32_t)(120 + (int)ds->play_clicks * 15)) != LNV_OK) ds->store_errors++;
 }
 
 static void on_reset_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     DemoState *ds = (DemoState *)user;
-    LnvValue v;
     LNV_UNUSED(ui);
     LNV_UNUSED(ev);
     ds->reset_clicks++;
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_INT32;
-    v.u.i = 0;
-    if (lnv_store_set(ds->store, "elapsed", &v) != LNV_OK) ds->store_errors++;
+    if (lnv_store_set_int(ds->store, "elapsed", 0) != LNV_OK) ds->store_errors++;
 }
 
 static LnvResult step_ui(LnvUi *ui, int64_t t_ns)
@@ -96,7 +88,6 @@ int main(int argc, char **argv)
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
     LnvLayoutPatchStats stats;
     DemoState ds;
-    LnvValue val;
     LnvNode search_box, play_btn, headline, badge;
     const char *txt;
 
@@ -123,15 +114,11 @@ int main(int argc, char **argv)
     r = lnv_store_create(ctx, NULL, &store);
     if (r != LNV_OK) goto fail;
 
-    memset(&val, 0, sizeof(val));
-    val.type = LNV_VALUE_INT32;
-    val.u.i = 42;
-    step = "lnv_store_set(count)";
-    r = lnv_store_set(store, "count", &val);
+    step = "lnv_store_set_int(count)";
+    r = lnv_store_set_int(store, "count", 42);
     if (r != LNV_OK) goto fail;
-    val.u.i = 125;
-    step = "lnv_store_set(elapsed)";
-    r = lnv_store_set(store, "elapsed", &val);
+    step = "lnv_store_set_int(elapsed)";
+    r = lnv_store_set_int(store, "elapsed", 125);
     if (r != LNV_OK) goto fail;
 
     step = "lnv_ui_create";

@@ -390,8 +390,8 @@ LNV_INLINE LnvAnimDriverDesc lnv_anim_driver_desc_default(void)
  * @ownership Caller owns `*out_driver`; destroy with lnv_anim_driver_destroy before lnv_context_destroy.
  * @thread owner-thread
  */
-LNV_API LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc,
-                                         LnvAnimDriver **out_driver);
+LNV_MUST_CHECK LNV_API LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc,
+                                                        LnvAnimDriver **out_driver);
 
 /**
  * Destroy driver and all remaining animations without invoking callbacks. Accepts NULL.
@@ -502,7 +502,7 @@ LNV_INLINE LnvAnimDesc lnv_anim_desc_default(void)
  * @ownership Caller owns `*out_anim` unless LNV_ANIM_AUTO_DESTROY is set; destroy with lnv_anim_destroy.
  * @thread owner-thread
  */
-LNV_API LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAnim *out_anim);
+LNV_MUST_CHECK LNV_API LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAnim *out_anim);
 
 /**
  * Destroy an animation handle immediately without firing on_cancel. Accepts invalid/stale handles.
@@ -819,9 +819,9 @@ LNV_INLINE LnvTimelineMarkerDesc lnv_timeline_marker_desc_default(void)
  * @ownership Caller owns `*out_builder`; destroy with lnv_storyboard_builder_destroy before lnv_context_destroy.
  * @thread any-thread
  */
-LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx,
-                                                const LnvStoryboardBuilderDesc *desc,
-                                                LnvStoryboardBuilder **out_builder);
+LNV_MUST_CHECK LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx,
+                                                               const LnvStoryboardBuilderDesc *desc,
+                                                               LnvStoryboardBuilder **out_builder);
 
 /**
  * Destroy a storyboard builder (accepts NULL). Does not affect any LnvStoryboard already built.
@@ -876,8 +876,8 @@ LNV_API LnvResult lnv_storyboard_builder_add_marker(LnvStoryboardBuilder *builde
  * @ownership Caller owns one reference to `*out_storyboard`; release with lnv_storyboard_release before lnv_context_destroy.
  * @thread any-thread
  */
-LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder,
-                                               LnvStoryboard **out_storyboard);
+LNV_MUST_CHECK LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder,
+                                                              LnvStoryboard **out_storyboard);
 
 /**
  * Increment atomic reference count of `sb` (NULL is a no-op).
@@ -1066,8 +1066,8 @@ typedef uint32_t LnvTimelineSeekMode;
  * @ownership Retains `sb`; caller owns `*out_tl` unless LNV_ANIM_AUTO_DESTROY is set.
  * @thread owner-thread
  */
-LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb,
-                                      const LnvTimelineDesc *desc, LnvTimeline *out_tl);
+LNV_MUST_CHECK LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb,
+                                                     const LnvTimelineDesc *desc, LnvTimeline *out_tl);
 
 /**
  * Destroy a timeline handle immediately (without firing on_cancel) and release its LnvStoryboard ref.

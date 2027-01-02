@@ -165,8 +165,8 @@ typedef struct LnvAudioDeviceInfo {
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc,
-                                          LnvAudioEngine **out_engine);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc,
+                                                         LnvAudioEngine **out_engine);
 
 /**
  * Destroy an audio engine created by lnv_audio_engine_create (accepts NULL; RFC-0012 §5.1).
@@ -268,8 +268,8 @@ LNV_INLINE LnvAudioOutputDesc lnv_audio_output_desc_default(void)
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc,
-                                        LnvAudioOutput **out_output);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc,
+                                                       LnvAudioOutput **out_output);
 
 /**
  * Stop playback and close `output`, releasing all streams, buses, DSPs, and taps owned by it
@@ -366,8 +366,8 @@ LNV_INLINE LnvAudioStreamDesc lnv_audio_stream_desc_default(void)
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc,
-                                          LnvAudioStream *out_stream);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc,
+                                                         LnvAudioStream *out_stream);
 
 /**
  * Destroy `stream` (invalidates handle immediately and defers state reclamation via epoch; accepts `{0}`).
@@ -570,8 +570,8 @@ LNV_INLINE LnvAudioBusDesc lnv_audio_bus_desc_default(void)
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc,
-                                       LnvAudioBus *out_bus);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc,
+                                                      LnvAudioBus *out_bus);
 
 /**
  * Destroy a sub-bus (master bus cannot be destroyed; accepts `{0}`; RFC-0012 §5.4). DSP nodes and taps
@@ -659,8 +659,8 @@ LNV_INLINE LnvAudioDspDesc lnv_audio_dsp_desc_default(void)
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,
-                                       LnvAudioDsp *out_dsp);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,
+                                                      LnvAudioDsp *out_dsp);
 
 /**
  * Destroy a DSP node (deferred reclamation via epoch; accepts `{0}`; RFC-0012 §5.4).
@@ -743,8 +743,8 @@ typedef struct LnvAudioMeter {
  * @thread owner-thread
  * @stability stable
  */
-LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc,
-                                       LnvAudioTap *out_tap);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc,
+                                                      LnvAudioTap *out_tap);
 
 /**
  * Destroy an analysis tap (deferred reclamation via epoch; accepts `{0}`; RFC-0012 §5.4).
@@ -826,8 +826,8 @@ LNV_INLINE LnvAudioWaveformDesc lnv_audio_waveform_desc_default(void)
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc,
-                                                    uint32_t channels, LnvAudioWaveformBuilder **out_builder);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc,
+                                                                   uint32_t channels, LnvAudioWaveformBuilder **out_builder);
 
 /**
  * Push interleaved F32 frames into a waveform builder (single-caller per instance; RFC-0012 §5.5).
@@ -846,8 +846,8 @@ LNV_API LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b,
-                                                    LnvAudioWaveform **out_waveform);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b,
+                                                                   LnvAudioWaveform **out_waveform);
 
 /**
  * Destroy a waveform builder (accepts NULL; RFC-0012 §5.5).

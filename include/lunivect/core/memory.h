@@ -131,8 +131,8 @@ typedef struct LnvPool {
  * @ownership Initializes caller-owned `pool`; `allocator` (if non-NULL) must outlive `pool`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OVERFLOW.
  */
-LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align,
-                                size_t items_per_chunk);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align,
+                                               size_t items_per_chunk);
 /**
  * Release all chunks owned by `pool`.
  * @thread owner-thread (unsynchronized)
@@ -199,8 +199,8 @@ typedef struct LnvHandleTable {
  * @ownership Initializes caller-owned `table`; `allocator` (if non-NULL) must outlive `table`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OVERFLOW.
  */
-LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size,
-                                        size_t payload_align, uint32_t type_tag, uint32_t max_slots);
+LNV_MUST_CHECK LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size,
+                                                       size_t payload_align, uint32_t type_tag, uint32_t max_slots);
 /**
  * Release all chunks owned by `table`.
  * @thread owner-thread (unsynchronized)
@@ -214,7 +214,7 @@ LNV_API void lnv_handle_table_destroy(LnvHandleTable *table);
  * @ownership Writes new handle to `*out_handle`; `*out_payload` is owned by `table` until released or destroyed.
  * @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_LIMIT_EXCEEDED.
  */
-LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
+LNV_MUST_CHECK LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
 /**
  * Look up the payload for a live handle.
  * @thread owner-thread (unsynchronized)

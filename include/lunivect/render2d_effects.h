@@ -34,6 +34,8 @@ LNV_EXTERN_C_BEGIN
 /**
  * Blur along a line, as something looks that moves fast in that direction.
  * @param length From one end of the trace to the other, 0..512.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -42,6 +44,8 @@ LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);
 /**
  * Rays from `center` outwards, as if the picture came closer. They end at most 128 DIP beside the layer.
  * @param amount 0..0.95: how far on the way to `center` the other end of the ray is.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -50,6 +54,8 @@ LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);
 /**
  * Blur along arcs around `center`, as if the picture turned. They end at most 256 DIP beside the layer.
  * @param angle From one end of the arc to the other, 0..2 pi.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -58,6 +64,8 @@ LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);
 /**
  * A blur that grows along a line: sigma `from_sigma` at `from` and before it, `to_sigma` at `to` and behind it. In a `backdropFilter`
  * the glass under a title bar that ends without an edge.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -71,6 +79,8 @@ LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float 
  * @param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture. {0}: nothing is moved.
  * @param x -256..256.
  * @param y -256..256.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership Borrows the texture `map` as lnv_canvas_draw_texture does.
  * @thread any-thread
  * @stability experimental
  */
@@ -81,6 +91,8 @@ LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);
  * @param amplitude 0..256.
  * @param wavelength From one crest to the next, >= 1.
  * @param phase Grows with time to let the wave run; 2 pi is one wavelength.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -91,6 +103,8 @@ LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float waveleng
  * @param amplitude 0..256.
  * @param wavelength >= 1.
  * @param phase Grows with time to let the rings run outwards.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -100,6 +114,8 @@ LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wav
  * Turns a circle by `angle` in its middle and less and less towards `radius`. What is turned out of the box of the layer or control is cut
  * off: a circle that goes beyond it needs larger bounds.
  * @param angle -8 pi..8 pi.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -113,6 +129,8 @@ LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);
  * @param center Middle of the circle.
  * @param radius Of the circle.
  * @param zoom 1..16; 1 shows `place` as it is.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -125,6 +143,8 @@ LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radi
  * @param amount 0..1.
  * @param radius Where it begins, as a share of the way from the middle to a corner, 0..2.
  * @param softness How much further out it is complete, in the same shares, 0..2.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -133,6 +153,8 @@ LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softne
 /**
  * Red and blue edges towards the corners, as a cheap lens makes them.
  * @param amount How far red and blue are moved in the corners, 0..64.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -141,6 +163,8 @@ LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);
 /**
  * Squares of one colour each.
  * @param cell Size of a square, 0..256.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -150,6 +174,8 @@ LNV_API LnvFilterOp lnv_effect_pixelate(float cell);
  * A panel of round lamps. Dark places between them are transparent: put something black behind.
  * @param cell From one lamp to the next, 0..256.
  * @param gap Between two lamps, 0..cell.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -159,6 +185,8 @@ LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);
  * Dark horizontal lines.
  * @param spacing From one line to the next, >= 1. Where that is less than two pixels, everything gets evenly darker instead.
  * @param strength 0..1.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -168,6 +196,8 @@ LNV_API LnvFilterOp lnv_effect_scanlines(float spacing, float strength);
  * Strips slip sideways and the colours come apart.
  * @param amount 0..1.
  * @param seed Another one is another moment: change it a few times per second while the glitch lasts.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -179,6 +209,8 @@ LNV_API LnvFilterOp lnv_effect_glitch(float amount, uint32_t seed);
  * Makes edges stand out: adds `amount` times the difference to a blur of `sigma`.
  * @param amount 0..10; -1..0 makes the picture softer.
  * @param sigma 0..64; about 1 for a photo.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -189,6 +221,8 @@ LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);
  * @param hue Angle by which all hues are turned.
  * @param saturation -1 (grey)..1 (twice as much).
  * @param lightness -1 (black)..1 (white).
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -199,6 +233,8 @@ LNV_API LnvFilterOp lnv_effect_hsl(float hue, float saturation, float lightness)
  * their alpha, which stays. Not interpolated in a useful way by transitions.
  * @param kernel Nine numbers, row by row from the top left; borrowed for the call. NULL: the picture stays as it is.
  * @param divisor 0 = the sum of the kernel, or 1 if that is 0.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership Borrows `kernel` for the call.
  * @thread any-thread
  * @stability experimental
  */
@@ -209,6 +245,8 @@ LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, floa
  * @param similarity How far from `key` a hue is still taken away completely, 0..1; about 0.2.
  * @param softness How much further the picture is complete, 0..1; about 0.1.
  * @param spill How much further it loses some of its colour, so that no green light is left on the edges, 0..1; about 0.1.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -220,6 +258,8 @@ LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float
  * @param text Colour of the text; its alpha is ignored, as that of `ground`.
  * @param ground Where the contrast is enough, black for light text and white for dark; with one that is not, all becomes `ground`.
  * @param ratio Contrast after WCAG, 1..21: 4.5 for text, 3 for icons and large letters. Below 2 the effect fades out, and 1 is none.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -233,6 +273,8 @@ LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float r
  * @param angle Where the light comes from: -3 pi / 4 is the top left.
  * @param highlight 0..1.
  * @param shadow 0..1.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */
@@ -241,6 +283,8 @@ LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, f
 /**
  * What is bright becomes opaque and what is dark transparent. On a layer that is blended with LNV_CANVAS_BLEND_DST_IN: a mask that
  * hides by brightness.
+ * @return The effect, for a list of filters. Numbers outside of the range are clamped.
+ * @ownership None.
  * @thread any-thread
  * @stability experimental
  */

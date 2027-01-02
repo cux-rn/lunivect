@@ -103,13 +103,14 @@ LNV_INLINE LnvSettingsLoadReport lnv_settings_load_report_default(void)
  * @ownership Caller owns `*out_settings` and must destroy it with `lnv_settings_destroy`.
  * @return LNV_OK on success, LNV_ERR_INVALID_ARGUMENT or LNV_ERR_OUT_OF_MEMORY on failure.
  */
-LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
-                                      LnvSettings **out_settings);
+LNV_MUST_CHECK LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
+                                                     LnvSettings **out_settings);
 
 /**
  * Destroys `settings` and releases all allocations (NULL-safe).
  * @thread owner-thread
  * @ownership Consumes `settings`.
+ * @return None.
  */
 LNV_API void lnv_settings_destroy(LnvSettings *settings);
 
@@ -299,8 +300,8 @@ LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
  * @ownership Borrows `path_utf8`.
  * @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  */
-LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
-                                         const char *path_utf8);
+LNV_MUST_CHECK LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
+                                                        const char *path_utf8);
 
 /**
  * Registers a change listener (`key_prefix == NULL` observes all effective changes).
@@ -316,6 +317,7 @@ LNV_API LnvResult lnv_settings_add_listener(LnvSettings *s, const char *key_pref
  * Removes a previously registered listener (safe to call with 0 or from inside a listener callback).
  * @thread owner-thread
  * @ownership None.
+ * @return None.
  */
 LNV_API void lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListenerId id);
 

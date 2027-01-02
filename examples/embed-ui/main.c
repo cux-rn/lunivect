@@ -190,8 +190,7 @@ int main(int argc, char **argv)
         if (r == LNV_OK) r = lnv_ui_update(ui);
         if (r == LNV_OK) r = lnv_gpu_begin_frame(dev, NULL);
         if (r == LNV_OK) {
-            memset(&rt, 0, sizeof(rt));
-            rt.size = (uint32_t)sizeof(rt);
+            rt = lnv_render2d_target_default();
             rt.texture = target;
             rt.load = LNV_GPU_LOAD_CLEAR;
             rt.clear_color = lnv_color8(246u, 247u, 249u, 255u);

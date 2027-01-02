@@ -929,7 +929,7 @@ Release the backing buffer of `v` and reset it to empty.
 #### `lnv_vec_reserve`
 
 ```c
-LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
 ```
 
 Ensure `v` can hold at least `min_capacity` elements without reallocating.
@@ -940,7 +940,7 @@ Ensure `v` can hold at least `min_capacity` elements without reallocating.
 #### `lnv_vec_resize`
 
 ```c
-LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
 ```
 
 Grow (new elements zeroed) or shrink `v` to `count`.
@@ -951,7 +951,7 @@ Grow (new elements zeroed) or shrink `v` to `count`.
 #### `lnv_vec_push`
 
 ```c
-LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
 ```
 
 Append a copy of `elem` to `v`. `elem` may be an element of `v`.
@@ -962,7 +962,7 @@ Append a copy of `elem` to `v`. `elem` may be an element of `v`.
 #### `lnv_vec_push_n`
 
 ```c
-LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
 ```
 
 Append `n` contiguous elements from `elems` to `v`. They may be elements of `v`.
@@ -973,7 +973,7 @@ Append `n` contiguous elements from `elems` to `v`. They may be elements of `v`.
 #### `lnv_vec_emplace`
 
 ```c
-LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
 ```
 
 Append a zeroed element and return a pointer to it via `out_elem`.
@@ -984,7 +984,7 @@ Append a zeroed element and return a pointer to it via `out_elem`.
 #### `lnv_vec_insert`
 
 ```c
-LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
+LNV_MUST_CHECK LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
 ```
 
 Insert a copy of `elem` at `index`, shifting subsequent elements right. `elem` may be an element of `v`.
@@ -1103,7 +1103,7 @@ Remove all entries while retaining capacity.
 #### `lnv_hashmap_u64_reserve`
 
 ```c
-LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
 ```
 
 Reserve bucket capacity for at least `count` entries.
@@ -1114,7 +1114,7 @@ Reserve bucket capacity for at least `count` entries.
 #### `lnv_hashmap_u64_set`
 
 ```c
-LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);
+LNV_MUST_CHECK LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);
 ```
 
 Insert or overwrite `key` with `value`. On LNV_ERR_OUT_OF_MEMORY the map is unchanged.
@@ -1186,7 +1186,7 @@ typedef struct LnvSpscRing {
 #### `lnv_spsc_ring_init`
 
 ```c
-LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
+LNV_MUST_CHECK LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
 ```
 
 Initialize a single-producer single-consumer lock-free ring buffer.
@@ -1272,7 +1272,7 @@ typedef struct LnvMpmcQueue {
 #### `lnv_mpmc_queue_init`
 
 ```c
-LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
+LNV_MUST_CHECK LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
 ```
 
 Initialize a bounded multi-producer multi-consumer lock-free queue.
@@ -1370,7 +1370,7 @@ Initialize a descriptor with defaults.
 #### `lnv_context_create`
 
 ```c
-LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);
+LNV_MUST_CHECK LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);
 ```
 
 Create a context.
@@ -1749,7 +1749,7 @@ The week of ISO 8601: weeks begin on Monday, and week 1 is the one with the firs
 #### `lnv_date_time_parse`
 
 ```c
-LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);
+LNV_MUST_CHECK LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);
 ```
 
 Read a date or time in ISO 8601: "2026-12-25", "14:30", "14:30:05", "2026-12-25T14:30" or "2026-12-25T14:30:05". Nothing
@@ -1791,7 +1791,7 @@ The date and time that the clock of the computer shows, in its time zone.
 #### `lnv_date_time_from_unix_ns`
 
 ```c
-LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
+LNV_MUST_CHECK LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
 ```
 
 A moment in time as the clock of this computer showed it, in its time zone, or will show it: for LnvFileInfo::modified_ns and the
@@ -3159,7 +3159,7 @@ typedef struct LnvDirEntry {
 #### `lnv_dir_open`
 
 ```c
-LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);
+LNV_MUST_CHECK LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);
 ```
 
 Open a folder to list what is directly inside it. The memory does not depend on the size of the folder: one allocation,
@@ -3238,7 +3238,7 @@ Create a folder. LNV_FS_PARENTS also makes those above that are missing; they st
 #### `lnv_fs_rename`
 
 ```c
-LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);
 ```
 
 Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
@@ -3302,7 +3302,7 @@ LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void)
 #### `lnv_fs_copy_file`
 
 ```c
-LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
 ```
 
 Copy one file: the contents, the time of the last change and the permissions. Elsewhere than on Windows without those that the
@@ -3367,7 +3367,7 @@ the path of that one is too long, move it up with lnv_fs_rename() before.
 #### `lnv_fs_write_all`
 
 ```c
-LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 ```
 
 Save a whole file. The data goes to a temporary file in the same folder, is flushed to the disk, and then takes the
@@ -3510,8 +3510,8 @@ Native file system: `path` is a native UTF-8 path (absolute or relative to the C
 #### `lnv_dir_file_system_create`
 
 ```c
-LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
-                                             LnvFileSystem **out_fs);
+LNV_MUST_CHECK LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
+                                                            LnvFileSystem **out_fs);
 ```
 
 Create a directory-rooted file system (opaque allocation so `LnvFileSystem` can grow at the tail
@@ -3575,8 +3575,8 @@ typedef struct LnvFileView {
 #### `lnv_fs_view_open`
 
 ```c
-LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
-                                   const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
+                                                  const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
 ```
 
 Open a read-only view of a whole file: a memory mapping with LNV_FS_VIEW_MAP where supported,
@@ -3601,8 +3601,8 @@ Release a view; resets it to empty. Accepts a zeroed view. @thread owner-thread 
 #### `lnv_fs_read_all`
 
 ```c
-LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator,
-                                  size_t max_size, void **out_data, size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator,
+                                                 size_t max_size, void **out_data, size_t *out_size);
 ```
 
 Read a whole file. The buffer is allocated from `allocator` with one extra NUL byte
@@ -3717,7 +3717,7 @@ LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
 #### `lnv_job_group_init`
 
 ```c
-LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
 ```
 
 @thread any-thread @ownership Initializes caller-owned `group`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY.
@@ -3755,7 +3755,7 @@ concurrency 1 (it would wait for itself). The UI thread should not block here (0
 #### `lnv_job_submit`
 
 ```c
-LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);
 ```
 
 Submit `count` jobs stored contiguously at `jobs` and attach them to `group` (may be NULL).
@@ -3824,7 +3824,7 @@ min(physical cores - 1, 4), at least 1 (08-threading.md §6). Uses logical cores
 #### `lnv_job_pool_create`
 
 ```c
-LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);
 ```
 
 Start a worker pool.
@@ -3865,8 +3865,8 @@ typedef void (*LnvJobRangeFn)(void *user, size_t begin, size_t end);
 #### `lnv_job_parallel_for`
 
 ```c
-LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain,
-                                       LnvJobRangeFn fn, void *user);
+LNV_MUST_CHECK LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain,
+                                                      LnvJobRangeFn fn, void *user);
 ```
 
 Call fn(user, begin, end) over disjoint ranges covering [0, count), each at most `grain` long
@@ -3980,8 +3980,8 @@ typedef struct LnvJsonError {
 #### `lnv_json_parse`
 
 ```c
-LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len,
-                                 const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);
+LNV_MUST_CHECK LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len,
+                                                const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);
 ```
 
 Parse a complete JSON text (RFC 8259) into a document. A UTF-8 byte order mark at the start is skipped.
@@ -4439,7 +4439,7 @@ typedef struct LnvLogRing {
 #### `lnv_log_ring_init`
 
 ```c
-LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
+LNV_MUST_CHECK LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
 ```
 
 Initialize a single-producer single-consumer real-time log event ring.
@@ -5125,8 +5125,8 @@ typedef struct LnvPool {
 #### `lnv_pool_init`
 
 ```c
-LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align,
-                                size_t items_per_chunk);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align,
+                                               size_t items_per_chunk);
 ```
 
 Initialize a fixed-size object pool.
@@ -5226,8 +5226,8 @@ typedef struct LnvHandleTable {
 #### `lnv_handle_table_init`
 
 ```c
-LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size,
-                                        size_t payload_align, uint32_t type_tag, uint32_t max_slots);
+LNV_MUST_CHECK LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size,
+                                                       size_t payload_align, uint32_t type_tag, uint32_t max_slots);
 ```
 
 Initialize a generational handle table.
@@ -5251,7 +5251,7 @@ Release all chunks owned by `table`.
 #### `lnv_handle_table_create`
 
 ```c
-LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
+LNV_MUST_CHECK LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
 ```
 
 Create an entry with a zeroed payload.
@@ -5575,8 +5575,8 @@ typedef struct LnvPakEntryInfo {
 #### `lnv_pak_open_fs`
 
 ```c
-LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
-                                  const LnvPakOpenDesc *desc, LnvPak **out_pak);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
+                                                 const LnvPakOpenDesc *desc, LnvPak **out_pak);
 ```
 
 Open and validate a .lnvpak v1 archive from `fs` (NULL uses `lnv_native_file_system()`).
@@ -5594,8 +5594,8 @@ entry payloads at open time. Uses `fs->map` for zero-copy access when supported 
 #### `lnv_pak_open_memory`
 
 ```c
-LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
-                                      const LnvPakOpenDesc *desc, LnvPak **out_pak);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
+                                                     const LnvPakOpenDesc *desc, LnvPak **out_pak);
 ```
 
 Open and validate a .lnvpak v1 archive from an in-memory buffer.
@@ -5663,8 +5663,8 @@ Look up an entry by exact case-sensitive canonical UTF-8 path in O(log N) with z
 #### `lnv_pak_read_entry`
 
 ```c
-LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
-                                     size_t *out_bytes_read);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
+                                                    size_t *out_bytes_read);
 ```
 
 Read the full payload of entry `index` into `out_buf` and verify its CRC32C immediately
@@ -5712,7 +5712,7 @@ or if `file == NULL`).
 #### `lnv_pak_builder_create`
 
 ```c
-LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
 ```
 
 Create a mutable .lnvpak v1 archive builder.
@@ -5753,7 +5753,7 @@ under ASCII case-folding with LNV_ERR_INVALID_ARGUMENT.
 #### `lnv_pak_builder_write_file`
 
 ```c
-LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);
 ```
 
 Serialize the staged entries directly to a native UTF-8 OS file path (does not use LnvFileSystem).
@@ -5770,8 +5770,8 @@ before is as it was. Through a link, what it leads to is replaced.
 #### `lnv_pak_builder_write_memory`
 
 ```c
-LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator,
-                                               uint8_t **out_data, size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator,
+                                                              uint8_t **out_data, size_t *out_size);
 ```
 
 Serialize the staged entries into a newly allocated memory buffer from `allocator`
@@ -6099,14 +6099,14 @@ Release arrays inside `owned` and reset fields to empty. Safe on zeroed/empty st
 #### `lnv_path_boolean`
 
 ```c
-LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
-                                   const LnvPathData *a,
-                                   LnvFillRule a_rule,
-                                   const LnvPathData *b,
-                                   LnvFillRule b_rule,
-                                   LnvPathBoolOp op,
-                                   float tolerance,
-                                   LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
+                                                  const LnvPathData *a,
+                                                  LnvFillRule a_rule,
+                                                  const LnvPathData *b,
+                                                  LnvFillRule b_rule,
+                                                  LnvPathBoolOp op,
+                                                  float tolerance,
+                                                  LnvPathOwned *out_path);
 ```
 
 Boolean op (UNION / DIFF / INTERSECT / XOR) using self-authored fixed-point winding
@@ -6125,14 +6125,14 @@ an unclosed ring (no geometry is silently dropped).
 #### `lnv_path_offset`
 
 ```c
-LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
-                                  const LnvPathData *path,
-                                  LnvFillRule fill_rule,
-                                  float distance,
-                                  LnvStrokeJoin join,
-                                  float miter_limit,
-                                  float tolerance,
-                                  LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
+                                                 const LnvPathData *path,
+                                                 LnvFillRule fill_rule,
+                                                 float distance,
+                                                 LnvStrokeJoin join,
+                                                 float miter_limit,
+                                                 float tolerance,
+                                                 LnvPathOwned *out_path);
 ```
 
 Isotropic inward/outward path offset (`distance > 0` expands, `< 0` shrinks).
@@ -6147,10 +6147,10 @@ With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segment
 #### `lnv_path_stroke_to_outline`
 
 ```c
-LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
-                                             const LnvPathData *path,
-                                             const LnvPathStrokeDesc *desc,
-                                             LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
+                                                            const LnvPathData *path,
+                                                            const LnvPathStrokeDesc *desc,
+                                                            LnvPathOwned *out_path);
 ```
 
 Convert a stroked path (align/cap/join/dash) into a filled outline path.
@@ -6165,10 +6165,10 @@ With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segment
 #### `lnv_path_simplify`
 
 ```c
-LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
-                                    const LnvPathData *path,
-                                    float epsilon,
-                                    LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
+                                                   const LnvPathData *path,
+                                                   float epsilon,
+                                                   LnvPathOwned *out_path);
 ```
 
 Simplify per contour via Ramer-Douglas-Peucker (`epsilon >= 0`, finite).
@@ -6183,10 +6183,10 @@ outline moves by more than about two units in the last place of its coordinates.
 #### `lnv_path_measure_create`
 
 ```c
-LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc,
-                                          const LnvPathData *path,
-                                          float tolerance,
-                                          LnvPathMeasure **out_measure);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc,
+                                                         const LnvPathData *path,
+                                                         float tolerance,
+                                                         LnvPathMeasure **out_measure);
 ```
 
 Copy `path`, flatten it once within `tolerance` (0 -> 0.25f; negative/non-finite -> INVALID_ARGUMENT),
@@ -6234,11 +6234,11 @@ Finite `distance` is clamped to `[0, length]`; non-finite `distance` returns LNV
 #### `lnv_path_measure_segment`
 
 ```c
-LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
-                                           float start_distance,
-                                           float end_distance,
-                                           bool append,
-                                           LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
+                                                          float start_distance,
+                                                          float end_distance,
+                                                          bool append,
+                                                          LnvPathOwned *out_path);
 ```
 
 Extract sub-path over `[start_distance, end_distance]` by splitting the ORIGINAL curves
@@ -6255,11 +6255,11 @@ otherwise returns LNV_ERR_INVALID_ARGUMENT.
 #### `lnv_path_interpolate`
 
 ```c
-LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
-                                       const LnvPathData *a,
-                                       const LnvPathData *b,
-                                       float t,
-                                       LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
+                                                      const LnvPathData *a,
+                                                      const LnvPathData *b,
+                                                      float t,
+                                                      LnvPathOwned *out_path);
 ```
 
 Linearly interpolate (or extrapolate) two paths with identical verb topology.
@@ -6273,9 +6273,9 @@ Aliasing `a` or `b` with `out_path` (when existing capacity suffices) is safe vi
 #### `lnv_path_make_polygon`
 
 ```c
-LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc,
-                                        const LnvPathPolygonDesc *desc,
-                                        LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc,
+                                                       const LnvPathPolygonDesc *desc,
+                                                       LnvPathOwned *out_path);
 ```
 
 Construct regular N-gon path (y-down, first vertex at `rotation_rad`; `corner_radius` clamped).
@@ -6286,9 +6286,9 @@ Construct regular N-gon path (y-down, first vertex at `rotation_rad`; `corner_ra
 #### `lnv_path_make_star`
 
 ```c
-LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc,
-                                     const LnvPathStarDesc *desc,
-                                     LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc,
+                                                    const LnvPathStarDesc *desc,
+                                                    LnvPathOwned *out_path);
 ```
 
 Construct star polygon path (y-down, first outer vertex at `rotation_rad`; `corner_radius` clamped).
@@ -6299,9 +6299,9 @@ Construct star polygon path (y-down, first outer vertex at `rotation_rad`; `corn
 #### `lnv_path_make_arc`
 
 ```c
-LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
-                                    const LnvPathArcDesc *desc,
-                                    LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
+                                                   const LnvPathArcDesc *desc,
+                                                   LnvPathOwned *out_path);
 ```
 
 Construct open arc, pie sector, or annular donut sector (cubic Bezier arcs <= 90 deg).
@@ -6440,8 +6440,8 @@ Returns a zeroed LnvSettingsLoadReport with size initialized.
 #### `lnv_settings_create`
 
 ```c
-LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
-                                      LnvSettings **out_settings);
+LNV_MUST_CHECK LNV_API LnvResult lnv_settings_create(LnvContext *ctx, const LnvSettingsDesc *desc,
+                                                     LnvSettings **out_settings);
 ```
 
 Creates a three-layer settings store bound to `ctx`.
@@ -6458,6 +6458,7 @@ LNV_API void lnv_settings_destroy(LnvSettings *settings);
 Destroys `settings` and releases all allocations (NULL-safe).
 @thread owner-thread
 @ownership Consumes `settings`.
+@return None.
 
 #### `lnv_settings_set_bool`
 
@@ -6680,8 +6681,8 @@ Loads a versioned JSON settings file into `layer` (USER or WORKSPACE only) and b
 #### `lnv_settings_save_file`
 
 ```c
-LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
-                                         const char *path_utf8);
+LNV_MUST_CHECK LNV_API LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer,
+                                                        const char *path_utf8);
 ```
 
 Persists `layer` atomically to `path_utf8`. The file is read again and changed, never blindly
@@ -6724,6 +6725,7 @@ LNV_API void lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListenerId 
 Removes a previously registered listener (safe to call with 0 or from inside a listener callback).
 @thread owner-thread
 @ownership None.
+@return None.
 
 ## `lunivect/core/shape_params.h`
 
@@ -6961,7 +6963,7 @@ LNV_API void lnv_strbuf_clear(LnvStrBuf *b);
 #### `lnv_strbuf_reserve`
 
 ```c
-LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
+LNV_MUST_CHECK LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
 ```
 
 @thread owner-thread (unsynchronized) @ownership Borrows `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW.
@@ -7282,7 +7284,7 @@ typedef union LnvCondVar {
 #### `lnv_mutex_init`
 
 ```c
-LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
+LNV_MUST_CHECK LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
 ```
 
 Must be destroyed with lnv_mutex_destroy. @thread any-thread @ownership Initializes caller-owned `mutex`. @return LNV_OK or LNV_ERR_UNSUPPORTED.
@@ -7322,7 +7324,7 @@ LNV_API void lnv_mutex_unlock(LnvMutex *mutex);
 #### `lnv_cond_init`
 
 ```c
-LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);
+LNV_MUST_CHECK LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);
 ```
 
 @thread any-thread @ownership Initializes caller-owned `cond`. @return LNV_OK or LNV_ERR_UNSUPPORTED.
@@ -7382,7 +7384,7 @@ Counting semaphore built on a mutex and a condition variable. Not for real-time 
 #### `lnv_semaphore_init`
 
 ```c
-LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
+LNV_MUST_CHECK LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
 ```
 
 @thread any-thread @ownership Initializes caller-owned `sem`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY.
@@ -7464,8 +7466,8 @@ typedef void (*LnvThreadFn)(void *user);
 #### `lnv_thread_create`
 
 ```c
-LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user,
-                                    const char *name, LnvThread **out_thread);
+LNV_MUST_CHECK LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user,
+                                                   const char *name, LnvThread **out_thread);
 ```
 
 Start a thread running fn(user).
@@ -7854,6 +7856,15 @@ typedef struct LnvUndoCommandVtbl {
 } LnvUndoCommandVtbl;
 ```
 
+#### `lnv_undo_command_vtbl_default`
+
+```c
+LNV_INLINE LnvUndoCommandVtbl lnv_undo_command_vtbl_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvUndoCommandVtbl with `size` set. @stability experimental
+
 #### `LnvUndoCommandDesc`
 
 ```c
@@ -7883,6 +7894,15 @@ typedef struct LnvUndoStateSnapshot {
     const char *redo_label;           /* borrowed until next stack mutation; NULL if !can_redo */
 } LnvUndoStateSnapshot;
 ```
+
+#### `lnv_undo_state_snapshot_default`
+
+```c
+LNV_INLINE LnvUndoStateSnapshot lnv_undo_state_snapshot_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvUndoStateSnapshot with `size` set. @stability experimental
 
 #### `LnvUndoListenerFn`
 
@@ -7921,8 +7941,8 @@ Initialize an undo command descriptor with defaults. @stability experimental
 #### `lnv_undo_stack_create`
 
 ```c
-LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc,
-                                        LnvUndoStack **out_stack);
+LNV_MUST_CHECK LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc,
+                                                       LnvUndoStack **out_stack);
 ```
 
 Create a document undo stack bound to `ctx`'s owner thread and allocator.
@@ -8147,7 +8167,7 @@ The parts of a URL, as they are in the text: not decoded. A part that is not the
 #### `lnv_url_parse`
 
 ```c
-LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);
+LNV_MUST_CHECK LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);
 ```
 
 Split a URL or a relative reference ("../a?b"; "" is one, too). Nothing is decoded or changed.

@@ -246,8 +246,8 @@ typedef struct LnvAudioDeviceInfo {
 #### `lnv_audio_engine_create`
 
 ```c
-LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc,
-                                          LnvAudioEngine **out_engine);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc,
+                                                         LnvAudioEngine **out_engine);
 ```
 
 Create an audio engine bound to `ctx` (RFC-0012 §5.1).
@@ -377,8 +377,8 @@ LNV_INLINE LnvAudioOutputDesc lnv_audio_output_desc_default(void)
 #### `lnv_audio_output_open`
 
 ```c
-LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc,
-                                        LnvAudioOutput **out_output);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc,
+                                                       LnvAudioOutput **out_output);
 ```
 
 Open a playback output device (or deterministic offline sink when created from an offline engine)
@@ -493,8 +493,8 @@ LNV_INLINE LnvAudioStreamDesc lnv_audio_stream_desc_default(void)
 #### `lnv_audio_stream_create`
 
 ```c
-LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc,
-                                          LnvAudioStream *out_stream);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc,
+                                                         LnvAudioStream *out_stream);
 ```
 
 Create a playback stream attached to `output` with a pre-allocated lock-free SPSC PCM ring (RFC-0012 §5.3).
@@ -749,8 +749,8 @@ LNV_INLINE LnvAudioBusDesc lnv_audio_bus_desc_default(void)
 #### `lnv_audio_bus_create`
 
 ```c
-LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc,
-                                       LnvAudioBus *out_bus);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc,
+                                                      LnvAudioBus *out_bus);
 ```
 
 Create a sub-mixing bus routed to `desc->parent` (forbidden in BITPERFECT; RFC-0012 §5.4).
@@ -870,8 +870,8 @@ LNV_INLINE LnvAudioDspDesc lnv_audio_dsp_desc_default(void)
 #### `lnv_audio_dsp_create`
 
 ```c
-LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,
-                                       LnvAudioDsp *out_dsp);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,
+                                                      LnvAudioDsp *out_dsp);
 ```
 
 Create a DSP node attached to one stream or bus (forbidden in BITPERFECT; STRETCH only in STANDARD/CREATIVE).
@@ -979,8 +979,8 @@ typedef struct LnvAudioMeter {
 #### `lnv_audio_tap_create`
 
 ```c
-LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc,
-                                       LnvAudioTap *out_tap);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc,
+                                                      LnvAudioTap *out_tap);
 ```
 
 Attach a read-only analysis tap to a bus (in BITPERFECT, master bus only; RFC-0012 §3.2, §5.4).
@@ -1099,8 +1099,8 @@ LNV_INLINE LnvAudioWaveformDesc lnv_audio_waveform_desc_default(void)
 #### `lnv_audio_waveform_builder_create`
 
 ```c
-LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc,
-                                                    uint32_t channels, LnvAudioWaveformBuilder **out_builder);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc,
+                                                                   uint32_t channels, LnvAudioWaveformBuilder **out_builder);
 ```
 
 Create a streaming peak-pyramid waveform builder (RFC-0012 §5.5).
@@ -1125,8 +1125,8 @@ Push interleaved F32 frames into a waveform builder (single-caller per instance;
 #### `lnv_audio_waveform_builder_finish`
 
 ```c
-LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b,
-                                                    LnvAudioWaveform **out_waveform);
+LNV_MUST_CHECK LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b,
+                                                                   LnvAudioWaveform **out_waveform);
 ```
 
 Finalize a waveform builder into an immutable peak pyramid (RFC-0012 §5.5).

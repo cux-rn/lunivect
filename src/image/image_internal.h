@@ -148,4 +148,10 @@ LNV_INLINE void lnv_image_composite_rgba8_(uint8_t *canvas, uint32_t canvas_w, c
     }
 }
 
+/* image_fetch_file.c: what both fetchers do before and after they have a path. A file that is empty or larger than allowed is an error. */
+LnvResult lnv_img_fetch_begin_(const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes, const LnvAllocator *allocator,
+                               uint8_t **out_bytes, size_t *out_size);
+LnvResult lnv_img_fetch_read_(const LnvFileSystem *fs, const char *path, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes,
+                              const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);
+
 #endif /* LUNIVECT_IMAGE_INTERNAL_H */

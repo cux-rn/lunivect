@@ -143,8 +143,7 @@ static void bg_frame(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui, LnvGpuTextu
     int64_t t0;
     memset(&info, 0, sizeof(info));
     memset(&ft, 0, sizeof(ft));
-    memset(&t, 0, sizeof(t));
-    t.size = (uint32_t)sizeof(t);
+    t = lnv_render2d_target_default();
     t.texture = tex;
     t.load = LNV_GPU_LOAD_CLEAR;
     t.clear_color = lnv_color8(200u, 210u, 225u, 255u);

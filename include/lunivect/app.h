@@ -137,7 +137,7 @@ LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
  * @ownership Caller owns the app; destroy it with lnv_app_destroy.
  * @thread owner thread of `ctx`; becomes the app's thread (SDL wants the main thread)
  */
-LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);
+LNV_MUST_CHECK LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);
 /** Destroys remaining windows (reported as leaks), the device and the platform. Accepts NULL. @thread app thread @ownership Consumes `app`. @return None. */
 LNV_API void lnv_app_destroy(LnvApp *app);
 
@@ -150,7 +150,7 @@ LNV_API void lnv_app_destroy(LnvApp *app);
  * @ownership Borrows `app`.
  * @thread app thread
  */
-LNV_API LnvResult lnv_app_run(LnvApp *app);
+LNV_MUST_CHECK LNV_API LnvResult lnv_app_run(LnvApp *app);
 /**
  * One iteration without sleeping: handle the pending events and render the windows that need a
  * frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
@@ -159,7 +159,7 @@ LNV_API LnvResult lnv_app_run(LnvApp *app);
  * @return as lnv_app_run.
  * @thread app thread
  */
-LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
+LNV_MUST_CHECK LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
 /**
  * Make lnv_app_run return after the current iteration. On Windows and macOS a drag of a control that has left its window is cancelled for
  * that, within about 15 ms (macOS: when its picture has flown back, about 0.6 s); one that the application has begun itself with lnv_platform_start_drag is not (see lnv_platform_cancel_drag).
@@ -385,7 +385,7 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
  * @ownership Destroy with lnv_window_destroy before the app.
  * @thread app thread
  */
-LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
+LNV_MUST_CHECK LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
 /**
  * Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). While Windows runs a drag of a
  * control (lnv_app_enable_drag_drop) that end comes when the user lets go; until then the window is hidden.
@@ -605,7 +605,7 @@ typedef struct LnvA11yWin32Bridge LnvA11yWin32Bridge;
  * @thread ui owner thread (STA)
  * @stability stable
  */
-LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
+LNV_MUST_CHECK LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
 
 /**
  * Forward a Win32 WM_GETOBJECT message to `bridge` (RFC-0017 §5).

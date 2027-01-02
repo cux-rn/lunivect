@@ -221,14 +221,14 @@ LNV_API void lnv_path_owned_free(LnvPathOwned *owned);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
-                                   const LnvPathData *a,
-                                   LnvFillRule a_rule,
-                                   const LnvPathData *b,
-                                   LnvFillRule b_rule,
-                                   LnvPathBoolOp op,
-                                   float tolerance,
-                                   LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
+                                                  const LnvPathData *a,
+                                                  LnvFillRule a_rule,
+                                                  const LnvPathData *b,
+                                                  LnvFillRule b_rule,
+                                                  LnvPathBoolOp op,
+                                                  float tolerance,
+                                                  LnvPathOwned *out_path);
 
 /**
  * Isotropic inward/outward path offset (`distance > 0` expands, `< 0` shrinks).
@@ -240,14 +240,14 @@ LNV_API LnvResult lnv_path_boolean(const LnvAllocator *alloc,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
-                                  const LnvPathData *path,
-                                  LnvFillRule fill_rule,
-                                  float distance,
-                                  LnvStrokeJoin join,
-                                  float miter_limit,
-                                  float tolerance,
-                                  LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
+                                                 const LnvPathData *path,
+                                                 LnvFillRule fill_rule,
+                                                 float distance,
+                                                 LnvStrokeJoin join,
+                                                 float miter_limit,
+                                                 float tolerance,
+                                                 LnvPathOwned *out_path);
 
 /**
  * Convert a stroked path (align/cap/join/dash) into a filled outline path.
@@ -259,10 +259,10 @@ LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
-                                             const LnvPathData *path,
-                                             const LnvPathStrokeDesc *desc,
-                                             LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
+                                                            const LnvPathData *path,
+                                                            const LnvPathStrokeDesc *desc,
+                                                            LnvPathOwned *out_path);
 
 /**
  * Simplify per contour via Ramer-Douglas-Peucker (`epsilon >= 0`, finite).
@@ -274,10 +274,10 @@ LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
-                                    const LnvPathData *path,
-                                    float epsilon,
-                                    LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
+                                                   const LnvPathData *path,
+                                                   float epsilon,
+                                                   LnvPathOwned *out_path);
 
 /**
  * Copy `path`, flatten it once within `tolerance` (0 -> 0.25f; negative/non-finite -> INVALID_ARGUMENT),
@@ -288,10 +288,10 @@ LNV_API LnvResult lnv_path_simplify(const LnvAllocator *alloc,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc,
-                                          const LnvPathData *path,
-                                          float tolerance,
-                                          LnvPathMeasure **out_measure);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_measure_create(const LnvAllocator *alloc,
+                                                         const LnvPathData *path,
+                                                         float tolerance,
+                                                         LnvPathMeasure **out_measure);
 
 /** Destroy `measure` (NULL is a no-op).
  * @thread any-thread (after all concurrent reads stop). @ownership Consumes `measure`. @return None.
@@ -326,11 +326,11 @@ LNV_API LnvResult lnv_path_measure_sample(const LnvPathMeasure *measure,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
-                                           float start_distance,
-                                           float end_distance,
-                                           bool append,
-                                           LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
+                                                          float start_distance,
+                                                          float end_distance,
+                                                          bool append,
+                                                          LnvPathOwned *out_path);
 
 /**
  * Linearly interpolate (or extrapolate) two paths with identical verb topology.
@@ -341,27 +341,27 @@ LNV_API LnvResult lnv_path_measure_segment(const LnvPathMeasure *measure,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
-                                       const LnvPathData *a,
-                                       const LnvPathData *b,
-                                       float t,
-                                       LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_interpolate(const LnvAllocator *alloc,
+                                                      const LnvPathData *a,
+                                                      const LnvPathData *b,
+                                                      float t,
+                                                      LnvPathOwned *out_path);
 
 /** Construct regular N-gon path (y-down, first vertex at `rotation_rad`; `corner_radius` clamped).
  * @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental */
-LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc,
-                                        const LnvPathPolygonDesc *desc,
-                                        LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_polygon(const LnvAllocator *alloc,
+                                                       const LnvPathPolygonDesc *desc,
+                                                       LnvPathOwned *out_path);
 
 /** Construct star polygon path (y-down, first outer vertex at `rotation_rad`; `corner_radius` clamped).
  * @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental */
-LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc,
-                                     const LnvPathStarDesc *desc,
-                                     LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc,
+                                                    const LnvPathStarDesc *desc,
+                                                    LnvPathOwned *out_path);
 
 /**
  * Construct open arc, pie sector, or annular donut sector (cubic Bezier arcs <= 90 deg).
@@ -371,9 +371,9 @@ LNV_API LnvResult lnv_path_make_star(const LnvAllocator *alloc,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
-                                    const LnvPathArcDesc *desc,
-                                    LnvPathOwned *out_path);
+LNV_MUST_CHECK LNV_API LnvResult lnv_path_make_arc(const LnvAllocator *alloc,
+                                                   const LnvPathArcDesc *desc,
+                                                   LnvPathOwned *out_path);
 
 LNV_EXTERN_C_END
 

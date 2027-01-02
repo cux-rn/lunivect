@@ -77,11 +77,11 @@ def _find_matching_open_paren(text, close_idx):
 
 
 def _strip_leading_annotations(sig):
-    """Strip LNV_API, LNV_NORETURN, LNV_INLINE, and LNV_DEPRECATED(...) prefixes."""
+    """Strip LNV_API, LNV_NORETURN, LNV_MUST_CHECK, LNV_INLINE, and LNV_DEPRECATED(...) prefixes."""
     s = " ".join(sig.strip().rstrip(";").split())
     while True:
         changed = False
-        for kw in ("LNV_API", "LNV_NORETURN", "LNV_INLINE", "extern"):
+        for kw in ("LNV_API", "LNV_NORETURN", "LNV_MUST_CHECK", "LNV_INLINE", "extern"):
             if s.startswith(kw) and (len(s) == len(kw) or not (s[len(kw)].isalnum() or s[len(kw)] == "_")):
                 s = s[len(kw):].lstrip()
                 changed = True

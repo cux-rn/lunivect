@@ -252,9 +252,9 @@ LNV_INLINE LnvImageProviderStats lnv_image_provider_stats_init(void)
  * @thread owner thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx,
-                                            const LnvImageProviderDesc *desc,
-                                            LnvImageProvider **out);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_provider_create(LnvContext *ctx,
+                                                           const LnvImageProviderDesc *desc,
+                                                           LnvImageProvider **out);
 
 /**
  * Cancel all queued/in-flight requests, wait via `lnv_job_group_wait`, destroy any lazy pool,
@@ -379,7 +379,7 @@ LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider,
  * `user` must be a non-NULL borrowed `const LnvFileSystem *` (e.g. from `lnv_dir_file_system_create`).
  * Strips the `"file://"` prefix and one `'/'`, checks `cancel_flag`, and enforces `max_source_bytes` before reading.
  * What is left is a name in that file system ("file:///icons/a.png" and "file://icons/a.png" are "icons/a.png"), not a
- * path of this computer: the address that `lnv_url_from_file_path` makes is not for this function. `%XX` in it stands for
+ * path of this computer: for the address that `lnv_url_from_file_path` makes take `lnv_image_fetch_local_file`. `%XX` in it stands for
  * a byte ("my%20cover.png" is "my cover.png"), so a '%' of the name is written "%25"; '?' and '#' belong to the name.
  * Only linked into static binaries when explicitly referenced.
  * @ownership Borrows `user`, `uri`, `cancel_flag`, and `allocator`; caller frees `*out_bytes` via `lnv_free`.
@@ -390,13 +390,36 @@ LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider,
  * @thread worker thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_image_fetch_file(void *user,
-                                       const char *uri,
-                                       const LnvAtomicU32 *cancel_flag,
-                                       size_t max_source_bytes,
-                                       const LnvAllocator *allocator,
-                                       uint8_t **out_bytes,
-                                       size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_fetch_file(void *user,
+                                                      const char *uri,
+                                                      const LnvAtomicU32 *cancel_flag,
+                                                      size_t max_source_bytes,
+                                                      const LnvAllocator *allocator,
+                                                      uint8_t **out_bytes,
+                                                      size_t *out_size);
+
+/**
+ * The same for pictures anywhere on this computer: the address is the one that `lnv_url_from_file_path` makes of a whole path
+ * ("file:///C:/Photos/a%20b.jpg", "file:///home/me/a.png"). For a program in which the user chooses the files. **Do not
+ * register it when addresses come from a document, a web page or another person**: whoever writes the address decides which
+ * file is read. `lnv_image_fetch_file` reads only what is in one folder.
+ * Files of other computers ("file://server/share/a.png") are refused on Windows, because to open one sends the sign-in of the
+ * user there. Devices and pipes are refused, too.
+ * @param user Not used; NULL.
+ * @ownership Borrows `uri`, `cancel_flag`, and `allocator`; caller frees `*out_bytes` via `lnv_free`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a file: address, no whole path, a device or a pipe), LNV_ERR_UNSUPPORTED (another
+ *         computer), LNV_ERR_PARSE, LNV_ERR_INVALID_DATA (the file is empty; an encoded '/' or U+0000), LNV_ERR_CANCELLED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND (also for a
+ *         folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
+ * @thread worker thread
+ * @stability experimental
+ */
+LNV_MUST_CHECK LNV_API LnvResult lnv_image_fetch_local_file(void *user,
+                                                            const char *uri,
+                                                            const LnvAtomicU32 *cancel_flag,
+                                                            size_t max_source_bytes,
+                                                            const LnvAllocator *allocator,
+                                                            uint8_t **out_bytes,
+                                                            size_t *out_size);
 
 LNV_EXTERN_C_END
 

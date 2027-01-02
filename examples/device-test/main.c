@@ -448,8 +448,7 @@ static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
         dt.touched_ns = 0;
     }
     if (ours && dt.pages.page == DT_PAGE_COLOR) dt_tell_colors();
-    memset(&rt, 0, sizeof(rt));
-    rt.size = (uint32_t)sizeof(rt);
+    rt = lnv_render2d_target_default();
     rt.texture = fr->target;
     rt.load = LNV_GPU_LOAD_CLEAR;
     rt.content_scale = fr->scale;

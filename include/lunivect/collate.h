@@ -55,7 +55,7 @@ LNV_INLINE LnvCollatorDesc lnv_collator_desc_default(void)
  *            borrows `platform` during the call. The allocator must outlive the collator.
  * @stability experimental
  */
-LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);
+LNV_MUST_CHECK LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);
 
 /** Accepts NULL. No other thread may still use it. @thread any-thread @ownership Consumes `collator`. @return None. @stability experimental */
 LNV_API void lnv_collator_destroy(LnvCollator *collator);

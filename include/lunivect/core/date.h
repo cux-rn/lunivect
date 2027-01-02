@@ -145,7 +145,7 @@ LNV_API uint32_t lnv_date_iso_week(LnvDate date, int32_t *out_year);
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);
+LNV_MUST_CHECK LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);
 
 /**
  * Write what lnv_date_time_parse reads; `parts` says which of its forms. 20 bytes are enough for every form.
@@ -177,7 +177,7 @@ LNV_API LnvResult lnv_date_time_now(LnvDateTime *out_now);
  * @thread any-thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
+LNV_MUST_CHECK LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
 
 /**
  * How a language writes dates. All strings are UTF-8 and never NULL.

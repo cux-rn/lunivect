@@ -9,6 +9,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- 155 functions whose result must not be forgotten (they create something, read or write a file, submit a frame) have `LNV_MUST_CHECK`: C++17, C23 and Clang warn when a call throws the result away. Write `(void)` where that is meant.
+- Every struct with `size` comes from a function now: 25 new `..._default()`, from `lnv_render2d_target_default` to the imports of GPU objects. `lnv_store_set_bool`, `_int`, `_float` and `_string` need no `LnvValue`. `lnv_image_fetch_local_file` lets an image provider show files that the user has chosen.
 - An application keeps the times of its last 600 frames and no longer of 10,000, which took 860 KB in every program (KI-2316). Set `LnvAppDesc::frame_stats_capacity` for more.
 - Vulkan: an index of a draw that is not in the vertex buffer no longer can take the device away (`robustBufferAccess`, KI-015). On a phone the GPU needs 0.4 % more time on average. With Metal and OpenGL ES an application still has to check a mesh of somebody else.
 - Fixed: on Windows the modules of Media Foundation stay loaded until the program ends. `mfreadwrite.dll` was unloaded with the last decoder, while a thread of the system could still be in it (KI-1256).

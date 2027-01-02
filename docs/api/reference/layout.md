@@ -142,7 +142,7 @@ Destroy a diagnostic list returned by `lnv_layout_load_*` (NULL is a no-op).
 #### `lnv_layout_schema_create`
 
 ```c
-LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);
 ```
 
 Describe the widget classes that are registered in `ui` now, for LnvLayoutLoadDesc.schema. Classes that are registered
@@ -226,10 +226,10 @@ LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)
 #### `lnv_layout_load_text`
 
 ```c
-LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
-                                       const LnvLayoutLoadDesc *desc,
-                                       LnvLayoutDoc **out_doc,
-                                       LnvLayoutDiagList **out_diags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
+                                                      const LnvLayoutLoadDesc *desc,
+                                                      LnvLayoutDoc **out_doc,
+                                                      LnvLayoutDiagList **out_diags);
 ```
 
 Parse and semantically validate a `.lnvl` UTF-8 text buffer into an immutable `LnvLayoutDoc`.
@@ -243,10 +243,10 @@ On syntax/semantic error, sets `*out_doc = NULL` and still populates `*out_diags
 #### `lnv_layout_load_binary`
 
 ```c
-LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
-                                         const LnvLayoutLoadDesc *desc,
-                                         LnvLayoutDoc **out_doc,
-                                         LnvLayoutDiagList **out_diags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
+                                                        const LnvLayoutLoadDesc *desc,
+                                                        LnvLayoutDoc **out_doc,
+                                                        LnvLayoutDiagList **out_diags);
 ```
 
 Validate and load a compiled `.lnvlb` binary buffer into an immutable `LnvLayoutDoc`.
@@ -262,10 +262,10 @@ Ignores `desc->fs` because `.lnvlb` statically links all `uses` imports at compi
 #### `lnv_layout_load_uri`
 
 ```c
-LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
-                                      const LnvLayoutLoadDesc *desc,
-                                      LnvLayoutDoc **out_doc,
-                                      LnvLayoutDiagList **out_diags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
+                                                     const LnvLayoutLoadDesc *desc,
+                                                     LnvLayoutDoc **out_doc,
+                                                     LnvLayoutDiagList **out_diags);
 ```
 
 Load a layout document from a `res://` URI through `desc->fs` (must be non-NULL).
@@ -315,8 +315,8 @@ Return the top-level kind (`LNV_LAYOUT_DOC_*`) of `doc` (returns `LNV_LAYOUT_DOC
 #### `lnv_layout_doc_create_theme`
 
 ```c
-LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override,
-                                              LnvTheme **out_theme);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override,
+                                                             LnvTheme **out_theme);
 ```
 
 Build an immutable `LnvTheme *` from a `LNV_LAYOUT_DOC_THEME` or `LNV_LAYOUT_DOC_STYLE_SHEET` doc.
@@ -419,9 +419,9 @@ layout stays an error.
 #### `lnv_layout_instantiate`
 
 ```c
-LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
-                                         const LnvLayoutInstantiateDesc *desc,
-                                         LnvLayoutInstance **out_instance);
+LNV_MUST_CHECK LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
+                                                        const LnvLayoutInstantiateDesc *desc,
+                                                        LnvLayoutInstance **out_instance);
 ```
 
 Instantiate a `LNV_LAYOUT_DOC_UI` document into `ui` under `desc->parent` (or `lnv_ui_root(ui)`).

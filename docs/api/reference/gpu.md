@@ -336,6 +336,7 @@ Create a device on a backend supplied by the caller (tests, out-of-tree backends
 `backend->destroy(backend_self)` when destroyed; on failure the caller still owns it.
 @param backend Borrowed; must outlive the device.
 @return like lnv_gpu_device_create; LNV_ERR_INVALID_ARGUMENT if a required member is NULL or caps are inconsistent.
+@ownership Borrows `ctx`, `desc`, and `backend`; takes `backend_self` when it succeeds. Destroy the device with lnv_gpu_device_destroy.
 @thread owner thread of `ctx`
 
 ## `lunivect/gpu.h`
@@ -734,7 +735,7 @@ LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
 #### `lnv_gpu_device_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 ```
 
 Create a device with a backend compiled into this build.
@@ -821,7 +822,7 @@ Put the device into the lost state on purpose, as a driver reset would, to test 
 #### `lnv_gpu_device_recover`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);
 ```
 
 Recover a lost device that Lunivect created (lnv_gpu_device_create): release every native object,
@@ -907,7 +908,7 @@ typedef struct LnvGpuFrameInfo {
 #### `lnv_gpu_begin_frame`
 
 ```c
-LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info);
 ```
 
 Start a frame: waits until at most frames_in_flight - 1 earlier frames are still running,
@@ -921,7 +922,7 @@ releases resources whose last possible use has completed, and resets this frame'
 #### `lnv_gpu_end_frame`
 
 ```c
-LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
 ```
 
 Finish the frame: the backend makes its completion observable (fence). Every acquired
@@ -1055,8 +1056,8 @@ LNV_INLINE LnvGpuBufferDesc lnv_gpu_buffer_desc_default(void)
 #### `lnv_gpu_buffer_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *desc, const void *initial_data,
-                                        LnvGpuBuffer *out_buffer);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *desc, const void *initial_data,
+                                                       LnvGpuBuffer *out_buffer);
 ```
 
 @param initial_data NULL or `byte_size` bytes (GPU memory only).
@@ -1194,8 +1195,8 @@ typedef struct LnvGpuTextureRegion {
 #### `lnv_gpu_texture_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc,
-                                         const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc,
+                                                        const LnvGpuTextureData *initial, LnvGpuTexture *out_texture);
 ```
 
 @thread owner thread @return like lnv_gpu_buffer_create. @ownership Destroy with lnv_gpu_texture_destroy.
@@ -1378,6 +1379,15 @@ Shared POD descriptor of a multi-plane YUV (or single-plane RGBA) video frame re
 LnvGpuTexture handles (RFC-0019 §2.1).
 @stability experimental
 
+#### `lnv_gpu_yuv_frame_default`
+
+```c
+LNV_INLINE LnvGpuYuvFrame lnv_gpu_yuv_frame_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuYuvFrame with `size` set. @stability experimental
+
 ### Samplers
 
 #### `LnvGpuFilter`
@@ -1451,7 +1461,7 @@ LNV_INLINE LnvGpuSamplerDesc lnv_gpu_sampler_desc_default(void)
 #### `lnv_gpu_sampler_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
 ```
 
 Create a sampler object. @thread owner thread @ownership Caller owns `*out_sampler`; destroy with `lnv_gpu_sampler_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
@@ -1564,7 +1574,7 @@ LNV_INLINE LnvGpuShaderDesc lnv_gpu_shader_desc_default(void)
 #### `lnv_gpu_shader_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
 ```
 
 Create a shader object from compiled bytecode/source. @thread owner thread @ownership Caller owns `*out_shader`; destroy with `lnv_gpu_shader_destroy`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
@@ -1817,8 +1827,8 @@ LNV_INLINE LnvGpuPipelineDesc lnv_gpu_pipeline_desc_default(void)
 #### `lnv_gpu_pipeline_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc,
-                                          LnvGpuPipeline *out_pipeline);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc,
+                                                         LnvGpuPipeline *out_pipeline);
 ```
 
 Create a graphics pipeline. The bindings of both shaders are merged into the pipeline layout;
@@ -1856,9 +1866,9 @@ LNV_INLINE LnvGpuComputePipelineDesc lnv_gpu_compute_pipeline_desc_default(void)
 #### `lnv_gpu_compute_pipeline_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device,
-                                                  const LnvGpuComputePipelineDesc *desc,
-                                                  LnvGpuComputePipeline *out_pipeline);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device,
+                                                                 const LnvGpuComputePipelineDesc *desc,
+                                                                 LnvGpuComputePipeline *out_pipeline);
 ```
 
 Create a compute pipeline (RFC-0022). The shader handle may be destroyed afterwards.
@@ -1926,8 +1936,8 @@ LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
 #### `lnv_gpu_swapchain_create`
 
 ```c
-LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,
-                                           LnvGpuSwapchain **out_swapchain);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,
+                                                          LnvGpuSwapchain **out_swapchain);
 ```
 
 Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` on Windows, DirectComposition hosts the swapchain and `LNV_GPU_PRESENT_IMMEDIATE` presents tear-free (no `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`). @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
@@ -2013,7 +2023,7 @@ swapchain, it returns LNV_OK at once (acquire and present still block as the dri
 #### `lnv_gpu_swapchain_acquire`
 
 ```c
-LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);
 ```
 
 Get this frame's back buffer as a render-target texture. The handle stays valid until present.
@@ -2025,7 +2035,7 @@ Get this frame's back buffer as a render-target texture. The handle stays valid 
 #### `lnv_gpu_swapchain_present`
 
 ```c
-LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);
 ```
 
 Present the acquired image after the commands rendering to it were submitted. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
@@ -2242,7 +2252,7 @@ typedef struct LnvGpuDispatchIndirectArgs {
 #### `lnv_gpu_acquire_command_buffer`
 
 ```c
-LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd);
 ```
 
 Get a command buffer for the open frame. It must be submitted with lnv_gpu_submit in the same frame.
@@ -2254,7 +2264,7 @@ Get a command buffer for the open frame. It must be submitted with lnv_gpu_submi
 #### `lnv_gpu_submit`
 
 ```c
-LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd);
 ```
 
 Submit and release the command buffer. Pending buffer/texture updates are applied first.
@@ -2266,7 +2276,7 @@ Submit and release the command buffer. Pending buffer/texture updates are applie
 #### `lnv_gpu_cmd_error`
 
 ```c
-LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_cmd_error(const LnvGpuCommandBuffer *cmd);
 ```
 
 First recording error so far (LNV_OK if none). @thread owner thread @ownership Borrows `cmd`. @return First sticky `LnvResult` on `cmd`.
@@ -2621,11 +2631,20 @@ typedef struct LnvGpuD3D11Import {
 } LnvGpuD3D11Import;
 ```
 
+#### `lnv_gpu_d3d11_import_default`
+
+```c
+LNV_INLINE LnvGpuD3D11Import lnv_gpu_d3d11_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuD3D11Import with `size` set. @stability experimental
+
 #### `lnv_gpu_device_import_d3d11`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 ```
 
 Wrap a host's D3D11 device. Lunivect records on the host's immediate context during
@@ -2666,11 +2685,23 @@ typedef struct LnvGpuD3D11TextureImport {
 } LnvGpuD3D11TextureImport;
 ```
 
+#### `lnv_gpu_d3d11_texture_import_default`
+
+```c
+LNV_INLINE LnvGpuD3D11TextureImport lnv_gpu_d3d11_texture_import_default(void)
+;
+```
+
+@thread any-thread
+@ownership None.
+@return A zeroed LnvGpuD3D11TextureImport with `size` set, for a texture that is only sampled.
+@stability experimental
+
 #### `lnv_gpu_texture_import_d3d11`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 ```
 
 Wrap a host texture as a Lunivect texture. It must belong to this device and be 2D, one array
@@ -2698,12 +2729,21 @@ typedef struct LnvGpuD3D11TexturePlaneImport {
 Descriptor for planar NV12/P010 SRV import from a host D3D11 texture (RFC-0019 §2.2).
 @stability experimental
 
+#### `lnv_gpu_d3d11_texture_plane_import_default`
+
+```c
+LNV_INLINE LnvGpuD3D11TexturePlaneImport lnv_gpu_d3d11_texture_plane_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuD3D11TexturePlaneImport with `size` set. @stability experimental
+
 #### `lnv_gpu_texture_import_d3d11_plane`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
-                                                     const LnvGpuD3D11TexturePlaneImport *import,
-                                                     LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
+                                                                    const LnvGpuD3D11TexturePlaneImport *import,
+                                                                    LnvGpuTexture *out_texture);
 ```
 
 Import one shader-resource plane view (Y or UV) of a single-slice D3D11 NV12 or P010 texture
@@ -2761,11 +2801,20 @@ typedef struct LnvGpuD3D12Import {
 Host Direct3D 12 device import parameters (Embedded mode, ADR-0019 §6.1 & §8.2 Rev-OQ-1).
 @stability stable
 
+#### `lnv_gpu_d3d12_import_default`
+
+```c
+LNV_INLINE LnvGpuD3D12Import lnv_gpu_d3d12_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuD3D12Import with `size` set. @stability experimental
+
 #### `lnv_gpu_device_import_d3d12`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 ```
 
 Wrap a host's Direct3D 12 device (Embedded mode, ADR-0019 §6.2).
@@ -2845,11 +2894,23 @@ typedef struct LnvGpuD3D12TextureImport {
 Descriptor for importing a host ID3D12Resource as a 2D LnvGpuTexture (ADR-0019 §6.1).
 @stability stable
 
+#### `lnv_gpu_d3d12_texture_import_default`
+
+```c
+LNV_INLINE LnvGpuD3D12TextureImport lnv_gpu_d3d12_texture_import_default(void)
+;
+```
+
+@thread any-thread
+@ownership None.
+@return A zeroed LnvGpuD3D12TextureImport with `size` set, for an RGBA8_UNORM texture that is only sampled, in the state COMMON before and after.
+@stability experimental
+
 #### `lnv_gpu_texture_import_d3d12`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 ```
 
 Wrap a host 2D ID3D12Resource (single array slice, sample_count == 1) as a Lunivect texture
@@ -2884,12 +2945,21 @@ typedef struct LnvGpuD3D12TexturePlaneImport {
 Descriptor for planar NV12/P010 SRV zero-copy import from a host ID3D12Resource (ADR-0019 §6.1, RFC-0019).
 @stability experimental
 
+#### `lnv_gpu_d3d12_texture_plane_import_default`
+
+```c
+LNV_INLINE LnvGpuD3D12TexturePlaneImport lnv_gpu_d3d12_texture_plane_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuD3D12TexturePlaneImport with `size` set. @stability experimental
+
 #### `lnv_gpu_texture_import_d3d12_plane`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device,
-                                                     const LnvGpuD3D12TexturePlaneImport *import,
-                                                     LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device,
+                                                                    const LnvGpuD3D12TexturePlaneImport *import,
+                                                                    LnvGpuTexture *out_texture);
 ```
 
 Import one planar shader-resource view (Y plane 0 or UV plane 1) of a single-slice D3D12 NV12 or
@@ -2978,8 +3048,8 @@ LNV_INLINE LnvGpuGles3Import lnv_gpu_gles3_import_default(void)
 #### `lnv_gpu_device_import_gles3`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 ```
 
 Wrap a host's current OpenGL ES 3.0+ or desktop OpenGL 3.3 Core context.
@@ -3044,9 +3114,9 @@ LNV_INLINE LnvGpuGles3TextureImport lnv_gpu_gles3_texture_import_default(void)
 #### `lnv_gpu_texture_import_gles3`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device,
-                                               const LnvGpuGles3TextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device,
+                                                              const LnvGpuGles3TextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 ```
 
 Import a host-owned GLuint 2D texture into a GLES3/GL33 LnvGpuDevice.
@@ -3091,9 +3161,9 @@ LNV_INLINE LnvGpuGles3FboImport lnv_gpu_gles3_fbo_import_default(void)
 #### `lnv_gpu_texture_import_gles3_fbo`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device,
-                                                   const LnvGpuGles3FboImport *import,
-                                                   LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device,
+                                                                  const LnvGpuGles3FboImport *import,
+                                                                  LnvGpuTexture *out_texture);
 ```
 
 Wrap a host-owned framebuffer object (e.g. Qt QOpenGLWidget::defaultFramebufferObject() or
@@ -3138,11 +3208,20 @@ typedef struct LnvGpuMetalImport {
 } LnvGpuMetalImport;
 ```
 
+#### `lnv_gpu_metal_import_default`
+
+```c
+LNV_INLINE LnvGpuMetalImport lnv_gpu_metal_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuMetalImport with `size` set. @stability experimental
+
 #### `lnv_gpu_device_import_metal`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 ```
 
 Wrap a host's Metal device (Embedded mode, 05-context §4.1). Lunivect never creates a command
@@ -3199,11 +3278,23 @@ typedef struct LnvGpuMetalTextureImport {
 } LnvGpuMetalTextureImport;
 ```
 
+#### `lnv_gpu_metal_texture_import_default`
+
+```c
+LNV_INLINE LnvGpuMetalTextureImport lnv_gpu_metal_texture_import_default(void)
+;
+```
+
+@thread any-thread
+@ownership None.
+@return A zeroed LnvGpuMetalTextureImport with `size` set, for a texture that is only sampled.
+@stability experimental
+
 #### `lnv_gpu_texture_import_metal`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 ```
 
 Wrap a texture of this device as a Lunivect texture; works on standalone and imported Metal
@@ -3277,11 +3368,20 @@ typedef struct LnvGpuVulkanImport {
 } LnvGpuVulkanImport;
 ```
 
+#### `lnv_gpu_vulkan_import_default`
+
+```c
+LNV_INLINE LnvGpuVulkanImport lnv_gpu_vulkan_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuVulkanImport with `size` set. @stability experimental
+
 #### `lnv_gpu_device_import_vulkan`
 
 ```c
-LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import,
-                                               const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import,
+                                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 ```
 
 Wrap a host's Vulkan device (Embedded mode, 05-context §4.1). Lunivect never submits to a
@@ -3326,11 +3426,23 @@ typedef struct LnvGpuVulkanImageImport {
 } LnvGpuVulkanImageImport;
 ```
 
+#### `lnv_gpu_vulkan_image_import_default`
+
+```c
+LNV_INLINE LnvGpuVulkanImageImport lnv_gpu_vulkan_image_import_default(void)
+;
+```
+
+@thread any-thread
+@ownership None.
+@return A zeroed LnvGpuVulkanImageImport with `size` set, for an RGBA8_UNORM texture that is only sampled. The two layouts have no default.
+@stability experimental
+
 #### `lnv_gpu_texture_import_vulkan`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
-                                                LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
+                                                               LnvGpuTexture *out_texture);
 ```
 
 Wrap a host image as a Lunivect texture (borrowed). Lunivect creates its own image views.
@@ -3359,12 +3471,21 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
 Descriptor for planar Android AHardwareBuffer import into Vulkan (RFC-0019 §2.4).
 @stability experimental
 
+#### `lnv_gpu_vulkan_ahb_plane_import_default`
+
+```c
+LNV_INLINE LnvGpuVulkanAhbPlaneImport lnv_gpu_vulkan_ahb_plane_import_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvGpuVulkanAhbPlaneImport with `size` set. @stability experimental
+
 #### `lnv_gpu_texture_import_vulkan_ahb_plane`
 
 ```c
-LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
-                                                          const LnvGpuVulkanAhbPlaneImport *import,
-                                                          LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
+                                                                         const LnvGpuVulkanAhbPlaneImport *import,
+                                                                         LnvGpuTexture *out_texture);
 ```
 
 Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan

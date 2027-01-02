@@ -94,8 +94,7 @@ static void run_case_(const char *name, bool enable_motion, uint32_t total_nodes
     {
         LnvRender2DTarget rt;
         LnvCanvas *c = NULL;
-        memset(&rt, 0, sizeof(rt));
-        rt.size = (uint32_t)sizeof(rt); rt.texture = tex; rt.content_scale = 1.0f; rt.load = LNV_GPU_LOAD_CLEAR;
+        rt = lnv_render2d_target_default(); rt.texture = tex; rt.content_scale = 1.0f; rt.load = LNV_GPU_LOAD_CLEAR;
         (void)lnv_gpu_begin_frame(dev, NULL);
         if (lnv_render2d_begin(r2d, &rt, &c) == LNV_OK) { (void)lnv_ui_draw(ui, c); (void)lnv_render2d_end(r2d, c, NULL); }
         (void)lnv_gpu_end_frame(dev);
@@ -113,8 +112,7 @@ static void run_case_(const char *name, bool enable_motion, uint32_t total_nodes
         {
             LnvRender2DTarget rt;
             LnvCanvas *c = NULL;
-            memset(&rt, 0, sizeof(rt));
-            rt.size = (uint32_t)sizeof(rt); rt.texture = tex; rt.content_scale = 1.0f; rt.load = LNV_GPU_LOAD_CLEAR;
+            rt = lnv_render2d_target_default(); rt.texture = tex; rt.content_scale = 1.0f; rt.load = LNV_GPU_LOAD_CLEAR;
             (void)lnv_gpu_begin_frame(dev, NULL);
             if (lnv_render2d_begin(r2d, &rt, &c) == LNV_OK) { (void)lnv_ui_draw(ui, c); (void)lnv_render2d_end(r2d, c, NULL); }
             (void)lnv_gpu_end_frame(dev);
@@ -135,8 +133,7 @@ static void run_case_(const char *name, bool enable_motion, uint32_t total_nodes
             }
         }
         fi.time_ns += 8000000LL;
-        memset(&rt, 0, sizeof(rt));
-        rt.size = (uint32_t)sizeof(rt); rt.texture = tex; rt.content_scale = 1.0f; rt.load = LNV_GPU_LOAD_CLEAR;
+        rt = lnv_render2d_target_default(); rt.texture = tex; rt.content_scale = 1.0f; rt.load = LNV_GPU_LOAD_CLEAR;
         (void)lnv_gpu_begin_frame(dev, NULL);
         (void)lnv_render2d_begin(r2d, &rt, &c);
         t0 = lnv_time_now_ns();

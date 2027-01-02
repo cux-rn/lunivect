@@ -63,7 +63,7 @@ typedef struct LnvUrl {
  * @ownership The parts are borrowed from `text`.
  * @stability experimental
  */
-LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);
+LNV_MUST_CHECK LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);
 
 /** Compare the scheme without regard to case: lnv_url_scheme_is(&u, "https"). @thread any-thread @ownership Borrows both. @return true if equal. @stability experimental */
 LNV_API bool lnv_url_scheme_is(const LnvUrl *url, const char *scheme);

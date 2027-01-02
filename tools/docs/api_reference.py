@@ -130,11 +130,11 @@ def parse(path):
             pending = []
             i += 1
             continue
-        if s.startswith(("LNV_API", "LNV_NORETURN LNV_API", "LNV_DEPRECATED(", "typedef", "LNV_INLINE")) or (
+        if s.startswith(("LNV_API", "LNV_NORETURN LNV_API", "LNV_MUST_CHECK LNV_", "LNV_DEPRECATED(", "typedef", "LNV_INLINE")) or (
             s.startswith(("struct ", "union ")) and "{" in s
         ):
             code, depth = [], 0
-            inline = s.startswith("LNV_INLINE")
+            inline = s.startswith(("LNV_INLINE", "LNV_MUST_CHECK LNV_INLINE"))
             while i < n:
                 line = lines[i]
                 if inline and "{" in line and depth == 0:
@@ -239,7 +239,7 @@ def generate(out_dir):
         count = 0
         for rel in by_module[m]:
             items = parse(INCLUDE / rel)
-            count += sum(1 for it in items if it[0] == "item" and it[2].lstrip().startswith("LNV_API"))
+            count += sum(1 for it in items if it[0] == "item" and it[2].lstrip().startswith(("LNV_API", "LNV_MUST_CHECK LNV_API")))
             body += render_header(rel, items)
         files[f"{m}.md"] = "\n".join(body).rstrip("\n") + "\n"
         index.append(f"| [{m}]({m}.md) | {', '.join('`' + h + '`' for h in by_module[m])} | {count} |")

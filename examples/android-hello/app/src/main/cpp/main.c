@@ -589,8 +589,7 @@ static bool hello_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     p_tk = lnv_paint_solid(lnv_color8(242u, 115u, 89u, 255u));
     p_kk = lnv_paint_solid(lnv_color8(166u, 128u, 245u, 255u));
 
-    memset(&rt, 0, sizeof(rt));
-    rt.size = (uint32_t)sizeof(rt);
+    rt = lnv_render2d_target_default();
     rt.texture = fr->target;
     rt.load = LNV_GPU_LOAD_CLEAR;
     rt.clear_color = bg;

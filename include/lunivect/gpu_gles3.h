@@ -52,8 +52,8 @@ LNV_INLINE LnvGpuGles3Import lnv_gpu_gles3_import_default(void)
  *         GLES 3.0 / GL 3.3 Core or required entry points missing), or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 
 /**
  * Embedded mode, after lnv_gpu_device_lost: adopt the host's new current GL/GLES3 context
@@ -117,9 +117,9 @@ LNV_INLINE LnvGpuGles3TextureImport lnv_gpu_gles3_texture_import_default(void)
  *         (non-GLES3 device or unsupported format/usage), or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device,
-                                               const LnvGpuGles3TextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device,
+                                                              const LnvGpuGles3TextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 
 typedef struct LnvGpuGles3FboImport {
     uint32_t size;                 /* = sizeof(LnvGpuGles3FboImport) */
@@ -167,9 +167,9 @@ LNV_INLINE LnvGpuGles3FboImport lnv_gpu_gles3_fbo_import_default(void)
  *         or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
-LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device,
-                                                   const LnvGpuGles3FboImport *import,
-                                                   LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device,
+                                                                  const LnvGpuGles3FboImport *import,
+                                                                  LnvGpuTexture *out_texture);
 
 LNV_EXTERN_C_END
 

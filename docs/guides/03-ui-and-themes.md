@@ -1610,8 +1610,7 @@ static bool on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     LnvRender2DTarget rt;
     LnvCanvas *canvas = NULL;
     (void)user;
-    memset(&rt, 0, sizeof(rt));
-    rt.size = (uint32_t)sizeof(rt);
+    rt = lnv_render2d_target_default();
     rt.texture = fr->target;
     rt.load = LNV_GPU_LOAD_CLEAR;
     rt.clear_color = lnv_color8(16u, 18u, 24u, 255u);

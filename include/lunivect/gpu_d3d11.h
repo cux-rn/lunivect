@@ -28,6 +28,15 @@ typedef struct LnvGpuD3D11Import {
     uint32_t flags;
 } LnvGpuD3D11Import;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuD3D11Import with `size` set. @stability experimental */
+LNV_INLINE LnvGpuD3D11Import lnv_gpu_d3d11_import_default(void)
+{
+    LnvGpuD3D11Import d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /**
  * Wrap a host's D3D11 device. Lunivect records on the host's immediate context during
  * lnv_gpu_submit/lnv_gpu_end_frame. By default it saves the pipeline state it is about to change
@@ -41,8 +50,8 @@ typedef struct LnvGpuD3D11Import {
  *            lnv_gpu_device_destroy first.
  * @thread owner thread of `ctx`
  */
-LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import,
-                                              const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import,
+                                                             const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 
 /**
  * Embedded mode, after lnv_gpu_device_lost: adopt the host's new device and recreate every live
@@ -64,6 +73,21 @@ typedef struct LnvGpuD3D11TextureImport {
 } LnvGpuD3D11TextureImport;
 
 /**
+ * @thread any-thread
+ * @ownership None.
+ * @return A zeroed LnvGpuD3D11TextureImport with `size` set, for a texture that is only sampled.
+ * @stability experimental
+ */
+LNV_INLINE LnvGpuD3D11TextureImport lnv_gpu_d3d11_texture_import_default(void)
+{
+    LnvGpuD3D11TextureImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.usage = LNV_GPU_TEXTURE_SAMPLED;
+    return d;
+}
+
+/**
  * Wrap a host texture as a Lunivect texture. It must belong to this device and be 2D, one array
  * slice, one sample, in a format Lunivect knows (an sRGB or plain view of a TYPELESS format is not
  * supported). Lunivect creates its own views. Destroy with lnv_gpu_texture_destroy: that releases
@@ -73,8 +97,8 @@ typedef struct LnvGpuD3D11TextureImport {
  *         or bind flags that do not allow `usage`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @thread owner thread
  */
-LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
-                                               LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
+                                                              LnvGpuTexture *out_texture);
 
 /**
  * Descriptor for planar NV12/P010 SRV import from a host D3D11 texture (RFC-0019 §2.2).
@@ -89,6 +113,15 @@ typedef struct LnvGpuD3D11TexturePlaneImport {
     const char             *debug_name;  /* optional, copied */
 } LnvGpuD3D11TexturePlaneImport;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvGpuD3D11TexturePlaneImport with `size` set. @stability experimental */
+LNV_INLINE LnvGpuD3D11TexturePlaneImport lnv_gpu_d3d11_texture_plane_import_default(void)
+{
+    LnvGpuD3D11TexturePlaneImport d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 /**
  * Import one shader-resource plane view (Y or UV) of a single-slice D3D11 NV12 or P010 texture
  * belonging to `device` as a SAMPLED LnvGpuTexture (ADR-0008, RFC-0019 §2.2).
@@ -101,9 +134,9 @@ typedef struct LnvGpuD3D11TexturePlaneImport {
  *         LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
-                                                     const LnvGpuD3D11TexturePlaneImport *import,
-                                                     LnvGpuTexture *out_texture);
+LNV_MUST_CHECK LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
+                                                                    const LnvGpuD3D11TexturePlaneImport *import,
+                                                                    LnvGpuTexture *out_texture);
 
 /** The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device. @thread owner thread @ownership Borrowed from `device`. @return `ID3D11Device *` or NULL. */
 LNV_API struct ID3D11Device *lnv_gpu_d3d11_device(const LnvGpuDevice *device);

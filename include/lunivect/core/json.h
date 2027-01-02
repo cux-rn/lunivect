@@ -91,8 +91,8 @@ typedef struct LnvJsonError {
  * @since 0.1
  * @stability experimental
  */
-LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len,
-                                 const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);
+LNV_MUST_CHECK LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len,
+                                                const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);
 
 /** Destroy a document and all its values. Accepts NULL. @thread any-thread (no other call may be using it) @ownership Consumes `doc`. @return None. @stability experimental */
 LNV_API void lnv_json_doc_destroy(LnvJsonDoc *doc);

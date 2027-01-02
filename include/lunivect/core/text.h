@@ -61,7 +61,7 @@ LNV_API void lnv_strbuf_destroy(LnvStrBuf *b);
 /** @thread owner-thread (unsynchronized) @ownership Borrows `b`. @return None. */
 LNV_API void lnv_strbuf_clear(LnvStrBuf *b);
 /** @thread owner-thread (unsynchronized) @ownership Borrows `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW. */
-LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
+LNV_MUST_CHECK LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
 /** `s` may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW. */
 LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
 /** `s` may be a part of `b`. @thread owner-thread (unsynchronized) @ownership Copies bytes from `s` into `b`. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_OVERFLOW. */

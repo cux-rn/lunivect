@@ -108,15 +108,16 @@ LNV_INLINE LnvMediaTimeline lnv_media_timeline_default(void)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window,
-                                            const LnvMediaControlsDesc *desc,
-                                            LnvMediaControls **out);
+LNV_MUST_CHECK LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window,
+                                                           const LnvMediaControlsDesc *desc,
+                                                           LnvMediaControls **out);
 
 /**
  * Destroy a system media controls registration and discard any queued LNV_EVENT_MEDIA_CONTROL
  * events targeting `mc`. Accepts NULL.
  * @thread owner thread
  * @ownership Consumes `mc`.
+ * @return None.
  * @stability experimental
  */
 LNV_API void lnv_media_controls_destroy(LnvMediaControls *mc);

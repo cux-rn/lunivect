@@ -93,24 +93,18 @@ struct Photos {
 
 /* ==== Small things ============================================================================ */
 
-static void set_flag(Photos *p, const char *path, bool on)
-{
-    const LnvValue v = lnv_value_bool(on);
-    (void)lnv_store_set(p->store, path, &v);
-}
+static void set_flag(Photos *p, const char *path, bool on) { (void)lnv_store_set_bool(p->store, path, on); }
 
 static void set_text(Photos *p, const char *path, const char *format, ...) LNV_PRINTF_FORMAT(3, 4);
 static void set_text(Photos *p, const char *path, const char *format, ...)
 {
     LnvStrBuf text;
-    LnvValue v;
     va_list args;
     lnv_strbuf_init(&text, NULL);
     va_start(args, format);
     (void)lnv_strbuf_appendfv(&text, format, args);
     va_end(args);
-    v = lnv_value_string(lnv_strbuf_cstr(&text), text.len);
-    (void)lnv_store_set(p->store, path, &v); /* copies it */
+    (void)lnv_store_set_string(p->store, path, lnv_strbuf_cstr(&text)); /* copies it */
     lnv_strbuf_destroy(&text);
 }
 
@@ -298,14 +292,10 @@ static void picture_arrived(Photos *p, Picture *pic, const LnvImageReadyView *re
     lnv_image_provider_release(p->provider, ready->req_id);
 }
 
-/* What lnv_image_fetch_file makes a path of again: "file:///" and the path, in which '%', '#' and the like are written as %XX. Good until
- * the next call; without memory "", which the provider refuses. */
+/* Good until the next call; without memory "", which the provider refuses. */
 static const char *address_of(Photos *p, const char *name)
 {
-    const LnvStr path = lnv_str_from_cstr(path_of(p, name));
-    lnv_strbuf_clear(&p->address);
-    if (lnv_strbuf_append_cstr(&p->address, "file:///") != LNV_OK) return "";
-    return lnv_url_append_encoded(&p->address, path, LNV_URL_KEEP_SLASH) == LNV_OK ? lnv_strbuf_cstr(&p->address) : "";
+    return lnv_url_from_file_path(lnv_str_from_cstr(path_of(p, name)), &p->address) == LNV_OK ? lnv_strbuf_cstr(&p->address) : "";
 }
 
 /* `pixels` 0: as large as it is, at most 2048. Otherwise a square of that size from its middle. */
@@ -458,9 +448,7 @@ static void commands_update(Photos *p)
 {
     const uint32_t at = current_index(p);
     const bool any = at != LNV_LIST_NO_INDEX;
-    LnvUndoStateSnapshot undo;
-    memset(&undo, 0, sizeof(undo));
-    undo.size = (uint32_t)sizeof(undo);
+    LnvUndoStateSnapshot undo = lnv_undo_state_snapshot_default();
     (void)lnv_undo_stack_state(p->undo, &undo);
     lnv_ui_command_set_enabled(p->ui, p->commands[CMD_UNDO], undo.can_undo);
     lnv_ui_command_set_enabled(p->ui, p->commands[CMD_REDO], undo.can_redo);
@@ -906,8 +894,7 @@ LnvResult photos_create(LnvContext *ctx, LnvUi *ui, LnvRender2D *render2d, const
     pd.max_decode_bytes = (size_t)512u * 1024u * 1024u;
     if (r == LNV_OK) r = lnv_image_provider_create(ctx, &pd, &p->provider);
     sd.scheme = "file";
-    sd.fetch = lnv_image_fetch_file;
-    sd.user = (void *)(uintptr_t)lnv_native_file_system(); /* whole paths. For the files of a program better lnv_dir_file_system_create */
+    sd.fetch = lnv_image_fetch_local_file; /* any file of this computer: the user has chosen the folder. For the program's own, lnv_image_fetch_file */
     if (r == LNV_OK) r = lnv_image_provider_register_scheme(p->provider, &sd);
     if (r == LNV_OK) r = lnv_store_create(ctx, NULL, &p->store);
     if (r == LNV_OK) r = build_window(p);

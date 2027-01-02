@@ -590,8 +590,7 @@ int main(int argc, char **argv)
             LnvGpuFrameTiming ft;
             int64_t t0, tf;
             memset(&info, 0, sizeof(info));
-            memset(&t, 0, sizeof(t));
-            t.size = (uint32_t)sizeof(t);
+            t = lnv_render2d_target_default();
             t.texture = rt;
             t.load = LNV_GPU_LOAD_CLEAR;
             t.clear_color = lnv_color8(240u, 242u, 246u, 255u);

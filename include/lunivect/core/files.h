@@ -118,7 +118,7 @@ typedef struct LnvDirEntry {
  * @ownership Caller owns *out_dir; release it with lnv_dir_close. `allocator` must outlive it.
  * @stability experimental
  */
-LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);
+LNV_MUST_CHECK LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);
 
 /**
  * The next entry, in no particular order, without "." and "..". At the end returns LNV_OK with entry->name == NULL.
@@ -180,7 +180,7 @@ LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);
  * @ownership Borrows both paths.
  * @stability experimental
  */
-LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);
 
 /**
  * Delete a file, a link (not what it leads to) or an empty folder, for good: it does not go to the trash.
@@ -237,7 +237,7 @@ LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void)
  * @ownership Borrows all arguments for the call.
  * @stability experimental
  */
-LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
 
 #define LNV_FS_MAX_TREE_DEPTH 128u
 
@@ -297,7 +297,7 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
  * @ownership Borrows `path` and `data`.
  * @stability experimental
  */
-LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 
 /* ---- Where, and how much space ------------------------------------------------------- */
 

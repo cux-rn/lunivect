@@ -75,7 +75,7 @@ LNV_INLINE LnvRender2DDesc lnv_render2d_desc_default(void)
 #### `lnv_render2d_create`
 
 ```c
-LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);
 ```
 
 Create a Render2D for `device`. Creates its shaders, samplers and gradient ramp texture; atlas
@@ -122,10 +122,22 @@ typedef struct LnvRender2DTarget {
 } LnvRender2DTarget;
 ```
 
+#### `lnv_render2d_target_default`
+
+```c
+LNV_INLINE LnvRender2DTarget lnv_render2d_target_default(void)
+;
+```
+
+@thread any-thread
+@ownership None.
+@return A zeroed LnvRender2DTarget with `size` set; the texture is cleared to transparent, a DIP is a pixel.
+@stability experimental
+
 #### `lnv_render2d_begin`
 
 ```c
-LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);
 ```
 
 Start recording for `target`. Needs an open GPU frame (lnv_gpu_begin_frame). One canvas per
@@ -139,7 +151,7 @@ Render2D can be open at a time; several begin/end pairs per GPU frame are fine.
 #### `lnv_render2d_end`
 
 ```c
-LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);
 ```
 
 Finish recording: batch the canvas and record it as one render pass on the target. With `cmd`
@@ -179,7 +191,7 @@ Content scale (physical pixels per DIP) of the canvas. Returns 0 for NULL.
 #### `lnv_canvas_error`
 
 ```c
-LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
+LNV_MUST_CHECK LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
 ```
 
 The first error of the canvas, or LNV_OK; if there is one that keeps all of it from being drawn, that one.
@@ -511,11 +523,11 @@ LNV_INLINE LnvCubeLut lnv_cube_lut_default(void)
 #### `lnv_cube_lut_parse`
 
 ```c
-LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
-                                     const LnvAllocator *alloc,
-                                     const void *data,
-                                     size_t data_size,
-                                     LnvCubeLut *out_lut);
+LNV_MUST_CHECK LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx,
+                                                    const LnvAllocator *alloc,
+                                                    const void *data,
+                                                    size_t data_size,
+                                                    LnvCubeLut *out_lut);
 ```
 
 Parse an Adobe/Resolve .cube LUT from memory without touching the GPU (RFC-0029 §3.2.3).
@@ -546,6 +558,7 @@ LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);
 
 Free pixels owned by `lut` and reset it to empty. Safe on NULL or zeroed/empty structs.
 @ownership Releases `lut->pixels` using `lut->alloc`.
+@return None.
 @thread any-thread
 @stability experimental
 
@@ -653,6 +666,15 @@ A shader that works on the finished pixels of a layer (RFC-0052). tools/shaderc 
 "mode": "render2d_filter"); include/lunivect/shaders/render2d_filter.hlsli says what the shader can use.
 Static data: it is recognised by its address and has to stay for as long as any LnvRender2D that has drawn with it.
 @stability experimental
+
+#### `lnv_filter_effect_default`
+
+```c
+LNV_INLINE LnvFilterEffect lnv_filter_effect_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvFilterEffect with `size` set and one pass. @stability experimental
 
 ```c
 #define LNV_FILTER_CUSTOM_MAX_OUTSET 256.0f
@@ -1432,8 +1454,8 @@ LNV_INLINE LnvRender2DShaderDesc lnv_render2d_shader_desc_default(void)
 #### `lnv_render2d_shader_create`
 
 ```c
-LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc,
-                                             LnvRender2DShader *out_shader);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc,
+                                                            LnvRender2DShader *out_shader);
 ```
 
 Create a custom fragment shader compiled with tools/shaderc's Render2D custom mode
@@ -1532,8 +1554,8 @@ LNV_INLINE LnvRender2DImageDesc lnv_render2d_image_desc_default(void)
 #### `lnv_render2d_image_create`
 
 ```c
-LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc,
-                                            LnvRender2DImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc,
+                                                           LnvRender2DImage *out_image);
 ```
 
 Create an image. It goes into an atlas page when both sides are at most atlas_page_size / 2 and
@@ -1548,8 +1570,8 @@ uploaded at the next lnv_render2d_begin, so this may be called outside GPU frame
 #### `lnv_render2d_image_create_hdr`
 
 ```c
-LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
-                                                LnvRender2DImage *out_image);
+LNV_MUST_CHECK LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
+                                                               LnvRender2DImage *out_image);
 ```
 
 lnv_render2d_image_create for an RGBA16F picture that is brighter than white in places. lnv_canvas_draw_image maps it to the headroom
@@ -2356,6 +2378,8 @@ LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);
 
 Blur along a line, as something looks that moves fast in that direction.
 @param length From one end of the trace to the other, 0..512.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2367,6 +2391,8 @@ LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);
 
 Rays from `center` outwards, as if the picture came closer. They end at most 128 DIP beside the layer.
 @param amount 0..0.95: how far on the way to `center` the other end of the ray is.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2378,6 +2404,8 @@ LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);
 
 Blur along arcs around `center`, as if the picture turned. They end at most 256 DIP beside the layer.
 @param angle From one end of the arc to the other, 0..2 pi.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2389,6 +2417,8 @@ LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float 
 
 A blur that grows along a line: sigma `from_sigma` at `from` and before it, `to_sigma` at `to` and behind it. In a `backdropFilter`
 the glass under a title bar that ends without an edge.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2403,6 +2433,8 @@ Every pixel shows what is somewhere else, and `map` says where: its red moves al
 @param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture. {0}: nothing is moved.
 @param x -256..256.
 @param y -256..256.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership Borrows the texture `map` as lnv_canvas_draw_texture does.
 @thread any-thread
 @stability experimental
 
@@ -2416,6 +2448,8 @@ Waves that run in the direction `angle` and move the picture to and fro across i
 @param amplitude 0..256.
 @param wavelength From one crest to the next, >= 1.
 @param phase Grows with time to let the wave run; 2 pi is one wavelength.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2429,6 +2463,8 @@ Rings on water around `center`, weaker further out and gone at `radius`.
 @param amplitude 0..256.
 @param wavelength >= 1.
 @param phase Grows with time to let the rings run outwards.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2441,6 +2477,8 @@ LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);
 Turns a circle by `angle` in its middle and less and less towards `radius`. What is turned out of the box of the layer or control is cut
 off: a circle that goes beyond it needs larger bounds.
 @param angle -8 pi..8 pi.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2457,6 +2495,8 @@ It enlarges the pixels that are there, so it is clear up to about 2; for more th
 @param center Middle of the circle.
 @param radius Of the circle.
 @param zoom 1..16; 1 shows `place` as it is.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2470,6 +2510,8 @@ The corners take on `color`.
 @param amount 0..1.
 @param radius Where it begins, as a share of the way from the middle to a corner, 0..2.
 @param softness How much further out it is complete, in the same shares, 0..2.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2481,6 +2523,8 @@ LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);
 
 Red and blue edges towards the corners, as a cheap lens makes them.
 @param amount How far red and blue are moved in the corners, 0..64.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2492,6 +2536,8 @@ LNV_API LnvFilterOp lnv_effect_pixelate(float cell);
 
 Squares of one colour each.
 @param cell Size of a square, 0..256.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2504,6 +2550,8 @@ LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);
 A panel of round lamps. Dark places between them are transparent: put something black behind.
 @param cell From one lamp to the next, 0..256.
 @param gap Between two lamps, 0..cell.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2516,6 +2564,8 @@ LNV_API LnvFilterOp lnv_effect_scanlines(float spacing, float strength);
 Dark horizontal lines.
 @param spacing From one line to the next, >= 1. Where that is less than two pixels, everything gets evenly darker instead.
 @param strength 0..1.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2528,6 +2578,8 @@ LNV_API LnvFilterOp lnv_effect_glitch(float amount, uint32_t seed);
 Strips slip sideways and the colours come apart.
 @param amount 0..1.
 @param seed Another one is another moment: change it a few times per second while the glitch lasts.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2540,6 +2592,8 @@ LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);
 Makes edges stand out: adds `amount` times the difference to a blur of `sigma`.
 @param amount 0..10; -1..0 makes the picture softer.
 @param sigma 0..64; about 1 for a photo.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2553,6 +2607,8 @@ Hue, saturation and lightness.
 @param hue Angle by which all hues are turned.
 @param saturation -1 (grey)..1 (twice as much).
 @param lightness -1 (black)..1 (white).
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2566,6 +2622,8 @@ Any filter of 3 x 3 pixels: each becomes the sum of its neighbours times `kernel
 their alpha, which stays. Not interpolated in a useful way by transitions.
 @param kernel Nine numbers, row by row from the top left; borrowed for the call. NULL: the picture stays as it is.
 @param divisor 0 = the sum of the kernel, or 1 if that is 0.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership Borrows `kernel` for the call.
 @thread any-thread
 @stability experimental
 
@@ -2579,6 +2637,8 @@ Makes a colour transparent, such as the green behind an actor.
 @param similarity How far from `key` a hue is still taken away completely, 0..1; about 0.2.
 @param softness How much further the picture is complete, 0..1; about 0.1.
 @param spill How much further it loses some of its colour, so that no green light is left on the edges, 0..1; about 0.1.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2593,6 +2653,8 @@ stays as it is. After a blur in the `backdropFilter` of glass that carries text,
 @param text Colour of the text; its alpha is ignored, as that of `ground`.
 @param ground Where the contrast is enough, black for light text and white for dark; with one that is not, all becomes `ground`.
 @param ratio Contrast after WCAG, 1..21: 4.5 for text, 3 for icons and large letters. Below 2 the effect fades out, and 1 is none.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2607,6 +2669,8 @@ Raised edges with light and shadow, along the shape of the picture's alpha.
 @param angle Where the light comes from: -3 pi / 4 is the top left.
 @param highlight 0..1.
 @param shadow 0..1.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 
@@ -2618,6 +2682,8 @@ LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);
 
 What is bright becomes opaque and what is dark transparent. On a layer that is blended with LNV_CANVAS_BLEND_DST_IN: a mask that
 hides by brightness.
+@return The effect, for a list of filters. Numbers outside of the range are clamped.
+@ownership None.
 @thread any-thread
 @stability experimental
 

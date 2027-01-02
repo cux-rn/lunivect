@@ -418,8 +418,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             LnvGpuFrameTiming ft;
             int64_t t0, tf;
             memset(&info, 0, sizeof(info));
-            memset(&t, 0, sizeof(t));
-            t.size = (uint32_t)sizeof(t);
+            t = lnv_render2d_target_default();
             t.texture = rt;
             t.load = LNV_GPU_LOAD_CLEAR;
             t.clear_color = lnv_color8(200u, 210u, 225u, 255u);

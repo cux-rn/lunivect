@@ -809,6 +809,7 @@ LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, Ln
 LNV_API void lnv_store_destroy(LnvStore *store);
 LNV_API LnvModel *lnv_store_model(LnvStore *store);
 LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value);
+/* 2027-01-02: lnv_store_set_bool, _int, _float, _string(store, path, v): the same without a LnvValue, LNV_INLINE. */
 LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);
 
 typedef uint32_t LnvBindingMode;

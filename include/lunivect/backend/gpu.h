@@ -285,6 +285,7 @@ typedef struct LnvGpuBackendInterface {
  * `backend->destroy(backend_self)` when destroyed; on failure the caller still owns it.
  * @param backend Borrowed; must outlive the device.
  * @return like lnv_gpu_device_create; LNV_ERR_INVALID_ARGUMENT if a required member is NULL or caps are inconsistent.
+ * @ownership Borrows `ctx`, `desc`, and `backend`; takes `backend_self` when it succeeds. Destroy the device with lnv_gpu_device_destroy.
  * @thread owner thread of `ctx`
  */
 LNV_API LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

@@ -47,7 +47,7 @@ Return a descriptor with `size` set and the rest 0 or NULL. @stability experimen
 #### `lnv_collator_create`
 
 ```c
-LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);
+LNV_MUST_CHECK LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);
 ```
 
 Prepare to order strings as people who read this language expect: Chinese (zh-CN) by pinyin, German with the umlauts
@@ -352,8 +352,8 @@ Returns default watcher descriptor.
 #### `lnv_fs_watch_create`
 
 ```c
-LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc,
-                                      LnvFsWatch **out_watch);
+LNV_MUST_CHECK LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc,
+                                                     LnvFsWatch **out_watch);
 ```
 
 Creates a filesystem watcher bound to `ctx`. Uses at most one background worker thread
@@ -373,6 +373,7 @@ Stops the background thread, closes all OS handles, and releases all memory (NUL
 Guarantees `wake_fn` will never be invoked after this function returns.
 @thread owner-thread
 @ownership Consumes `watch`.
+@return None.
 
 #### `lnv_fs_watch_add`
 
@@ -405,6 +406,7 @@ Stops watching `id` and discards any not-yet-drained events belonging to `id`
 (idempotent; safe with `id == 0`, already-removed id, or after `LNV_FS_WATCH_ROOT_GONE`).
 @thread owner-thread
 @ownership None.
+@return None.
 
 #### `lnv_fs_watch_poll`
 
@@ -645,9 +647,9 @@ Return default-initialized LnvMediaTimeline. @stability experimental
 #### `lnv_media_controls_create`
 
 ```c
-LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window,
-                                            const LnvMediaControlsDesc *desc,
-                                            LnvMediaControls **out);
+LNV_MUST_CHECK LNV_API LnvResult lnv_media_controls_create(LnvPlatform *platform, LnvPlatformWindow *window,
+                                                           const LnvMediaControlsDesc *desc,
+                                                           LnvMediaControls **out);
 ```
 
 Create a system media controls registration bound to `platform` (and optionally `window`).
@@ -674,6 +676,7 @@ Destroy a system media controls registration and discard any queued LNV_EVENT_ME
 events targeting `mc`. Accepts NULL.
 @thread owner thread
 @ownership Consumes `mc`.
+@return None.
 @stability experimental
 
 #### `lnv_media_controls_set_state`
@@ -1004,7 +1007,7 @@ typedef struct LnvPlatformCaps {
 #### `lnv_platform_create`
 
 ```c
-LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);
 ```
 
 Create the platform layer. One SDL3 platform per process at a time (SDL keeps process state).
@@ -1342,8 +1345,8 @@ Return default-initialized LnvPlatformWindowDesc (RFC-0026 §2.1).
 #### `lnv_platform_window_create`
 
 ```c
-LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc,
-                                             LnvPlatformWindow **out_window);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc,
+                                                            LnvPlatformWindow **out_window);
 ```
 
 Create a platform window.
@@ -2092,8 +2095,8 @@ files if it names nothing but local files, so that other programs can use them (
 #### `lnv_platform_clipboard_get_data`
 
 ```c
-LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
-                                                  uint8_t **out_data, size_t *out_size);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
+                                                                 uint8_t **out_data, size_t *out_size);
 ```
 
 Atomically read clipboard bytes for `mime_type` into memory allocated by `platform`'s allocator (RFC-0026 §3.3).
@@ -2122,6 +2125,7 @@ Release a buffer returned by `lnv_platform_clipboard_get_data` or `lnv_platform_
 Accepts NULL (RFC-0026 §3.3).
 @thread platform-thread
 @ownership Consumes `ptr` (must have been allocated by `platform`).
+@return None.
 @stability experimental
 
 #### `lnv_platform_clipboard_has_format`
@@ -2594,7 +2598,7 @@ typedef uint32_t LnvSeekOrigin;
 #### `lnv_platform_file_open_uri`
 
 ```c
-LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
 ```
 
 Open what LNV_EVENT_FILE_DIALOG has given, on every system: a path on the desktop, a URI on iOS and Android. Also what
@@ -2647,7 +2651,7 @@ renamed, on the desktop the full path. Everything here that takes a URI takes it
 #### `lnv_platform_file_read`
 
 ```c
-LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);
 ```
 
 Read up to `size` bytes. `*out_read == 0` with LNV_OK: the end.
@@ -2659,7 +2663,7 @@ Read up to `size` bytes. `*out_read == 0` with LNV_OK: the end.
 #### `lnv_platform_file_write`
 
 ```c
-LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);
 ```
 
 Write `size` bytes. `out_written` (may be NULL) is less only after an error.
@@ -2671,7 +2675,7 @@ Write `size` bytes. `out_written` (may be NULL) is less only after an error.
 #### `lnv_platform_file_seek`
 
 ```c
-LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);
 ```
 
 Where the next read or write is. `out_pos` (may be NULL) gets it from the beginning of the file.
@@ -2695,7 +2699,7 @@ How large it is, with what has been written.
 #### `lnv_platform_file_close`
 
 ```c
-LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 ```
 
 Close it. After writing, what this returns says whether the file is on the disk; on iOS it is only now put where the user has chosen, and
@@ -2804,8 +2808,8 @@ Return default-initialized LnvTrayDesc (`size = sizeof(LnvTrayDesc)`, icon/toolt
 #### `lnv_platform_tray_create`
 
 ```c
-LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
-                                           LnvPlatformTray **out_tray);
+LNV_MUST_CHECK LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
+                                                          LnvPlatformTray **out_tray);
 ```
 
 Create a system tray icon (wraps SDL3 SDL_CreateTray; RFC-0026 §5).
@@ -2825,6 +2829,7 @@ LNV_API void lnv_platform_tray_destroy(LnvPlatformTray *tray);
 Destroy a tray icon and drop queued LNV_EVENT_TRAY_ACTIVATED events for its tray_id. Accepts NULL.
 @thread platform-thread
 @ownership Consumes `tray`.
+@return None.
 @stability experimental
 
 #### `lnv_platform_tray_id`
@@ -3233,6 +3238,15 @@ typedef struct LnvPlatformRawInputCaps {
 } LnvPlatformRawInputCaps;
 ```
 
+#### `lnv_platform_raw_input_caps_default`
+
+```c
+LNV_INLINE LnvPlatformRawInputCaps lnv_platform_raw_input_caps_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvPlatformRawInputCaps with `size` set. @stability experimental
+
 #### `LnvRawInputDesc`
 
 ```c
@@ -3277,6 +3291,15 @@ typedef struct LnvRawInputStats {
     bool active;                             /* True while enabled */
 } LnvRawInputStats;
 ```
+
+#### `lnv_raw_input_stats_default`
+
+```c
+LNV_INLINE LnvRawInputStats lnv_raw_input_stats_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return A zeroed LnvRawInputStats with `size` set. @stability experimental
 
 #### `lnv_platform_raw_input_caps`
 
@@ -3435,10 +3458,10 @@ Return default-initialized LnvSingleInstanceDesc. @stability experimental
 #### `lnv_single_instance_acquire`
 
 ```c
-LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
-                                              const LnvSingleInstanceDesc *desc,
-                                              LnvSingleInstance **out_handle,
-                                              bool *out_is_primary);
+LNV_MUST_CHECK LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
+                                                             const LnvSingleInstanceDesc *desc,
+                                                             LnvSingleInstance **out_handle,
+                                                             bool *out_is_primary);
 ```
 
 Acquire per-user single-instance lock WITHOUT initializing LnvPlatform, SDL, or GPU (RFC-0032 §2.2).

@@ -289,8 +289,7 @@ static void fp_offscreen(Fp *fp, const FpOpts *opt, const FpScene *s, bool appen
         (void)fp_ok(lnv_ui_update(fp->ui), "the UI");
         tu = lnv_time_now_ns();
         (void)fp_ok(lnv_gpu_acquire_command_buffer(fp->dev, &cmd), "a command buffer");
-        memset(&t, 0, sizeof(t));
-        t.size = (uint32_t)sizeof(t);
+        t = lnv_render2d_target_default();
         t.texture = rt;
         t.load = LNV_GPU_LOAD_CLEAR;
         t.clear_color = lnv_color8(245u, 247u, 250u, 255u);

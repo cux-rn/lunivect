@@ -142,8 +142,7 @@ int main(int argc, char **argv)
             goto fail;
         }
 
-        memset(&tgt, 0, sizeof(tgt));
-        tgt.size = (uint32_t)sizeof(tgt);
+        tgt = lnv_render2d_target_default();
         tgt.texture = rt;
         tgt.load = LNV_GPU_LOAD_CLEAR;
         tgt.clear_color = lnv_color8(0, 0, 0, 255);

@@ -46,7 +46,7 @@ class Package(unittest.TestCase):
         for part in mp.PARTS[1:]:
             for header in mp.headers_of(part, every):
                 with open(os.path.join(mp.ROOT, "include", "lunivect", *header.split("/")), encoding="utf-8") as source:
-                    for name in re.findall(r"^LNV_API[^(;]*?\b(lnv_\w+)\(", source.read(), re.MULTILINE):
+                    for name in re.findall(r"^(?:LNV_MUST_CHECK )?LNV_API[^(;]*?\b(lnv_\w+)\(", source.read(), re.MULTILINE):
                         self.assertTrue(name.startswith(cp.FOREIGN), f"{header}: {name}")
 
     def test_versions(self):

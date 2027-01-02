@@ -29,10 +29,7 @@ static void demo_toggle_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (lnv_store_get(store, "card.opacity", &v) == LNV_OK && v.type == LNV_VALUE_FLOAT) {
         op = v.u.f > 0.75f ? 0.55f : 1.0f;
     }
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_FLOAT;
-    v.u.f = op;
-    (void)lnv_store_set(store, "card.opacity", &v);
+    (void)lnv_store_set_float(store, "card.opacity", op);
 }
 
 /* Each helper below returns the first error; nodes it created stay owned by `ui` and go with lnv_ui_destroy. */
@@ -82,7 +79,6 @@ static LnvResult build_ui(LnvUi *ui, LnvStore *store)
     LnvNode win_node = {0u}, outer_col = {0u}, titlebar = {0u}, title_txt = {0u}, spacer = {0u};
     LnvNode body = {0u}, card = {0u}, card_txt = {0u}, btn = {0u};
     LnvNode min_b = {0u}, max_b = {0u}, close_b = {0u};
-    LnvValue v;
     LnvBindingDesc bd = lnv_binding_desc_default();
     LnvResult r;
 
@@ -136,10 +132,7 @@ static LnvResult build_ui(LnvUi *ui, LnvStore *store)
     if (r == LNV_OK) r = lnv_node_append(ui, body, btn);
     if (r != LNV_OK) return r;
 
-    memset(&v, 0, sizeof(v));
-    v.type = LNV_VALUE_FLOAT;
-    v.u.f = 1.0f;
-    r = lnv_store_set(store, "card.opacity", &v);
+    r = lnv_store_set_float(store, "card.opacity", 1.0f);
     if (r != LNV_OK) return r;
     bd.model = lnv_store_model(store);
     bd.path = "card.opacity";

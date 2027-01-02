@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 LNV_EXTERN_C_BEGIN
 
@@ -410,6 +411,15 @@ typedef struct LnvTreeModelVtbl {
     LnvResult (*subscribe)(LnvTreeModel *model, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvTreeModel *model, uint64_t token);
 } LnvTreeModelVtbl;
+
+/** @thread any-thread @ownership None. @return A zeroed LnvTreeModelVtbl with `size` set. @stability experimental */
+LNV_INLINE LnvTreeModelVtbl lnv_tree_model_vtbl_default(void)
+{
+    LnvTreeModelVtbl d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
 
 struct LnvTreeModel {
     const LnvTreeModelVtbl *vtbl;
@@ -844,6 +854,15 @@ typedef struct LnvPropertySourceVtbl {
     LnvResult (*set_value)(LnvPropertySource *src, uint32_t prop_id, const LnvValue *val);
 } LnvPropertySourceVtbl;
 
+/** @thread any-thread @ownership None. @return A zeroed LnvPropertySourceVtbl with `size` set. @stability experimental */
+LNV_INLINE LnvPropertySourceVtbl lnv_property_source_vtbl_default(void)
+{
+    LnvPropertySourceVtbl d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    return d;
+}
+
 struct LnvPropertySource {
     const LnvPropertySourceVtbl *vtbl;
 };
@@ -923,12 +942,13 @@ LNV_API LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);
+LNV_MUST_CHECK LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);
 
 /**
  * Destroy a property source created by `lnv_property_source_from_ui_node` (NULL-safe).
  * @thread ui-thread
  * @ownership Transfers ownership of `source` back to Lunivect for destruction.
+ * @return None.
  * @stability experimental
  */
 LNV_API void lnv_property_source_destroy(LnvPropertySource *source);
