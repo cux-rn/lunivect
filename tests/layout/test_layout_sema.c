@@ -3267,6 +3267,85 @@ static void test_uses_import_oom(void)
     lnvl_cst_destroy(cst);
 }
 
+static bool uses_before_params_exists_(void *user, const char *rel_path)
+{
+    (void)user;
+    return strcmp(rel_path, "child.lnvl") == 0;
+}
+
+static LnvResult uses_before_params_read_(void *user, const char *rel_path, const LnvAllocator *alloc,
+                                          char **out_data, size_t *out_size)
+{
+    static const char k_child[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "    { Component; name = \"ChildBadge\"; params = { badge = \"String\"; };\n"
+        "        { Text; text = bind \"badge\"; };\n"
+        "    };\n"
+        "}\n";
+    char *buf;
+    (void)user;
+    if (strcmp(rel_path, "child.lnvl") != 0) return LNV_ERR_NOT_FOUND;
+    buf = (char *)lnv_alloc(alloc, sizeof(k_child), 1u);
+    if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(buf, k_child, sizeof(k_child));
+    *out_data = buf;
+    *out_size = sizeof(k_child) - 1u;
+    return LNV_OK;
+}
+
+/* When a Component declares `uses` before `params`, imported components append to doc->comp_params
+ * first; the outer Component's param_start must still point to its own parameters. */
+static void test_component_uses_before_params(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "    { Component; name = \"OuterCard\";\n"
+        "        uses = { \"res://child.lnvl\" };\n"
+        "        params = { heading = \"String\"; };\n"
+        "        { Column;\n"
+        "            { Text; text = bind \"heading\"; };\n"
+        "            { ChildBadge; badge = \"hi\"; };\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    LnvlSemaResResolver res;
+    LnvlSemaOptions opts;
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint32_t i;
+    bool found_outer = false;
+
+    memset(&res, 0, sizeof(res));
+    res.exists = uses_before_params_exists_;
+    res.read_all = uses_before_params_read_;
+    memset(&opts, 0, sizeof(opts));
+    opts.schema = lnvl_builtin_schema();
+    opts.res_resolver = &res;
+
+    LNV_REQUIRE(lnvl_parse(al, k_src, strlen(k_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_CHECK_OK(lnvl_sema_analyze(al, cst, &opts, &doc, &diags));
+    LNV_REQUIRE(doc != NULL);
+    for (i = 0u; i < doc->comp_count; ++i) {
+        const LnvlSemaComp *c = &doc->comps[i];
+        if (strcmp(doc->strings[c->name_str], "OuterCard") == 0) {
+            found_outer = true;
+            LNV_CHECK_EQ_U64(c->param_count, 1u);
+            if (c->param_count == 1u) {
+                const char *pname = doc->strings[doc->comp_params[c->param_start].name_str];
+                LNV_CHECK_EQ_STR(pname, "heading");
+            }
+        }
+    }
+    LNV_CHECK(found_outer);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_sema_doc_destroy(doc);
+    lnvl_cst_destroy(cst);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -3298,5 +3377,6 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.motion_props_and_invalid_flags", test_motion_props_and_invalid_flags },
     { "layout.sema.uses_without_resolver_hint", test_uses_without_resolver_hint },
     { "layout.sema.uses_import_oom", test_uses_import_oom },
+    { "layout.sema.component_uses_before_params", test_component_uses_before_params },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

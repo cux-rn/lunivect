@@ -1069,11 +1069,11 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
     uint32_t comp_idx;
     const char *pnames[64];
     uint8_t ptypes[64];
+    LnvlSemaCompParam local_params[64];
     uint32_t pcnt = 0u;
     SemaScope_ cscope;
 
     memset(&comp, 0, sizeof(comp));
-    comp.param_start = S->doc->comp_param_count;
     comp.template_root_node = UINT32_MAX;
 
     for (i = 0u; i < fcnt; i++) {
@@ -1182,17 +1182,7 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
                         sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(pval),
                                    "Component param expects type string or { type=..., default=... }", NULL);
                     }
-                    if (S->doc->comp_param_count == S->doc->comp_param_cap) {
-                        uint32_t nc = S->doc->comp_param_cap == 0u ? 16u : S->doc->comp_param_cap * 2u;
-                        LnvlSemaCompParam *nb = (LnvlSemaCompParam *)lnv_realloc(
-                            S->alloc, S->doc->comp_params,
-                            (size_t)S->doc->comp_param_cap * sizeof(LnvlSemaCompParam),
-                            (size_t)nc * sizeof(LnvlSemaCompParam), LNV_ALIGNOF(LnvlSemaCompParam));
-                        if (nb == NULL) { S->oom = true; return false; }
-                        S->doc->comp_params = nb;
-                        S->doc->comp_param_cap = nc;
-                    }
-                    S->doc->comp_params[S->doc->comp_param_count++] = cp;
+                    local_params[pcnt] = cp;
                     pnames[pcnt] = S->doc->strings[cp.name_str];
                     ptypes[pcnt] = cp.vtype;
                     pcnt++;
@@ -1200,13 +1190,34 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
             }
         } else if (key.len == 4u && memcmp(key.data, "uses", 4) == 0) {
             (void)sema_load_uses_table_(S, lnvl_field_value(fv));
+            if (S->oom) return false;
         } else {
             char msg[224];
             snprintf(msg, sizeof(msg), "unknown field '%.*s' on Component", (int)key.len, key.data);
             sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
         }
     }
+    /* Append parameters contiguously after processing all fields so an earlier `uses` import
+     * appending its own parameters cannot shift comp.param_start. */
+    comp.param_start = S->doc->comp_param_count;
     comp.param_count = pcnt;
+    if (pcnt > 0u) {
+        if (S->doc->comp_param_count + pcnt > S->doc->comp_param_cap) {
+            uint32_t nc = S->doc->comp_param_cap == 0u ? 16u : S->doc->comp_param_cap * 2u;
+            LnvlSemaCompParam *nb;
+            while (nc < S->doc->comp_param_count + pcnt) nc *= 2u;
+            nb = (LnvlSemaCompParam *)lnv_realloc(
+                S->alloc, S->doc->comp_params,
+                (size_t)S->doc->comp_param_cap * sizeof(LnvlSemaCompParam),
+                (size_t)nc * sizeof(LnvlSemaCompParam), LNV_ALIGNOF(LnvlSemaCompParam));
+            if (nb == NULL) { S->oom = true; return false; }
+            S->doc->comp_params = nb;
+            S->doc->comp_param_cap = nc;
+        }
+        memcpy(&S->doc->comp_params[S->doc->comp_param_count], local_params,
+               (size_t)pcnt * sizeof(LnvlSemaCompParam));
+        S->doc->comp_param_count += pcnt;
+    }
 
     if (comp.name_str == 0u) {
         sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(node),
