@@ -8015,6 +8015,99 @@ static void test_ki1103_repeat_hot_reload_in_place(void)
     }
 }
 
+static uint32_t g_vm_f32_ovf_errs_ = 0u;
+static LnvResult g_vm_f32_ovf_last_ = LNV_OK;
+static uint32_t g_vm_f32_tr_nonfinite_ = 0u;
+
+static void vm_f32_ovf_err_cb_(void *user, LnvNode node, LnvPropId prop, LnvResult error, const char *message)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(node);
+    LNV_UNUSED(prop);
+    LNV_UNUSED(message);
+    g_vm_f32_ovf_errs_++;
+    g_vm_f32_ovf_last_ = error;
+}
+
+static LnvResult vm_f32_tr_cb_(void *user, const char *key, const LnvValue *args, uint32_t argc, LnvStrBuf *out_utf8)
+{
+    uint32_t i;
+    LNV_UNUSED(user);
+    for (i = 0u; i < argc; ++i) {
+        if (args[i].type == LNV_VALUE_FLOAT && !isfinite((double)args[i].u.f)) {
+            g_vm_f32_tr_nonfinite_++;
+        }
+    }
+    return lnv_strbuf_append_cstr(out_utf8, key != NULL ? key : "");
+}
+
+/* Audit LT7: double -> float narrowing in FLOAT/LENGTH props and tr() args must reject |x| > FLT_MAX
+ * with LNV_ERR_OVERFLOW instead of UB float-cast-overflow producing +Inf/-Inf. */
+static void test_vm_double_to_float_overflow(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    { Text; id = \"f\"; opacity = bind \"x * 100000000000000000000.0\"; };\n"
+        "    { Text; id = \"l\"; width = bind \"-x * 100000000000000000000.0\"; };\n"
+        "    { Text; id = \"t\"; text = tr(\"fmt\", bind \"x * 100000000000000000000.0\"); };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    LnvValue v;
+    LnvNode nf, nl;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_FLOAT;
+    v.u.f = 1.0e20f; /* 1e20 * 1e20 = 1e40 > FLT_MAX (~3.4e38) */
+    LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    g_vm_f32_ovf_errs_ = 0u;
+    g_vm_f32_ovf_last_ = LNV_OK;
+    g_vm_f32_tr_nonfinite_ = 0u;
+    hooks.resolve_tr = vm_f32_tr_cb_;
+    idesc.model = lnv_store_model(st);
+    idesc.hooks = &hooks;
+    idesc.on_eval_error = vm_f32_ovf_err_cb_;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK(g_vm_f32_ovf_errs_ >= 3u);
+    LNV_CHECK_EQ_INT(g_vm_f32_ovf_last_, LNV_ERR_OVERFLOW);
+    LNV_CHECK_EQ_U64(g_vm_f32_tr_nonfinite_, 0u);
+
+    nf = lnv_ui_find(ui, lnv_ui_root(ui), "f");
+    nl = lnv_ui_find(ui, lnv_ui_root(ui), "l");
+    LNV_REQUIRE(nf.id != 0u && nl.id != 0u);
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, nf, LNV_PROP_OPACITY, &v) == LNV_OK && v.type == LNV_VALUE_FLOAT) {
+        LNV_CHECK(isfinite((double)v.u.f));
+    }
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, nl, LNV_PROP_WIDTH, &v) == LNV_OK && v.type == LNV_VALUE_LENGTH) {
+        LNV_CHECK(isfinite((double)v.u.length.value));
+    }
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -8089,5 +8182,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki2176_legacy_lnvlb_noderef_sets_last_error", test_ki2176_legacy_lnvlb_noderef_sets_last_error },
     { "layout.runtime.wide_colors", test_wide_colors },
     { "layout.runtime.ki1103_repeat_hot_reload_in_place", test_ki1103_repeat_hot_reload_in_place },
+    { "layout.runtime.vm_double_to_float_overflow", test_vm_double_to_float_overflow },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

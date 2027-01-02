@@ -8,6 +8,7 @@
  */
 #include "layout_internal.h"
 
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -1230,6 +1231,7 @@ LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
         break;
     case LNV_VALUE_FLOAT:
         if (bv->kind == LNV_BVAL_DOUBLE_ && isfinite(bv->u.f64)) {
+            if (bv->u.f64 < -(double)FLT_MAX || bv->u.f64 > (double)FLT_MAX) return LNV_ERR_OVERFLOW;
             v.type = LNV_VALUE_FLOAT;
             v.u.f = (float)bv->u.f64;
         } else if (bv->kind == LNV_BVAL_INT64_) {
@@ -1241,6 +1243,7 @@ LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
         break;
     case LNV_VALUE_LENGTH:
         if (bv->kind == LNV_BVAL_DOUBLE_ && isfinite(bv->u.f64)) {
+            if (bv->u.f64 < -(double)FLT_MAX || bv->u.f64 > (double)FLT_MAX) return LNV_ERR_OVERFLOW;
             v.type = LNV_VALUE_LENGTH;
             v.u.length = lnv_length_dp((float)bv->u.f64);
         } else if (bv->kind == LNV_BVAL_INT64_) {

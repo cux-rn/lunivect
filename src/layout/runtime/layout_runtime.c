@@ -6,6 +6,7 @@
 #include "layout_internal.h"
 #include "../../ui/ui_class_list.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -946,6 +947,16 @@ static LnvResult eval_tr_val_(LnvLayoutInstance *inst, const LnvlSemaDoc *sd, co
                     arg_vals[i].type = LNV_VALUE_INT32;
                     arg_vals[i].u.i = (int32_t)bv.u.i64;
                 } else if (bv.kind == LNV_BVAL_DOUBLE_) {
+                    if (!isfinite(bv.u.f64) || bv.u.f64 < -(double)FLT_MAX || bv.u.f64 > (double)FLT_MAX) {
+                        lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                      "tr() argument exceeds float range; skipped");
+                        if (inst->on_eval_error != NULL) {
+                            inst->on_eval_error(inst->eval_error_user, ui_at, err_prop,
+                                                LNV_ERR_OVERFLOW, "tr() argument exceeds float range; skipped");
+                        }
+                        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+                        continue;
+                    }
                     arg_vals[i].type = LNV_VALUE_FLOAT;
                     arg_vals[i].u.f = (float)bv.u.f64;
                 } else if (bv.kind == LNV_BVAL_BOOL_) {
