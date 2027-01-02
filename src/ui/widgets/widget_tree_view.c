@@ -74,6 +74,7 @@ typedef struct LnvUiTreeViewState_ {
     double mot_last_scroll;
     bool mot_batch_open;
     bool mot_had_reset;
+    uint32_t pool_lock_depth; /* > 0 while unbinding/destroying pool rows: set_model/set_delegate refuse */
     double scroll_y_d;
     bool syncing_scroll_prop;
 } LnvUiTreeViewState_;
@@ -441,6 +442,7 @@ static bool lnv_wtv_unbind_slots_(LnvUi *ui, LnvUiTreeViewState_ *st, bool only_
     LnvNode self_h = st->self_node;
     uint32_t saved_lay = ui->in_layout_depth;
     bool live = true;
+    st->pool_lock_depth++;
     ui->in_layout_depth = 0u;
     for (i = 0u; live && i < st->pool_count; ++i) {
         if (st->pool[i].in_use && (!only_unkept || !st->pool[i].keep)) {
@@ -461,9 +463,14 @@ static bool lnv_wtv_unbind_slots_(LnvUi *ui, LnvUiTreeViewState_ *st, bool only_
             }
             live = lnv_ui_get_node_(ui, self_h) != NULL;
             if (live && ui->motion != NULL && st->mot_batch_open &&
+                lnv_ui_get_node_(ui, item_h) != NULL &&
                 (st->mot_had_reset || lnv_wtv_find_visible_(st, bound_id) < 0)) {
                 exited = ui->motion->hooks->row_exit(ui, self_h, item_h, bound_id, eflags);
-                if (exited) st->pool[i].node.id = 0u;
+                /* row_exit destroys item_h and fires FOCUS_LOST, which may destroy the tree. */
+                live = lnv_ui_get_node_(ui, self_h) != NULL;
+                if (exited && live && i < st->pool_count && st->pool[i].node.id == item_h.id) {
+                    st->pool[i].node.id = 0u;
+                }
             }
             if (!exited && lnv_ui_get_node_(ui, item_h) != NULL) {
                 (void)lnv_node_set_enum(ui, item_h, LNV_PROP_VISIBILITY, 2u); /* collapsed */
@@ -471,6 +478,7 @@ static bool lnv_wtv_unbind_slots_(LnvUi *ui, LnvUiTreeViewState_ *st, bool only_
             live = lnv_ui_get_node_(ui, self_h) != NULL;
         }
     }
+    if (live) st->pool_lock_depth--;
     ui->in_layout_depth = saved_lay;
     return live;
 }
@@ -483,11 +491,14 @@ static bool lnv_wtv_unbind_all_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
 /* The tree has no rows already when the application hears of it, which may do anything to the tree. */
 static void lnv_wtv_destroy_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
 {
+    LnvNode self_h = st->self_node;
     LnvWtvPoolSlot_ *pool = st->pool;
     const LnvTreeViewDelegate delegate = st->delegate;
     const bool unbind = st->has_delegate && delegate.unbind_item != NULL;
     const uint32_t count = st->pool_count, cap = st->pool_cap, saved_lay = ui->in_layout_depth;
     uint32_t i;
+    LnvUiNode_ *n;
+    st->pool_lock_depth++;
     st->pool = NULL;
     st->pool_count = 0u;
     st->pool_cap = 0u;
@@ -502,6 +513,10 @@ static void lnv_wtv_destroy_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
         (void)lnv_node_destroy(ui, pool[i].node);
     }
     if (pool != NULL) lnv_free(ui->alloc, pool, (size_t)cap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
+    n = lnv_ui_get_node_(ui, self_h);
+    if (n != NULL && n->widget_state != NULL) {
+        ((LnvUiTreeViewState_ *)n->widget_state)->pool_lock_depth--;
+    }
 }
 
 /* Iterative DFS subtree expansion with cycle & max-depth protection (RFC-0023 §2.4). LNV_ERR_LIMIT_EXCEEDED: there are more
@@ -1946,6 +1961,9 @@ static LnvResult lnv_wtv_set_model_(LnvUi *ui, LnvNode tree_view, LnvTreeModel *
     uint64_t new_tok = 0ull, old_tok;
     LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_set_model", &st, NULL);
     if (r != LNV_OK) return r;
+    if (st->pool_lock_depth > 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_tree_view_set_model: called while rows are being unbound or destroyed");
+    }
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvTreeModelVtbl) ||
                           model->vtbl->child_count == NULL || model->vtbl->child_id == NULL)) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -1959,7 +1977,12 @@ static LnvResult lnv_wtv_set_model_(LnvUi *ui, LnvNode tree_view, LnvTreeModel *
     }
     lnv_wtv_mot_clear_(ui, st);
     st->mot_last_scroll = 0.0;
-    (void)lnv_wtv_unbind_all_pool_(ui, st);
+    if (!lnv_wtv_unbind_all_pool_(ui, st)) {
+        if (model != NULL && new_tok != 0ull && model->vtbl->unsubscribe != NULL) {
+            model->vtbl->unsubscribe(model, new_tok);
+        }
+        return LNV_ERR_STALE_HANDLE;
+    }
     old = st->model;
     old_tok = st->model_token;
     lnv_hashmap_u64_clear(&st->expanded_set);
@@ -1993,6 +2016,9 @@ static LnvResult lnv_wtv_set_delegate_(LnvUi *ui, LnvNode tree_view, const LnvTr
     const LnvUiNode_ *n = NULL;
     LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_set_delegate", &st, &n);
     if (r != LNV_OK) return r;
+    if (st->pool_lock_depth > 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_tree_view_set_delegate: called while rows are being unbound or destroyed");
+    }
     if (delegate != NULL && delegate->size < sizeof(LnvTreeViewDelegate)) return LNV_ERR_INVALID_ARGUMENT;
     if (ui->drag != NULL) ui->drag->hooks->rows_unmake(ui, tree_view);
     lnv_wtv_mot_clear_(ui, st);

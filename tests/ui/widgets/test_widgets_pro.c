@@ -24450,6 +24450,202 @@ static void test_pro_text_area_scroll_destroy_uaf(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+typedef struct WtvReentModel_ {
+    LnvTreeModel base;
+    uint32_t count;
+    LnvTreeModelChangedFn fn;
+    void *user;
+    uint32_t unsubs;
+} WtvReentModel_;
+
+static uint32_t wtv_rm_cc_(const LnvTreeModel *m, uint64_t pid)
+{
+    const WtvReentModel_ *rm = (const WtvReentModel_ *)m;
+    return pid == 0ull ? rm->count : 0u;
+}
+
+static uint64_t wtv_rm_cid_(const LnvTreeModel *m, uint64_t pid, uint32_t idx)
+{
+    (void)m;
+    return pid == 0ull ? (uint64_t)(idx + 1u) : 0ull;
+}
+
+static LnvResult wtv_rm_sub_(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    WtvReentModel_ *rm = (WtvReentModel_ *)m;
+    rm->fn = fn;
+    rm->user = user;
+    *out_tok = 77ull;
+    return LNV_OK;
+}
+
+static void wtv_rm_unsub_(LnvTreeModel *m, uint64_t tok)
+{
+    WtvReentModel_ *rm = (WtvReentModel_ *)m;
+    if (tok == 77ull) {
+        rm->fn = NULL;
+        rm->user = NULL;
+        rm->unsubs++;
+    }
+}
+
+static const LnvTreeModelVtbl g_wtv_rm_vtbl_ = {
+    (uint32_t)sizeof(LnvTreeModelVtbl), wtv_rm_cc_, wtv_rm_cid_, NULL, NULL, wtv_rm_sub_, wtv_rm_unsub_
+};
+
+typedef struct WtvReentCtx_ {
+    LnvNode tv;
+    int action; /* 1=set_delegate(NULL) in focus_lost, 2=destroy(tv) in focus_lost, 3=set_delegate in unbind, 4=destroy(tv) in unbind */
+    LnvResult nested_rc;
+    uint32_t unbind_calls;
+    uint32_t focus_lost_calls;
+    LnvNode first_row;
+} WtvReentCtx_;
+
+static void wtv_reent_on_focus_lost_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    WtvReentCtx_ *c = (WtvReentCtx_ *)user;
+    (void)ev;
+    c->focus_lost_calls++;
+    if (c->action == 1) {
+        c->nested_rc = lnv_tree_view_set_delegate(ui, c->tv, NULL);
+    } else if (c->action == 2) {
+        (void)lnv_node_destroy(ui, c->tv);
+    }
+}
+
+static LnvResult wtv_reent_create_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out_item)
+{
+    WtvReentCtx_ *c = (WtvReentCtx_ *)user;
+    LnvValue vf = lnv_value_flags(1u); /* LNV_MOTION_FADE */
+    LnvResult r;
+    (void)vt;
+    r = lnv_node_create(ui, LNV_WIDGET_BUTTON, out_item);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set(ui, *out_item, LNV_PROP_EXIT_MOTION, &vf);
+    (void)lnv_node_on(ui, *out_item, LNV_UI_EVENT_FOCUS_LOST, 0u, wtv_reent_on_focus_lost_, c, NULL);
+    if (c->first_row.id == 0u) c->first_row = *out_item;
+    return LNV_OK;
+}
+
+static void wtv_reent_bind_(LnvUi *ui, LnvNode item, const LnvTreeModel *m, uint64_t nid, uint32_t depth,
+                            bool exp, bool has_kids, void *user)
+{
+    (void)ui; (void)item; (void)m; (void)nid; (void)depth; (void)exp; (void)has_kids; (void)user;
+}
+
+static void wtv_reent_unbind_(LnvUi *ui, LnvNode item, uint64_t nid, void *user)
+{
+    WtvReentCtx_ *c = (WtvReentCtx_ *)user;
+    (void)item; (void)nid;
+    c->unbind_calls++;
+    if (c->action == 3 && c->unbind_calls == 1u) {
+        c->nested_rc = lnv_tree_view_set_delegate(ui, c->tv, NULL);
+    } else if (c->action == 4 && c->unbind_calls == 1u) {
+        (void)lnv_node_destroy(ui, c->tv);
+    }
+}
+
+/* TreeView must survive FOCUS_LOST during row_exit (destroying the tree or calling set_delegate),
+ * reject reentrant set_delegate from unbind_item, and handle tree destruction inside set_model->unbind_item. */
+static void test_pro_tree_view_unbind_and_exit_reentrancy(void)
+{
+    LnvTrackingAllocator ta;
+    ProQuarAlloc_ qa;
+    LnvAllocator qalloc = lnv_allocator_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root;
+    LnvAllocStats st;
+    int64_t ts = 1000000LL;
+    int act;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, NULL) == LNV_OK);
+    memset(&qa, 0, sizeof(qa));
+    qa.base = &ta.iface;
+    qalloc.alloc = pro_quar_alloc_;
+    qalloc.realloc = pro_quar_realloc_;
+    qalloc.free = pro_quar_free_;
+    qalloc.user = &qa;
+    cd.allocator = &qalloc;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_enable_motion(ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    for (act = 1; act <= 4; ++act) {
+        LnvNode tv = {0u};
+        WtvReentModel_ m, m2;
+        WtvReentCtx_ rctx;
+        LnvTreeViewDelegate del = lnv_tree_view_delegate_default();
+
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &g_wtv_rm_vtbl_;
+        m.count = 3u;
+        memset(&m2, 0, sizeof(m2));
+        m2.base.vtbl = &g_wtv_rm_vtbl_;
+        m2.count = 1u;
+        memset(&rctx, 0, sizeof(rctx));
+        rctx.action = act;
+        rctx.nested_rc = LNV_OK;
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+        rctx.tv = tv;
+        LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+        del.create_item = wtv_reent_create_;
+        del.bind_item = wtv_reent_bind_;
+        del.unbind_item = wtv_reent_unbind_;
+        del.user = &rctx;
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, tv, &del));
+        LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, &m.base));
+        LNV_CHECK_OK(lnv_node_append(ui, root, tv));
+        pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_REQUIRE(rctx.first_row.id != 0u);
+
+        if (act == 1 || act == 2) {
+            LnvTreeChange ch;
+            LNV_CHECK_OK(lnv_node_focus(ui, rctx.first_row, LNV_FOCUS_POINTER));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            m.count = 0u;
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_TREE_CHANGE_RESET;
+            if (m.fn != NULL) m.fn(m.user, &ch);
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK(rctx.focus_lost_calls >= 1u);
+            if (act == 1) {
+                LNV_CHECK_EQ_INT(rctx.nested_rc, LNV_ERR_PRECONDITION);
+                LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, NULL));
+                (void)lnv_node_destroy(ui, tv);
+            } else {
+                LNV_CHECK(!lnv_node_is_valid(ui, tv));
+            }
+        } else if (act == 3) {
+            LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, tv, NULL));
+            LNV_CHECK_EQ_INT(rctx.nested_rc, LNV_ERR_PRECONDITION);
+            LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, NULL));
+            (void)lnv_node_destroy(ui, tv);
+        } else {
+            LnvResult sr = lnv_tree_view_set_model(ui, tv, &m2.base);
+            LNV_CHECK_EQ_INT(sr, LNV_ERR_STALE_HANDLE);
+            LNV_CHECK(!lnv_node_is_valid(ui, tv));
+            LNV_CHECK_EQ_U64(m2.unsubs, 1u);
+        }
+        pro_quar_verify_and_drain_(&qa);
+        LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    pro_quar_verify_and_drain_(&qa);
+    LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+    lnv_tracking_allocator_stats(&ta, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_view_grid_cell_semantics", test_pro_table_view_grid_cell_semantics},
     {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
@@ -24646,5 +24842,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.tree_scroll_binding_reentry", test_pro_tree_scroll_binding_reentry},
     {"ui.pro.text_field_twoway_new_string_uaf", test_pro_text_field_twoway_new_string_uaf},
     {"ui.pro.text_area_scroll_destroy_uaf", test_pro_text_area_scroll_destroy_uaf},
+    {"ui.pro.tree_view_unbind_and_exit_reentrancy", test_pro_tree_view_unbind_and_exit_reentrancy},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
