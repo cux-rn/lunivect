@@ -191,6 +191,30 @@ bool lnv_mobile_dark_(LnvColor8 color)
     return luma < 10000u * 128u;
 }
 
+LnvResult lnv_mobile_android_set_bg_(LnvPlatform *p, const LnvMobileBgJni_ *jni, LnvColor8 color)
+{
+    static const char fn[] = "lnv_platform_window_set_background";
+    const LnvColor8 effective = color.a == 0u ? lnv_color8(0u, 0u, 0u, 255u) : color;
+    const uint32_t argb = 0xFF000000u | ((uint32_t)effective.r << 16) | ((uint32_t)effective.g << 8) | effective.b;
+    void *mid;
+    if (jni == NULL || jni->env == NULL || jni->system_class == NULL || jni->activity == NULL ||
+        jni->get_static_method == NULL || jni->call_static_void_i_b == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "%s: org.lunivect.platform.LnvSystem is not in the program", fn);
+    }
+    mid = jni->get_static_method(jni->env, jni->system_class, "background", "(Landroid/app/Activity;IZ)V");
+    if (mid == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "%s: org.lunivect.platform.LnvSystem is not in the program", fn);
+    }
+    jni->call_static_void_i_b(jni->env, jni->system_class, mid, jni->activity,
+                              (int32_t)argb, lnv_mobile_dark_(effective));
+    if (jni->threw != NULL && jni->threw(jni->env)) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "%s: Java threw an exception", fn);
+    }
+    return LNV_OK;
+}
+
 LnvResult lnv_mobile_save_(const LnvMobileSave_ *steps, void *user)
 {
     LnvResult r = steps->replace(user);

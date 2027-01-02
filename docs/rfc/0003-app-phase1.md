@@ -49,7 +49,7 @@ T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑�
    LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);
    ```
    给出系统在"应用还没有绘制到的区域"显示的颜色：第一帧之前，以及放大时某一帧晚到的边缘。`a == 0` 表示不设置，其他 alpha 当作不透明。`TRANSPARENT` 窗口不受影响。
-3. `LnvPlatformCapsEx` 尾部增加 `window_background` 与 `resize_ahead`，没有实现的后端返回 `LNV_ERR_UNSUPPORTED`（KI-301）。底色：Windows，macOS（2027-01-01 起，要有 Metal 的交换链，底色由它的层来画）。提前调用：只有 Windows。macOS 用不着：拖边框时边框会等 `fn` 返回，期间交出去的那一帧和新的边框一起出现（`CAMetalLayer.presentsWithTransaction`，只在拖动时打开）；画得慢，边框就跟着慢，不会脱开。
+3. `LnvPlatformCapsEx` 尾部增加 `window_background` 与 `resize_ahead`，没有实现的后端返回 `LNV_ERR_UNSUPPORTED`（KI-301）。底色：Windows、macOS（2027-01-01 起，要有 Metal 的交换链，底色由它的层来画）、Linux X11（2027-01-02 起，`XSetWindowBackground`，不 `XClearWindow`）、iOS、Android（2027-01-02 起，`ColorDrawable` 经 `LnvSystem.background`）；Linux Wayland 与 host 后端返回 `LNV_ERR_UNSUPPORTED`。提前调用：只有 Windows。macOS 用不着：拖边框时边框会等 `fn` 返回，期间交出去的那一帧和新的边框一起出现（`CAMetalLayer.presentsWithTransaction`，只在拖动时打开）；画得慢，边框就跟着慢，不会脱开。
 4. **App**：对有 UI 的窗口（含浮动窗口）自动使用主题的 `window.background`，主题变化后随下一帧更新；平台不支持时不调用。没有 UI 的窗口由应用自己绘制，App 不知道它的底色，因此不设置，应用可以自己调用上面的函数。
 
 没有采用的做法及其测量结果见 KI-300。

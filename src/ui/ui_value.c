@@ -85,11 +85,16 @@ void lnv_uival_pool_destroy_(LnvUiStrPool_ *pool)
     memset(pool, 0, sizeof(*pool));
 }
 
-static LnvResult lnv_uival_pool_rehash_(LnvUiStrPool_ *pool, uint32_t new_cap)
+/* The places of the strings that are gone are not free before this. Where they are half of the full ones or more the table keeps its size: text that
+ * changes all the time would double it again and again (KI-2409). */
+static LnvResult lnv_uival_pool_rehash_(LnvUiStrPool_ *pool)
 {
     size_t bytes;
     uint32_t *nb;
-    uint32_t i, mask = new_cap - 1u, used = 0u;
+    uint32_t i, mask, used = 0u, new_cap = pool->bucket_cap;
+    for (i = 1u; i < pool->entry_count; ++i) used += pool->entries[i].state == 1u ? 1u : 0u;
+    if (used >= new_cap / 20u * 7u) new_cap *= 2u;
+    mask = new_cap - 1u;
     if (lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &bytes)) return LNV_ERR_OUT_OF_MEMORY;
     nb = (uint32_t *)lnv_alloc(pool->alloc, bytes, LNV_ALIGNOF(uint32_t));
     if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
@@ -99,7 +104,6 @@ static LnvResult lnv_uival_pool_rehash_(LnvUiStrPool_ *pool, uint32_t new_cap)
             uint32_t b = (uint32_t)(pool->entries[i].hash & mask);
             while (nb[b] != 0u) b = (b + 1u) & mask;
             nb[b] = i;
-            used++;
         }
     }
     lnv_free(pool->alloc, pool->buckets, (size_t)pool->bucket_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
@@ -120,7 +124,7 @@ LnvResult lnv_uival_intern_(LnvUiStrPool_ *pool, const char *s, size_t len, uint
     if (!lnv_utf8_validate(s, len, NULL)) return LNV_ERR_INVALID_ARGUMENT;
 
     if ((pool->bucket_used + 1u) * 10u >= pool->bucket_cap * 7u) {
-        LnvResult r = lnv_uival_pool_rehash_(pool, pool->bucket_cap * 2u);
+        LnvResult r = lnv_uival_pool_rehash_(pool);
         if (r != LNV_OK) return r;
     }
 
