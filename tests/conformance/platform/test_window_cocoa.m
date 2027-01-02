@@ -633,8 +633,8 @@ static NSEvent *fx_event(NSWindow *ns, NSEventType type, double x, double y)
 }
 
 /* KI-2315: the system says that the button is up, but the event of it is still on its way. These events are only of this program, so no button is
- * down for the system at any time. */
-static void test_cocoa_release_late(void)
+ * down for the system at any time. `entered`: what comes before it is not a movement but that the pointer gets into a window. */
+static void fx_release_late(bool entered)
 {
     CocoaFx f;
     NSWindow *ns;
@@ -650,8 +650,12 @@ static void test_cocoa_release_late(void)
         const double h = ns.contentView.frame.size.height;
         NSEvent *const late = fx_event(ns, NSEventTypeLeftMouseUp, 80.0, h - 110.0);
         [NSApp postEvent:fx_event(ns, NSEventTypeLeftMouseDown, 20.0, h - 20.0) atStart:NO];
-        [NSApp postEvent:fx_event(ns, NSEventTypeLeftMouseDragged, 50.0, h - 65.0) atStart:NO];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * LNV_NS_PER_MS), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0u), ^{
+        [NSApp postEvent:!entered ? fx_event(ns, NSEventTypeLeftMouseDragged, 50.0, h - 65.0)
+                                  : [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSMakePoint(50.0, h - 65.0) modifierFlags:0
+                                                          timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:ns.windowNumber context:nil
+                                                        eventNumber:0 trackingNumber:0 userData:NULL]
+                 atStart:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * LNV_NS_PER_MS), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0u), ^{
             [NSApp postEvent:late atStart:NO];
         });
         end = lnv_time_now_ns() + LNV_NS_PER_SEC / 2;
@@ -665,11 +669,17 @@ static void test_cocoa_release_late(void)
             ups += 1u;
         }
     }
-    printf("  %u pressed, %u released, at %.1f %.1f\n", downs, ups, (double)up.x, (double)up.y);
+    printf("  after %s: %u pressed, %u released, at %.1f %.1f\n", entered ? "entering" : "a movement", downs, ups, (double)up.x, (double)up.y);
     LNV_CHECK(downs == 1u && ups == 1u);
     LNV_CHECK(fabs((double)up.x - 80.0) < 1.0 && fabs((double)up.y - 110.0) < 1.0);
     lnv_platform_window_destroy(w);
     fx_done(&f);
+}
+
+static void test_cocoa_release_late(void)
+{
+    fx_release_late(false);
+    fx_release_late(true);
 }
 
 /* ==== A window that does not take the keyboard (RFC-0030 section 4.3) ============================================== */
