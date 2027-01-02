@@ -4,13 +4,12 @@
  */
 #include "photos.h"
 
+#include "lnv_app_info.h"       /* made by lnv_add_app in examples/CMakeLists.txt */
 #include "lunivect/app.h"
 #include "lunivect/folders.h"
 #include "lunivect/hotkeys.h"
 
 #include <stdio.h>
-
-#define APP_ID "org.lunivect.photofolder"
 
 typedef struct Program {
     LnvContext *ctx;
@@ -43,6 +42,7 @@ static bool on_event(void *user, LnvApp *app, const LnvEvent *e)
 {
     Program *g = (Program *)user;
     LnvSettings *s = g->photos != NULL ? photos_settings(g->photos) : NULL;
+    bool maximized;
     if (s == NULL) return false;
     switch (e->type) {
     case LNV_EVENT_FILE_DIALOG:
@@ -53,6 +53,9 @@ static bool on_event(void *user, LnvApp *app, const LnvEvent *e)
         (void)lnv_platform_window_raise(lnv_app_platform(app), lnv_window_platform(g->window), e->u.hotkey.activation_token);
         break;
     case LNV_EVENT_WINDOW_RESIZED:
+        maximized = lnv_platform_window_is_maximized(lnv_window_platform(g->window));
+        (void)lnv_settings_set_bool(s, LNV_SETTINGS_LAYER_USER, "maximized", maximized);
+        if (maximized) break; /* what is kept is the size that the window goes back to */
         (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "width", e->u.window.width);
         (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "height", e->u.window.height);
         break;
@@ -73,12 +76,12 @@ int main(void)
 
     lnv_strbuf_init(&path, NULL);
     if (lnv_context_create(NULL, &g.ctx) != LNV_OK) return 1;
-    ad.app_name = "photo-folder";
-    ad.app_id = APP_ID;
+    ad.app_name = LNV_APP_INFO_NAME;
+    ad.app_id = LNV_APP_INFO_ID;
     ad.callbacks.user = &g;
     ad.callbacks.event = on_event;
     r = lnv_app_create(g.ctx, &ad, &g.app);
-    wd.title = "图片文件夹";
+    wd.title = LNV_APP_INFO_NAME;
     wd.width = 980;
     wd.height = 720;
     wd.min_width = 720;
@@ -86,7 +89,7 @@ int main(void)
     wd.ui = true;
     wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN; /* until it has its size and its pictures */
     if (r == LNV_OK) r = lnv_window_create(g.app, &wd, &g.window);
-    if (r == LNV_OK) r = lnv_folder_path(lnv_app_platform(g.app), LNV_FOLDER_CONFIG, APP_ID, &path); /* photos.c makes it */
+    if (r == LNV_OK) r = lnv_folder_path(lnv_app_platform(g.app), LNV_FOLDER_CONFIG, LNV_APP_INFO_ID, &path); /* photos.c makes it */
     host.user = &g;
     host.choose_folder = choose_folder;
     host.set_hotkey = set_hotkey;
@@ -95,11 +98,14 @@ int main(void)
     if (r == LNV_OK) {
         char last[LNV_FS_MAX_PATH_BYTES] = "";
         int64_t width = wd.width, height = wd.height;
+        bool maximized = false;
         (void)lnv_settings_get_i64(photos_settings(g.photos), "width", &width);
         (void)lnv_settings_get_i64(photos_settings(g.photos), "height", &height);
+        (void)lnv_settings_get_bool(photos_settings(g.photos), "maximized", &maximized);
         (void)lnv_settings_get_string(photos_settings(g.photos), "folder", last, sizeof(last), NULL);
         if (last[0] != '\0') (void)photos_open_folder(g.photos, last); /* gone since then: nothing is open */
         (void)lnv_platform_window_set_size(lnv_window_platform(g.window), (int32_t)width, (int32_t)height);
+        if (maximized) (void)lnv_platform_window_maximize(lnv_window_platform(g.window));
         r = lnv_platform_window_show(lnv_window_platform(g.window));
     }
     if (r == LNV_OK) r = lnv_app_run(g.app);

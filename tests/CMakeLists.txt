@@ -1735,6 +1735,16 @@ if(TARGET svgc AND NOT ANDROID AND NOT IOS)
     endif()
 endif()
 
+if(TARGET iconc)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME tools.iconc COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_iconc.py" "$<TARGET_FILE:iconc>")
+        set_tests_properties(tools.iconc PROPERTIES TIMEOUT 300 LABELS "unit")
+        add_test(NAME tools.add_app COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_add_app.py" "${CMAKE_COMMAND}")
+        set_tests_properties(tools.add_app PROPERTIES TIMEOUT 300 LABELS "unit")
+    endif()
+endif()
+
 if(TARGET Lunivect::Inspect)
     add_executable(lnv_inspect_tests
         inspect/inspect_main.c
@@ -2347,11 +2357,16 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${PROJECT_SOURCE_DIR}/tools/docs/extract_guide_examples.py" ${_lnv_guide_mds})
 
+        # lnv_app_info.h of guide 17, which lnv_add_app makes
+        set(c_ID org.example.myplayer)
+        set(c_NAME "My Player")
+        set(c_VERSION 1.2.0)
+        configure_file("${PROJECT_SOURCE_DIR}/cmake/app/lnv_app_info.h.in" "${_lnv_guides_dir}/lnv_app_info.h" @ONLY NEWLINE_STYLE LF)
         add_library(lnv_guide_examples_c OBJECT "${_lnv_guides_dir}/guide_examples.c")
         add_library(lnv_guide_examples_cpp OBJECT "${_lnv_guides_dir}/guide_examples.cpp")
         foreach(_gt lnv_guide_examples_c lnv_guide_examples_cpp)
             target_link_libraries(${_gt} PRIVATE Lunivect::App Lunivect::Layout Lunivect::Audio)
-            target_include_directories(${_gt} PRIVATE "${PROJECT_SOURCE_DIR}/examples/widget-test-host") # host.h, in 07
+            target_include_directories(${_gt} PRIVATE "${PROJECT_SOURCE_DIR}/examples/widget-test-host" "${_lnv_guides_dir}") # host.h, in 07
             if(WIN32)
                 target_compile_definitions(${_gt} PRIVATE _CRT_SECURE_NO_WARNINGS)
             endif()

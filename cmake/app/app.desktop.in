@@ -1,0 +1,10 @@
+# Made by lnv_add_app. Do not edit: change what CMakeLists.txt says.
+[Desktop Entry]
+Type=Application
+Name=@desktop_name@
+Comment=@desktop_comment@
+Exec=@target@@files@
+Icon=@arg_ID@
+Terminal=false
+Categories=@category@;
+@mime@StartupWMClass=@arg_ID@

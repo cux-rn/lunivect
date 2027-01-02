@@ -271,7 +271,13 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Image A
     target_include_directories(lunivect_photo_folder PUBLIC photo-folder PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/photo-folder-gen")
     target_link_libraries(lunivect_photo_folder PUBLIC Lunivect::Layout Lunivect::Platform Lunivect::Image)
     lnv_apply_defaults(lunivect_photo_folder)
-    add_executable(photo-folder photo-folder/main.c)
+    # Its name, its version and its icon. `cmake --install <build> --component photo-folder --prefix <folder>` makes what others can run.
+    lnv_add_app(photo-folder
+        SOURCES photo-folder/main.c
+        ID org.lunivect.photofolder  NAME "图片文件夹"  VERSION 1.0.0
+        ICON photo-folder/photo-folder.svg  COPYRIGHT "2027 The Lunivect authors"  DEVELOPER "Lunivect"  LICENSE MIT
+        DESCRIPTION "看一个文件夹里的图片"  CATEGORY Graphics  FILE_TYPES png jpg jpeg webp gif
+        INSTALL_EXCLUDE_FROM_ALL)
     target_link_libraries(photo-folder PRIVATE lunivect_photo_folder Lunivect::App)
     lnv_apply_defaults(photo-folder)
     if(LNV_BUILD_TESTS)

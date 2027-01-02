@@ -1,0 +1,9 @@
+/* Made by lnv_add_app. Do not edit: change what CMakeLists.txt says. */
+#ifndef LNV_APP_INFO_H
+#define LNV_APP_INFO_H
+
+#define LNV_APP_INFO_ID "@c_ID@"           /* for LnvAppDesc::app_id */
+#define LNV_APP_INFO_NAME "@c_NAME@"       /* UTF-8, for LnvAppDesc::app_name and the title of a window */
+#define LNV_APP_INFO_VERSION "@c_VERSION@"
+
+#endif

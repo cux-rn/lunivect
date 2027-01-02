@@ -437,6 +437,15 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_not_there'")
         (self.t.root / "docs/guides/icons.md").unlink()
 
+        # And the one that makes a program, with the header that it writes.
+        self.t.write("docs/guides/app.md", "`lnv_add_app(my-app)` `LNV_APP_INFO_NAME`\n")
+        self.assertFlags("docs/guides/app.md:1: unknown API identifier 'lnv_add_app'")
+        self.t.write("cmake/LunivectApp.cmake", "function(lnv_add_app target)\nendfunction()\n")
+        self.assertFlags("docs/guides/app.md:1: unknown API identifier 'LNV_APP_INFO_NAME'")
+        self.t.write("cmake/app/lnv_app_info.h.in", "#define LNV_APP_INFO_NAME \"@c_NAME@\"\n")
+        self.assertEqual(self.t.errors(), [])
+        (self.t.root / "docs/guides/app.md").unlink()
+
         # Unknown identifier in 1.0 column of migration table is caught (only 0.x column is exempt).
         self.t.write(
             "docs/migration/bad.md",
@@ -726,6 +735,13 @@ class CheckRepoTest(unittest.TestCase):
         unittest.defaultTestLoader.loadTestsFromModule(test_check_svg_symbols).run(result)
         self.assertGreater(result.testsRun, 0)
         self.assertTrue(result.wasSuccessful(), f"test_check_svg_symbols failed: {result.errors + result.failures}")
+
+    def test_app_suite(self):
+        import test_check_app
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromModule(test_check_app).run(result)
+        self.assertGreater(result.testsRun, 0)
+        self.assertTrue(result.wasSuccessful(), f"test_check_app failed: {result.errors + result.failures}")
 
     # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 

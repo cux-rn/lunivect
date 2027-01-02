@@ -8,7 +8,7 @@
 
 ## 9.1 做出安装包
 
-Lunivect 给 iOS 的是一个 Swift 包，里面是编好的静态库（`XCFramework`）。用 C 写程序也用它：Xcode 自己会处理，工程里不需要有 Swift 代码。
+Lunivect 给 iOS 的是一个 Swift 包，里面是编好的静态库（`XCFramework`）。用 C 写程序也用它：Xcode 自己会处理，工程里不需要有 Swift 代码。图标要的那一张 1024 像素的图，可以用 `iconc` 从 `.svg` 画，见[第 17 章](17-shipping.md)。
 
 现在还没有发布下载，自己做一次，大约要编三遍（真机、两种模拟器）：
 

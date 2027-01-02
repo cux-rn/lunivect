@@ -18,6 +18,7 @@
 | 9 | [从零开始做一个 iOS 程序](09-ios-app.md) | 空的 Xcode 工程到装上手机：安装包、C 和 Swift 各一份、签名、分成几个部分、体积、后台播放、隐私清单、发布自己的包 | [`examples/ios-app/`](../../examples/ios-app/) |
 | 10 | [从零开始做一个安卓程序](10-android-app.md) | 空文件夹到装上手机：AAR、工程的每个文件、打开文件、锁屏播放、权限（一小段 Java）、体积、发布、出错时 | [`examples/android-app/`](../../examples/android-app/) |
 | 11 | [已知的限制](11-known-limits.md) | 1.0 里知道但没有改的事：什么时候会碰到、怎么办；MSVC `/O2` 编错循环 | |
+| 17 | [把程序交给别人](17-shipping.md) | 名字、版本、图标说一次（`lnv_add_app`）、装出能发给别人的文件夹、签名和安装程序、文件类型、许可说明 | [`examples/photo-folder/`](../../examples/photo-folder/) |
 
 ## 延伸阅读
 

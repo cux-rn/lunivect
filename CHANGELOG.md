@@ -465,6 +465,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Quality, security & CI
 
+- Added the CMake function `lnv_add_app` (ADR-0024 §5, `docs/guides/17-shipping.md`): a program with its name, its version and one picture as the icon. It makes what each system wants: the `.ico`, the version information and the manifest for Windows, the `.app` for macOS and iOS, the `.desktop` file, the icons and the descriptions for Linux. `cmake --install` then makes a folder that runs on other computers, with the license texts of the parts that are in the program and of no others. The package has it, and the tool `iconc`, which draws the icons without a graphics card.
+- Added the examples `photo-folder` (a program around the files of a folder, made with `lnv_add_app`) and `embed-gles3`.
 - Gemini review fixes (`T5-QA-01`) across tools, Core, Platform, App, Game2D, Animation, UI, Text, Audio, Media, Layout, GPU, Render2D (#224, #227–#237, #241–#243, #247, #249–#253, #256–#261, #270–#272); known issues split into one file per entry (#246, #248).
 - Gemini review batch 3 fixes (`T5-QA-02` / `T6-QA-02`): UI memory safety (#329), Scene3D/Render3D (#330), ModelImport (#331, #339, #342), D3D12 (#332), platform and clipboard (#333), DockSpace/viewports (#336), KI-247 and error handling (#337), accessibility/UIA (#354), Layout `when`/`Repeat` re-entrancy (#355, KI-299), UIA probe message pumping (#346), quieter fallback probe logging (#360), doc follow-ups (#340).
 - CodeQL and OpenSSF Scorecard (#220); private vulnerability reporting channel (#222); G-07 fuzz round 2–3 archives, 27/27 PASS (#223, #240).

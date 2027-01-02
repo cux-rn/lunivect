@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Made by lnv_add_app. Do not edit: change what CMakeLists.txt says. -->
+<plist version="1.0">
+<dict>
+    <!-- The system's own windows, for files and printing, speak the language of the computer and not only English. -->
+    <key>CFBundleAllowMixedLocalizations</key>
+    <true/>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>@NAME@</string>
+@document_types@    <key>CFBundleExecutable</key>
+    <string>@FILE_NAME@</string>
+    <key>CFBundleIconFile</key>
+    <string>app.icns</string>
+    <key>CFBundleIdentifier</key>
+    <string>@arg_ID@</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>@NAME@</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@arg_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@arg_VERSION@</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.@category@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@least@</string>
+    <!-- Without it the system shows the window with half the pixels and makes them larger. -->
+    <key>NSHighResolutionCapable</key>
+    <true/>
+@legal@    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <!-- A Mac with two graphics chips stays on the one that saves power. -->
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+</dict>
+</plist>
