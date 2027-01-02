@@ -5689,6 +5689,67 @@ static void test_media_ki310_read_error_mp3(void)
     free(mp3);
 }
 
+/* Valid 0-byte ID3v2.3 unsync tag and 0-byte FLAC VORBIS_COMMENT / PICTURE metadata blocks must
+ * succeed instead of failing with LNV_ERR_OUT_OF_MEMORY from lnv_alloc(..., 0, 1). */
+static void test_media_metadata_zero_length_blocks(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    LnvMediaMetaReadDesc md;
+
+    memset(&md, 0, sizeof(md));
+    md.size = (uint32_t)sizeof(md);
+    md.limits.size = (uint32_t)sizeof(md.limits);
+
+    /* 1. MP3 with a 0-byte whole-tag-unsync ID3v2.3 header. */
+    {
+        size_t mp3_sz = 0u, tot;
+        uint8_t *mp3 = tmed_make_mp3_lame_(4u, 0u, 0u, &mp3_sz);
+        uint8_t *buf;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LNV_REQUIRE(mp3 != NULL && mp3_sz > 0u);
+        tot = 10u + mp3_sz;
+        buf = (uint8_t *)malloc(tot);
+        LNV_REQUIRE(buf != NULL);
+        memcpy(buf, "ID3\x03\x00\x80\x00\x00\x00\x00", 10u);
+        memcpy(buf + 10u, mp3, mp3_sz);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, buf, tot, NULL, &src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, &md, &meta), LNV_OK);
+        if (meta != NULL) lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+        free(buf);
+        free(mp3);
+    }
+
+    /* 2. FLAC with 0-byte VORBIS_COMMENT (type 4) and 0-byte PICTURE (type 6) blocks. */
+    {
+        int32_t pcm[64];
+        size_t fsz = 0u, tot;
+        uint8_t *flac, *buf;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        memset(pcm, 0, sizeof(pcm));
+        flac = tmed_make_flac_mono_(16u, 64u, pcm, NULL, 0u, &fsz);
+        LNV_REQUIRE(flac != NULL && fsz > 42u);
+        tot = fsz + 8u;
+        buf = (uint8_t *)malloc(tot);
+        LNV_REQUIRE(buf != NULL);
+        memcpy(buf, flac, 42u);
+        buf[4] &= 0x7Fu; /* STREAMINFO is no longer last */
+        buf[42] = 0x04u; buf[43] = 0u; buf[44] = 0u; buf[45] = 0u; /* 0-byte VORBIS_COMMENT */
+        buf[46] = 0x86u; buf[47] = 0u; buf[48] = 0u; buf[49] = 0u; /* 0-byte PICTURE (is_last) */
+        memcpy(buf + 50u, flac + 42u, fsz - 42u);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, buf, tot, NULL, &src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, &md, &meta), LNV_OK);
+        if (meta != NULL) lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+        free(buf);
+        free(flac);
+    }
+
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
@@ -5739,6 +5800,7 @@ LNV_TEST_SUITE(media) = {
     { "media.metadata.qa_short_desc_no_oob_read", test_media_qa_short_desc_no_oob_read },
     { "media.metadata.qa_text_budget_and_nonseek_flac_skip", test_media_qa_text_budget_and_nonseek_flac_skip },
     { "media.metadata.qa_mp4_u64_mul_overflow", test_media_qa_mp4_u64_mul_overflow },
+    { "media.metadata.zero_length_id3_and_flac_blocks", test_media_metadata_zero_length_blocks },
     { "media.platform.caps_and_threads", test_media_platform_caps },
     { "media.platform.malformed_adts_no_reentry_crash", test_media_platform_malformed_adts },
 #if defined(LNV_HAS_AUDIO)

@@ -761,6 +761,7 @@ static bool meta_parse_id3v2_at_(MetaBuild_ *b, LnvMediaReader_ *r, int64_t offs
         uint8_t *buf;
         size_t blen = (size_t)body_sz;
         size_t pos = 0u;
+        if (blen == 0u) return true;
         if (body_sz > scan_cap) {
             meta_set_trunc_(b, LNV_MEDIA_TRUNC_ID3V2_OVERSIZED_SKIP);
             return true;
@@ -1131,6 +1132,10 @@ static bool meta_parse_flac_(MetaBuild_ *b, LnvMediaReader_ *r, int64_t base_off
         if (btype == 4u /* VORBIS_COMMENT */ || (btype == 6u /* PICTURE */ && !b->skip_covers)) {
             uint32_t cap = (btype == 6u) ? (b->lim.max_cover_bytes + 4096u)
                                          : (b->lim.max_text_total_bytes + 65536u);
+            if (blen == 0u) {
+                if (is_last) break;
+                continue;
+            }
             if (blen > cap) {
                 meta_set_trunc_(b, btype == 6u ? LNV_MEDIA_TRUNC_COVER_SIZE : LNV_MEDIA_TRUNC_TEXT_TOTAL);
                 cur_off += (int64_t)blen;
