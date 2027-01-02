@@ -19,10 +19,21 @@
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
+static void lnv_fuzz_image_noop_log_(void *user, const LnvLogRecord *record)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(record);
+}
+
 static LnvContext *lnv_fuzz_image_ctx_(void)
 {
+    static const LnvLogSink silent_log = {(uint32_t)sizeof(LnvLogSink), lnv_fuzz_image_noop_log_, NULL, LNV_LOG_OFF};
     static LnvContext *ctx;
-    if (ctx == NULL && lnv_context_create(NULL, &ctx) != LNV_OK) abort();
+    if (ctx == NULL) {
+        LnvContextDesc cd = lnv_context_desc_default();
+        cd.log = &silent_log;
+        if (lnv_context_create(&cd, &ctx) != LNV_OK) abort();
+    }
     return ctx;
 }
 

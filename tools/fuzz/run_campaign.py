@@ -302,7 +302,8 @@ def cap_corpus_dir(merged_dir, preserve_names, max_bytes):
     }
 
 
-def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes):
+def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes,
+                    timeout_s=10, rss_mb=2048, log_path=None):
     """Run libFuzzer `-merge=1` to minimize `work_corpus` onto named regression seeds and cap total size.
 
     Human-named seed/regression files (names not matching a 40-hex SHA-1 libFuzzer output) are
@@ -321,8 +322,24 @@ def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes):
                 shutil.copy2(p, out_dir / p.name)
                 preserve.append(p.name)
 
-    cmd = [str(exe), "-merge=1", str(out_dir), str(work_corpus)]
+    cmd = [
+        str(exe),
+        "-merge=1",
+        f"-timeout={timeout_s}",
+        f"-rss_limit_mb={rss_mb}",
+        str(out_dir),
+        str(work_corpus),
+    ]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    if log_path is not None and (proc.returncode != 0 or combined):
+        lp = pathlib.Path(log_path)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        excerpt = extract_chunk_log_excerpt(combined, tail_lines=DEFAULT_LOG_TAIL_LINES)
+        lp.write_bytes(excerpt.encode("utf-8", errors="replace"))
+    if proc.returncode != 0:
+        tail = "\n".join(combined.splitlines()[-30:])
+        print(f"minimize_corpus failed (rc={proc.returncode}) for {exe}:\n{tail}", file=sys.stderr, flush=True)
     info = cap_corpus_dir(out_dir, preserve, max_bytes)
     info["merge_exit_code"] = proc.returncode
     return info
@@ -476,6 +493,7 @@ def run_one(
             saved_logs.append(chunk_log_name)
 
             stats = parse_fuzz_log(chunk_log)
+            chunk_log = ""
             if stats.get("parsed_stats"):
                 any_stats_parsed = True
             if init_cov is None:
@@ -515,7 +533,13 @@ def run_one(
 
     min_info = {}
     if minimize_root is not None and last_rc == 0 and not artifacts:
-        min_info = minimize_corpus(exe, seed_src, corpus_dir, pathlib.Path(minimize_root) / target, env, max_corpus_bytes)
+        merge_log = log_export_dir / f"{target}-merge.log"
+        min_info = minimize_corpus(
+            exe, seed_src, corpus_dir, pathlib.Path(minimize_root) / target,
+            env, max_corpus_bytes, timeout_s=timeout_s, rss_mb=rss_mb, log_path=merge_log,
+        )
+        if merge_log.is_file():
+            saved_logs.append(merge_log.name)
 
     if rss_timeline and rss_timeline[-1][1] != rss_end_mb and rss_end_mb > 0:
         rss_timeline.append((round(total_elapsed, 2), rss_end_mb))
