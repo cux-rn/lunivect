@@ -1084,20 +1084,40 @@ static struct {
     atomic_bool active;
 } g_rp;
 
+typedef struct RpFireArg_ {
+    LnvTestPhBox_ *box;
+    int64_t delay_ns;
+} RpFireArg_;
+
+static void *rp_fire_thread_(void *arg)
+{
+    RpFireArg_ *a = (RpFireArg_ *)arg;
+    lnv_sleep_ns(a->delay_ns);
+    @autoreleasepool {
+        LnvTestFakeDrawable_ *fake = [[[LnvTestFakeDrawable_ alloc] init] autorelease];
+        fake->presented_time = CACurrentMediaTime();
+        atomic_fetch_add(&g_rp.ph_fired, 1u);
+        atomic_fetch_add(&g_rp.ph_seen, 1u);
+        if (a->box->blk != nil) a->box->blk((id<MTLDrawable>)fake);
+        [a->box release];
+    }
+    free(a);
+    return NULL;
+}
+
 static void rp_fire_standin_(LnvTestPhBox_ *box, int64_t delay_ns)
 {
-    [box retain];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
-                   dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-        @autoreleasepool {
-            LnvTestFakeDrawable_ *fake = [[[LnvTestFakeDrawable_ alloc] init] autorelease];
-            fake->presented_time = CACurrentMediaTime();
-            atomic_fetch_add(&g_rp.ph_fired, 1u);
-            atomic_fetch_add(&g_rp.ph_seen, 1u);
-            if (box->blk != nil) box->blk((id<MTLDrawable>)fake);
-            [box release];
-        }
-    });
+    RpFireArg_ *a = (RpFireArg_ *)malloc(sizeof(*a));
+    pthread_t th;
+    if (a == NULL) return;
+    a->box = [box retain];
+    a->delay_ns = delay_ns;
+    if (pthread_create(&th, NULL, rp_fire_thread_, a) == 0) {
+        (void)pthread_detach(th);
+    } else {
+        [a->box release];
+        free(a);
+    }
 }
 
 static void rp_swiz_present(id self, SEL cmd)
@@ -1529,7 +1549,11 @@ static void test_cocoa_resize_pace(void)
             t0 = lnv_time_now_ns();
             LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2 * LNV_NS_PER_SEC));
             waited_ns = lnv_time_now_ns() - t0;
-            printf("  [normal pacing standin] 3rd frame waited %.2f ms (expect >= 15 ms)\n", (double)waited_ns / 1e6);
+            printf("  [normal pacing standin] 3rd frame waited %.2f ms (expect >= 15 ms) | ph(add=%u fire=%u seen=%u)\n",
+                   (double)waited_ns / 1e6, atomic_load(&g_rp.ph_added), atomic_load(&g_rp.ph_fired),
+                   atomic_load(&g_rp.ph_seen));
+            LNV_CHECK_EQ_U64(atomic_load(&g_rp.ph_added), 2u);
+            LNV_CHECK(atomic_load(&g_rp.ph_fired) >= 1u);
             LNV_CHECK(waited_ns >= 15 * LNV_NS_PER_MS && waited_ns < 90 * LNV_NS_PER_MS);
             fx_run(&f, 80);
         }
