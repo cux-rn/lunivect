@@ -1020,12 +1020,15 @@ static void r2d_push_clip_rounded_rect(LnvCanvas *c, LnvRect rect, LnvCornerRadi
  * failing the frame. One entry to pop in either case; false: the clip is larger than it should be. */
 bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii)
 {
-    if (c->layer_depth < LNV_CANVAS_MAX_LAYER_DEPTH || !c->has_analytical_clip || !r2d_usable(c) || !r2d_finite_rect(rect) ||
-        !r2d_finite_radii(radii)) {
+    LnvR2dPushMark_ mark;
+    if (c == NULL || c->layer_depth < LNV_CANVAS_MAX_LAYER_DEPTH || !c->has_analytical_clip || !r2d_usable(c) ||
+        !r2d_finite_rect(rect) || !r2d_finite_radii(radii)) {
         lnv_canvas_push_clip_rounded_rect(c, rect, radii);
         return true;
     }
+    if (!lnv_r2d_push_begin_(c, &mark)) return true;
     r2d_push_box_clip(c, rect, "lnv_r2d_canvas_push_clip_or_box_");
+    lnv_r2d_push_end_(c, mark);
     radii = r2d_clamp_radii(radii, rect.w, rect.h);
     return lnv_r2d_is_axis_aligned_any_(&c->transform) &&
            lnv_maxf(lnv_maxf(radii.top_left, radii.top_right), lnv_maxf(radii.bottom_right, radii.bottom_left)) <= 1e-5f;

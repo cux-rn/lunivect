@@ -1015,9 +1015,63 @@ static void run_errors_glyph_mesh_parts(LnvGpuBackend backend)
     free(want);
     free(verts);
 }
+static void run_errors_clip_or_box_stack_limit(LnvGpuBackend backend)
+{
+    SfFx f;
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvCanvasLayer ly;
+    LnvCanvasShape ell;
+    LnvCanvasStroke st;
+    LnvCanvasPaint paint;
+    LnvGradientStop stops[2];
+    uint32_t i;
+
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f.rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = er_white;
+    t.content_scale = 1.0f;
+
+    ly = lnv_canvas_layer_default();
+    ly.opacity = 0.9f;
+    ell = lnv_canvas_shape_ellipse(lnv_rect(4.0f, 4.0f, 40.0f, 24.0f));
+    st = lnv_canvas_stroke_default(30.0f);
+    st.stroke.align = LNV_STROKE_INSIDE;
+    stops[0].offset = 0.0f;
+    stops[0].color = er_red;
+    stops[1].offset = 1.0f;
+    stops[1].color = er_blue;
+    paint = lnv_canvas_paint_diamond(lnv_vec2(20.0f, 12.0f), 20.0f, stops, 2u);
+
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+    /* Fill layer_depth == 8, set has_analytical_clip == true, and fill stack_depth == 64. */
+    for (i = 0u; i < LNV_CANVAS_MAX_LAYER_DEPTH; ++i) lnv_canvas_push_layer(c, &ly);
+    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(0.0f, 0.0f, 64.0f, 64.0f), lnv_corner_radii(4.0f));
+    {
+        const LnvMat3 id_m = lnv_mat3_identity();
+        for (i = 0u; i < LNV_CANVAS_MAX_STACK_DEPTH - LNV_CANVAS_MAX_LAYER_DEPTH - 1u; ++i) {
+            lnv_canvas_push_transform(c, &id_m);
+        }
+    }
+    /* At stack_depth == 64, layer_depth == 8, inside-aligned ellipse calls push_clip_or_box_ + pop. */
+    lnv_canvas_stroke_shape(c, &ell, &st, &paint);
+    /* Popping our own 64 entries must stay balanced (stack_depth returns to 0 with no empty-stack error). */
+    for (i = 0u; i < LNV_CANVAS_MAX_STACK_DEPTH; ++i) lnv_canvas_pop(c);
+    LNV_CHECK_EQ_U64(c->stack_depth, 0u);
+    LNV_CHECK_EQ_U64(c->lost_depth, 0u);
+    LNV_CHECK_EQ_INT(c->error, LNV_OK);
+    LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    sf_destroy(&f);
+}
 #else
 static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
 static void run_errors_glyph_mesh_parts(LnvGpuBackend backend) { (void)backend; }
+static void run_errors_clip_or_box_stack_limit(LnvGpuBackend backend) { (void)backend; }
 #endif
 
 /* ---- KI-2242: primitives scaled near or to zero ------------------------------------------------ */
@@ -1583,6 +1637,7 @@ static void run_errors_dense_path(LnvGpuBackend backend)
     static void er_##name##_long(void) { run_errors_long(backend_enum); }                            \
     static void er_##name##_parts(void) { run_errors_parts(backend_enum); }                          \
     static void er_##name##_glyph_mesh_parts(void) { run_errors_glyph_mesh_parts(backend_enum); }    \
+    static void er_##name##_clip_or_box_stack_limit(void) { run_errors_clip_or_box_stack_limit(backend_enum); } \
     static void er_##name##_thin_scale(void) { run_errors_thin_scale(backend_enum); }                \
     static void er_##name##_dense_path(void) { run_errors_dense_path(backend_enum); }                \
     LNV_TEST_SUITE(render2d_errors_##name) = {                                                       \
@@ -1595,6 +1650,7 @@ static void run_errors_dense_path(LnvGpuBackend backend)
         {"render2d." #name ".errors_long", er_##name##_long},                                        \
         {"render2d." #name ".errors_parts", er_##name##_parts},                                      \
         {"render2d." #name ".errors_glyph_mesh_parts", er_##name##_glyph_mesh_parts},                \
+        {"render2d." #name ".errors_clip_or_box_stack_limit", er_##name##_clip_or_box_stack_limit},  \
         {"render2d." #name ".errors_thin_scale", er_##name##_thin_scale},                            \
         {"render2d." #name ".errors_dense_path", er_##name##_dense_path},                            \
     };                                                                                               \
