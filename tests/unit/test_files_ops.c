@@ -1087,6 +1087,22 @@ static const char *const fo_texts[4] = {"old", "newer1", "newer2", "two"};
 static const char *fo_acts_log[2];
 static bool fo_gap_from, fo_gap_to;
 
+/* Does "one" have a file with this name and this text? By the list of the folder: once in some hundred runs macOS still finds a name for a
+ * moment after unlink(), and the list does not have it any more. */
+static bool fo_listed(const char *path, const char *text)
+{
+    const char *const name = strrchr(path, '/') + 1;
+    char folder[900];
+    LnvDir *d = NULL;
+    LnvDirEntry e;
+    bool there = false;
+    (void)snprintf(folder, sizeof(folder), "%s/one", fo_folder.path);
+    LNV_CHECK_OK(lnv_dir_open(NULL, folder, 0u, &d));
+    while (d != NULL && !there && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) there = strcmp(e.name, name) == 0;
+    lnv_dir_close(d);
+    return there && files_has(path, text);
+}
+
 static void fo_act(const FoAct *act)
 {
     const char *const from = files_in(&fo_folder, "one/a"), *const to = files_in(&fo_folder, "one/b"), *const fresh = files_in(&fo_folder, "new");
@@ -1116,7 +1132,7 @@ static void fo_act(const FoAct *act)
         const bool there = fo_find(fo_folder.path, fo_texts[i]) > 0;
         if (there != before[i]) fo_may_go[i] = !there;
         /* They have replaced it, and it only has a name that we have given it for a moment. */
-        if (replaced[i] && !files_has(from, fo_texts[i]) && !files_has(to, fo_texts[i]) && !files_has(files_in(&fo_folder, "one/moved"), fo_texts[i])) fo_may_go[i] = true;
+        if (replaced[i] && !fo_listed(from, fo_texts[i]) && !fo_listed(to, fo_texts[i]) && !fo_listed(files_in(&fo_folder, "one/moved"), fo_texts[i])) fo_may_go[i] = true;
         if ((fo_gap_from && files_has(from, fo_texts[i])) || (fo_gap_to && files_has(to, fo_texts[i]))) fo_may_go[i] = true;
     }
 }
