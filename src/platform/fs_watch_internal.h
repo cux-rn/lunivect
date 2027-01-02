@@ -94,6 +94,7 @@ typedef struct LnvFswTestHooks_ {
     LnvAtomicU32 watch_quota;   /* Linux: number of directories that can still be watched + 1; 0 = no limit */
     LnvAtomicU32 watch_errno;   /* Linux: watching the next directory fails with this */
     LnvAtomicU32 fail_list_err; /* next mid-listing FindNextFileW/readdir call fails with this error (KI-388) */
+    LnvAtomicU32 fail_open_err; /* macOS: next opendir call in listing fails with this errno (KI-388) */
     LnvAtomicU32 place_verify_calls; /* Windows: count of slow reopen-verify calls in lnv_fsw_win_moved_ (KI-2055) */
     LnvAtomicU32 mangle_place_once;  /* Windows: simulate one mangled VOLUME_NAME_NONE answer in lnv_fsw_win_moved_ */
     uint64_t dir_scan_steps;         /* queue entries visited while finding descendants of a dir (KI-367) */

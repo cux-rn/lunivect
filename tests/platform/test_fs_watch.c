@@ -4206,6 +4206,29 @@ static void test_list_read_error(void)
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:dir", "dir"));
     LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
     LNV_CHECK(e.r[0].app.overflows > 0);
+#if defined(LNV_PLATFORM_MACOS)
+    /* opendir EACCES skips the unreadable directory without OVERFLOW; opendir EIO reports OVERFLOW (KI-388). */
+    {
+        int before;
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+        before = e.r[0].app.overflows;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:noacc", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:noacc/f", ""));
+        lnv_atomic_store_u32(&e.w->test.fail_open_err, (uint32_t)EACCES, LNV_ORDER_RELEASE);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:noacc", "noacc"));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        LNV_CHECK_EQ_INT(e.r[0].app.overflows, before);
+
+        tfsw_clear_(&e.r[0]);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:ioerr", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:ioerr/f", ""));
+        lnv_atomic_store_u32(&e.w->test.fail_open_err, (uint32_t)EIO, LNV_ORDER_RELEASE);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:ioerr", "ioerr"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+        LNV_CHECK(e.r[0].app.overflows > before);
+    }
+#endif
 #if defined(LNV_PLATFORM_LINUX)
     /* Completing a directory listing cleanly resets list_errors, so errors beyond 8 total still report OVERFLOW. */
     {

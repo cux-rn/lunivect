@@ -238,7 +238,17 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
         DIR *dir;
         const struct dirent *ent;
         if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
-        dir = opendir(full);
+        if (lnv_atomic_load_u32(&mr->w->test.fail_open_err, LNV_ORDER_ACQUIRE) != 0u) {
+            const uint32_t inj = lnv_atomic_exchange_u32(&mr->w->test.fail_open_err, 0u, LNV_ORDER_ACQ_REL);
+            if (inj != 0u) {
+                errno = (int)inj;
+                dir = NULL;
+            } else {
+                dir = opendir(full);
+            }
+        } else {
+            dir = opendir(full);
+        }
         if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
         if (dir == NULL) {
             const int err = errno;
