@@ -93,7 +93,7 @@
 - 网格：升部 0、x 高 10–34、基线 34；笔画宽 5；碗形中心线半径 9.5；`v` 为实心多边形，底部尖点落在基线上（呼应"向量"）。
 - 光学字距：`v` 两侧比直笔画间距收紧 1–1.5 单位。
 - `i` 的点为 5×5 方块并使用强调色。**曾试过三角形点，渲染后像重音符 "í"，已放弃**。
-- 字标使用 SVG 描边（`stroke`）构建，主流浏览器、Inkscape、Figma、Illustrator 均可正确渲染。若下游工具要求纯填充轮廓，可用 Inkscape "描边转路径"导出，导出物作为派生文件，不替换母版。
+- 字标母版使用 SVG 描边（`stroke`）构建，主流浏览器、Inkscape、Figma、Illustrator 均可正确渲染。纯填充轮廓派生版已随仓库提供（`wordmark-filled.svg` 与 `wordmark-light-filled.svg`，零 `stroke` 属性，几何与母版一致并通过 resvg 0.50.0 渲染核对，见 `KI-007`）；母版仍保留为 `wordmark.svg` 与 `wordmark-light.svg`。
 
 组合规则（已写入组合件文件）：
 
@@ -214,7 +214,7 @@
 
 ### 6.6 Web
 
-- `favicon.svg`（主）+ `favicon.ico`（16/32/48，兼容旧浏览器）+ `apple-touch-icon.png`（180×180，Obsidian 满版底）。
+- `favicon.svg`（主）+ `favicon.ico`（16/32/48，Obsidian 满版底，兼容不识别 `prefers-color-scheme` 的浏览器并在浅/深标签页均保持 13.20:1 对比度，见 `KI-006`）+ `apple-touch-icon.png`（180×180，Obsidian 满版底）。三者均由 `tools/brand/export.py` 导出并随 `tools/brand/icons.sha256` 校验。
 
 ---
 
@@ -259,3 +259,4 @@
 |---|---|---|
 | 2026-12-01 | 0.1 | 初稿：13 个 SVG 资产、派生色提议、导出规范 |
 | 2026-12-04 | 0.2 | §9 名称核查结果（商标数据库未查成） |
+| 2027-01-03 | 0.3 | 补充纯填充字标派生文件 `wordmark-filled.svg`/`wordmark-light-filled.svg`（KI-007），`web/favicon.ico` 改用 Obsidian 满版底以兼顾浅/深标签页（KI-006） |

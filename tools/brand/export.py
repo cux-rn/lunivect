@@ -10,7 +10,7 @@ writes, per product (the framework "lunivect", the "studio" application):
     macos/<product>.iconset/         icon_16x16.png ... icon_512x512@2x.png (full-bleed Obsidian square)
     android/mipmap-*/<product>.png   mdpi 48 ... xxxhdpi 192, and play-store-512.png
     linux/hicolor/<n>x<n>/apps/      16 22 24 32 48 64 128 256 512, and scalable/apps/<product>.svg
-    web/                             favicon.ico (16 32 48), favicon.svg, apple-touch-icon.png (180, Obsidian)
+    web/                             favicon.ico (16 32 48, Obsidian), favicon.svg, apple-touch-icon.png (180, Obsidian)
 Small sizes follow BRAND.md §6: the framework mark uses logo-small.svg geometry at <= 32 px; the
 Studio icon drops its #selection layer below 48 px.
 
@@ -205,7 +205,7 @@ def export(resvg, out):
                 put(f"linux/hicolor/{s}x{s}/apps/{product}.png", png(product, s), [s])
             svg = master(product, 1024)
             put(f"linux/hicolor/scalable/apps/{product}.svg", svg.read_bytes(), [])
-        write_ico(out / "web/favicon.ico", {s: png("lunivect", s) for s in WEB_ICO_SIZES})
+        write_ico(out / "web/favicon.ico", {s: png("lunivect", s, background=True) for s in WEB_ICO_SIZES})
         expected["web/favicon.ico"] = WEB_ICO_SIZES
         put("web/favicon.svg", (BRAND / "favicon.svg").read_bytes(), [])
         put("web/apple-touch-icon.png", png("lunivect", 180, background=True), [180])
