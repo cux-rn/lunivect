@@ -691,7 +691,7 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
                              const LnvAllocator *alloc,
                              uint8_t **out_bytes, size_t *out_len)
 {
-    LnvlBinSecBuild_ secs[9];
+    LnvlBinSecBuild_ secs[10];
     uint32_t scnt = 0u, i;
     bool emit_debug, has_theme = false;
     BinBuf_ file;
@@ -713,6 +713,7 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
     emit_debug = (!strip_debug && doc->has_debug && doc->node_count > 0u);
 
 #define ADD_SEC_(T0, T1, T2, T3, FL, FN) do { \
+    LNV_ASSERT(scnt < (uint32_t)LNV_ARRAY_COUNT(secs)); \
     secs[scnt].tag[0] = (T0); secs[scnt].tag[1] = (T1); secs[scnt].tag[2] = (T2); secs[scnt].tag[3] = (T3); \
     secs[scnt].flags = (FL); secs[scnt].buf.alloc = alloc; \
     FN(doc, &secs[scnt].buf); \

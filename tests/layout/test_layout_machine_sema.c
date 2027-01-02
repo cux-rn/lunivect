@@ -324,6 +324,61 @@ static void test_ms_binary(void)
     lnvl_sema_doc_destroy(doc);
 }
 
+static void test_ms_binary_all_sections(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { StyleSheet; rules = { Text = { opacity = 0.8; }; }; };\n"
+        "  { Component;\n"
+        "    name = \"Card\";\n"
+        "    { Column;\n"
+        "      id = \"root\";\n"
+        "      { Text; id = \"t\"; text = bind \"m.title\"; };\n"
+        "      { Image; source = res \"res://icon.png\"; accessibleName = \"Icon\"; };\n"
+        "      machine = {\n"
+        "        states = { one = { [\"t.opacity\"] = 1; }; two = { [\"t.opacity\"] = 0; }; };\n"
+        "        transitions = { { from = \"one\"; to = \"two\"; on = \"go\"; }; { from = \"two\"; to = \"one\"; on = \"back\"; }; };\n"
+        "      };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    LnvTrackingAllocator tr;
+    LnvlSemaDoc *doc = NULL, *back = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL;
+    size_t len = 0u;
+    LnvAllocStats st;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    LNV_REQUIRE(ms_read_(&tr.iface, src, &doc, &diags) == LNV_OK);
+    LNV_CHECK_EQ_INT(diags != NULL ? (int)diags->count : 0, 0);
+    LNV_REQUIRE(doc->bcod_count > 0u && doc->node_count > 0u && doc->comp_count > 0u &&
+                doc->style_count > 0u && doc->machine_count > 0u && doc->res_count > 0u && doc->has_debug);
+    LNV_REQUIRE(lnvl_binary_encode(doc, false, &tr.iface, &bin, &len) == LNV_OK);
+    LNV_CHECK(ms_section_(bin, "STRT") != 0u);
+    LNV_CHECK(ms_section_(bin, "SYMT") != 0u);
+    LNV_CHECK(ms_section_(bin, "VALP") != 0u);
+    LNV_CHECK(ms_section_(bin, "BCOD") != 0u);
+    LNV_CHECK(ms_section_(bin, "NODE") != 0u);
+    LNV_CHECK(ms_section_(bin, "COMP") != 0u);
+    LNV_CHECK(ms_section_(bin, "STYL") != 0u);
+    LNV_CHECK(ms_section_(bin, "MACH") != 0u);
+    LNV_CHECK(ms_section_(bin, "RESR") != 0u);
+    LNV_CHECK(ms_section_(bin, "DBUG") != 0u);
+    LNV_REQUIRE(lnvl_binary_decode(bin, len, &tr.iface, &back, NULL, 0u) == LNV_OK);
+    LNV_CHECK_EQ_INT(back->machine_count, 1);
+    LNV_CHECK_EQ_INT(back->res_count, 1);
+    LNV_CHECK(back->has_debug);
+    lnvl_sema_doc_destroy(back);
+    lnv_free(&tr.iface, bin, len, 1u);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_sema_doc_destroy(doc);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 /* ==== No Memory ============================================================================== */
 
 typedef struct MsAlloc_ {
@@ -410,6 +465,7 @@ LNV_TEST_SUITE(layout_machine_sema) = {
     { "layout.sema.machine.diagnostics", test_ms_diagnostics },
     { "layout.sema.machine.two_machines", test_ms_two_machines },
     { "layout.sema.machine.binary", test_ms_binary },
+    { "layout.sema.machine.binary_all_sections", test_ms_binary_all_sections },
     { "layout.sema.machine.out_of_memory", test_ms_out_of_memory },
 };
 LNV_TEST_SUITE_COUNT(layout_machine_sema);
