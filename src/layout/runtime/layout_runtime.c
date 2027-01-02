@@ -3530,6 +3530,7 @@ static LnvResult machine_of_(LnvLayoutInstance *inst, const LnvLayoutInstNode_ *
                              LnvMachine **out, bool *out_own)
 {
     LnvLayoutMachines_ *all = in->source_doc->machines;
+    const bool same_ctx = (inst->ctx == in->source_doc->ctx);
     LnvMachineDesc d = lnv_machine_desc_default();
     LnvMachineInput *inputs;
     LnvMachineState *states;
@@ -3537,8 +3538,12 @@ static LnvResult machine_of_(LnvLayoutInstance *inst, const LnvLayoutInstNode_ *
     MachineMaker_ k;
     uint32_t i;
     *out_own = false;
-    *out = all->made[idx];
-    if (*out != NULL) return LNV_OK;
+    /* Only share cached machines within the document's own LnvContext so another context's allocator
+     * is never pinned to doc->machines beyond that context's lifetime. */
+    if (same_ctx) {
+        *out = (LnvMachine *)lnv_atomic_load_ptr(&all->made[idx], LNV_ORDER_ACQUIRE);
+        if (*out != NULL) return LNV_OK;
+    }
 
     memset(&k, 0, sizeof(k));
     k.inst = inst;
@@ -3567,10 +3572,15 @@ static LnvResult machine_of_(LnvLayoutInstance *inst, const LnvLayoutInstNode_ *
     }
     lnv_arena_destroy(&k.arena);
     if (k.r != LNV_OK) return k.r;
-    *out_own = k.own;
-    if (!k.own) {
-        all->bridge = bridge;
-        all->made[idx] = *out;
+    if (k.own || !same_ctx) {
+        *out_own = true;
+    } else {
+        void *expected = NULL;
+        lnv_atomic_store_ptr(&all->bridge, (void *)(uintptr_t)bridge, LNV_ORDER_RELEASE);
+        if (!lnv_atomic_cas_ptr(&all->made[idx], &expected, *out, LNV_ORDER_ACQ_REL)) {
+            bridge->release(*out);
+            *out = (LnvMachine *)expected;
+        }
     }
     return LNV_OK;
 }

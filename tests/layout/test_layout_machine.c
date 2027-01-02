@@ -1728,6 +1728,46 @@ static void test_lm_no_such_property(void)
     lm_close_(&g);
 }
 
+/* Instantiating a document into a different LnvContext first must not cache a machine owned by
+ * that other context on doc->machines: destroying the other context first must leave 0 leaks and
+ * releasing the document afterward must not free into the destroyed context/allocator. */
+static void test_lm_other_context_first(void)
+{
+    static const char UI[] = "--! lnvl 1\n{ Column; { Lamp; id = \"lamp\"; }; machine = { states = { a = { [\"lamp.glow\"] = 1; }; }; }; }\n";
+    LnvWidgetClassDesc cd;
+    LnvPropertyDesc pd;
+    LnvWidgetClassId cls = 0u;
+    LmFx_ f, g;
+    LnvLayoutInstance *inst = NULL;
+
+    memset(&cd, 0, sizeof(cd));
+    memset(&pd, 0, sizeof(pd));
+    pd.name = "glow";
+    pd.type = LNV_VALUE_FLOAT;
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "Lamp";
+    cd.properties = &pd;
+    cd.property_count = 1u;
+
+    LNV_REQUIRE(lm_open_(&f, true) && lm_open_(&g, true));
+    LNV_REQUIRE(lnv_ui_register_widget(f.ui, &cd, &cls) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget(g.ui, &cd, &cls) == LNV_OK);
+    LNV_REQUIRE(lm_load_(&f, UI, &f.doc) == LNV_OK);
+
+    /* Instantiate into g.ui (g.ctx) BEFORE f.ui ever instantiates f.doc. */
+    LNV_REQUIRE(lnv_layout_instantiate(g.ui, f.doc, NULL, &inst) == LNV_OK);
+    lnv_layout_instance_destroy(inst);
+    lnv_ui_destroy(g.ui);
+    lnv_context_destroy(g.ctx);
+    LNV_CHECK_EQ_INT(g.count.live, 0);
+    lnv_store_destroy(g.data);
+    lnv_context_destroy(g.data_ctx);
+
+    /* Now instantiate in f.ui and release f.doc on f.ctx cleanly. */
+    LNV_CHECK_OK(lm_put_(&f));
+    lm_close_(&f);
+}
+
 LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.play_button", test_lm_play_button },
     { "layout.runtime.machine.pull_to_refresh", test_lm_pull_to_refresh },
@@ -1755,6 +1795,7 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.no_such_property", test_lm_no_such_property },
     { "layout.runtime.machine.out_of_memory", test_lm_out_of_memory },
     { "layout.runtime.machine.no_memory_for_a_value", test_lm_no_memory_for_a_value },
+    { "layout.runtime.machine.other_context_first", test_lm_other_context_first },
 };
 
 LNV_TEST_SUITE_COUNT(layout_machine);

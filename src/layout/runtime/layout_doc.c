@@ -237,7 +237,7 @@ static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept
         doc->source_name_bytes = n + 1u;
     }
     if (sema->machine_count > 0u) { /* less than there are nodes: no overflow */
-        const size_t bytes = sizeof(LnvLayoutMachines_) + (size_t)sema->machine_count * sizeof(LnvMachine *);
+        const size_t bytes = sizeof(LnvLayoutMachines_) + (size_t)sema->machine_count * sizeof(LnvAtomicPtr);
         doc->machines = (LnvLayoutMachines_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvLayoutMachines_));
         if (doc->machines == NULL) {
             if (doc->source_name != NULL) lnv_free(alloc, doc->source_name, doc->source_name_bytes, 1u);
@@ -245,7 +245,7 @@ static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept
             return NULL;
         }
         memset(doc->machines, 0, bytes);
-        doc->machines->made = (LnvMachine **)(void *)(doc->machines + 1);
+        doc->machines->made = (LnvAtomicPtr *)(void *)(doc->machines + 1);
         doc->machines->count = sema->machine_count;
     }
     if (schema != NULL) {
@@ -299,11 +299,14 @@ void lnv_layout_doc_release(LnvLayoutDoc *doc)
     }
     if (doc->machines != NULL) {
         const uint32_t count = doc->machines->count;
+        const LnvUiMachineBridge_ *bridge =
+            (const LnvUiMachineBridge_ *)lnv_atomic_load_ptr(&doc->machines->bridge, LNV_ORDER_ACQUIRE);
         uint32_t i;
         for (i = 0u; i < count; ++i) {
-            if (doc->machines->made[i] != NULL) doc->machines->bridge->release(doc->machines->made[i]);
+            LnvMachine *m = (LnvMachine *)lnv_atomic_load_ptr(&doc->machines->made[i], LNV_ORDER_ACQUIRE);
+            if (m != NULL && bridge != NULL) bridge->release(m);
         }
-        lnv_free(alloc, doc->machines, sizeof(LnvLayoutMachines_) + (size_t)count * sizeof(LnvMachine *), LNV_ALIGNOF(LnvLayoutMachines_));
+        lnv_free(alloc, doc->machines, sizeof(LnvLayoutMachines_) + (size_t)count * sizeof(LnvAtomicPtr), LNV_ALIGNOF(LnvLayoutMachines_));
     }
     if (doc->kept_cst != NULL) lnvl_cst_destroy(doc->kept_cst);
     if (doc->sema != NULL) lnvl_sema_doc_destroy(doc->sema);

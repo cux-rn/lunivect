@@ -35,9 +35,9 @@ struct LnvLayoutSchema {
 /* What the UI has made of the state machines of a document, for all nodes that have one: made[i] is that of LnvlSemaDoc::machines[i],
  * NULL until somebody needs it, or if every instance needs its own. */
 typedef struct LnvLayoutMachines_ {
-    const LnvUiMachineBridge_ *bridge;
-    LnvMachine               **made;
-    uint32_t                   count;
+    LnvAtomicPtr  bridge; /* const LnvUiMachineBridge_ * */
+    LnvAtomicPtr *made;   /* LnvMachine * per machine index, owned by doc->ctx */
+    uint32_t      count;
 } LnvLayoutMachines_;
 
 struct LnvLayoutInstance;
