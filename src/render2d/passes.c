@@ -259,8 +259,21 @@ static void r2d_lose_passes(R2dPlacing_ *x, bool *lost, bool *needed)
         }
 #endif
     }
+    /* Deactivate replay_only passes that no surviving pass replays so retries never collect dead refs from them
+     * and dropped-command counts ignore items inside discarded replay_only layers. */
+    for (i = 1u; i < r->pass_count; ++i) {
+        if (r->passes[i].replay_only) r->passes[i].active = false;
+    }
+    for (i = 0u; i < x->count; ++i) {
+        const LnvR2dPass_ *p = &r->passes[x->pass_of[i]];
+        const LnvR2dReplay_ *rp = p->active ? p->replay : NULL;
+        for (k = 0u; rp != NULL && k < rp->count; ++k) {
+            if (r->passes[rp->segs[k].pass].replay_only) r->passes[rp->segs[k].pass].active = true;
+        }
+    }
     for (i = 0u; i < x->ref_count; ++i) {
         LnvR2dDrawItem_ *it = &r->items[x->refs[i].item];
+        if (!r->passes[x->refs[i].source].active) it->draw_kind = LNV_R2D_DRAW_NOTHING;
         if (it->draw_kind == LNV_R2D_DRAW_NOTHING) *r2d_ref_slot(it, x->refs[i].slot) = 0u;
     }
 }

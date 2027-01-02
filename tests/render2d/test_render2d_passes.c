@@ -865,6 +865,61 @@ static void run_passes_lost(LnvGpuBackend backend)
     free(sets);
 }
 
+static void pl_draw_replay_child(LnvCanvas *c, void *user)
+{
+    LnvFilterOp op = lnv_filter_blur(8.0f);
+    LnvCanvasLayer outer = lnv_canvas_layer_default();
+    LnvCanvasLayer inner = lnv_canvas_layer_default();
+    LnvCanvasLayer survivor = lnv_canvas_layer_default();
+    LnvPaint red = lnv_paint_solid(lnv_color8(220, 40, 40, 255));
+    LnvPaint blue = lnv_paint_solid(lnv_color8(40, 80, 220, 255));
+    (void)user;
+    /* Keep one unrelated active pass so r2d_try_to_place retries with x.count > 0 after outer loses its texture. */
+    survivor.bounds = lnv_rect(90.0f, 10.0f, 50.0f, 50.0f);
+    survivor.opacity = 0.7f;
+    lnv_canvas_push_layer(c, &survivor);
+    lnv_canvas_fill_rect(c, lnv_rect(94.0f, 14.0f, 40.0f, 40.0f), &blue);
+    lnv_canvas_pop(c);
+
+    op.u.blur.tile_mode = LNV_FILTER_TILE_REPEAT;
+    outer.bounds = lnv_rect(0.0f, 0.0f, 2000.0f, 2000.0f);
+    outer.filters = &op;
+    outer.filter_count = 1u;
+    lnv_canvas_push_layer(c, &outer);
+    inner.bounds = lnv_rect(10.0f, 10.0f, 60.0f, 60.0f);
+    inner.opacity = 0.5f;
+    lnv_canvas_push_layer(c, &inner);
+    lnv_canvas_fill_rect(c, lnv_rect(14.0f, 14.0f, 50.0f, 50.0f), &red);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/* Texture OOM on a replay_only REPEAT-blur layer containing a child pass must deactivate the replay_only
+ * pass and clear refs to deactivated child passes before retrying placement (no UINT32_MAX index OOB). */
+static void run_passes_lost_replay(LnvGpuBackend backend)
+{
+    const LnvColor8 white = lnv_color8(255, 255, 255, 255);
+    SfFx f;
+    uint32_t count, n;
+    if (!ps_filters) return;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    f.sink.write = pl_log;
+    f.r2d->passes_apart = true;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw_replay_child, NULL));
+    count = f.r2d->textures_asked;
+    LNV_CHECK(count >= 2u);
+    for (n = 0u; n < 2u * count && !lnv_test_current_failed(); ++n) {
+        uint32_t i;
+        f.r2d->textures_fail_from = n / 2u;
+        f.r2d->textures_fail = n % 2u == 0u ? 1u : UINT32_MAX;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw_replay_child, NULL));
+        for (i = 0u; i < f.r2d->layer_pool_count; ++i) LNV_CHECK(!f.r2d->layer_pool[i].in_use_in_canvas);
+    }
+    f.r2d->textures_fail = 0u;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw_replay_child, NULL));
+    sf_destroy(&f);
+}
+
 #define DEFINE_PASSES_SUITE(name, backend_enum)                                                      \
     static void ps_##name##_together(void) { run_passes_together(backend_enum); }                    \
     static void ps_##name##_wide(void) { run_passes_wide(backend_enum); }                            \
@@ -872,6 +927,7 @@ static void run_passes_lost(LnvGpuBackend backend)
     static void ps_##name##_memory(void) { run_passes_memory(backend_enum); }                        \
     static void ps_##name##_queued(void) { run_passes_queued(backend_enum); }                        \
     static void ps_##name##_lost(void) { run_passes_lost(backend_enum); }                            \
+    static void ps_##name##_lost_replay(void) { run_passes_lost_replay(backend_enum); }              \
     LNV_TEST_SUITE(render2d_passes_##name) = {                                                       \
         {"render2d." #name ".passes_together", ps_##name##_together},                                \
         {"render2d." #name ".passes_wide", ps_##name##_wide},                                        \
@@ -879,6 +935,7 @@ static void run_passes_lost(LnvGpuBackend backend)
         {"render2d." #name ".passes_memory", ps_##name##_memory},                                    \
         {"render2d." #name ".passes_queued", ps_##name##_queued},                                    \
         {"render2d." #name ".passes_lost", ps_##name##_lost},                                        \
+        {"render2d." #name ".passes_lost_replay", ps_##name##_lost_replay},                          \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_passes_##name);
 
