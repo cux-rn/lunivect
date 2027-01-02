@@ -262,6 +262,10 @@ static LnvResult lnv_gpu_recreate_objects_(LnvGpuDevice *dev, const char **out_k
             if (img != NULL) img->desc.format = chosen;
         }
         if (r == LNV_OK && sc->width == 0) r = be->swapchain_resize(dev->be_self, sc->native, 0, 0);   /* still minimized */
+        if (r == LNV_OK) {
+            sc->needs_resize = false;
+            sc->acquired = false;
+        }
         if (r == LNV_OK && sc->feedback_enabled &&
             LNV_DESC_HAS(be, LnvGpuBackendInterface, swapchain_poll_present_feedback) &&
             be->swapchain_set_present_feedback != NULL) {

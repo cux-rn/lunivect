@@ -60,6 +60,7 @@ typedef struct TestBackend {
     LnvResult next_create_result;
     LnvResult next_recreate_result;
     LnvResult next_present_result;
+    LnvResult next_resize_result;
     /* device loss recovery (device_release / device_recreate) */
     bool gpu_lost;                      /* an injected DEVICE_LOST: queued frames never complete */
     bool device_alive;

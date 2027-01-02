@@ -477,9 +477,16 @@ static void tb_swapchain_destroy(void *self, LnvGpuNative n)
 
 static LnvResult tb_swapchain_resize(void *self, LnvGpuNative n, uint32_t w, uint32_t h)
 {
-    TbObject *o = tb_obj(tb_(self), n);
+    TestBackend *tb = tb_(self);
+    TbObject *o = tb_obj(tb, n);
     if (o == NULL) return LNV_ERR_INVALID_DATA;
-    tb_(self)->swapchain_resizes++;
+    tb->swapchain_resizes++;
+    if (tb->next_resize_result != LNV_OK) {
+        LnvResult r = tb->next_resize_result;
+        tb->next_resize_result = LNV_OK;
+        if (r == LNV_ERR_DEVICE_LOST) tb->gpu_lost = true;
+        return r;
+    }
     o->width = w;
     o->height = h;
     return LNV_OK;

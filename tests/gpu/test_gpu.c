@@ -4670,6 +4670,36 @@ static void test_unseen_queue(void)
     LNV_CHECK_EQ_INT(lnv_gpu_unseen_wait_(&us_d.u, us_d.now), 0);
 }
 
+/* Device recovery recreates every swapchain from sc->desc, so a prior failed resize (DEVICE_LOST)
+ * must not leave sc->needs_resize stuck true and permanently return LNV_ERR_BUSY on acquire. */
+static void test_recovery_clears_needs_resize(void)
+{
+    Fx f;
+    LnvGpuSwapchainDesc sd = color_space_desc();
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+
+    LNV_REQUIRE(fx_init(&f));
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+
+    /* Fail a resize with DEVICE_LOST: sets sc->needs_resize = true and marks the device lost. */
+    f.tb.next_resize_result = LNV_ERR_DEVICE_LOST;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_resize(sc, 640u, 480u), LNV_ERR_DEVICE_LOST);
+
+    /* Recovering the device recreates the swapchain cleanly; acquire must now succeed. */
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_acquire(sc, &back), LNV_OK);
+    if (back.id != 0u) {
+        clear_and_submit(&f, back);
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    }
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    lnv_gpu_swapchain_destroy(sc);
+    fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -4703,5 +4733,6 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.metal_queue", test_metal_queue},
     {"gpu.frames.unseen", test_unseen},
     {"gpu.frames.unseen_queue", test_unseen_queue},
+    {"gpu.frames.recovery_clears_needs_resize", test_recovery_clears_needs_resize},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);
