@@ -577,14 +577,37 @@ jobs:
           path: collected
       - name: Assemble release directory, SBOM, and SHA256SUMS.txt
         run: |
+          VERSION=$(python3 -c 'import pathlib, re; print(re.search(r"project\(\s*Lunivect\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()).group(1))')
           mkdir -p bundle repro-summary
-          find collected -maxdepth 2 -type f \( -name 'lunivect-*.zip' -o -name 'lunivect-*.tar.gz' -o -name 'lunivect-*.aar' \) -exec cp {} bundle/ \;
+          find collected -type f \( -name 'lunivect-*.zip' -o -name 'lunivect-*.tar.gz' -o -name 'lunivect-*.aar' \) -exec cp {} bundle/ \;
           find collected -type f \( -name 'repro-*.md' -o -name 'repro-*.json' -o -name 'sizes.txt' \) -exec cp {} repro-summary/ \;
           cp LICENSE TRADEMARK.md THIRD_PARTY_NOTICES.txt bundle/
           python3 tools/deps/deps.py sbom --modules all --out bundle/SBOM.spdx.json
-          python3 - <<'PY'
-          import hashlib, pathlib
+          python3 - "$VERSION" <<'PY'
+          import hashlib, pathlib, sys
+          ver = sys.argv[1]
           b = pathlib.Path("bundle")
+          r = pathlib.Path("repro-summary")
+          expected_artifacts = [
+              f"lunivect-{ver}-windows-x64.zip",
+              f"lunivect-{ver}-windows-arm64.zip",
+              f"lunivect-{ver}-linux-x64.tar.gz",
+              f"lunivect-{ver}-macos-arm64.tar.gz",
+              f"lunivect-{ver}-android.aar",
+              f"lunivect-{ver}-ios-xcframework.zip",
+              f"lunivect-{ver}-amalgamation-core.tar.gz",
+              f"lunivect-{ver}-amalgamation-render2d.tar.gz",
+              f"lunivect-{ver}-amalgamation-ui.tar.gz",
+              f"lunivect-{ver}-amalgamation-full.tar.gz",
+              f"lunivect-{ver}-src.tar.gz",
+          ]
+          missing = [name for name in expected_artifacts if not (b / name).is_file()]
+          for plat in ("windows-x64", "linux-x64", "macos-arm64"):
+              if not (r / f"repro-{plat}.md").is_file():
+                  missing.append(f"repro-{plat}.md")
+          if missing:
+              print("assemble: ERROR: missing expected release files:", ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
           files = sorted(p for p in b.iterdir() if p.is_file() and p.name != "SHA256SUMS.txt")
           lines = []
           md = ["## Release Bundle Inventory", "", "| File | Size (bytes) | SHA-256 |", "|---|---:|---|"]
