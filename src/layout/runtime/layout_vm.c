@@ -907,13 +907,10 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path contains invalid characters");
                 return LNV_ERR_INVALID_ARGUMENT;
             }
-            if (base_v->u.str.is_scratch) {
-                memcpy(base_tmp, base_s, blen);
-                base_tmp[blen] = '\0';
-                base_s = resolve_runtime_path_(vm, env, base_tmp, &blen);
-            } else {
-                base_s = resolve_runtime_path_(vm, env, base_s, &blen);
-            }
+            /* Always NUL-terminate the exact slice: trim() on a non-scratch string keeps trailing bytes after blen. */
+            memcpy(base_tmp, base_s, blen);
+            base_tmp[blen] = '\0';
+            base_s = resolve_runtime_path_(vm, env, base_tmp, &blen);
             if (base_s == NULL) return LNV_ERR_LIMIT_EXCEEDED;
             sn = snprintf(dyn_path, sizeof(dyn_path), "%.*s[%lld]%.*s",
                           (int)blen, base_s, (long long)idx_i, (int)suf_len, suf_s);

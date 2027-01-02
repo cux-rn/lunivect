@@ -8108,6 +8108,109 @@ static void test_vm_double_to_float_overflow(void)
     lnv_context_destroy(ctx);
 }
 
+/* Audit LT8: LNVL_OP_INDEX_GET must not pass a non-NUL-terminated string slice (such as trim() on
+ * a constant string) to resolve_runtime_path_ which calls strlen(), clobbering blen with trailing
+ * characters that were trimmed off and bypassing dyn_path_chars_valid_. */
+static void test_vm_index_get_trimmed_slice(void)
+{
+    static const char k_dyn[] =
+        "--! lnvl 1\n{ Column; { Text; id = \"t\"; text = bind { \"base[idx + 0]\", mode = \"onetime\" }; }; }\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    const LnvAllocator *al = NULL;
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *ldiags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+    LnvNode nt;
+    const char *got;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    al = lnv_context_allocator(ctx);
+
+    v = mk_str_("trimmed_ok");
+    LNV_CHECK_OK(lnv_store_set(st, "items[0]", &v));
+
+    LNV_REQUIRE(lnvl_parse(al, k_dyn, strlen(k_dyn), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+
+    /* Replace bytecode with: PUSH_STR("  items  ") -> CALL(TRIM, 1) -> PUSH_I64(0) -> INDEX_GET("") -> RET. */
+    LNV_REQUIRE(sdoc->bcod_count >= 1u && sdoc->bcods[0].str_count >= 2u && sdoc->bcods[0].i64_count >= 1u);
+    {
+        uint32_t si_base = sdoc->u32_pool[sdoc->bcods[0].str_start];
+        uint32_t si_suf = sdoc->u32_pool[sdoc->bcods[0].str_start + 1u];
+        uint32_t old_start = sdoc->bcods[0].code_start;
+        uint32_t old_len = sdoc->bcods[0].code_len;
+        uint8_t *old_bytes = sdoc->bcod_bytes;
+        uint8_t prog[16];
+        uint32_t bi = 0u;
+        const char *padded = "  items  ";
+        size_t padded_len = strlen(padded);
+        char *buf = (char *)lnv_alloc(al, padded_len + 1u, 1u);
+        char *empty_suf = (char *)lnv_alloc(al, 1u, 1u);
+        LNV_REQUIRE(buf != NULL && empty_suf != NULL);
+        memcpy(buf, padded, padded_len + 1u);
+        empty_suf[0] = '\0';
+        lnv_free(al, sdoc->strings[si_base], (size_t)sdoc->string_lens[si_base] + 1u, 1u);
+        sdoc->strings[si_base] = buf;
+        sdoc->string_lens[si_base] = (uint32_t)padded_len;
+        lnv_free(al, sdoc->strings[si_suf], (size_t)sdoc->string_lens[si_suf] + 1u, 1u);
+        sdoc->strings[si_suf] = empty_suf;
+        sdoc->string_lens[si_suf] = 0u;
+
+        prog[bi++] = LNVL_OP_PUSH_STR; prog[bi++] = 0u; prog[bi++] = 0u;
+        prog[bi++] = LNVL_OP_CALL; prog[bi++] = (uint8_t)LNVL_BFN_TRIM; prog[bi++] = 1u;
+        prog[bi++] = LNVL_OP_PUSH_I64; prog[bi++] = 0u; prog[bi++] = 0u;
+        prog[bi++] = LNVL_OP_INDEX_GET; prog[bi++] = 1u; prog[bi++] = 0u;
+        prog[bi++] = LNVL_OP_RET;
+        sdoc->bcod_bytes = prog;
+        sdoc->bcods[0].code_start = 0u;
+        sdoc->bcods[0].code_len = bi;
+        sdoc->bcods[0].dep_count = 0u;
+        LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, &bin, &bin_len) == LNV_OK);
+        sdoc->bcod_bytes = old_bytes;
+        sdoc->bcods[0].code_start = old_start;
+        sdoc->bcods[0].code_len = old_len;
+    }
+    lnvl_sema_doc_destroy(sdoc);
+
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &doc, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    lnv_free(al, bin, bin_len, 1u);
+
+    {
+        LnvResult eval_err = LNV_OK;
+        idesc.model = lnv_store_model(st);
+        idesc.on_eval_error = b4_err_cb_;
+        idesc.user = &eval_err;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(eval_err, LNV_OK);
+    }
+    nt = lnv_ui_find(ui, lnv_ui_root(ui), "t");
+    LNV_REQUIRE(nt.id != 0u);
+    got = lnv_node_get_string(ui, nt, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(got != NULL && strcmp(got, "trimmed_ok") == 0);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -8183,5 +8286,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.wide_colors", test_wide_colors },
     { "layout.runtime.ki1103_repeat_hot_reload_in_place", test_ki1103_repeat_hot_reload_in_place },
     { "layout.runtime.vm_double_to_float_overflow", test_vm_double_to_float_overflow },
+    { "layout.runtime.vm_index_get_trimmed_slice", test_vm_index_get_trimmed_slice },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
