@@ -1029,8 +1029,9 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
             lnv_rt_unfollow_(s);
         } else if (at != UINT32_MAX) {
             /* What its DSPs hold back goes in before, and they give out silence for as long. It can be ahead of that: the
-             * stream before ran dry, or the tempo changed. */
-            uint32_t lead = lnv_rt_frames_until_(s, 0u, held_frames, tempo, 0.0);
+             * stream before ran dry, or the tempo changed. Match lnv_rt_follow_at_'s dry-frame subtraction so
+             * mute <= lead <= next_at <= frames still holds when this stream underran while pre-feeding. */
+            uint32_t lead = lnv_rt_frames_until_(s, 0u, held_frames, tempo, s->rt_follow_dry_frames);
             begin = at > lead ? at - lead : 0u;
             /* A seam between two blocks belongs to the first: once the stream before has ended, this one has begun. */
             if (at <= chunk_frames) {

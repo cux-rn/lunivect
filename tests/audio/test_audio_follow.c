@@ -2431,6 +2431,39 @@ static void test_follow_dry_and_bus_latency(void)
     }
 }
 
+/* Chained follow A -> B(stream limiter + underrun) -> C: when A underruns after B started pre-feeding
+ * and B accumulated rt_follow_dry_frames, B's lead calculation must include rt_follow_dry_frames so
+ * mute <= lead <= next_at <= frames still holds (avoiding LNV_ASSERT / uint32_t underflow in fade). */
+static void test_follow_chain_dry_stream_dsp(void)
+{
+    uint32_t overlap_case;
+    for (overlap_case = 0u; overlap_case < 2u; ++overlap_case) {
+        const int64_t overlap_ns = overlap_case == 0u ? 0 : 10000000;
+        LnvAudioStream a, b, c;
+        Fw_ w;
+        LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+        a = fw_stream_(&w, 48000u, 2u);
+        b = fw_stream_(&w, 48000u, 2u);
+        c = fw_stream_(&w, 48000u, 2u);
+        (void)fw_limiter_(&w, b, 10.0f); /* 480 frames held */
+
+        /* Leave A and B empty for 3 blocks while A waits for data: A reports next_at = 650 (> 256) each block
+         * so B pre-feeds dry frames into its 480-frame limiter while A's rt_dev_frames stays 0. Then feed A. */
+        fw_write_codes_(&w, c, 3u, 2u, 0u, 2000u);
+        LNV_CHECK_EQ_INT(fw_follow_(&w, b, a, 650u, overlap_ns, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        LNV_CHECK_EQ_INT(fw_follow_(&w, c, b, 0u, overlap_ns, LNV_AUDIO_FADE_LINEAR), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, a), LNV_OK);
+
+        fw_render_(&w, 256u, 3u);
+        fw_write_codes_(&w, a, 1u, 2u, 0u, 1200u);
+        fw_render_(&w, 256u, 8u);
+
+        LNV_CHECK_EQ_INT(fw_state_(&w, a), LNV_AUDIO_STREAM_ENDED);
+        LNV_CHECK_EQ_INT(fw_state_(&w, b), LNV_AUDIO_STREAM_ENDED);
+        fw_close_(&w);
+    }
+}
+
 LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.seam_every_frame", test_follow_seam_every_frame },
     { "audio.follow.other_formats", test_follow_other_formats },
@@ -2469,5 +2502,6 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.eos_snapshot_consistent", test_follow_eos_snapshot_consistent },
     { "audio.follow.resampler_eos_short_lengths", test_follow_resampler_eos_short_lengths },
     { "audio.follow.dry_and_bus_latency", test_follow_dry_and_bus_latency },
+    { "audio.follow.chain_dry_stream_dsp", test_follow_chain_dry_stream_dsp },
 };
 LNV_TEST_SUITE_COUNT(audio_follow);
