@@ -369,6 +369,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### UI widgets & DockSpace
 
+- A `Toast` as large as the window no longer keeps the pointer from everything under it: only where a toast is does it take a click (KI-2317).
+- `lnv_value_image()` makes the value of an image property, as there was for the other types. `LNV_KEY_F2` to `LNV_KEY_F12`.
 - A program has the code of TextField, TextArea, ListView, TabView, ToolBar, StatusBar, SplitView and MenuBar only if it registers them: `hello-ui` is 84 KB smaller, and so is every other program without them (KI-2278).
 - First batch of pro widgets: `TextArea`, `ComboBox`, `Toast`, `SpinBox`, read-only `RichText`, string overrides, Windows UIA rich text (#290, #292–#297); reopened and completed against RFC-0023 Revision 5: `TextArea` with a shared edit core (#335), `ComboBox`/`Toast` (#338), editable/filterable `ComboBox` (#344) — `T5-UI-05` stays `in progress` until KI-280–KI-282 are closed.
 - `TreeView`, `TableView` (background sort), `PropertyGrid` (#299, #300), completed with `RichText`/`SpinBox` and review fixes (#341).
@@ -439,6 +441,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Core
 
+- `lnv_date_time_from_unix_ns()`: the date and time of day, in the time zone of the computer, of a time such as `LnvFileInfo.modified_ns`.
+- The address of a picture (`LnvImageRequestDesc.uri`) can have 4096 bytes instead of 1024: a long file name that is not English did not fit.
+- New examples: `photo-folder`, a whole small program (a folder of pictures, with its interface in a layout file), and `embed-gles3`, Lunivect in the OpenGL context of another program.
 - On ARM the position of a playing stream could be read from an entry that the audio thread was just writing over: the barrier before that was missing (KI-2304).
 - Settings store: exporting a layer to a path other than its bound path always merges into the destination file even when `LNV_SETTINGS_SAVE_REPLACE` is set (KI-1202); non-regular files (pipes, FIFOs, devices) are opened non-blocking and rejected with `LNV_ERR_IO` without renaming or modifying them (KI-1204); streaming version probing stops at `LNV_SETTINGS_MAX_JSON_BYTES`, guards nesting depth against overflow (KI-1205), and accepts only JSON integers with optional decimals while treating exponents and malformed version tokens as unclear (KI-1213); re-entrant layer loads inside migration callbacks preserve outer migration rules across nested loads (KI-1210); `lnv_settings_set_string_array` validates the key, owner thread, and `destroy_pending` before allocating (KI-1211).
 - Filesystem helpers: `files_rename_by_steps_` rolls back using the confirmed target identity once `files_look_` succeeds (KI-1203); Windows `lnv_fs_remove_tree` reopens a concurrently replaced non-empty directory with `FILE_LIST_DIRECTORY` before failing (KI-1206); Windows `lnv_fs_write_all` replaces directory symlinks and junctions without modifying their targets while still returning `LNV_ERR_ALREADY_EXISTS` for real directories (KI-1208); Windows `lnv_fs_make_dir` normalizes `..` segments before walking parent directories (KI-1209); Windows `lnv_fs_disk_space` returns `LNV_ERR_LIMIT_EXCEEDED` without modifying output fields when `GetFinalPathNameByHandleW` exceeds the internal path buffer (KI-1212).

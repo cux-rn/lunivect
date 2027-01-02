@@ -67,7 +67,7 @@ lnv_node_on(ui, when, LNV_UI_EVENT_CHANGE, 0u, on_when_changed, NULL, NULL);
 
 ## 3. Core：`lunivect/core/date.h`
 
-只有公历，向前推算到公元 1 年；年份 1–9999；没有时区，没有闰秒。全部是纯计算，只有 `lnv_date_time_now` 问系统。文件里没有别处要引用的全局变量，不调用就不进二进制。
+只有公历，向前推算到公元 1 年；年份 1–9999；没有时区，没有闰秒。全部是纯计算，只有 `lnv_date_time_now` 和 `lnv_date_time_from_unix_ns` 问系统。文件里没有别处要引用的全局变量，不调用就不进二进制。
 
 ```c
 #define LNV_DATE_MIN_YEAR 1
@@ -224,6 +224,17 @@ LNV_API LnvResult lnv_date_time_to_iso(LnvDateTime value, LnvDateParts parts, ch
  * @stability experimental
  */
 LNV_API LnvResult lnv_date_time_now(LnvDateTime *out_now);
+
+/**
+ * A moment in time as the clock of this computer showed it, in its time zone, or will show it: for LnvFileInfo::modified_ns and the
+ * time stamps of other programs. In summer time if that applied on that day, whatever applies today. What is left of a second is cut off.
+ * @param unix_ns Nanoseconds since 1970-01-01 00:00 UTC; before that, below 0.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`out_value` is NULL), LNV_ERR_IO (the system does not say).
+ * @ownership Writes to caller-provided `out_value`, only on LNV_OK.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
 ```
 
 和任务里列的函数一一对应：有效、每月天数、星期几、加天数、加月数、比较、相差天数、ISO 读写、ISO 周数、现在。比较只有一个，两个日期就让时间都是零。

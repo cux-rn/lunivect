@@ -432,6 +432,67 @@ static void test_date_now(void)
     lnv_test_fail(__FILE__, __LINE__, "lnv_date_time_now is not the local time");
 }
 
+/* Seconds of `v` since 1970 if it were in UTC, by plain arithmetic. */
+static int64_t dt_seconds(LnvDateTime v)
+{
+    const LnvDate epoch = {1970, 1u, 1u};
+    return (int64_t)lnv_date_days_between(epoch, v.date) * 86400 + v.time.hour * 3600 + v.time.minute * 60 + v.time.second;
+}
+
+static void test_date_from_unix(void)
+{
+    static const int64_t at[] = {0, INT64_C(951782400), INT64_C(1782864000), INT64_C(1798761600), INT64_C(-86400), INT64_C(-1000000007),
+                                 INT64_C(-9000000000), INT64_C(9000000000)};   /* 2000-02-29, 2026-07-01, 2027-01-01, before 1970, 1684, 2255 */
+    LnvDateTime a, b;
+    size_t i;
+    LNV_CHECK_EQ_INT(lnv_date_time_from_unix_ns(0, NULL), LNV_ERR_INVALID_ARGUMENT);
+    for (i = 0u; i < LNV_ARRAY_COUNT(at); ++i) {
+        int64_t off;
+        LNV_REQUIRE(lnv_date_time_from_unix_ns(at[i] * LNV_NS_PER_SEC, &a) == LNV_OK);
+        off = dt_seconds(a) - at[i];   /* the time zone; before about 1900 a place had its own time, with seconds */
+        if (off < -14 * 3600 || off > 15 * 3600 || (at[i] >= 0 && off % 900 != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "%lld is off by %lld s", (long long)at[i], (long long)off);
+        }
+        /* All of a second is that second, before 1970 too, and the next one is the next. */
+        LNV_REQUIRE(lnv_date_time_from_unix_ns(at[i] * LNV_NS_PER_SEC + LNV_NS_PER_SEC - 1, &b) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_date_time_compare(a, b), 0);
+        LNV_REQUIRE(lnv_date_time_from_unix_ns((at[i] + 1) * LNV_NS_PER_SEC, &b) == LNV_OK);
+        LNV_CHECK(dt_seconds(b) == dt_seconds(a) + 1);
+    }
+    LNV_CHECK_OK(lnv_date_time_from_unix_ns(INT64_MIN, &a));
+    LNV_CHECK_EQ_INT(a.date.year, 1677);
+    LNV_CHECK_OK(lnv_date_time_from_unix_ns(INT64_MAX, &a));
+    LNV_CHECK_EQ_INT(a.date.year, 2262);
+    for (i = 0u; i < 3u; ++i) {   /* and now is now */
+        LnvDateTime now;
+        const time_t t = time(NULL);
+        LNV_REQUIRE(lnv_date_time_from_unix_ns((int64_t)t * LNV_NS_PER_SEC, &a) == LNV_OK && lnv_date_time_now(&now) == LNV_OK);
+        if (dt_seconds(now) - dt_seconds(a) >= 0 && dt_seconds(now) - dt_seconds(a) <= 2) return;
+        lnv_sleep_ns(20 * LNV_NS_PER_MS);   /* the clock was set, or summer time began, just now */
+    }
+    lnv_test_fail(__FILE__, __LINE__, "the present moment is not the local time");
+}
+
+#if !defined(_WIN32)
+/* Summer time is that of the day asked for. */
+static void test_date_from_unix_summer(void)
+{
+    const char *old = getenv("TZ");
+    char keep[128] = "";
+    LnvDateTime v;
+    if (old != NULL) (void)snprintf(keep, sizeof(keep), "%s", old);
+    LNV_REQUIRE(setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1) == 0);
+    LNV_CHECK_OK(lnv_date_time_from_unix_ns(INT64_C(1782864000) * LNV_NS_PER_SEC, &v));   /* 2026-07-01 00:00 UTC */
+    LNV_CHECK_EQ_INT(v.time.hour, 2);
+    LNV_CHECK_OK(lnv_date_time_from_unix_ns(INT64_C(1798761600) * LNV_NS_PER_SEC, &v));   /* 2027-01-01 00:00 UTC */
+    LNV_CHECK_EQ_INT(v.time.hour, 1);
+    LNV_CHECK_EQ_INT(v.date.year, 2027);
+    if (old != NULL) LNV_CHECK(setenv("TZ", keep, 1) == 0);
+    else LNV_CHECK(unsetenv("TZ") == 0);
+    tzset();
+}
+#endif
+
 static bool dt_format_is(LnvDateTime v, const char *pattern, const LnvDateStyle *style, const char *want)
 {
     char buf[256];
@@ -607,6 +668,10 @@ LNV_TEST_SUITE(date) = {
     {"date.iso_text", test_date_iso_text},
     {"date.exact_buffers", test_date_exact_buffers},
     {"date.now", test_date_now},
+    {"date.from_unix", test_date_from_unix},
+#if !defined(_WIN32)
+    {"date.from_unix_summer", test_date_from_unix_summer},
+#endif
     {"date.format", test_date_format},
     {"date.default_style", test_date_default_style},
 };

@@ -138,7 +138,7 @@ LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
 
 typedef struct LnvImageRequestDesc {
     uint32_t size;                        /* = sizeof(LnvImageRequestDesc) */
-    const char *uri;                      /* required UTF-8, <= 1024 B, must start with "scheme:" */
+    const char *uri;                      /* required UTF-8, <= 4096 B, must start with "scheme:" */
     uint32_t target_width;                /* 0 = aspect-derived; both 0 = source size, scaled down proportionally if exceeding max_target_dim */
     uint32_t target_height;               /* 0 = aspect-derived */
     uint32_t fit_mode;                    /* 0 = contain, 1 = cover (center crop to bucketed dims;

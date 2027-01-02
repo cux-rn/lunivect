@@ -1788,6 +1788,20 @@ The date and time that the clock of the computer shows, in its time zone.
 @thread any-thread
 @stability experimental
 
+#### `lnv_date_time_from_unix_ns`
+
+```c
+LNV_API LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value);
+```
+
+A moment in time as the clock of this computer showed it, in its time zone, or will show it: for LnvFileInfo::modified_ns and the
+time stamps of other programs. In summer time if that applied on that day, whatever applies today. What is left of a second is cut off.
+@param unix_ns Nanoseconds since 1970-01-01 00:00 UTC; before that, below 0.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`out_value` is NULL), LNV_ERR_IO (the system does not say).
+@ownership Writes to caller-provided `out_value`, only on LNV_OK.
+@thread any-thread
+@stability experimental
+
 #### `LnvDateStyle`
 
 ```c
@@ -2118,6 +2132,16 @@ keyboard layout; other keys are 0x40000000 | scancode. Scancodes are USB HID key
 #define LNV_SCANCODE_TAB 43u
 #define LNV_SCANCODE_SPACE 44u
 #define LNV_SCANCODE_F1 58u
+#define LNV_SCANCODE_F2 59u
+#define LNV_SCANCODE_F3 60u
+#define LNV_SCANCODE_F4 61u
+#define LNV_SCANCODE_F5 62u
+#define LNV_SCANCODE_F6 63u
+#define LNV_SCANCODE_F7 64u
+#define LNV_SCANCODE_F8 65u
+#define LNV_SCANCODE_F9 66u
+#define LNV_SCANCODE_F10 67u
+#define LNV_SCANCODE_F11 68u
 #define LNV_SCANCODE_F12 69u
 #define LNV_SCANCODE_INSERT 73u
 #define LNV_SCANCODE_HOME 74u
@@ -2138,6 +2162,17 @@ keyboard layout; other keys are 0x40000000 | scancode. Scancodes are USB HID key
 #define LNV_SCANCODE_RALT 230u
 #define LNV_SCANCODE_RSUPER 231u
 #define LNV_KEY_F1 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1)
+#define LNV_KEY_F2 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F2)
+#define LNV_KEY_F3 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F3)
+#define LNV_KEY_F4 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F4)
+#define LNV_KEY_F5 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F5)
+#define LNV_KEY_F6 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F6)
+#define LNV_KEY_F7 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F7)
+#define LNV_KEY_F8 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F8)
+#define LNV_KEY_F9 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F9)
+#define LNV_KEY_F10 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F10)
+#define LNV_KEY_F11 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F11)
+#define LNV_KEY_F12 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F12)
 #define LNV_KEY_INSERT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_INSERT)
 #define LNV_KEY_HOME LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_HOME)
 #define LNV_KEY_PAGEUP LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_PAGEUP)

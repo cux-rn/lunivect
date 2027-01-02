@@ -8,7 +8,7 @@
 #include <math.h>
 #include <string.h>
 
-#define LNV_IMG_MAX_URI_BYTES_        1024u
+#define LNV_IMG_MAX_URI_BYTES_        4096u
 #define LNV_IMG_MAX_SCHEME_BYTES_     32u
 #define LNV_IMG_MAX_WORKERS_          8u
 #define LNV_IMG_MAX_QUEUED_CAP_       4096u

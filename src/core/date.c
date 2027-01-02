@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/core/date.h"
+#include "lunivect/core/time.h"
 #include "date_pattern.h"
 #include "os.h"
 
@@ -114,6 +115,61 @@ uint32_t lnv_date_iso_week(LnvDate date, int32_t *out_year)
     return (uint32_t)((date_ordinal_(thursday) - date_ordinal_(first)) / 7 + 1);
 }
 
+/* ==== What the system says ============================================================ */
+
+#if defined(LNV_PLATFORM_WINDOWS)
+static void date_from_system_(const SYSTEMTIME *st, LnvDateTime *out)
+{
+    out->date.year = st->wYear;
+    out->date.month = (uint8_t)st->wMonth;
+    out->date.day = (uint8_t)st->wDay;
+    out->time.hour = (uint8_t)st->wHour;
+    out->time.minute = (uint8_t)st->wMinute;
+    out->time.second = (uint8_t)st->wSecond;
+}
+#else
+static void date_from_tm_(const struct tm *tm, LnvDateTime *out)
+{
+    out->date.year = tm->tm_year + 1900;
+    out->date.month = (uint8_t)(tm->tm_mon + 1);
+    out->date.day = (uint8_t)tm->tm_mday;
+    out->time.hour = (uint8_t)tm->tm_hour;
+    out->time.minute = (uint8_t)tm->tm_min;
+    out->time.second = (uint8_t)(tm->tm_sec > 59 ? 59 : tm->tm_sec);   /* a leap second */
+}
+#endif
+
+LnvResult lnv_date_time_from_unix_ns(int64_t unix_ns, LnvDateTime *out_value)
+{
+    LnvDateTime v;
+    /* The second it is in: division alone goes towards 0, which is the next one before 1970. */
+    const int64_t sec = unix_ns / LNV_NS_PER_SEC - (unix_ns % LNV_NS_PER_SEC < 0 ? 1 : 0);
+    if (out_value == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    memset(&v, 0, sizeof(v));
+    {
+#if defined(LNV_PLATFORM_WINDOWS)
+        /* A FILETIME counts 100 ns from 1601 in UTC. The rules of the year that the moment is in, not of this year. */
+        const uint64_t ticks = (uint64_t)((sec + INT64_C(11644473600)) * 10000000);
+        FILETIME ft;
+        SYSTEMTIME utc, st;
+        ft.dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFu);
+        ft.dwHighDateTime = (DWORD)(ticks >> 32);
+        if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTimeEx(NULL, &utc, &st)) return LNV_ERR_IO;
+        date_from_system_(&st, &v);
+#else
+        const time_t t = (time_t)sec;
+        struct tm tm;
+        if ((int64_t)t != sec) return LNV_ERR_IO;   /* a time_t of 32 bits */
+        tzset();
+        if (localtime_r(&t, &tm) == NULL) return LNV_ERR_IO;
+        date_from_tm_(&tm, &v);
+#endif
+    }
+    if (!lnv_date_is_valid(v.date) || !lnv_time_is_valid(v.time)) return LNV_ERR_IO;
+    *out_value = v;
+    return LNV_OK;
+}
+
 LnvResult lnv_date_time_now(LnvDateTime *out_now)
 {
     LnvDateTime now;
@@ -123,24 +179,14 @@ LnvResult lnv_date_time_now(LnvDateTime *out_now)
 #if defined(LNV_PLATFORM_WINDOWS)
         SYSTEMTIME st;
         GetLocalTime(&st);
-        now.date.year = st.wYear;
-        now.date.month = (uint8_t)st.wMonth;
-        now.date.day = (uint8_t)st.wDay;
-        now.time.hour = (uint8_t)st.wHour;
-        now.time.minute = (uint8_t)st.wMinute;
-        now.time.second = (uint8_t)st.wSecond;
+        date_from_system_(&st, &now);
 #else
         struct timespec ts;
         struct tm tm;
         if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return LNV_ERR_IO;
         tzset();   /* localtime_r alone need not see that the time zone was changed */
         if (localtime_r(&ts.tv_sec, &tm) == NULL || tm.tm_year > LNV_DATE_MAX_YEAR - 1900) return LNV_ERR_IO;
-        now.date.year = tm.tm_year + 1900;
-        now.date.month = (uint8_t)(tm.tm_mon + 1);
-        now.date.day = (uint8_t)tm.tm_mday;
-        now.time.hour = (uint8_t)tm.tm_hour;
-        now.time.minute = (uint8_t)tm.tm_min;
-        now.time.second = (uint8_t)(tm.tm_sec > 59 ? 59 : tm.tm_sec);   /* a leap second */
+        date_from_tm_(&tm, &now);
 #endif
     }
     if (!lnv_date_is_valid(now.date) || !lnv_time_is_valid(now.time)) return LNV_ERR_IO;

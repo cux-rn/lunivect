@@ -341,7 +341,7 @@ lnv_strbuf_destroy(&path);
 LnvPlatform *platform = NULL;                   /* the one of your application */
 LnvHotkey keys[2] = {
     {1u, 'r', LNV_MOD_CTRL | LNV_MOD_ALT, "toggle-recording", "Start or stop the recording"},
-    {2u, LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1 + 8u), 0u, "marker", "Set a marker"},   /* F9 */
+    {2u, LNV_KEY_F9, 0u, "marker", "Set a marker"},
 };
 LnvEvent ev;
 uint32_t i;
