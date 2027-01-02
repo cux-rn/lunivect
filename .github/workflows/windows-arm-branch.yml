@@ -1,99 +1,44 @@
 # SPDX-License-Identifier: MIT
-name: Soak on a Mac, which load (branch)
+name: Memory on a Mac (branch)
 on:
   push:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  why:
+  mem:
     permissions:
       contents: read
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Windows of Cocoa alone
-        run: |
-          cat > w.m <<'SRC'
-          #import <Cocoa/Cocoa.h>
-          #import <Metal/Metal.h>
-          #import <QuartzCore/QuartzCore.h>
-          #include <mach/mach.h>
-          static double mb(void) { task_vm_info_data_t i; mach_msg_type_number_t n = TASK_VM_INFO_COUNT; task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n); return i.phys_footprint / 1048576.0; }
-          static void pump(double s) { @autoreleasepool { NSDate *until = [NSDate dateWithTimeIntervalSinceNow:s]; NSEvent *e; while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES]) != nil) [NSApp sendEvent:e]; } }
-          static id<MTLDevice> dev; static id<MTLCommandQueue> q;
-          static void frame(CAMetalLayer *l, int k) { @autoreleasepool {
-            id<CAMetalDrawable> d = [l nextDrawable]; if (!d) { printf("no drawable\n"); fflush(stdout); return; }
-            MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; p.colorAttachments[0].texture = d.texture; p.colorAttachments[0].loadAction = MTLLoadActionClear; p.colorAttachments[0].storeAction = MTLStoreActionStore;
-            p.colorAttachments[0].clearColor = MTLClearColorMake(k % 2, 0.5, 0.2, 1);
-            id<MTLCommandBuffer> cb = [q commandBuffer]; [[cb renderCommandEncoderWithDescriptor:p] endEncoding]; [cb presentDrawable:d]; [cb commit]; [cb waitUntilCompleted]; } }
-          int main(int argc, char **argv) { @autoreleasepool {
-            const char *how = argc > 1 ? argv[1] : "plain"; int cycles = argc > 2 ? atoi(argv[2]) : 60; double at10 = 0;
-            [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; dev = MTLCreateSystemDefaultDevice(); q = [dev newCommandQueue];
-            bool metal = strcmp(how, "plain") != 0;
-            for (int c = 0; c < cycles; ++c) { @autoreleasepool {
-              NSRect r = NSMakeRect(100, 100, 360 + (c * 37) % 200, 240);
-              NSWindow *w = [[NSWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-              w.releasedWhenClosed = NO; w.title = @"x"; if (strcmp(how, "noanim") == 0) w.animationBehavior = NSWindowAnimationBehaviorNone;
-              NSView *v = [[NSView alloc] initWithFrame:w.contentView.bounds]; v.wantsLayer = YES; CAMetalLayer *l = nil;
-              if (metal) { l = [[CAMetalLayer layer] retain]; l.device = dev; l.pixelFormat = MTLPixelFormatBGRA8Unorm; l.drawableSize = CGSizeMake(r.size.width, r.size.height); l.framebufferOnly = YES; l.displaySyncEnabled = getenv("SYNC") != NULL; v.layer = l; }
-              [w.contentView addSubview:v]; [w makeKeyAndOrderFront:nil];
-              for (int k = 0; k < 12; ++k) { if (metal) frame(l, k); pump(0.016); }
-              if (strcmp(how, "small") == 0) { l.drawableSize = CGSizeMake(1, 1); frame(l, 0); pump(0.02); }
-              if (strcmp(how, "size1") == 0) { l.drawableSize = CGSizeMake(1, 1); [CATransaction flush]; pump(0.02); }
-              if (strcmp(how, "outsize1") == 0) { [w orderOut:nil]; l.drawableSize = CGSizeMake(1, 1); [CATransaction flush]; pump(0.02); }
-              if (strcmp(how, "outsmall") == 0) { [w orderOut:nil]; l.drawableSize = CGSizeMake(1, 1); frame(l, 0); pump(0.02); }
-              if (strcmp(how, "outsmall0") == 0) { [w orderOut:nil]; l.drawableSize = CGSizeMake(1, 1); frame(l, 0); }
-              if (strcmp(how, "offsmall") == 0) { [w orderOut:nil]; [CATransaction flush]; pump(0.05); l.drawableSize = CGSizeMake(1, 1); frame(l, 0); pump(0.02); }
-              if (strcmp(how, "removesmall") == 0) { [v removeFromSuperview]; l.drawableSize = CGSizeMake(1, 1); frame(l, 0); pump(0.02); }
-              if (strcmp(how, "nodevice") == 0) { l.device = nil; [CATransaction flush]; }
-              if (strcmp(how, "contents") == 0) { l.contents = nil; [CATransaction flush]; }
-              if (strcmp(how, "out") == 0) { [w orderOut:nil]; [CATransaction flush]; pump(0.03); }
-              if (strcmp(how, "remove") == 0) { [v removeFromSuperview]; [CATransaction flush]; pump(0.03); }
-              if (strcmp(how, "unlayer") == 0) { v.layer = nil; [CATransaction flush]; pump(0.03); }
-              [v removeFromSuperview]; [v release]; if (strcmp(how, "nocontent") == 0) [w setContentView:nil];
-              [w close]; if (strcmp(how, "flush") == 0) [CATransaction flush]; [w release]; if (strcmp(how, "aftersmall") == 0) { l.drawableSize = CGSizeMake(1, 1); frame(l, 0); } [l release]; }
-              pump(0.1);
-              if (c == 9) at10 = mb(); }
-            pump(1.0); setvbuf(stdout, NULL, _IONBF, 0); printf("%-10s %3d windows: %.1f -> %.1f MB, %.0f KB for each\n", how, cycles, at10, mb(), (mb() - at10) * 1024.0 / (cycles - 10)); }
-            return 0; }
-          SRC
-          clang -O1 -fno-objc-arc w.m -o w -framework Cocoa -framework Metal -framework QuartzCore
-          for h in metal small size1 outsize1 outsmall offsmall aftersmall removesmall remove unlayer flush outsmall0; do s=$(date +%s); perl -e 'alarm 75; exec @ARGV' ./w $h 30 2>/dev/null | sort | uniq -c | head -4 || true; echo "$h: $(( $(date +%s) - s )) s"; done
-      - name: Build
+      - name: Without the fix
         run: |
           command -v ninja >/dev/null || brew install ninja
+          echo "ZGlmZiAtLWdpdCBhL3NyYy9hcHAvYXBwLmMgYi9zcmMvYXBwL2FwcC5jCmluZGV4IGQ0YjcyOTIwZS4uY2ZkYmJiZTlmIDEwMDY0NAotLS0gYS9zcmMvYXBwL2FwcC5jCisrKyBiL3NyYy9hcHAvYXBwLmMKQEAgLTc3LDYgKzc3LDExIEBAIHZvaWQgbG52X3BsYXRmb3JtX2FuZHJvaWRfc2V0X2FwcF9vd25zX2Fja3NfKExudlBsYXRmb3JtICpwLCBib29sIGFwcF9vd25zKTsKICMgIGRlZmluZSBMTlZfQVBQX0RSQUdTX09VVF8gMQogIyAgZGVmaW5lIGxudl9hcHBfY292ZXJlZF8gbG52X3BsYXRmb3JtX3dpbmRvd19jb3ZlcmVkXwogI2VuZGlmCisjaWYgZGVmaW5lZChfX0FQUExFX18pCisvKiBXaGF0IENsYW5nIG1ha2VzIG9mIEBhdXRvcmVsZWFzZXBvb2wgKGl0cyBkZXNjcmlwdGlvbiBvZiBBUkMsICJSdW50aW1lIHN1cHBvcnQiKS4gKi8KK3ZvaWQgKm9iamNfYXV0b3JlbGVhc2VQb29sUHVzaCh2b2lkKTsKK3ZvaWQgb2JqY19hdXRvcmVsZWFzZVBvb2xQb3Aodm9pZCAqcG9vbCk7CisjZW5kaWYKICNpZiBkZWZpbmVkKExOVl9BUFBfRFJBR1NfT1VUXykKIHZvaWQgbG52X3VpZHJhZ19zZXRfY292ZXJlZF9mb3JfYXBwXyhMbnZVaSAqdWksIGJvb2wgKCpmbikodm9pZCAqdXNlciwgTG52Vmlld3BvcnRJZCB2aWV3cG9ydCwgTG52VmVjMiBhdCwgYm9vbCAqb3V0X291cnMpKTsKIGJvb2wgbG52X2FwcF9jb3ZlcmVkXyhjb25zdCBMbnZQbGF0Zm9ybVdpbmRvdyAqdywgTG52VmVjMiBhdCwgYm9vbCAqb3V0X291cnMpOwpAQCAtMzA2MCw3ICszMDY1LDIyIEBAIHN0YXRpYyBpbnQ2NF90IGxudl9hcHBfaWRsZV90aW1lb3V0Xyhjb25zdCBMbnZBcHAgKmFwcCwgaW50NjRfdCBub3dfbnMpCiAgICAgcmV0dXJuIHRpbWVvdXQ7CiB9CiAKK3N0YXRpYyBMbnZSZXN1bHQgbG52X2FwcF90dXJuXyhMbnZBcHAgKmFwcCwgYm9vbCBtYXlfc2xlZXApOwogc3RhdGljIExudlJlc3VsdCBsbnZfYXBwX2l0ZXJhdGVfKExudkFwcCAqYXBwLCBib29sIG1heV9zbGVlcCkKK3sKKyNpZiBkZWZpbmVkKF9fQVBQTEVfXykKKyAgICAvKiBOZWFybHkgZXZlcnkgY2FsbCBpbnRvIHRoZSBzeXN0ZW0gbGVhdmVzIG9iamVjdHMgZm9yIHRoZSBwb29sIG9mIHdob2V2ZXIgY2FsbGVkLiBBIHByb2dyYW0gaW4gQyBoYXMgbm9uZSwgYW5kIHRoZW4gdGhleSBzdGF5IHVudGlsIHRoZQorICAgICAqIHRocmVhZCBlbmRzOiBhIGZldyBmb3IgZWFjaCBmcmFtZSAoS0ktMjMxMykuICovCisgICAgdm9pZCAqY29uc3QgcG9vbCA9IG9iamNfYXV0b3JlbGVhc2VQb29sUHVzaCgpOworICAgIGNvbnN0IExudlJlc3VsdCByID0gbG52X2FwcF90dXJuXyhhcHAsIG1heV9zbGVlcCk7CisgICAgb2JqY19hdXRvcmVsZWFzZVBvb2xQb3AocG9vbCk7CisgICAgcmV0dXJuIHI7CisjZWxzZQorICAgIHJldHVybiBsbnZfYXBwX3R1cm5fKGFwcCwgbWF5X3NsZWVwKTsKKyNlbmRpZgorfQorCitzdGF0aWMgTG52UmVzdWx0IGxudl9hcHBfdHVybl8oTG52QXBwICphcHAsIGJvb2wgbWF5X3NsZWVwKQogewogICAgIExudldpbmRvdyAqdzsKICAgICBMbnZFdmVudCBldjsKZGlmZiAtLWdpdCBhL3NyYy9ncHUvbWV0YWwvbWV0YWwubSBiL3NyYy9ncHUvbWV0YWwvbWV0YWwubQppbmRleCAyZmYzNTZiOTUuLjg2MGMzZGRiNyAxMDA2NDQKLS0tIGEvc3JjL2dwdS9tZXRhbC9tZXRhbC5tCisrKyBiL3NyYy9ncHUvbWV0YWwvbWV0YWwubQpAQCAtMzMsNiArMzMsNyBAQAogI2ltcG9ydCA8TWV0YWwvTWV0YWwuaD4KICNpbXBvcnQgPFF1YXJ0ekNvcmUvQ0FNZXRhbExheWVyLmg+CiAjaW1wb3J0IDxRdWFydHpDb3JlL1F1YXJ0ekNvcmUuaD4KKyNpbXBvcnQgPG9iamMvcnVudGltZS5oPgogI2luY2x1ZGUgImx1bml2ZWN0L2NvcmUvdGltZS5oIgogI2luY2x1ZGUgPG1hdGguaD4KICNpbmNsdWRlIDxwdGhyZWFkLmg+CkBAIC0yMjg5LDYgKzIyOTAsMTAgQEAgc3RhdGljIENHRmxvYXQgbG52X210bF92aWV3X3NjYWxlXyhpZDxMbnZNdGxDb2NvYVZpZXdfPiB2aWV3KQogfQogI2VuZGlmCiAKKyNpZiBkZWZpbmVkKFRBUkdFVF9PU19PU1gpICYmIFRBUkdFVF9PU19PU1gKK3N0YXRpYyBjaGFyIGxudl9tdGxfbGF5ZXJfaW5fdXNlXzsgICAgICAvKiB0aGUga2V5IG9mIGFuIG9iamVjdCB0aGF0IGV2ZXJ5IGxheWVyIHdpdGggYSBzd2FwY2hhaW4gaGFzICovCisjZW5kaWYKKwogc3RhdGljIExudlJlc3VsdCBsbnZfbXRsX3N3YXBjaGFpbl9jcmVhdGUodm9pZCAqc2VsZiwgY29uc3QgTG52R3B1U3dhcGNoYWluRGVzYyAqZGVzYywgTG52R3B1TmF0aXZlICpvdXQsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBMbnZHcHVGb3JtYXQgKm91dF9mb3JtYXQpCiB7CkBAIC0yNDEyLDYgKzI0MTcsNyBAQCBzdGF0aWMgTG52UmVzdWx0IGxudl9tdGxfc3dhcGNoYWluX2NyZWF0ZSh2b2lkICpzZWxmLCBjb25zdCBMbnZHcHVTd2FwY2hhaW5EZXNjCiAgICAgICAgIHMtPm93bnNfbGF5ZXIgPSBvd25zX2xheWVyOwogI2lmIGRlZmluZWQoVEFSR0VUX09TX09TWCkgJiYgVEFSR0VUX09TX09TWAogICAgICAgICBzLT5hdHRhY2hlZF92aWV3ID0gYXR0YWNoZWRfdmlldzsKKyAgICAgICAgb2JqY19zZXRBc3NvY2lhdGVkT2JqZWN0KGxheWVyLCAmbG52X210bF9sYXllcl9pbl91c2VfLCBAWUVTLCBPQkpDX0FTU09DSUFUSU9OX1JFVEFJTik7CiAjZW5kaWYKICAgICAgICAgcy0+bWF4X2luX2ZsaWdodCA9IChkLT5maWYgPj0gMXUgJiYgZC0+ZmlmIDw9IExOVl9NVExfTUFYX1NXQVBDSEFJTl9JTkZMSUdIVCkgPyBkLT5maWYgOiAydTsKICAgICAgICAgKm91dCA9IExOVl9NVExfTkFUSVZFKHMpOwpAQCAtMjQyMCw2ICsyNDI2LDQxIEBAIHN0YXRpYyBMbnZSZXN1bHQgbG52X210bF9zd2FwY2hhaW5fY3JlYXRlKHZvaWQgKnNlbGYsIGNvbnN0IExudkdwdVN3YXBjaGFpbkRlc2MKICAgICB9CiB9CiAKKyNpZiBkZWZpbmVkKFRBUkdFVF9PU19PU1gpICYmIFRBUkdFVF9PU19PU1gKKy8qIFdoZXRoZXIgdGhlIHBpY3R1cmVzIG9mIHRoaXMgbGF5ZXIgbWF5IGJlIG9uIGEgc2NyZWVuLCBub3cgb3Igd2hlbiBpdHMgd2luZG93IGlzIHNob3duIGFnYWluLiAqLworc3RhdGljIGJvb2wgbG52X210bF9sYXllcl9oYXNfcGxhY2VfKENBTWV0YWxMYXllciAqbGF5ZXIpCit7CisgICAgaWQgb3duZXIgPSAoaWQpbGF5ZXIuZGVsZWdhdGU7ICAgICAgLyogdGhlIHZpZXcsIGlmIGl0IGlzIHRoZSBsYXllciBvZiBvbmUgKi8KKyAgICByZXR1cm4gbGF5ZXIuc3VwZXJsYXllciAhPSBuaWwgfHwgKFtvd25lciByZXNwb25kc1RvU2VsZWN0b3I6QHNlbGVjdG9yKHdpbmRvdyldICYmIFsoaWQ8TG52TXRsQ29jb2FWaWV3Xz4pb3duZXIgd2luZG93XSAhPSBuaWwpOworfQorCisvKiBUaGUgc3lzdGVtIGtlZXBzIHRoZSBsYXN0IHBpY3R1cmUgb2YgYSB3aW5kb3cgdGhhdCBpcyBjbG9zZWQgZm9yIGFzIGxvbmcgYXMgdGhlIHByb2dyYW0gcnVucywgd2hhdGV2ZXIgaXMgcmVsZWFzZWQgYW5kIGluIHdoYXRldmVyIG9yZGVyOiA0MjAgS0IKKyAqIGZvciA0MDAgeCAyNDAgb24gbWFjT1MgMjYsIGFsc28gd2l0aG91dCBhbnkgb2Ygb3VyIGNvZGUuIEl0IG9ubHkgZ2l2ZXMgaXQgYmFjayB3aGVuIGEgc21hbGxlciBvbmUgaGFzIGNvbWUgYWZ0ZXIgaXQgKEtJLTIzMTQpLiBTbyB0aGUgbGF5ZXIKKyAqIGdldHMgb25lIG9mIGEgc2luZ2xlIHBpeGVsLCBhcyBzb29uIGFzIGl0cyB3aW5kb3cgaXMgZ29uZSBhbmQgbm9ib2R5IGNhbiBzZWUgaXQuICovCitzdGF0aWMgdm9pZCBsbnZfbXRsX2ZvcmdldF9waWN0dXJlXyhDQU1ldGFsTGF5ZXIgKmxheWVyLCBpZDxNVExDb21tYW5kUXVldWU+IHF1ZXVlKQoreworICAgIGRpc3BhdGNoX2FzeW5jKGRpc3BhdGNoX2dldF9tYWluX3F1ZXVlKCksIF57ICAgICAgICAvKiBrZWVwcyBib3RoIG9mIHRoZW0gdW50aWwgdGhlbiAqLworICAgICAgICBAYXV0b3JlbGVhc2Vwb29sIHsKKyAgICAgICAgICAgIE1UTFJlbmRlclBhc3NEZXNjcmlwdG9yICpwYXNzOworICAgICAgICAgICAgaWQ8Q0FNZXRhbERyYXdhYmxlPiBkcmF3YWJsZTsKKyAgICAgICAgICAgIGlkPE1UTENvbW1hbmRCdWZmZXI+IGNiOworICAgICAgICAgICAgaWYgKG9iamNfZ2V0QXNzb2NpYXRlZE9iamVjdChsYXllciwgJmxudl9tdGxfbGF5ZXJfaW5fdXNlXykgIT0gbmlsIHx8IGxudl9tdGxfbGF5ZXJfaGFzX3BsYWNlXyhsYXllcikpIHJldHVybjsKKyAgICAgICAgICAgIGxheWVyLmRyYXdhYmxlU2l6ZSA9IENHU2l6ZU1ha2UoMS4wLCAxLjApOworICAgICAgICAgICAgZHJhd2FibGUgPSBbbGF5ZXIgbmV4dERyYXdhYmxlXTsKKyAgICAgICAgICAgIGNiID0gZHJhd2FibGUgIT0gbmlsID8gW3F1ZXVlIGNvbW1hbmRCdWZmZXJdIDogbmlsOworICAgICAgICAgICAgaWYgKGNiID09IG5pbCkgcmV0dXJuOworICAgICAgICAgICAgcGFzcyA9IFtNVExSZW5kZXJQYXNzRGVzY3JpcHRvciByZW5kZXJQYXNzRGVzY3JpcHRvcl07CisgICAgICAgICAgICBwYXNzLmNvbG9yQXR0YWNobWVudHNbMF0udGV4dHVyZSA9IGRyYXdhYmxlLnRleHR1cmU7CisgICAgICAgICAgICBwYXNzLmNvbG9yQXR0YWNobWVudHNbMF0ubG9hZEFjdGlvbiA9IE1UTExvYWRBY3Rpb25DbGVhcjsKKyAgICAgICAgICAgIHBhc3MuY29sb3JBdHRhY2htZW50c1swXS5zdG9yZUFjdGlvbiA9IE1UTFN0b3JlQWN0aW9uU3RvcmU7CisgICAgICAgICAgICBbW2NiIHJlbmRlckNvbW1hbmRFbmNvZGVyV2l0aERlc2NyaXB0b3I6cGFzc10gZW5kRW5jb2RpbmddOworICAgICAgICAgICAgW2NiIHByZXNlbnREcmF3YWJsZTpkcmF3YWJsZV07CisgICAgICAgICAgICBbY2IgY29tbWl0XTsKKyAgICAgICAgfQorICAgIH0pOworfQorI2VuZGlmCisKIHN0YXRpYyB2b2lkIGxudl9tdGxfc3dhcGNoYWluX2Rlc3Ryb3kodm9pZCAqc2VsZiwgTG52R3B1TmF0aXZlIG4pCiB7CiAgICAgTG52TXRsXyAqZCA9IGxudl9tdGxfKHNlbGYpOwpAQCAtMjQ0Nyw2ICsyNDg4LDggQEAgc3RhdGljIHZvaWQgbG52X210bF9zd2FwY2hhaW5fZGVzdHJveSh2b2lkICpzZWxmLCBMbnZHcHVOYXRpdmUgbikKICAgICAgICAgICAgIFtzLT5hdHRhY2hlZF92aWV3IHNldExheWVyOm5pbF07CiAgICAgICAgIH0KICAgICAgICAgcy0+YXR0YWNoZWRfdmlldyA9IG5pbDsKKyAgICAgICAgb2JqY19zZXRBc3NvY2lhdGVkT2JqZWN0KHMtPmxheWVyLCAmbG52X210bF9sYXllcl9pbl91c2VfLCBuaWwsIE9CSkNfQVNTT0NJQVRJT05fUkVUQUlOKTsKKyAgICAgICAgaWYgKCFkLT5kZXZpY2VfbG9zdCkgbG52X210bF9mb3JnZXRfcGljdHVyZV8ocy0+bGF5ZXIsIGQtPnF1ZXVlKTsKICNlbmRpZgogICAgICAgICBMTlZfTVRMX1JFTEVBU0Uocy0+bGF5ZXIpOwogICAgIH0K" | base64 -d > fix.patch
+          git apply -R fix.patch
+          cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          cmake --build --preset macos-clang-debug --target lnv_app_tests > build.log 2>&1 || { tail -60 build.log; exit 1; }
+          P=$(find build/macos-clang-debug -name lnv_app_tests -type f -perm +111 | head -1)
+          echo "==== without"; "$P" conformance.app.macos_pool conformance.app.macos_closed_windows 2>&1 | tail -20 || true
+          git apply fix.patch
+      - name: With it
+        run: |
+          cmake --build --preset macos-clang-debug --target lnv_app_tests lnv_gpu_tests > build.log 2>&1 || { tail -60 build.log; exit 1; }
+          P=$(find build/macos-clang-debug -name lnv_app_tests -type f -perm +111 | head -1); G=$(find build/macos-clang-debug -name lnv_gpu_tests -type f -perm +111 | head -1)
+          for i in 1 2 3; do echo "==== with $i"; "$P" conformance.app.macos_pool conformance.app.macos_closed_windows 2>&1 | tail -12 || true; done
+          export MTL_DEBUG_LAYER=1
+          echo "==== gpu"; "$G" gpu.metal. > gpu.txt 2>&1 || true; grep -i 'fail\|error\|tests,' gpu.txt | tail -12
+          echo "==== app"; "$P" conformance.app. > app.txt 2>&1 || true; grep -i 'fail\|error\|tests,' app.txt | tail -12
+      - name: Soak
+        run: |
           cmake --preset macos-clang-release > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
           cmake --build --preset macos-clang-release --target lnv_soak > build.log 2>&1 || { tail -60 build.log; exit 1; }
-      - name: Who leaves something without a pool
-        run: |
-          P=$PWD/$(find build/macos-clang-release -name lnv_soak -type f -perm +111 | head -1)
-          (OBJC_DEBUG_MISSING_POOLS=YES "$P" --minutes 0.5 --only windows > missing.txt 2>&1 || true)
+          P=$(find build/macos-clang-release -name lnv_soak -type f -perm +111 | head -1)
+          echo "==== lnv_soak --minutes 4"; "$P" --minutes 4 2>&1 || true
+          echo "==== lnv_soak --minutes 1.5 --only windows"; "$P" --minutes 1.5 --only windows 2>&1 | tail -22 || true
+          (OBJC_DEBUG_MISSING_POOLS=YES "$P" --minutes 0.5 > missing.txt 2>&1 || true)
           echo "==== no pool"; grep -c 'no pool in place' missing.txt || true
-          grep 'no pool in place' missing.txt | sed -E 's/.*of class ([^ ]+) autoreleased.*/\1/' | sort | uniq -c | sort -rn | head -30
-          cat > bt.py <<'PY'
-          import lldb, collections
-          seen = collections.Counter()
-          def hit(frame, loc, d):
-              t = frame.GetThread()
-              names = [t.GetFrameAtIndex(i).GetFunctionName() or '?' for i in range(1, min(t.GetNumFrames(), 26))]
-              seen[' < '.join(names)] += 1
-              return False
-          def show(debugger, command, result, d):
-              for k, n in seen.most_common(25): print('%6d  %s' % (n, k))
-          def __lldb_init_module(debugger, d):
-              debugger.HandleCommand('command script add -f bt.show poolshow')
-          PY
-          cat > cmds.txt <<'EOF'
-          command script import bt.py
-          settings set target.env-vars OBJC_DEBUG_MISSING_POOLS=YES
-          breakpoint set -n objc_autoreleaseNoPool
-          breakpoint command add -F bt.hit 1
-          run
-          poolshow
-          quit
-          EOF
-          (timeout 400 lldb -b -s cmds.txt -- "$P" --minutes 0.5 --only windows > bt.txt 2>&1 || perl -e 'alarm 400; exec @ARGV' lldb -b -s cmds.txt -- "$P" --minutes 0.5 --only windows > bt.txt 2>&1 || true)
-          echo "==== who"; grep ' < \|error\|stopped\|exited' bt.txt | cut -c1-1500 | head -40
+          grep 'no pool in place' missing.txt | sed -E 's/.*of class ([^ ]+) autoreleased.*/\1/' | sort | uniq -c | sort -rn | head -12

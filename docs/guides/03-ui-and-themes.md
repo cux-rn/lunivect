@@ -298,7 +298,7 @@ LnvNode list = lnv_ui_find(ui, lnv_ui_root(ui), "playlist");
 - **要按位置决定收不收**，写 `onDragOver`，在里面调用 `lnv_ui_drop_accept`；拒绝之后会继续问外层的容器。松开之前只知道类型，不知道内容。
 - **放不进自己里面**：目标在被拖的卡片（或被拖的行）里面时不会被问，外层的照常。放回卡片本身可以收到，原来的不会被删。
 - **列表里的行**：行的控件会被回收再用，所以用列表本身当来源，要删哪一项记在 `local` 里。
-- **文件没有全收下时**（`skipped` 不为 0）要不要保留原件由你定：调用 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)` 就保留。
+- **文件没有全收下时**（`skipped` 不为 0，例如有的不在本机），“移动”会按“复制”回答，来源留着全部原件。确定没收到的那些不要紧，就在 `onDrop` 里调用 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_MOVE, NULL)`，来源才会删。
 - **`onDrop` 里不要等用户**。先记下内容，返回之后再弹对话框。
 - **自定义控件**如果自己要用拖动手势，在 `onDragPrepare` 里设 `event->handled = true`，外面的卡片就不会被拖走。在内置的滑块、分隔条、文本框里按住拖动，本来就不会拖走外面的卡片（按住选中的文字是拖文字，见下面的“拖文字”）。
 - **自己的预览**：把一个不在树里的节点交给 `LnvUiDragDesc::preview`。

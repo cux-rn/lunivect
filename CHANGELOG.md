@@ -17,6 +17,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Resampling between 44.1 and 48 kHz is three times as fast on every ARM processor; until now only x64 had vector instructions for it.
 - Fixed, macOS: `SIGTERM` and `SIGINT` (`kill`, Ctrl+C) end a program that has nothing to do; it waited for the next event (KI-2305).
 - Fixed: a GPU device that is lost and comes back takes no more memory each time (KI-2306, about 350 bytes).
+- macOS: a program in C no longer keeps a few small objects for every frame it draws (`KI-2313`), nor the last picture of every window that it has closed (`KI-2314`).
 - Added `tests/soak/`, which does the same work for minutes or hours and looks for memory, handles, threads and frame times that grow; `soak.yml` runs it on Windows, Linux and macOS (`T7-COMPAT-01`).
 - The oldest macOS is 12.0. Without a `CMAKE_OSX_DEPLOYMENT_TARGET` (and `MACOSX_DEPLOYMENT_TARGET`) the libraries were for the system of the computer that built them, and now they are for 12.0; the presets say so, too. Nobody has run anything on a macOS before 26 yet.
 - Batch 26 feature & known-issue fixes (Wayland clipboard & DnD, Linux window raise, Windows UIA tree/table, Render2D blur edges, Vulkan swapchain wait, `fs_watch`, and `single_instance`):
@@ -279,6 +280,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `metadata`: `ScrollArea` is the name of a class of the framework now, once `lnv_ui_register_widget_scroll_area` is called. It is in no group, so a class of an application with this name still works.
 - The cursor is that of what is under the pointer when an update ends, or of what holds the pointer: a `cursor` that a widget sets when it hears of a move counts at once, also while a button is held and when the pointer does not move (KI-2203). So is a link of a `RichText`, or the divider of a `SplitView`, that comes to a pointer that rests (KI-2309). While text is selected in a `TextArea` or a `RichText`, or the edge of a column, a splitter or a divider is dragged, their cursor stays wherever the pointer goes.
 - In a `Row` with `crossAlign = baseline`, a `Stack` says where the line of a child is that it has made higher, such as a `Button`: the text beside it was up to half of the added height too high (KI-2311).
+- Files that are moved by dragging stay where they are if some of them could not be taken (`LnvDropEventArgs.skipped`), unless the target answers `LNV_DRAG_ACTION_MOVE` itself: the source was told of a move before, and deleted what had not arrived (KI-2312).
 - `LNV_CURSOR_GRAB` and `LNV_CURSOR_GRABBING`, `LNV_CURSOR_COUNT` is 15: a host of its own can be asked for them, and treats a number that it does not know as `LNV_CURSOR_DEFAULT`.
 - `lnv_node_focus` works at once on a control that has just been enabled or made visible; it needed a frame in between.
 - `metadata`: every node has the property `accessibleHidden` now. A custom widget class that registers this name itself with another type fails to register: rename it.
