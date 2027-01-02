@@ -1,0 +1,136 @@
+lnv_soak --minutes 90 on windows-latest (WARP, D3D11), commit 887a840cc, before KI-2409, KI-2313 and KI-2314 were fixed
+https://github.com/cux-rn/lunivect/actions/runs/53233464566 - what the program printed, without its two lines for every device loss
+
+120 rounds of 8 loads, 5.5 s for each load, on Microsoft Basic Render Driver
+   1  heap  43005.7 KB in   8391  process   144.4 MB  gpu     0.0 MB  handles   337  threads  12  frame   0.28 ms, p99   4.50, of 1547
+   2  heap  75495.5 KB in  14830  process   239.3 MB  gpu     0.0 MB  handles   334  threads   9  frame   0.24 ms, p99   1.51, of 1547
+   3  heap  76132.1 KB in  20578  process   241.0 MB  gpu     0.0 MB  handles   332  threads  11  frame   0.22 ms, p99   1.30, of 1550
+   4  heap  76690.7 KB in  25735  process   241.9 MB  gpu     0.0 MB  handles   332  threads  11  frame   0.23 ms, p99   0.98, of 1547
+   5  heap  77363.8 KB in  31741  process   243.1 MB  gpu     0.0 MB  handles   328  threads   9  frame   0.28 ms, p99   0.91, of 1548
+   6  heap  78111.7 KB in  38047  process   244.6 MB  gpu     0.0 MB  handles   330  threads   9  frame   0.27 ms, p99   1.13, of 1547
+   7  heap  78161.9 KB in  38128  process   244.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.30 ms, p99   1.14, of 1557
+   8  heap  78162.1 KB in  39235  process   245.3 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.34 ms, p99   1.40, of 1563
+   9  heap  78162.3 KB in  38113  process   247.5 MB  gpu     0.0 MB  handles   339  threads  10  frame   0.31 ms, p99   1.09, of 1555
+  10  heap  78179.1 KB in  38254  process   248.6 MB  gpu     0.0 MB  handles   339  threads  10  frame   0.29 ms, p99   0.89, of 1559
+  11  heap  78179.1 KB in  38161  process   245.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.29 ms, p99   0.87, of 1549
+  12  heap  78179.5 KB in  38752  process   246.1 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.29 ms, p99   1.30, of 1547
+  13  heap  78179.6 KB in  38218  process   246.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.29 ms, p99   1.00, of 1556
+  14  heap  78179.9 KB in  38059  process   249.1 MB  gpu     0.0 MB  handles   330  threads   9  frame   0.23 ms, p99   1.00, of 1545
+  15  heap  78179.5 KB in  37594  process   246.4 MB  gpu     0.0 MB  handles   330  threads   9  frame   0.19 ms, p99   1.15, of 1546
+  16  heap  78179.7 KB in  37549  process   249.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   0.80, of 1549
+  17  heap  78180.1 KB in  37408  process   250.3 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.18 ms, p99   1.07, of 1558
+  18  heap  78179.8 KB in  37318  process   250.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.20 ms, p99   1.01, of 1547
+  19  heap  78179.6 KB in  37348  process   246.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.28 ms, p99   0.98, of 1561
+  20  heap  78212.1 KB in  37405  process   250.4 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   1.15, of 1549
+  21  heap  78211.8 KB in  37474  process   247.1 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   1.17, of 1563
+  22  heap  78212.0 KB in  37471  process   250.1 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.31 ms, p99   0.98, of 1556
+  23  heap  78211.9 KB in  37321  process   249.8 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.28 ms, p99   1.07, of 1549
+  24  heap  78211.8 KB in  37384  process   250.3 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.29 ms, p99   1.19, of 1547
+  25  heap  78211.7 KB in  37240  process   250.7 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   1.19, of 1551
+  26  heap  78211.9 KB in  37081  process   250.0 MB  gpu     0.0 MB  handles   332  threads   9  frame   0.31 ms, p99   1.21, of 1560
+  27  heap  78212.1 KB in  38473  process   246.7 MB  gpu     0.0 MB  handles   330  threads   9  frame   0.31 ms, p99   1.23, of 1547
+  28  heap  78212.1 KB in  38107  process   250.2 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.28 ms, p99   0.98, of 1547
+  29  heap  78211.7 KB in  37240  process   250.2 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.24 ms, p99   1.07, of 1550
+  30  heap  78212.0 KB in  37204  process   251.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.23 ms, p99   0.79, of 1548
+  31  heap  78212.2 KB in  37501  process   247.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   1.09, of 1547
+  32  heap  78212.0 KB in  37069  process   251.5 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   1.41, of 1560
+  33  heap  78212.2 KB in  37672  process   247.3 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.29 ms, p99   1.29, of 1560
+  34  heap  78212.1 KB in  38074  process   250.5 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   1.27, of 1546
+  35  heap  78212.1 KB in  37726  process   251.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   0.88, of 1547
+  36  heap  78211.8 KB in  36841  process   250.7 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   0.88, of 1546
+  37  heap  78212.2 KB in  37927  process   251.4 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.32 ms, p99   1.02, of 1559
+  38  heap  78212.2 KB in  38323  process   250.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.30 ms, p99   0.94, of 1547
+  39  heap  78212.0 KB in  37057  process   250.5 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.29 ms, p99   1.16, of 1564
+  40  heap  78212.2 KB in  37018  process   251.1 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   0.99, of 1548
+  41  heap  78212.0 KB in  37216  process   251.9 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.32 ms, p99   0.97, of 1547
+  42  heap  78211.9 KB in  37135  process   251.1 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   0.95, of 1553
+  43  heap  78275.9 KB in  37060  process   247.5 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.12, of 1549
+  44  heap  78275.8 KB in  37117  process   250.3 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   1.00, of 1548
+  45  heap  78276.1 KB in  37312  process   250.2 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   0.92, of 1561
+  46  heap  78276.3 KB in  37192  process   250.3 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   0.94, of 1560
+  47  heap  78276.2 KB in  37702  process   251.1 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   1.02, of 1547
+  48  heap  78276.2 KB in  38032  process   251.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.32 ms, p99   0.96, of 1558
+  49  heap  78275.8 KB in  37309  process   247.4 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.32 ms, p99   0.93, of 1558
+  50  heap  78276.0 KB in  37249  process   250.6 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.32 ms, p99   1.02, of 1564
+  51  heap  78276.3 KB in  37339  process   250.9 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   0.91, of 1563
+  52  heap  78275.8 KB in  37471  process   251.3 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.13, of 1561
+  53  heap  78276.1 KB in  37498  process   251.5 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   0.93, of 1556
+  54  heap  78275.8 KB in  37366  process   250.5 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   0.92, of 1548
+  55  heap  78276.2 KB in  38179  process   246.8 MB  gpu     0.0 MB  handles   332  threads   8  frame   0.39 ms, p99   1.17, of 1552
+  56  heap  78276.2 KB in  39310  process   251.6 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.34 ms, p99   0.97, of 1548
+  57  heap  78276.3 KB in  39361  process   252.7 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.33 ms, p99   1.09, of 1558
+  58  heap  78275.8 KB in  39265  process   250.5 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.32 ms, p99   1.01, of 1547
+  59  heap  78276.0 KB in  39199  process   250.7 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.28 ms, p99   1.14, of 1561
+  60  heap  78276.3 KB in  38998  process   251.2 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.22 ms, p99   0.96, of 1550
+  61  heap  78275.8 KB in  39157  process   252.4 MB  gpu     0.0 MB  handles   330  threads   9  frame   0.28 ms, p99   0.98, of 1547
+  62  heap  78276.1 KB in  39259  process   251.9 MB  gpu     0.0 MB  handles   328  threads   9  frame   0.33 ms, p99   1.11, of 1556
+  63  heap  78276.2 KB in  36991  process   251.5 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.04, of 1547
+  64  heap  78275.9 KB in  36964  process   252.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   0.98, of 1547
+  65  heap  78275.8 KB in  37024  process   248.2 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.31 ms, p99   0.93, of 1555
+  66  heap  78275.7 KB in  37084  process   252.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.21 ms, p99   0.85, of 1548
+  67  heap  78276.0 KB in  37135  process   252.4 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.20 ms, p99   0.77, of 1549
+  68  heap  78275.8 KB in  37135  process   252.5 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   0.84, of 1551
+  69  heap  78276.0 KB in  36997  process   251.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.20 ms, p99   0.85, of 1547
+  70  heap  78276.1 KB in  37117  process   252.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   0.79, of 1550
+  71  heap  78276.1 KB in  37165  process   251.8 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   0.74, of 1552
+  72  heap  78276.0 KB in  37117  process   250.1 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   0.83, of 1546
+  73  heap  78275.8 KB in  36991  process   253.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.20 ms, p99   0.84, of 1547
+  74  heap  78276.1 KB in  36727  process   252.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   1.02, of 1550
+  75  heap  78276.3 KB in  36967  process   251.9 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.19 ms, p99   0.84, of 1545
+  76  heap  78276.0 KB in  36871  process   251.8 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.23 ms, p99   0.84, of 1546
+  77  heap  78275.9 KB in  36766  process   251.9 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   1.07, of 1548
+  78  heap  78276.2 KB in  36817  process   252.4 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   0.98, of 1548
+  79  heap  78276.3 KB in  36757  process   252.5 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   0.99, of 1553
+  80  heap  78276.2 KB in  37063  process   251.8 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.30 ms, p99   1.02, of 1545
+  81  heap  78276.2 KB in  37075  process   252.7 MB  gpu     0.0 MB  handles   328  threads   9  frame   0.23 ms, p99   0.88, of 1556
+  82  heap  78275.8 KB in  36955  process   252.0 MB  gpu     0.0 MB  handles   330  threads   9  frame   0.25 ms, p99   0.94, of 1547
+  83  heap  78276.2 KB in  37072  process   252.5 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.24 ms, p99   0.86, of 1552
+  84  heap  78276.3 KB in  36985  process   251.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.05, of 1550
+  85  heap  78276.2 KB in  37738  process   252.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   0.94, of 1549
+  86  heap  78275.8 KB in  36724  process   251.4 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   0.90, of 1546
+  87  heap  78276.2 KB in  36682  process   253.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   1.17, of 1545
+  88  heap  78404.2 KB in  36532  process   253.3 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   0.93, of 1546
+  89  heap  78403.9 KB in  36559  process   252.0 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.30 ms, p99   1.00, of 1564
+  90  heap  78403.9 KB in  36580  process   253.3 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.28 ms, p99   0.91, of 1546
+  91  heap  78404.0 KB in  36760  process   252.6 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.28 ms, p99   1.02, of 1547
+  92  heap  78404.3 KB in  36982  process   252.9 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   0.95, of 1547
+  93  heap  78403.9 KB in  37225  process   252.7 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.03, of 1548
+  94  heap  78403.9 KB in  37615  process   253.4 MB  gpu     0.0 MB  handles   332  threads   8  frame   0.33 ms, p99   1.14, of 1547
+  95  heap  78404.0 KB in  37354  process   253.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   0.94, of 1562
+  96  heap  78404.0 KB in  37507  process   254.7 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.34 ms, p99   1.12, of 1555
+  97  heap  78403.9 KB in  37318  process   252.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   1.10, of 1547
+  98  heap  78403.8 KB in  37252  process   253.5 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.34 ms, p99   1.13, of 1547
+  99  heap  78404.3 KB in  37156  process   252.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.31 ms, p99   1.06, of 1545
+ 100  heap  78403.9 KB in  36943  process   252.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.31 ms, p99   1.26, of 1554
+ 101  heap  78404.1 KB in  37114  process   252.7 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   1.18, of 1555
+ 102  heap  78404.2 KB in  37264  process   253.1 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.29 ms, p99   0.92, of 1563
+ 103  heap  78404.2 KB in  37339  process   253.2 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   0.92, of 1548
+ 104  heap  78403.8 KB in  37228  process   252.8 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.29 ms, p99   0.80, of 1565
+ 105  heap  78403.9 KB in  37246  process   254.3 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   0.91, of 1547
+ 106  heap  78403.8 KB in  37342  process   253.3 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   1.12, of 1550
+ 107  heap  78403.9 KB in  37270  process   252.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   1.07, of 1548
+ 108  heap  78404.0 KB in  36907  process   252.7 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.32 ms, p99   0.96, of 1563
+ 109  heap  78403.9 KB in  36886  process   253.6 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.29 ms, p99   0.90, of 1552
+ 110  heap  78404.2 KB in  37027  process   253.0 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   0.86, of 1559
+ 111  heap  78404.0 KB in  36931  process   252.0 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.15, of 1561
+ 112  heap  78404.0 KB in  36781  process   253.4 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.30 ms, p99   0.96, of 1547
+ 113  heap  78404.3 KB in  36838  process   252.6 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.28 ms, p99   1.08, of 1560
+ 114  heap  78404.1 KB in  37012  process   251.8 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.33 ms, p99   1.15, of 1548
+ 115  heap  78404.2 KB in  38107  process   252.3 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.35 ms, p99   0.96, of 1547
+ 116  heap  78404.1 KB in  37222  process   252.6 MB  gpu     0.0 MB  handles   328  threads   8  frame   0.35 ms, p99   0.99, of 1546
+ 117  heap  78404.0 KB in  37081  process   253.3 MB  gpu     0.0 MB  handles   329  threads   8  frame   0.29 ms, p99   0.97, of 1552
+ 118  heap  78404.0 KB in  37060  process   247.8 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.27 ms, p99   0.88, of 1552
+ 119  heap  78404.4 KB in  37141  process   252.6 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.32 ms, p99   0.94, of 1561
+ 120  heap  78404.4 KB in  37162  process   252.3 MB  gpu     0.0 MB  handles   330  threads   8  frame   0.33 ms, p99   1.04, of 1547
+
+the device was lost 480 times and came back 480 times, 5760 pictures
+rounds 11 to 120:
+  heap bytes     level       80154689  each round      +2184.0  growth        +238052 of       801547  rising 0.88
+  heap blocks    level          37224  each round         -5.6  growth           -608 of          372  rising 0.34
+  process bytes  level      263993344  each round     +38736.5  growth       +4222274 of     13199667  rising 0.81
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            330  each round         +0.0  growth             +0 of           12  rising 0.48
+  threads        level              8  each round         +0.0  growth             +0 of            2  rising 0.47
+  frame us       level            308  each round         +0.3  growth            +29 of          300  rising 0.60
+  frame p99 us   level            988  each round         -0.7  growth            -72 of            0  rising 0.45
+passed
