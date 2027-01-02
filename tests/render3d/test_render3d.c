@@ -3538,6 +3538,97 @@ static void test_r3d_opposite_vertex_normals(void)
     LNV_CHECK(ran > 0u);
 }
 
+/* Updating a mesh mid-frame to fewer submeshes or dropping skinning must not read mesh->submeshes
+ * out of bounds or bind a zero skin_vb during shadow/main pass flush in lnv_r3d_end. */
+static void test_r3d_mesh_update_mid_frame(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    R3dFx_ f;
+    LnvVec3 pos[4] = {
+        {-1.0f, -1.0f, 0.0f},
+        { 1.0f, -1.0f, 0.0f},
+        { 1.0f,  1.0f, 0.0f},
+        {-1.0f,  1.0f, 0.0f},
+    };
+    uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    uint16_t jidx[4 * 4];
+    float jw[4 * 4];
+    LnvR3dSubmesh subs[2];
+    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+    LnvR3dMeshDesc small_md = lnv_r3d_mesh_desc_init();
+    LnvR3dMesh mesh = {0};
+    LnvR3dMaterialDesc matd = lnv_r3d_material_desc_init();
+    LnvR3dMaterial mat = {0};
+    LnvGpuTexture rt;
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dCamera cam = r3d_front_camera_(3.0f);
+    LnvR3dLight light = lnv_r3d_light_init();
+    LnvR3dFrame *frame = NULL;
+    LnvMat4 ident = lnv_mat4_identity();
+    uint32_t i;
+
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
+    memset(jidx, 0, sizeof(jidx));
+    memset(jw, 0, sizeof(jw));
+    for (i = 0u; i < 4u; ++i) jw[i * 4u] = 1.0f;
+    memset(subs, 0, sizeof(subs));
+    subs[0].index_offset = 0u;
+    subs[0].index_count = 3u;
+    subs[0].topology = LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
+    subs[1].index_offset = 3u;
+    subs[1].index_count = 3u;
+    subs[1].topology = LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
+
+    md.vertex_count = 4u;
+    md.positions = pos;
+    md.index_format = LNV_R3D_INDEX_UINT16;
+    md.indices = idx;
+    md.index_count = 6u;
+    md.submeshes = subs;
+    md.submesh_count = 2u;
+    md.joints = jidx;
+    md.weights = jw;
+    LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &md, &mesh) == LNV_OK);
+
+    matd.kind = LNV_R3D_MATERIAL_PBR;
+    matd.cast_shadows = true;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &matd, &mat) == LNV_OK);
+
+    rt = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA8_UNORM);
+    target.color_texture = rt;
+    target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+
+    light.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    light.direction = lnv_vec3(0.0f, 0.0f, -1.0f);
+    light.color = lnv_vec3(1.0f, 1.0f, 1.0f);
+    light.intensity = 1.0f;
+    light.cast_shadows = true;
+
+    small_md.vertex_count = 4u;
+    small_md.positions = pos;
+    small_md.index_format = LNV_R3D_INDEX_UINT16;
+    small_md.indices = idx;
+    small_md.index_count = 3u;
+    small_md.submeshes = subs;
+    small_md.submesh_count = 1u;
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_add_light(frame, &light);
+    lnv_r3d_frame_draw_mesh(frame, mesh, 1u, mat, &ident);
+    lnv_r3d_frame_draw_mesh_skinned(frame, mesh, 0u, mat, &ident, &ident, 1u, NULL, 0u);
+    /* Shrink submesh_count from 2 -> 1 and drop skinning while draws are already queued. */
+    LNV_REQUIRE(lnv_r3d_mesh_update(f.r3d, mesh, &small_md) == LNV_OK);
+    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    lnv_gpu_texture_destroy(f.dev, rt);
+    lnv_r3d_material_destroy(f.r3d, mat);
+    lnv_r3d_mesh_destroy(f.r3d, mesh);
+    r3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -3569,5 +3660,6 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.batch3_fixes", test_r3d_batch3_fixes},
     {"render3d.pr330_shadow_only_budget_and_no_light", test_r3d_pr330_shadow_only_budget_and_no_light},
     {"render3d.opposite_vertex_normals", test_r3d_opposite_vertex_normals},
+    {"render3d.mesh_update_mid_frame", test_r3d_mesh_update_mid_frame},
 };
 LNV_TEST_SUITE_COUNT(render3d);

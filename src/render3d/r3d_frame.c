@@ -662,6 +662,14 @@ static uint32_t r3d_triangles_for_draw_(LnvGpuTopology topo, uint32_t index_coun
     return 0u;
 }
 
+static bool r3d_item_mesh_valid_(const LnvR3dMesh_ *m, const LnvR3dDrawItem_ *it)
+{
+    /* Re-validate after recording in case lnv_r3d_mesh_update shrunk submeshes or dropped skinning mid-frame. */
+    if (m == NULL || m->vb.id == 0u || it->submesh_index >= m->submesh_count) return false;
+    if (it->skin_index >= 0 && m->skin_vb.id == 0u) return false;
+    return true;
+}
+
 static LnvResult r3d_bind_skin_group3_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dMesh_ *mesh,
                                        const LnvR3dSkinDraw_ *sd, uint32_t ubo_align, LnvR3dStats *stats)
 {
@@ -670,7 +678,7 @@ static LnvResult r3d_bind_skin_group3_(LnvRender3D *r3d, LnvGpuCommandBuffer *cm
     LnvGpuBindGroupEntry bg3[3];
     LnvGpuBindGroupDesc bgd;
     LnvResult r;
-    uint32_t i;
+    uint32_t i, eff_morphs;
 
     r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dSkinUbo_), ubo_align, &skin_tr);
     if (r != LNV_OK) return r;
@@ -680,10 +688,11 @@ static LnvResult r3d_bind_skin_group3_(LnvRender3D *r3d, LnvGpuCommandBuffer *cm
         stats->upload_bytes += (uint64_t)copy_bytes;
     }
 
+    eff_morphs = sd->morph_count < mesh->morph_target_count ? sd->morph_count : mesh->morph_target_count;
     memset(&mubo, 0, sizeof(mubo));
-    for (i = 0u; i < 4u && i < sd->morph_count; ++i) mubo.morph_w0[i] = sd->morph_weights[i];
-    for (i = 4u; i < 8u && i < sd->morph_count; ++i) mubo.morph_w1[i - 4u] = sd->morph_weights[i];
-    mubo.morph_info0[0] = (float)sd->morph_count;
+    for (i = 0u; i < 4u && i < eff_morphs; ++i) mubo.morph_w0[i] = sd->morph_weights[i];
+    for (i = 4u; i < 8u && i < eff_morphs; ++i) mubo.morph_w1[i - 4u] = sd->morph_weights[i];
+    mubo.morph_info0[0] = (float)eff_morphs;
     mubo.morph_info0[1] = (float)mesh->vertex_count;
     mubo.morph_info0[2] = (float)(mesh->morph_tex_width > 0u ? mesh->morph_tex_width : 1u);
     mubo.morph_info1[0] = (mesh->has_skin && sd->joint_count > 0u) ? 1.0f : 0.0f;
@@ -1062,7 +1071,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                     if (it->is_blend != 0u) break; /* opaque/mask sorted first */
                     m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, it->mesh_id);
                     mt = (const LnvR3dMaterial_ *)lnv_handle_table_get(&r3d->materials, it->mat_id);
-                    if (m == NULL || mt == NULL || !mt->cast_shadows) continue;
+                    if (!r3d_item_mesh_valid_(m, it) || mt == NULL || !mt->cast_shadows) continue;
 
                     if (batch_n > 0u &&
                         (batch_skin >= 0 || it->skin_index >= 0 ||
@@ -1156,7 +1165,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                     if (it->is_blend != 0u) break;
                     m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, it->mesh_id);
                     mt = (const LnvR3dMaterial_ *)lnv_handle_table_get(&r3d->materials, it->mat_id);
-                    if (m == NULL || mt == NULL || !mt->cast_shadows) continue;
+                    if (!r3d_item_mesh_valid_(m, it) || mt == NULL || !mt->cast_shadows) continue;
 
                     if (batch_n > 0u &&
                         (batch_skin >= 0 || it->skin_index >= 0 ||
@@ -1368,7 +1377,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 const LnvR3dMesh_ *m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, it->mesh_id);
                 const LnvR3dMaterial_ *mt = (const LnvR3dMaterial_ *)lnv_handle_table_get(&r3d->materials, it->mat_id);
                 uint32_t k;
-                if (m == NULL || mt == NULL || it->in_camera_any == 0u) continue;
+                if (!r3d_item_mesh_valid_(m, it) || mt == NULL || it->in_camera_any == 0u) continue;
 
                 if (batch_n > 0u &&
                     (batch_blend != 0u || it->is_blend != 0u ||
