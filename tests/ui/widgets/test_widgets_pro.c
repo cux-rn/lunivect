@@ -24103,6 +24103,143 @@ static void test_pro_tree_scroll_binding_reentry(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void *pro_poison_alloc_(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *base = (const LnvAllocator *)user;
+    return base->alloc(base->user, size, align);
+}
+
+static void *pro_poison_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    const LnvAllocator *base = (const LnvAllocator *)user;
+    void *p = base->alloc(base->user, new_size, align);
+    if (p == NULL) return NULL;
+    if (ptr != NULL) {
+        memcpy(p, ptr, old_size < new_size ? old_size : new_size);
+        memset(ptr, 0xDD, old_size);
+        base->free(base->user, ptr, old_size, align);
+    }
+    return p;
+}
+
+static void pro_poison_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    const LnvAllocator *base = (const LnvAllocator *)user;
+    if (ptr == NULL) return;
+    if (size > 0u) memset(ptr, 0xDD, size);
+    base->free(base->user, ptr, size, align);
+}
+
+typedef struct TfTwoWayCap_ {
+    LnvNode tf;
+    bool replace;
+    uint32_t calls;
+    char got_new[128];
+    size_t got_new_len;
+} TfTwoWayCap_;
+
+static void tf_twoway_cb1_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TfTwoWayCap_ *c = (TfTwoWayCap_ *)user;
+    (void)ev;
+    if (c->replace) {
+        c->replace = false;
+        (void)lnv_node_set_string(ui, c->tf, LNV_PROP_TEXT, "replaced_by_first_listener_xyz");
+    }
+}
+
+static void tf_twoway_cb2_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TfTwoWayCap_ *c = (TfTwoWayCap_ *)user;
+    const LnvValueChangedEventArgs *va = (const LnvValueChangedEventArgs *)ev->args;
+    (void)ui;
+    if (ev->type == LNV_UI_EVENT_VALUE_CHANGED && va != NULL && va->new_value.type == LNV_VALUE_STRING) {
+        size_t n = va->new_value.u.str.len;
+        if (n >= sizeof(c->got_new)) n = sizeof(c->got_new) - 1u;
+        if (va->new_value.u.str.ptr != NULL && n > 0u) memcpy(c->got_new, va->new_value.u.str.ptr, n);
+        c->got_new[n] = '\0';
+        c->got_new_len = va->new_value.u.str.len;
+        c->calls++;
+    }
+}
+
+/* When two-way model->set synchronously overwrites TextField's LNV_PROP_TEXT, the new_value string
+ * passed to VALUE_CHANGED must be copied so a first listener replacing LNV_PROP_TEXT cannot free it
+ * under a second listener (widget_text_field.c). */
+static void test_pro_text_field_twoway_new_string_uaf(void)
+{
+    static const char k_reply[] = "model_reply_unique_string_1234567890";
+    LnvTrackingAllocator ta;
+    LnvAllocator poison = lnv_allocator_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, tf = {0u};
+    Ki2108Answer_ a;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    TfTwoWayCap_ cap;
+    LnvEvent ev;
+    LnvTextRange sel;
+    LnvAllocStats st;
+    int64_t ts = 1000000LL;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, NULL) == LNV_OK);
+    poison.alloc = pro_poison_alloc_;
+    poison.realloc = pro_poison_realloc_;
+    poison.free = pro_poison_free_;
+    poison.user = &ta.iface;
+    cd.allocator = &poison;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    memset(&a, 0, sizeof(a));
+    a.model.vtbl = &ki2108_vtbl_;
+    a.ui = ui;
+    a.prop = LNV_PROP_TEXT;
+    a.cur = lnv_value_string("abc", 3u);
+    a.reply = lnv_value_string(k_reply, sizeof(k_reply) - 1u);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    a.node = tf;
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+    bd.model = &a.model;
+    bd.path = "t";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, tf, LNV_PROP_TEXT, &bd, NULL));
+
+    memset(&cap, 0, sizeof(cap));
+    cap.tf = tf;
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, tf_twoway_cb1_, &cap, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, tf_twoway_cb2_, &cap, NULL));
+
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_POINTER));
+    sel.start_byte = 3u;
+    sel.end_byte = 3u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(ui, tf, sel));
+
+    a.reply_once = true;
+    cap.replace = true;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.text.text = "x";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_INT((int)cap.calls, 1);
+    LNV_CHECK_EQ_U64(cap.got_new_len, sizeof(k_reply) - 1u);
+    LNV_CHECK(memcmp(cap.got_new, k_reply, sizeof(k_reply) - 1u) == 0);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&ta, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_view_grid_cell_semantics", test_pro_table_view_grid_cell_semantics},
     {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
@@ -24297,5 +24434,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_field_grapheme_boundary_clamp", test_pro_text_field_grapheme_boundary_clamp},
     {"ui.pro.table_scroll_binding_reentry", test_pro_table_scroll_binding_reentry},
     {"ui.pro.tree_scroll_binding_reentry", test_pro_tree_scroll_binding_reentry},
+    {"ui.pro.text_field_twoway_new_string_uaf", test_pro_text_field_twoway_new_string_uaf},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

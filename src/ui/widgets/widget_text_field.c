@@ -636,14 +636,35 @@ static LnvResult lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t sta
             const LnvUiNode_ *n2 = lnv_ui_get_node_(self->ui, self->node);
             size_t cur_nlen = 0u;
             const char *cur_ntxt = n2 != NULL ? lnv_te_prop_str_(self->ui, n2, LNV_PROP_TEXT, &cur_nlen) : "";
+            char stack_copy[128];
+            char *heap_copy = NULL;
+            const char *emit_ntxt = "";
+            if (cur_nlen > 0u) {
+                if (cur_nlen < sizeof(stack_copy)) {
+                    memcpy(stack_copy, cur_ntxt, cur_nlen);
+                    stack_copy[cur_nlen] = '\0';
+                    emit_ntxt = stack_copy;
+                } else {
+                    heap_copy = (char *)lnv_alloc(self->ui->alloc, cur_nlen + 1u, 1u);
+                    if (heap_copy != NULL) {
+                        memcpy(heap_copy, cur_ntxt, cur_nlen);
+                        heap_copy[cur_nlen] = '\0';
+                        emit_ntxt = heap_copy;
+                    }
+                }
+            }
             if (undo_old != NULL) lnv_free(self->ui->alloc, undo_old, del_len + 1u, 1u);
             if (undo_new != NULL) lnv_free(self->ui->alloc, undo_new, clean_len + 1u, 1u);
-            lnv_wtf_emit_text_change_(self->ui, self->node, old_copy, cur_len, cur_ntxt, cur_nlen);
+            /* Copy out of the string pool so a listener rewriting LNV_PROP_TEXT cannot free new_value mid-dispatch. */
+            if (cur_nlen == 0u || cur_nlen < sizeof(stack_copy) || heap_copy != NULL) {
+                lnv_wtf_emit_text_change_(self->ui, self->node, old_copy, cur_len, emit_ntxt, cur_nlen);
+            }
+            if (heap_copy != NULL) lnv_free(self->ui->alloc, heap_copy, cur_nlen + 1u, 1u);
             lnv_free(self->ui->alloc, old_copy, cur_len + 1u, 1u);
             lnv_free(self->ui->alloc, next_buf, next_len + 1u, 1u);
             if (clean != NULL) lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
             if (out_clean_len != NULL) *out_clean_len = clean_len;
-            return LNV_OK;
+            return (cur_nlen >= sizeof(stack_copy) && heap_copy == NULL) ? LNV_ERR_OUT_OF_MEMORY : LNV_OK;
         }
     }
 
