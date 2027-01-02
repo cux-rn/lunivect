@@ -235,7 +235,7 @@ struct LnvGpuSwapchain {
 typedef struct LnvGpuCapsSnapshot_ {
     LnvGpuCaps caps;
     LnvGpuFormatFeatures format_features[LNV_GPU_FORMAT_COUNT_];
-    struct LnvGpuCapsSnapshot_ *prev;
+    struct LnvGpuCapsSnapshot_ *prev;       /* in LnvGpuDevice::caps_snapshots */
 } LnvGpuCapsSnapshot_;
 
 struct LnvGpuDevice {
@@ -245,6 +245,7 @@ struct LnvGpuDevice {
     void *be_self;
     LnvGpuCaps caps;              /* owner-thread mirror of the latest published snapshot */
     LnvAtomicPtr caps_snapshot;   /* const LnvGpuCapsSnapshot_ *, release/acquire for any-thread queries */
+    LnvGpuCapsSnapshot_ *caps_snapshots;    /* all there have been, each once; the owner thread */
     uint32_t frames_in_flight;
     uint64_t ring_size;
 
@@ -403,6 +404,12 @@ void lnv_gpu_set_acquire_wait_for_test_(uint32_t ms);
 bool lnv_gpu_set_probe_quiet_(bool quiet);
 const char *lnv_gpu_probe_last_error_(void);
 LnvResult lnv_gpu_init_fail_(LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+
+#if defined(LNV_PLATFORM_LINUX)
+/* Query an X11 Window's 32-bit ARGB depth (and optional VisualID) under an XSetErrorHandler trap
+ * so a destroyed/invalid Window returns false cleanly instead of triggering Xlib's fatal exit(). */
+bool lnv_gpu_x11_window_visual_depth32_(void *dpy, uint64_t win_id, unsigned long *out_visual_id);
+#endif
 
 #if defined(LNV_GPU_HAS_METAL)
 struct LnvGpuMetalImport;

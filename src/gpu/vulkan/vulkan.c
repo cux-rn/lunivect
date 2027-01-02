@@ -38,6 +38,8 @@
 #  include <android/api-level.h>
 #  include <android/hardware_buffer.h>
 #  include <dlfcn.h>
+#elif defined(LNV_PLATFORM_LINUX)
+#  include <dlfcn.h>
 #endif
 
 #include "lnv_volk.h"
@@ -163,6 +165,10 @@ typedef struct LnvVkSwapchain_ {
     VkColorSpaceKHR color_space;
     LnvGpuFormat format;
     LnvGpuAlphaMode alpha_mode;
+#if defined(LNV_PLATFORM_LINUX)
+    LnvNativeSurfaceKind surface_kind;
+    bool x11_has_depth32;
+#endif
     VkPresentModeKHR mode;
     uint32_t width, height;        /* requested size; 0 = not presentable */
     uint32_t extent_w, extent_h;   /* size of the current images */
@@ -751,7 +757,8 @@ static LnvResult lnv_vk_frame_enter_(LnvVk_ *d, uint64_t frame)
             VkResult vr = d->dt.vkResetCommandPool(d->device, f->cmd_pool, 0);
             if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkResetCommandPool");
         }
-        for (i = 0; i < f->pool_used && i < f->pool_count; ++i) (void)d->dt.vkResetDescriptorPool(d->device, f->pools[i], 0);
+        /* Up to and with the pool that was in use last: `pool_used` is its index, and only goes on when it is full. */
+        for (i = 0; i <= f->pool_used && i < f->pool_count; ++i) (void)d->dt.vkResetDescriptorPool(d->device, f->pools[i], 0);
         for (i = 0; i < f->temp_view_count; ++i) d->dt.vkDestroyImageView(d->device, f->temp_views[i], NULL);
         f->temp_view_count = 0;
     }
@@ -3010,11 +3017,32 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = pre_transform;
     if (s->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED) {
-        if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) == 0u) {
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "Vulkan: surface does not support VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR");
+#if defined(LNV_PLATFORM_LINUX)
+        if (s->surface_kind == LNV_NATIVE_SURFACE_XLIB || s->surface_kind == LNV_NATIVE_SURFACE_XCB) {
+            /* X11 Present WSI (e.g. Mesa X11) reports OPAQUE | INHERIT and delegates alpha compositing
+             * to the 32-bit ARGB X11 visual + compositing manager (RFC-0030 §4.2). Require depth == 32
+             * so opaque 24-bit windows reliably fail with LNV_ERR_UNSUPPORTED. */
+            if (!s->x11_has_depth32) {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Vulkan: X11 window does not have a 32-bit ARGB visual");
+            }
+            if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0u) {
+                ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+            } else if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0u) {
+                ci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+            } else {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Vulkan: X11 surface does not support PRE_MULTIPLIED or INHERIT compositeAlpha");
+            }
+        } else
+#endif
+        {
+            if ((sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) == 0u) {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Vulkan: surface does not support VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR");
+            }
+            ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
         }
-        ci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
     } else {
         ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                           : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
@@ -3232,6 +3260,19 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     s->stashed = UINT32_MAX;
     lnv_gpu_unseen_reset_(&s->unseen, 0u);
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
+#if defined(LNV_PLATFORM_LINUX)
+    s->surface_kind = desc->surface.kind;
+    if (s->alpha_mode == LNV_GPU_ALPHA_PREMULTIPLIED &&
+        (s->surface_kind == LNV_NATIVE_SURFACE_XLIB || s->surface_kind == LNV_NATIVE_SURFACE_XCB)) {
+        /* Window depth is immutable after XCreateWindow; verify once at creation under an X error trap. */
+        s->x11_has_depth32 = lnv_gpu_x11_window_visual_depth32_(desc->surface.display, desc->surface.window_id, NULL);
+        if (!s->x11_has_depth32) {
+            lnv_vk_swapchain_free_(d, s);
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Vulkan: X11 window does not have a 32-bit ARGB visual");
+        }
+    }
+#endif
     s->width = desc->width;
     s->height = desc->height;
     r = lnv_vk_create_surface_(d, &desc->surface, &s->surface);
@@ -3313,6 +3354,15 @@ static uint32_t lnv_vk_surface_color_spaces(void *self, const LnvNativeSurface *
     LnvGpuFormat format;
     VkColorSpaceKHR space;
     if (!d->surface_color_spaces) return bits;
+#if defined(LNV_PLATFORM_LINUX)
+    {
+        const LnvNativeSurfaceKind sk =
+            swapchain != 0 ? LNV_VK_PTR(LnvVkSwapchain_, swapchain)->surface_kind
+                           : (surface != NULL ? surface->kind : LNV_NATIVE_SURFACE_NONE);
+        /* RFC-0055 §10: X11 has no swapchain color management; report SRGB only. */
+        if (sk == LNV_NATIVE_SURFACE_XLIB || sk == LNV_NATIVE_SURFACE_XCB) return bits;
+    }
+#endif
     if (swapchain != 0) {
         vk_surface = LNV_VK_PTR(LnvVkSwapchain_, swapchain)->surface;   /* a window can have only one on some systems */
     } else {
@@ -3337,6 +3387,10 @@ static LnvResult lnv_vk_swapchain_set_color_space(void *self, LnvGpuNative n, Ln
     VkColorSpaceKHR space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     LnvResult r = LNV_OK;
     if ((color_space != LNV_GPU_COLOR_SPACE_SRGB && !d->surface_color_spaces) ||
+#if defined(LNV_PLATFORM_LINUX)
+        (color_space != LNV_GPU_COLOR_SPACE_SRGB &&
+         (s->surface_kind == LNV_NATIVE_SURFACE_XLIB || s->surface_kind == LNV_NATIVE_SURFACE_XCB)) ||
+#endif
         !lnv_vk_pick_surface_format_(d, s->surface, format, color_space, &chosen, &space)) {
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface does not have color space %u", (unsigned)color_space);
     }
@@ -4539,6 +4593,12 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
             c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
             c->hdr_output = true;
         }
+#if defined(LNV_PLATFORM_LINUX)
+        if (d->swapchain_ext) {
+            /* Device exists before any window; swapchain_create checks surface supportedCompositeAlpha / depth. */
+            c->features |= LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
+        }
+#endif
         if (d->depth_bias_clamp) c->features |= LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
         if (d->queue_supports_compute) c->features |= LNV_GPU_FEATURE_COMPUTE;
         if (d->draw_indirect_first_instance) c->features |= LNV_GPU_FEATURE_INDIRECT_DRAW;

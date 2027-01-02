@@ -198,7 +198,7 @@
 | T5-PERF-02 | CI 体积与性能自动报告（MSVC `/MAP` + Linux `nm --size-sort` 三配置分解、`check_regression.py` 只报告不拦截、`01-budget.md` 补静止 GPU=0% 与三配置口径） | T4S-PERF-01 | done (CI)（PR #384，手动合并；首批 Release 共享库基线：最小窗口 Win 2.05 / Linux 未 strip 3.86 MiB，典型 UI 5.30 / 8.54 MiB，全功能 7.48 / 11.44 MiB） |
 | T5-PERF-03 | SDL3 子系统裁剪（逐个核对未用到的 camera/haptic/sensor/SDL_gpu/SDL_render 等并关闭，给出前后数字对比；当前最小窗口 Win 2.05 MiB 中 SDL3 占约 1.2 MiB / 60%） | T5-PERF-02 | done (CI)（Neon，PR #403，2026-12-22） |
 | T5-PERF-04 | Linux 体积归因改用链接器 map（`-Wl,-Map` 按目标文件归因，消除全功能 3.8 MiB 未归类），并同步报告 strip 后体积 | T5-PERF-02 | done (CI)（Neon，PR #404，2026-12-22） |
-| T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | in progress（与 `main` 的差值对比 PR #404 已合入；macOS 体积统计、空闲与冷启动测量 not started） |
+| T5-PERF-05 | 体积报告与 `main` 基线做差值比较（跑稳后定阈值），补 macOS 体积统计与“空闲 CPU/GPU 为零”“冷启动” CI 测量 | T5-PERF-02 | implemented（Claude，2027-01-02，分支 `claude/win-arm64`；与 `main` 的差值对比 PR #404。macOS 的体积、冷热启动、空闲由 `macos.yml` 的 `numbers` 每周量，只报告；冷启动在虚拟机上误差大，没有在真的 Mac 上量过） |
 | T5-PERF-06 | Linux 启用 `-ffunction-sections -fdata-sections` 与 `--gc-sections` 函数级裁剪，并评估 macOS `-dead_strip` 与 Android（Claude 实测最小窗口 strip 后：`#403` `3,464,800 B` → `3,214,240 B`；`#403` + `SDL_DYNAMIC_API=0` `2,991,440 B` → `2,537,344 B`） | T5-PERF-03, T5-PERF-04 | done (CI)（Neon，PR #408、#420，2026-12-23；最小示例 4.6 MB → 3.9 MB） |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
 | T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
@@ -215,7 +215,7 @@
 一个大段一个分支、一个 PR（`docs/decisions/2026-12-29-big-local-steps.md`）。
 
 1. **看得见的东西**：玻璃、窗口材质、色彩和 HDR、SVG、3D 视图、动画状态机。已合入（PR #539）。
-2. **各个平台**：iOS（`T7-IOS-01`）和苹果平台的读屏已合入（PR #541）；Android（`T7-AND-01`，连同 TalkBack 和内部渲染图 `T6-REF-02`）已合入（PR #546）；正在做 macOS，然后 Linux、Windows ARM64（`T7-WIN-01`）；和别的程序之间的拖放（`T5-REF-01` 第 6–8 项里余下的）、Linux 的透明窗口和窗口材质（`T6-FX-09`）、Android 和 Wayland 的宽颜色窗口（`T6-REF-01` 第 6 批余下的）随平台做。
+2. **各个平台**：iOS（`T7-IOS-01`）和苹果平台的读屏已合入（PR #541）；Android（`T7-AND-01`，连同 TalkBack 和内部渲染图 `T6-REF-02`）已合入（PR #546）；macOS（`T7-MAC-01`，PR #550）和 Windows ARM64（`T7-WIN-01`）做完、等合入，然后 Linux；和别的程序之间的拖放（`T5-REF-01` 第 6–8 项里余下的）、Linux 的透明窗口和窗口材质（`T6-FX-09`）、Android 和 Wayland 的宽颜色窗口（`T6-REF-01` 第 6 批余下的）随平台做。
 3. **修登记过的问题，然后发布**（Phase R）。
 
 ## 之前的任务队列（2026-12-14 扩大 1.0 范围与 `17-gaps.md` 归口后顺序，Neon）
@@ -329,8 +329,8 @@
 | T7-IOS-01 | iOS 完整平台适配（`UIKit`、Metal、IME/软键盘/方向/触觉、音频/媒体、**`PrivacyInfo.xcprivacy`** 与 **`XCFramework`/SPM** CI；负责人有 iPhone 15 Pro Max / iPad Pro 2024 无 Mac，CI 须产出可安装演示与结果导出测试程序） | T7-RFC-01, T6-GPU-01 | implemented (untested on iPhone 真机)（Claude，PR #541，2026-12-31；不用人的部分在模拟器和 iPad Pro M4 上自检过；负责人在 iPad 上用手试过两次，第一次找出的 8 处已改（KI-2281 到 KI-2285 和几处小的），第二次说“都正常”；`docs/handoff/2026-12-30-ios.md`) |
 | T7-MAC-01 | macOS 上缺的：不抢焦点的窗口、系统菜单栏、全局热键、从访达打开文件、全屏，给有 Mac 的人用的检查程序（`examples/device-test`）；拖放和剪贴板在 `T5-REF-01`，透明窗口和材质在 `T6-FX-09` | T5-PLAT-01 | implemented (untested on 真的 Mac)（Claude，2027-01-01，`claude/macos`；都在 GitHub 的 macOS 26 虚拟机上自动跑过；检查程序等负责人的朋友在 Mac mini 上跑一次；`docs/handoff/2027-01-01-macos.md`) |
 | T7-A11Y-01 | 非 Windows 平台无障碍桥接：macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`（Linux `AT-SPI2` 延后 1.1，`17-gaps.md` #11） | T7-RFC-01, T7-AND-01, T7-IOS-01 | in progress (Claude，2026-12-30 起；RFC-0059 的 A、B、C 步：iOS、macOS，PR #541，`docs/handoff/2026-12-30-ios.md` §7；D 步 Android 和四个系统的表头，`docs/handoff/2026-12-31-android.md` §10；自动查过，未经真人听，单子在 `docs/validation/04-screen-readers.md`) |
-| T7-WIN-01 | Windows ARM64 适配、NEON 实测、CI 接入与 SDK 打包 | T6-GPU-02 | not started |
-| T7-COMPAT-01 | 低端设备兼容性探针、`tests/soak/` 长稳测试（`17-gaps.md` #25）、设备矩阵验证与匿名化报告归档 | T7-GPU-01, T7-AND-01, T7-IOS-01, T7-WIN-01, T6-VAL-01 | not started |
+| T7-WIN-01 | Windows ARM64 适配、NEON 实测、CI 接入与 SDK 打包 | T6-GPU-02 | implemented (untested on a real ARM64 computer)（Claude，2027-01-02，分支 `claude/win-arm64`；GitHub 的 Windows 11 ARM64 虚拟机；Vulkan 只编过。`docs/handoff/2027-01-02-win-arm64.md`） |
+| T7-COMPAT-01 | 低端设备兼容性探针、`tests/soak/` 长稳测试（`17-gaps.md` #25）、设备矩阵验证与匿名化报告归档 | T7-GPU-01, T7-AND-01, T7-IOS-01, T7-WIN-01, T6-VAL-01 | in progress（Claude，2027-01-02：`tests/soak/` 和低端的表 implemented，长稳在 GitHub 的 Windows ARM64、Mac、Linux 虚拟机上各跑过 4 分钟，没有更长的；设备矩阵和匿名报告 not started） |
 
 ## Phase R（1.0 发布：全范围冻结、安全审计、应用打包与上架、实机验收与 `v1.0.0`）
 
@@ -398,5 +398,5 @@
 | T5-REF-10 | （2/8）`Ext::Document` 分页排版（表格、浮动图文绕排、脚注；数学公式 1.x） | T5-PAR-05 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
 | T5-REF-11 | （DR 补充）限定根目录的写入与安全解压（路径中间各段也不能经链接逃出）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查；单个路径的防替换归 `RFC-0039` | T5-PAR-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
 | T5-REF-12 | 文字在开头、中间省略（路径、文件名），两端对齐，`Text` 可以选中复制（`RFC-0045` §2、§3、§5）；自然数字排序已并入 `T5-PAR-01`（`RFC-0039` §5.3）；Unicode 规范化（NFC/NFD）不进 1.0，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md` | — | done (CI)（1.0 · `Text`/`UI` · Neon 写、Claude 审，2026-12-28，`RFC-0045` §2–§5 全部落地并关闭 `KI-392`/`KI-393`，见 `docs/handoff/2026-12-28-T5-REF-12-text-motion-binding.md`） |
-| T5-REF-13 | （DR 补充）核查项：Wayland `wp_fractional_scale_v1`（SDL3）、`Text` 彩色 emoji COLRv1、GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 验证、自定义标题栏 `HTMAXBUTTON`/`DWMWA_USE_IMMERSIVE_DARK_MODE` | — | not started（1.0 · 核查与能力位补齐） |
+| T5-REF-13 | （DR 补充）核查项：Wayland `wp_fractional_scale_v1`（SDL3）、`Text` 彩色 emoji COLRv1、GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 验证、自定义标题栏 `HTMAXBUTTON`/`DWMWA_USE_IMMERSIVE_DARK_MODE` | — | implemented（untested on Adreno 650；2027-01-02 逐项核查：SDL3 3.4.22 已接 `wp_fractional_scale_v1` + `wp_viewporter`，修正 `lnv_sdl_coords_per_dip_` 在 Wayland 奇数宽度分数缩放下的坐标漂移并补 `conformance.platform.wayland_transfer.fractional_scale`；COLRv1 已实现于 `src/text/color_glyph.c` 与 `text_engine.c:597`；GLES3 已探测 `GL_EXT_clip_control`/`GL_ARB_clip_control` 并暴露 `LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE` 供 `Render3D` 反向 Z 使用；`HTMAXBUTTON` 位于 `src/platform/backend_sdl3.c:1449/1458/1502`，`DWMWA_USE_IMMERSIVE_DARK_MODE` 位于 SDL3 `WIN_UpdateDarkModeForHWND` 与 `src/platform/window_material_win32.c:18,79`） |
 | T5-REF-14 | （DR 补充）Apple 音频工作线程接入 Audio Workgroup（`os_workgroup_join`，防能效核爆音）与 Media 音画同步预算（ITU-R BT.1359） | — | not started（不进 1.0，有软件要用时再做，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`） |

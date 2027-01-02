@@ -293,7 +293,7 @@ typedef struct LnvGlGlxSc_ {
 } LnvGlGlxSc_;
 
 static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
-                                      uint32_t width, uint32_t height, bool srgb, void **out_sc)
+                                      uint32_t width, uint32_t height, bool srgb, bool premul, void **out_sc)
 {
     LnvGlGlxCtx_ *c = (LnvGlGlxCtx_ *)base;
     LnvGlGlxSc_ *sc;
@@ -312,6 +312,10 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                 "GLES3 GLX swapchain: FBConfig/driver lacks GLX_ARB_framebuffer_sRGB");
     }
+    if (premul && !c->base.has_transparent_swapchain) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3 GLX swapchain: driver has no 32-bit ARGB FBConfig");
+    }
     xwin = (LnvXID)surface->window_id;
 
     /* Create a proper GLXWindow (GLX 1.3+) so Mesa llvmpipe preserves FBO 0 contents across pbuffer
@@ -325,19 +329,30 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         unsigned int gw = 0u, gh = 0u, bw = 0u, depth = 0u;
         if (c->XGetGeometry(c->dpy, xwin, &root, &rx, &ry, &gw, &gh, &bw, &depth) == 0 || g_glx_xerr_seen_ != 0) {
             xerr = 1;
+        } else if (premul && depth != 32u) {
+            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 GLX swapchain: transparent swapchain requires 32-bit ARGB window (got depth %u)",
+                                    depth);
         }
     }
     if (xerr == 0 && c->glXCreateWindow != NULL && c->fbc != NULL) {
         LnvGLXFBConfig win_fbc = c->fbc;
         /* Match the target window's actual X11 visual (e.g. SDL3 X11 may pick DirectColor 0x22
-         * while DefaultVisual is TrueColor 0x21; KI-1000). */
+         * while DefaultVisual is TrueColor 0x21; KI-1000; or a 32-bit ARGB visual for RFC-0030). */
         if (c->XGetWindowAttributes != NULL && c->XVisualIDFromVisual != NULL &&
             c->glXChooseFBConfig != NULL && c->glXGetVisualFromFBConfig != NULL && c->XFree != NULL) {
             LnvXWindowAttrs_ wa;
             memset(&wa, 0, sizeof(wa));
             if (c->XGetWindowAttributes(c->dpy, xwin, &wa) != 0 && wa.visual != NULL) {
                 unsigned long win_vid = c->XVisualIDFromVisual(wa.visual);
-                if (win_vid != 0ul && win_vid != c->fbc_vid) {
+                if (premul && wa.depth != 32) {
+                    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
+                    return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                            "GLES3 GLX swapchain: transparent swapchain requires 32-bit ARGB window (got depth %d)",
+                                            wa.depth);
+                }
+                if (win_vid != 0ul && (premul || win_vid != c->fbc_vid)) {
                     static const int k_fb_match_srgb[] = {
                         LNV_GLX_RENDER_TYPE, LNV_GLX_RGBA_BIT,
                         LNV_GLX_DRAWABLE_TYPE, LNV_GLX_WINDOW_BIT,
@@ -353,7 +368,23 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                         LNV_GLX_RED_SIZE, 8, LNV_GLX_GREEN_SIZE, 8, LNV_GLX_BLUE_SIZE, 8,
                         0
                     };
-                    const int *match_attrs = srgb ? k_fb_match_srgb : k_fb_match;
+                    static const int k_fb_match_srgb_alpha[] = {
+                        LNV_GLX_RENDER_TYPE, LNV_GLX_RGBA_BIT,
+                        LNV_GLX_DRAWABLE_TYPE, LNV_GLX_WINDOW_BIT,
+                        LNV_GLX_DOUBLEBUFFER, 1,
+                        LNV_GLX_RED_SIZE, 8, LNV_GLX_GREEN_SIZE, 8, LNV_GLX_BLUE_SIZE, 8, LNV_GLX_ALPHA_SIZE, 8,
+                        LNV_GLX_FRAMEBUFFER_SRGB_CAPABLE_ARB, 1,
+                        0
+                    };
+                    static const int k_fb_match_alpha[] = {
+                        LNV_GLX_RENDER_TYPE, LNV_GLX_RGBA_BIT,
+                        LNV_GLX_DRAWABLE_TYPE, LNV_GLX_WINDOW_BIT,
+                        LNV_GLX_DOUBLEBUFFER, 1,
+                        LNV_GLX_RED_SIZE, 8, LNV_GLX_GREEN_SIZE, 8, LNV_GLX_BLUE_SIZE, 8, LNV_GLX_ALPHA_SIZE, 8,
+                        0
+                    };
+                    const int *match_attrs = premul ? (srgb ? k_fb_match_srgb_alpha : k_fb_match_alpha)
+                                                    : (srgb ? k_fb_match_srgb : k_fb_match);
                     bool found_match = false;
                     int nf = 0, fi;
                     LnvGLXFBConfig *fl = c->glXChooseFBConfig(c->dpy, c->screen, match_attrs, &nf);
@@ -361,7 +392,7 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                         for (fi = 0; fi < nf; ++fi) {
                             LnvXVisualInfo_ *vi = c->glXGetVisualFromFBConfig(c->dpy, fl[fi]);
                             if (vi != NULL) {
-                                bool m = (vi->visualid == win_vid);
+                                bool m = (vi->visualid == win_vid) && (!premul || vi->depth == 32);
                                 c->XFree(vi);
                                 if (m) {
                                     win_fbc = fl[fi];
@@ -372,14 +403,22 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                         }
                         c->XFree(fl);
                     }
-                    if (srgb && !found_match) {
+                    if ((srgb || premul) && !found_match) {
                         gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
                         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
-                                                "GLES3 GLX swapchain: X11 visual 0x%lx has no sRGB-capable FBConfig",
-                                                win_vid);
+                                                "GLES3 GLX swapchain: X11 visual 0x%lx lacks matching %sFBConfig",
+                                                win_vid, premul ? "32-bit alpha-8 " : "sRGB ");
                     }
                 }
+            } else if (premul) {
+                gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
+                return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                        "GLES3 GLX swapchain: failed to inspect X11 window visual for alpha swapchain");
             }
+        } else if (premul) {
+            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler, NULL);
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 GLX swapchain: X11 visual query symbols unavailable");
         }
         glx_win = c->glXCreateWindow(c->dpy, win_fbc, xwin, NULL);
         c->XSync(c->dpy, 0);
@@ -807,6 +846,32 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
             if (fbc != NULL) p_xfree(fbc);
             gles3_glx_destroy_(&c->base);
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 GLX: no Pbuffer FBConfig");
+        }
+        /* Probe whether any RGBA8888 WINDOW FBConfig exposes a 32-bit ARGB visual (RFC-0030 §4.2). */
+        if (c->base.has_window_surface && p_get_vi != NULL) {
+            static const int k_fb_argb32[] = {
+                LNV_GLX_RENDER_TYPE, LNV_GLX_RGBA_BIT,
+                LNV_GLX_DRAWABLE_TYPE, LNV_GLX_WINDOW_BIT,
+                LNV_GLX_DOUBLEBUFFER, 1,
+                LNV_GLX_RED_SIZE, 8, LNV_GLX_GREEN_SIZE, 8, LNV_GLX_BLUE_SIZE, 8, LNV_GLX_ALPHA_SIZE, 8,
+                0
+            };
+            int na = 0, ai;
+            LnvGLXFBConfig *af = p_choose_fb(c->dpy, screen, k_fb_argb32, &na);
+            if (af != NULL) {
+                for (ai = 0; ai < na; ++ai) {
+                    LnvXVisualInfo_ *vi = p_get_vi(c->dpy, af[ai]);
+                    if (vi != NULL) {
+                        bool is32 = (vi->depth == 32);
+                        p_xfree(vi);
+                        if (is32) {
+                            c->base.has_transparent_swapchain = true;
+                            break;
+                        }
+                    }
+                }
+                p_xfree(af);
+            }
         }
     }
 

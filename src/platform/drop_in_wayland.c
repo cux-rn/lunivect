@@ -516,6 +516,7 @@ static void lnv_wli_on_drop_(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, i
         LnvDropReply dreply;
         bool fin_ok;
         if (early_fd >= 0) (void)close(early_fd);
+        lnv_wl_core_note_own_drop_(d->st);
         din.type = d->dnd_types.names[d->accepted_type];
         din.result = LNV_OK;
         dreply = lnv_wli_tell_(p, &din);
@@ -526,6 +527,7 @@ static void lnv_wli_on_drop_(void *user, lnv_wl_fixed_t_ x, lnv_wl_fixed_t_ y, i
         lnv_wli_reset_(d, true);
         return;
     }
+    if (d->is_own_drag) lnv_wl_core_note_own_drop_(d->st);
 
     /* External drop: reuse the pipe already started in wl_data_device.drop when the MIME matches. */
     {

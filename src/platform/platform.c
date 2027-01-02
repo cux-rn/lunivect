@@ -238,6 +238,8 @@ bool lnv_platform_in_callback_(const LnvPlatform *p)
 
 bool lnv_platform_in_drag_(const LnvPlatform *p) { return p->in_drag_modal; }
 
+uint64_t lnv_platform_active_drag_id_(const LnvPlatform *p) { return p != NULL ? p->active_drag_id : 0ull; }
+
 LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn)
 {
     LnvResult r = lnv_platform_enter_(p, fn);

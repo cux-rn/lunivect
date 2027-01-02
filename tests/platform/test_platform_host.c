@@ -7843,6 +7843,56 @@ static void dbus_mock_srv_fn_(void *arg)
             lnv_atomic_store_u32(&s->replied_hello, 1u, LNV_ORDER_RELEASE);
         }
     }
+    if (s->mode == 3) {
+        /* Mode 3: read next method call, send a 20 KiB string METHOD_RETURN, then close immediately
+         * so the client observes POLLHUP while >16 KiB remains buffered in the socket. */
+        uint8_t hdr[16];
+        if (dbus_mock_read_exact_(cfd, s, hdr, sizeof(hdr))) {
+            uint32_t body_len = 0u, req_serial = 2u, flen = 0u, pad_flen;
+            size_t skip;
+            enum { LARGE_STR_LEN = 20480u };
+            size_t total = 32u + 4u + (size_t)LARGE_STR_LEN + 1u;
+            uint8_t *buf;
+            memcpy(&body_len, hdr + 4, 4u);
+            memcpy(&req_serial, hdr + 8, 4u);
+            memcpy(&flen, hdr + 12, 4u);
+            pad_flen = (flen + 7u) & ~7u;
+            skip = (size_t)pad_flen + (size_t)body_len;
+            while (skip > 0u) {
+                uint8_t drain[256];
+                size_t chunk = skip < sizeof(drain) ? skip : sizeof(drain);
+                if (!dbus_mock_read_exact_(cfd, s, drain, chunk)) break;
+                skip -= chunk;
+            }
+            buf = (uint8_t *)malloc(total);
+            if (buf != NULL) {
+                uint32_t bl = 4u + (uint32_t)LARGE_STR_LEN + 1u;
+                uint32_t ser = 2u, alen = 15u, slen = (uint32_t)LARGE_STR_LEN;
+                memset(buf, 0, 32u);
+                buf[0] = (uint8_t)'l';
+                buf[1] = 2u; /* METHOD_RETURN */
+                buf[2] = 1u; /* NO_REPLY_EXPECTED */
+                buf[3] = 1u; /* protocol v1 */
+                memcpy(buf + 4, &bl, 4u);
+                memcpy(buf + 8, &ser, 4u);
+                memcpy(buf + 12, &alen, 4u);
+                buf[16] = 5u; buf[17] = 1u; buf[18] = (uint8_t)'u'; buf[19] = 0u;
+                memcpy(buf + 20, &req_serial, 4u);
+                buf[24] = 8u; buf[25] = 1u; buf[26] = (uint8_t)'g'; buf[27] = 0u;
+                buf[28] = 1u; buf[29] = (uint8_t)'s'; buf[30] = 0u;
+                buf[31] = 0u;
+                memcpy(buf + 32, &slen, 4u);
+                memset(buf + 36, 'A', (size_t)LARGE_STR_LEN);
+                buf[36] = 'Z';
+                buf[36 + LARGE_STR_LEN - 1u] = 'Z';
+                buf[36 + LARGE_STR_LEN] = '\0';
+                dbus_mock_write_all_(cfd, buf, total);
+                free(buf);
+            }
+        }
+        close(cfd);
+        return;
+    }
     while (lnv_atomic_load_u32(&s->stop, LNV_ORDER_ACQUIRE) == 0u) {
         lnv_sleep_ns(10 * LNV_NS_PER_MS);
     }
@@ -8106,6 +8156,65 @@ static void test_host_linux_dbus_handshake_and_queue_cap(void)
         if (saved_xdg != NULL) { setenv("XDG_RUNTIME_DIR", saved_xdg, 1); free(saved_xdg); }
         else unsetenv("XDG_RUNTIME_DIR");
     }
+}
+
+/* Regression for dbus_client_linux.c peer_hup: a 20 KiB reply followed by immediate peer close
+ * must be drained completely across multiple libdbus read passes instead of failing after 1 pass. */
+static void test_host_linux_dbus_large_reply_hup(void)
+{
+    static uint32_t seq = 0u;
+    const LnvDBusApi_ *api = lnv_dbus_client_api_();
+    char dir[128], sock[160], addr[200];
+    DBusMockSrv_ srv;
+    LnvThread *sth = NULL;
+    LnvDBusConnection_ *conn;
+    LnvDBusMessage_ *req, *rep;
+    bool broken = false, aborted = false;
+
+    if (api == NULL) return; /* libdbus-1.so.3 unavailable */
+    snprintf(dir, sizeof(dir), "/tmp/lnv-dbus-hup20k-%d-%u", (int)getpid(), ++seq);
+    (void)mkdir(dir, 0700);
+    snprintf(sock, sizeof(sock), "%s/bus", dir);
+    snprintf(addr, sizeof(addr), "unix:path=%s", sock);
+
+    memset(&srv, 0, sizeof(srv));
+    srv.mode = 3;
+    srv.listen_fd = dbus_mock_make_listener_(sock);
+    LNV_REQUIRE(srv.listen_fd >= 0);
+    LNV_REQUIRE(lnv_thread_create(NULL, dbus_mock_srv_fn_, &srv, "dbus-hup20k", &sth) == LNV_OK);
+
+    conn = lnv_dbus_client_connect_(api, addr, lnv_time_now_ns() + 2000 * LNV_NS_PER_MS, NULL, &broken);
+    LNV_REQUIRE(conn != NULL && !broken);
+
+    req = api->msg_new_method_call("org.example.Test", "/org/example/Test", "org.example.Test", "GetLarge");
+    LNV_REQUIRE(req != NULL);
+    rep = lnv_dbus_client_call_(api, conn, req, lnv_time_now_ns() + 2000 * LNV_NS_PER_MS, NULL, &broken, &aborted);
+    api->msg_unref(req);
+
+    LNV_REQUIRE(rep != NULL);
+    LNV_CHECK(!broken && !aborted);
+    LNV_CHECK_EQ_INT(api->msg_get_type(rep), LNV_DBUS_MESSAGE_TYPE_METHOD_RETURN_);
+    {
+        LnvDBusMessageIter_ it;
+        const char *str = NULL;
+        LNV_REQUIRE(api->msg_iter_init(rep, &it));
+        LNV_REQUIRE(api->msg_iter_get_arg_type(&it) == LNV_DBUS_TYPE_STRING_);
+        api->msg_iter_get_basic(&it, &str);
+        LNV_REQUIRE(str != NULL);
+        LNV_CHECK_EQ_U64(strlen(str), 20480u);
+        LNV_CHECK_EQ_INT(str[0], 'Z');
+        LNV_CHECK_EQ_INT(str[10240], 'A');
+        LNV_CHECK_EQ_INT(str[20479], 'Z');
+    }
+    api->msg_unref(rep);
+    api->conn_close(conn);
+    api->conn_unref(conn);
+
+    lnv_atomic_store_u32(&srv.stop, 1u, LNV_ORDER_RELEASE);
+    lnv_thread_join(sth);
+    close(srv.listen_fd);
+    (void)unlink(sock);
+    (void)rmdir(dir);
 }
 #endif
 
@@ -8444,7 +8553,7 @@ static void test_host_media_controls(void)
 
     /* Forward-compat truncated desc->size check. */
     {
-        struct { uint32_t size; } tiny = { 2u };
+        union { uint32_t size; uint64_t aligned; } tiny = { 2u };
         LnvMediaControls *tmp = NULL;
         LNV_CHECK_EQ_INT(lnv_media_controls_create(p, w, (const LnvMediaControlsDesc *)&tiny, &tmp),
                          LNV_ERR_INVALID_ARGUMENT);
@@ -8518,7 +8627,7 @@ static void test_host_media_controls(void)
 
     /* Forward-compatible truncated metadata struct (size = 4 B -> treated as empty clear). */
     {
-        uint32_t small_sz = 4u;
+        union { uint32_t size; uint64_t aligned; } small_sz = { 4u };
         LNV_CHECK_OK(lnv_media_controls_set_metadata(mc, (const LnvMediaMetadata *)&small_sz));
         LNV_CHECK(fc.last_meta_cleared);
     }
@@ -9577,6 +9686,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.linux_dbus_disconnect_and_name", test_host_linux_dbus_disconnect_and_name},
     {"platform.host.linux_dbus_flood_during_a_call", test_host_linux_dbus_flood_during_a_call},
     {"platform.host.linux_dbus_handshake_and_queue_cap", test_host_linux_dbus_handshake_and_queue_cap},
+    {"platform.host.linux_dbus_large_reply_hup", test_host_linux_dbus_large_reply_hup},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);

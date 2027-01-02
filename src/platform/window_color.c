@@ -9,8 +9,11 @@
 
 #include "window_color_android.h"
 #include "window_color_apple.h"
+#include "window_color_wayland.h"
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
 #  include "window_color_win32.h"
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+#  include "wayland_internal.h"
 #endif
 
 #include <string.h>
@@ -62,6 +65,13 @@ static LnvWindowDisplayColor lnv_color_ask_(LnvPlatform *p, LnvPlatformWindow *w
             lnv_android_display_color_(&screen, &c);
         }
     }
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    else {
+        LNV_UNUSED(all);
+        if (w->surface.kind == LNV_NATIVE_SURFACE_WAYLAND) {
+            lnv_wayland_display_color_(lnv_sdl_wayland_drag_state_(p), lnv_sdl_window_handle_(w), &c);
+        }
+    }
 #else
     LNV_UNUSED(all);
 #endif
@@ -97,6 +107,63 @@ void lnv_apple_display_color_(const LnvAppleScreen_ *screen, LnvWindowDisplayCol
     else if (screen->wide) out->kind = LNV_DISPLAY_COLOR_WIDE;
     out->headroom = screen->headroom;
     out->max_headroom = screen->max_headroom > screen->headroom ? screen->max_headroom : screen->headroom;
+}
+
+static bool lnv_wl_col_has_cm_real_(const void *wl_state)
+{
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    return lnv_wl_has_color_manager_(wl_state);
+#else
+    LNV_UNUSED(wl_state);
+    return false;
+#endif
+}
+
+static bool lnv_wl_col_hdr_props_real_(void *sdl_window, float *out_sdr_white_level,
+                                       float *out_hdr_headroom, bool *out_hdr_enabled)
+{
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    return lnv_sdl_window_hdr_props_(sdl_window, out_sdr_white_level, out_hdr_headroom, out_hdr_enabled);
+#else
+    LNV_UNUSED(sdl_window);
+    LNV_UNUSED(out_sdr_white_level);
+    LNV_UNUSED(out_hdr_headroom);
+    LNV_UNUSED(out_hdr_enabled);
+    return false;
+#endif
+}
+
+static const LnvWaylandColorSystem_ lnv_wl_color_real_ = {
+    lnv_wl_col_has_cm_real_,
+    lnv_wl_col_hdr_props_real_,
+};
+static const LnvWaylandColorSystem_ *lnv_wl_color_system_ = &lnv_wl_color_real_;
+
+void lnv_wayland_color_use_for_test_(const LnvWaylandColorSystem_ *system)
+{
+    lnv_wl_color_system_ = system != NULL ? system : &lnv_wl_color_real_;
+}
+
+void lnv_wayland_display_color_(const void *wl_state, void *sdl_window, LnvWindowDisplayColor *out)
+{
+    const LnvWaylandColorSystem_ *sys = lnv_wl_color_system_;
+    float sdr_white = 1.0f;
+    float headroom = 1.0f;
+    bool hdr_enabled = false;
+    *out = lnv_window_display_color_init();
+    out->kind = LNV_DISPLAY_COLOR_UNKNOWN;
+    if (sys == NULL || sys->has_color_manager == NULL || !sys->has_color_manager(wl_state)) return;
+    if (sys->hdr_props == NULL || !sys->hdr_props(sdl_window, &sdr_white, &headroom, &hdr_enabled)) return;
+    if (!hdr_enabled && !(headroom > 1.0f)) {
+        out->kind = LNV_DISPLAY_COLOR_SRGB;
+        return;
+    }
+    out->kind = LNV_DISPLAY_COLOR_HDR;
+    /* SDL3 exposes SDR_white_level = reference_lum / 80.0f and HDR_headroom = max_lum / reference_lum. */
+    out->white = lnv_color_positive_(sdr_white) ? sdr_white : 1.0f;
+    out->white_nits = out->white * 80.0f;
+    out->headroom = (headroom >= 1.0f) ? (headroom <= 1.0e4f ? headroom : 1.0e4f) : 1.0f;
+    out->max_headroom = out->headroom;
 }
 
 static bool lnv_color_step_(float a, float b) { return a > b * LNV_COLOR_STEP_ || b > a * LNV_COLOR_STEP_; }

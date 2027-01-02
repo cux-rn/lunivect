@@ -144,6 +144,17 @@ class KnownIssuesTest(unittest.TestCase):
             errs = ki.check_known_issues(ki_dir)
             self.assertTrue(any("missing blank line and description body" in e for e in errs), errs)
 
+    def test_a_status_that_says_neither_open_nor_closed_is_an_error(self):
+        good = ("open", "fixed（T1）", "**已解决**（2026-12-01）", "mitigated / x", "`closed`", "implemented (untested on Linux)", "partial（x）")
+        bad = ("已修（T7-WIN-01）", "done", "fix", "部分核实（2026-12-03）", "opened by mistake")
+        with tempfile.TemporaryDirectory() as td:
+            ki_dir = pathlib.Path(td) / "docs" / "known-issues"
+            ki_dir.mkdir(parents=True)
+            for i, status in enumerate(good + bad, start=1):
+                _write(ki_dir / f"KI-{i:03d}.md", f"# KI-{i:03d}\n- 影响：ui\n- 状态：{status}\n- 登记：2026-12-15\n\nText\n")
+            errors = ki.check_known_issues(ki_dir)
+            self.assertEqual([e.split(".md")[0][-6:] for e in errors], [f"KI-{i:03d}" for i in range(len(good) + 1, len(good + bad) + 1)], errors)
+
     def test_snapshot_table_coverage_allows_lag_but_rejects_dangling_ids(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

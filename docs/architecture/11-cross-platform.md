@@ -82,3 +82,25 @@ Linux 媒体后端无"系统统一媒体框架"，是跨平台策略中最不确
 | Phase 1–3 | Win32 原生后端（仅当 PoC-3 需要，见 ADR-0004） | — | — | — | — |
 | Phase 3–4 | — | — | Tier 1 候选 | Tier 2 | — |
 | Phase 7 | ARM64 Tier 1 | arm64 Tier 2 | x64 Tier 3 | 输入法/生命周期完整 | Tier 2 |
+
+## 8. Windows ARM64（`T7-WIN-01`，2027-01-02）
+
+**只在 GitHub 的 Windows 11 ARM64 虚拟机（`windows-11-arm`，Cobalt 100，4 个核）上跑过，没有在真机上试过。** 负责人没有这种电脑。
+
+源码和 x64 是同一份，没有单独的分支。编译器两种：MSVC、clang-cl，警告当错误。图形只有软件渲染（WARP）：D3D11、D3D12 的用例在上面跑；
+Vulkan 编进去了，那台机器没有驱动，**没有跑过**。测试用的参考图和 x64 是同一套。
+
+和 x64 不同、所以专门查过的：
+
+| 查什么 | 查的结果 |
+|---|---|
+| 内存次序。x64 的写不换次序，ARM 会，x64 上看不出错 | 逐处读了 `src/` 里用原子变量传数据的地方：音频的队列、时钟、播放状态、混音参数的回收，任务、日志、诊断、界面和窗口的跨线程唤醒。错了一处：音频的历史环（KI-2304），已修。`order.`（`tests/unit/test_order.c`）和 `audio.concurrency.` 在 ARM 上连跑 300 遍都对；故意去掉屏障会被抓到 |
+| 浮点数转整数，值放不下时：x64 得到 `0x80000000`，ARM 得到最接近的 | 3898 项用例在 ARM 的 Mac 上带着 `-fsanitize=float-cast-overflow` 跑过，一处也没有。以后由 `linux-clang-asan` 预设一直查 |
+| `char` 有没有符号 | Windows ARM64 上和 x64 一样有符号；安卓上没有符号，一直在跑 |
+| 读没有对齐的地址 | 解析文件的地方都用 `memcpy` 或逐字节读；同一次检查带着 `alignment`，`src/` 里一处也没有 |
+| 自旋等待 | 都有 `lnv_cpu_relax`（ARM 上是 `yield`）或让出线程 |
+| D3D 映射的内存 | 上传的内容写完以后才交给 `ExecuteCommandLists`，回读在栅栏完成以后才映射，由接口保证看得见 |
+
+向量指令给了多少：[`performance/03-vector-instructions.md`](../performance/03-vector-instructions.md)。体积：[`performance/01-budget.md`](../performance/01-budget.md) §7。
+
+本机没有 ARM64 的编译库也能查语法（几秒到几分钟，不链接）：`python tools/checks/arm64_syntax.py --build <x64 的构建目录> --changed`。

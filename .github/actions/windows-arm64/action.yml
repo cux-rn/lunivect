@@ -1,0 +1,55 @@
+# The compilers of Visual Studio for ARM64, on a machine that is one. SPDX-License-Identifier: MIT
+name: Windows ARM64 compilers
+description: Puts cl, or the clang-cl that comes with Visual Studio, and Ninja into the environment
+inputs:
+  clang:
+    description: "yes: LNV_CLANG_CL has the clang-cl for CMAKE_C_COMPILER and CMAKE_CXX_COMPILER"
+    default: 'no'
+  graphics:
+    description: "yes: install the debug layers of Direct3D in the background"
+    default: 'yes'
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        LNV_WITH_CLANG: ${{ inputs.clang }}
+      run: |
+        if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw "This is no ARM64 machine" }
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+        if (-not $vs) { throw "Visual Studio with the C++ tools for ARM64 not found" }
+        # The compiler that is itself a program for ARM64.
+        cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" arm64 >nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+        }
+        if ($env:LNV_WITH_CLANG -eq 'yes') {
+          # As in ci.yml: the STL wants a clang-cl that is as new as itself.
+          $cl = Join-Path $vs 'VC\Tools\Llvm\ARM64\bin\clang-cl.exe'
+          if (-not (Test-Path $cl)) { throw "Visual Studio's clang-cl not found at $cl" }
+          & $cl --version
+          "LNV_CLANG_CL=$($cl -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        }
+        # GitHub's image has the loader and no driver: the Vulkan tests print SKIP (tests/gpu/render_fx.h).
+        if (-not (Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue | Where-Object ValueCount)) {
+          "LNV_TEST_VK_OPTIONAL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        }
+    - shell: pwsh
+      run: '& "$env:GITHUB_ACTION_PATH/clear-desktop.ps1"'
+    # The debug layers of Direct3D, which the tests listen to. They take four minutes, so they are installed while the compiler works;
+    # the step that runs tests waits for them (wait-for-layers.ps1). A task of the system does it: a process that this step starts never ends.
+    - if: inputs.graphics == 'yes'
+      shell: pwsh
+      run: |
+        $line = "/c dism /online /add-capability /capabilityname:Tools.Graphics.DirectX~~~~0.0.1.0 /norestart > `"$env:RUNNER_TEMP\layers.log`" 2>&1"
+        Register-ScheduledTask -TaskName lnv-layers -User SYSTEM -RunLevel Highest -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument $line) `
+          -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -Priority 4) | Out-Null
+        Start-ScheduledTask lnv-layers
+    - shell: pwsh
+      run: |
+        (Get-Command cl).Source
+        cmd /c "cl 2>&1" | Select-Object -First 1
+        ninja --version
+        cmake --version | Select-Object -First 1
+        (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+        (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors

@@ -1354,6 +1354,37 @@ static void test_steady_state_no_allocations(void)
     lnv_tracking_allocator_destroy(&tracking);
 }
 
+/* KI-2306: a device that is lost again and again does not take more memory each time, whether it comes back as it was or as one of two. */
+static void test_recovery_keeps_memory(void)
+{
+    Fx f;
+    LnvTrackingAllocator tracking;
+    LnvAllocStats before, after;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    uint32_t i;
+    memset(&before, 0, sizeof(before));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tracking, NULL) == LNV_OK);
+    LNV_REQUIRE(fx_init_ex(&f, 2, false, 0, &tracking.iface));
+    for (i = 0u; i < 40u; ++i) {
+        if (i == 4u) lnv_tracking_allocator_stats(&tracking, &before);
+        f.tb.caps.max_texture_2d = i >= 20u && i % 2u != 0u ? 4096u : 8192u;
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+        LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+        LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+        LNV_CHECK_EQ_U64(caps.max_texture_2d, f.tb.caps.max_texture_2d);
+        if (i == 19u) {
+            lnv_tracking_allocator_stats(&tracking, &after);
+            LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+        }
+    }
+    lnv_tracking_allocator_stats(&tracking, &after);
+    LNV_CHECK_EQ_U64(after.live_count, before.live_count + 1u);      /* what the other one can do */
+    fx_destroy(&f);
+    lnv_tracking_allocator_stats(&tracking, &after);
+    LNV_CHECK_EQ_U64(after.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tracking);
+}
+
 /* RHI §11: 100k frames creating and destroying a temporary texture with 2 frames in flight keep
  * the number of live GPU textures bounded, and nothing is released while the GPU may use it. */
 static void test_temporary_textures_100k_frames(void)
@@ -4596,6 +4627,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.format_features_and_swapchain_format", test_rfc0022_format_features_and_swapchain_format},
     {"gpu.common.feature_gates_and_limits", test_rfc0022_feature_gates_and_limits},
     {"gpu.common.caps_recovery_concurrent", test_rfc0022_caps_recovery_concurrent},
+    {"gpu.common.recovery_keeps_memory", test_recovery_keeps_memory},
     {"gpu.common.rfc0022_part2_validation", test_rfc0022_part2_validation},
     {"gpu.common.rfc0022_part3_validation", test_rfc0022_part3_validation},
     {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},

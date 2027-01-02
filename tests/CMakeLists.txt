@@ -27,6 +27,7 @@ add_executable(lnv_unit_tests
     unit/test_containers.c
     unit/test_text.c
     unit/test_math_thread_time.c
+    unit/test_order.c
     unit/test_date.c
     unit/test_fs_context.c
     unit/test_rfc0021_deprecated.c
@@ -65,7 +66,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time date fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
+foreach(suite base alloc memory containers text math thread order time date fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -2309,6 +2310,24 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
             set_tests_properties(doc.skill.lnvl PROPERTIES TIMEOUT 60 LABELS "unit")
         endif()
     endif()
+endif()
+
+# ---- Soak test (T7-COMPAT-01): minutes to hours, started by weekly.yml or by hand; only its judgement is a default test ----
+if(TARGET Lunivect::App AND TARGET Lunivect::Audio AND TARGET Lunivect::Image AND NOT ANDROID AND NOT IOS)
+    add_executable(lnv_soak soak/soak_main.c soak/soak_judge.c soak/soak_process.c)
+    target_link_libraries(lnv_soak PRIVATE Lunivect::App Lunivect::Audio Lunivect::Image)
+    target_compile_definitions(lnv_soak PRIVATE
+        LNV_SOAK_PICTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data" LNV_SOAK_PICTURE="rgba16.png")
+    if(WIN32)
+        target_compile_definitions(lnv_soak PRIVATE _CRT_SECURE_NO_WARNINGS COBJMACROS)
+        target_include_directories(lnv_soak PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks/common")   # bench_vram_win.h
+        target_link_libraries(lnv_soak PRIVATE dxgi dxguid user32)
+    elseif(NOT APPLE)
+        target_link_libraries(lnv_soak PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_soak)
+    add_test(NAME soak.judge COMMAND lnv_soak --test-judge)
+    set_tests_properties(soak.judge PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Compile-only check (C17 + C++17) of every ```c snippet in docs/guides/*.md (T4S-DOC-01) --

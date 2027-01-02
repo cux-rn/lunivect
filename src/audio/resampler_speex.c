@@ -155,13 +155,39 @@ static void lnv_spx_free_hook_(void *ptr)
 #if defined(LNV_ARCH_X64) || defined(__SSE2__)
 #  define USE_SSE
 #  define USE_SSE2
-#elif defined(LNV_ARCH_ARM64) || defined(__ARM_NEON)
+#elif (defined(LNV_ARCH_ARM64) || defined(__ARM_NEON)) && !defined(LNV_COMPILER_MSVC)
 #  define USE_NEON
-#  if !defined(_MSC_VER)
-     /* Upstream resample_neon.h uses GNU `asm (...)` which is disabled under strict -std=c17. */
-#    define asm __asm__
-#    define LNV_SPX_UNDEF_ASM_ 1
-#  endif
+   /* Upstream resample_neon.h uses GNU `asm (...)` which is disabled under strict -std=c17, and in clang-cl. */
+#  define asm __asm__
+#  define LNV_SPX_UNDEF_ASM_ 1
+#elif defined(LNV_HAS_NEON)
+   /* MSVC has no assembly inside of C for ARM64: what resample_neon.h does for floats there, with the intrinsics. */
+#  include <arm_neon.h>
+#  define OVERRIDE_INNER_PRODUCT_SINGLE
+/* len is a multiple of 8 and not 0, as resample.c has its filters. */
+static inline float inner_product_single(const float *a, const float *b, unsigned int len)
+{
+    float32x4_t s0 = vdupq_n_f32(0.0f), s1 = s0;
+    for (unsigned int i = 0; i < len; i += 8) {
+        s0 = vfmaq_f32(s0, vld1q_f32(a + i), vld1q_f32(b + i));
+        s1 = vfmaq_f32(s1, vld1q_f32(a + i + 4), vld1q_f32(b + i + 4));
+    }
+    return vaddvq_f32(vaddq_f32(s0, s1));
+}
+#endif
+#if defined(LNV_HAS_NEON)
+   /* Most rates, 44.1 to 48 kHz, too, go through this one, for which upstream has only SSE. */
+#  include <arm_neon.h>
+#  define OVERRIDE_INTERPOLATE_PRODUCT_SINGLE
+static inline float interpolate_product_single(const float *a, const float *b, unsigned int len, unsigned int oversample, const float *frac)
+{
+    float32x4_t s0 = vdupq_n_f32(0.0f), s1 = s0;
+    for (unsigned int i = 0; i < len; i += 2) {
+        s0 = vfmaq_n_f32(s0, vld1q_f32(b + (size_t)i * oversample), a[i]);
+        s1 = vfmaq_n_f32(s1, vld1q_f32(b + (size_t)(i + 1) * oversample), a[i + 1]);
+    }
+    return vaddvq_f32(vmulq_f32(vld1q_f32(frac), vaddq_f32(s0, s1)));
+}
 #endif
 
 /* Prefix symbols and mark hidden so upstream speex_resampler.h matches resample.c across GCC/Clang/MSVC. */

@@ -202,6 +202,19 @@ typedef struct LnvAudioClockEntry_ {
     LnvAtomicU32 generation;
 } LnvAudioClockEntry_;
 
+/* One entry, as it is written and read. */
+typedef struct LnvAudioClockAt_ {
+    uint64_t device_frame_start;
+    int64_t  source_content_ns;
+    float    playback_rate;
+    uint32_t generation;
+} LnvAudioClockAt_;
+
+/* `write_seq`: how many were ever written; `hist`: LNV_AUDIO_CLOCK_HIST_CAP entries. One thread writes. */
+void lnv_audio_hist_write_(LnvAudioClockEntry_ *hist, LnvAtomicU64 *write_seq, const LnvAudioClockAt_ *at);
+/* false: entry `seq` is being written over, or has been. */
+bool lnv_audio_hist_read_(const LnvAudioClockEntry_ *hist, const LnvAtomicU64 *write_seq, uint64_t seq, LnvAudioClockAt_ *out);
+
 /* One side of an overlap (RFC-0036 §4). In time rather than in frames, so that it stays as long on another device. */
 typedef struct LnvAudioFollowFade_ {
     double            pos_ns;

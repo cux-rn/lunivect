@@ -122,7 +122,7 @@ typedef struct LnvGlWglSc_ {
 } LnvGlWglSc_;
 
 static LnvResult gles3_wgl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
-                                      uint32_t width, uint32_t height, bool srgb, void **out_sc)
+                                      uint32_t width, uint32_t height, bool srgb, bool premul, void **out_sc)
 {
     LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
     LnvGlWglSc_ *sc;
@@ -130,6 +130,10 @@ static LnvResult gles3_wgl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
     HDC hdc;
     int existing_pf;
     *out_sc = NULL;
+    if (premul) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3 WGL swapchain: premultiplied transparent swapchains are unsupported on WGL");
+    }
     if (surface == NULL || surface->kind != LNV_NATIVE_SURFACE_WIN32 || surface->window == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 WGL swapchain requires WIN32 HWND surface");
     }

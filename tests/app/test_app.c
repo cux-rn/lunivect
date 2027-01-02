@@ -4418,6 +4418,80 @@ static void test_mobile_back_routing_ownership_lock(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static uint32_t g_popup_caps_ex_calls_;
+static const LnvPlatformBackendIface *g_popup_caps_orig_be_;
+
+static void popup_count_caps_ex_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    g_popup_caps_ex_calls_++;
+    if (g_popup_caps_orig_be_->caps_ex != NULL) g_popup_caps_orig_be_->caps_ex(p, out);
+    out->back_intercept = false;
+}
+
+/* Desktop platforms without back_intercept must not query caps_ex every frame while a popup is open. */
+static void test_popup_no_per_frame_caps_ex(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvPlatform *plat;
+    LnvPlatformBackendIface mock_be;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    LnvUi *ui = NULL;
+    LnvNode pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    bool quit = false;
+    uint32_t before, i;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ad.app_name = "conformance.app.popup_no_per_frame_caps_ex";
+    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+        printf("  skipping popup_no_per_frame_caps_ex: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    plat = lnv_app_platform(app);
+    g_popup_caps_orig_be_ = plat->be;
+    mock_be = *g_popup_caps_orig_be_;
+    mock_be.caps_ex = popup_count_caps_ex_;
+    plat->be = &mock_be;
+
+    wd.width = 320;
+    wd.height = 240;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+
+    g_popup_caps_ex_calls_ = 0u;
+    before = g_popup_caps_ex_calls_;
+    pd.content = pop;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    for (i = 0u; i < 10u; ++i) {
+        lnv_window_request_frame(win);
+        LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    }
+    LNV_CHECK(g_popup_caps_ex_calls_ - before <= 1u);
+
+    plat->be = g_popup_caps_orig_be_;
+    lnv_node_destroy(ui, pop);
+    lnv_window_destroy(win);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 static LnvResult drag_btn_mock_start_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
 {
     LNV_UNUSED(user); LNV_UNUSED(window_id); LNV_UNUSED(desc); LNV_UNUSED(drag_id);
@@ -7407,6 +7481,8 @@ LNV_TEST_SUITE(app) = {
      test_system_prefs_auto_follow_and_opt_out},
     {"conformance.app.mobile_back_routing_ownership_lock",
      test_mobile_back_routing_ownership_lock},
+    {"conformance.app.popup_no_per_frame_caps_ex",
+     test_popup_no_per_frame_caps_ex},
     {"conformance.app.app_menu_focus_scoped_routing",
      test_app_menu_focus_scoped_routing},
     {"conformance.app.startup_no_error_logs",

@@ -86,7 +86,9 @@ LNV_INLINE void lnv_cpu_relax(void)
 
 LNV_INLINE uint32_t lnv_atomic_load_u32(const LnvAtomicU32 *a, LnvMemoryOrder o)
 {
-    uint32_t r = (uint32_t)__iso_volatile_load32((const volatile int *)&a->v);
+    uint32_t r;
+    if (o == LNV_ORDER_SEQ_CST) LNV_MSVC_BARRIER_();    /* not before an Interlocked function that this thread has called */
+    r = (uint32_t)__iso_volatile_load32((const volatile int *)&a->v);
     if (o != LNV_ORDER_RELAXED) LNV_MSVC_BARRIER_();
     return r;
 }
@@ -120,7 +122,9 @@ LNV_INLINE uint32_t lnv_atomic_fetch_and_u32(LnvAtomicU32 *a, uint32_t v, LnvMem
 
 LNV_INLINE uint64_t lnv_atomic_load_u64(const LnvAtomicU64 *a, LnvMemoryOrder o)
 {
-    uint64_t r = (uint64_t)__iso_volatile_load64((const volatile __int64 *)&a->v);
+    uint64_t r;
+    if (o == LNV_ORDER_SEQ_CST) LNV_MSVC_BARRIER_();    /* not before an Interlocked function that this thread has called */
+    r = (uint64_t)__iso_volatile_load64((const volatile __int64 *)&a->v);
     if (o != LNV_ORDER_RELAXED) LNV_MSVC_BARRIER_();
     return r;
 }

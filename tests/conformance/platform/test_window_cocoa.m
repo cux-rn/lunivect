@@ -11,8 +11,10 @@
 #include "lunivect/platform.h"
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../../platform/mac_other.h"
 #include "../../platform/mac_screen.h"
@@ -355,8 +357,16 @@ static void test_cocoa_material(void)
                 printf("  the program does not go to the back\n");
             }
             front = fx_front(&f, w, ns);
-            fx_run(&f, 600);
-            if (front && !plain) LNV_CHECK(fx_see(&f, ns, 30, 100).b - fx_see(&f, ns, 30, 100).r > 15);
+            if (front && !plain) {
+                /* The system takes its time: mostly half a second, now and then more on a slow machine. */
+                MacPixel blue;
+                int tries = 0;
+                do {
+                    fx_run(&f, 250);
+                    blue = fx_see(&f, ns, 30, 100);
+                } while (blue.b - blue.r <= 15 && ++tries < 20);
+                LNV_CHECK(blue.b - blue.r > 15);
+            }
         }
         if (look && front) {
             /* What is drawn lies on it. */
@@ -1010,6 +1020,45 @@ static void test_cocoa_no_activate_over(void)
     fx_done(&f);
 }
 
+static void *send_signal(void *sig)
+{
+    lnv_sleep_ns(500 * LNV_NS_PER_MS);
+    (void)kill(getpid(), *(const int *)sig);
+    return NULL;
+}
+
+/* KI-2305: `kill` ends a program that waits and has nothing to do. Without a window SDL does not wait in AppKit. */
+static void test_cocoa_signal(void)
+{
+    static const int k_signals[] = {SIGTERM, SIGINT};
+    CocoaFx f;
+    LnvPlatformWindow *w;
+    NSWindow *ns = nil;
+    size_t i;
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_quiet(&f, LNV_PLATFORM_WINDOW_BORDERLESS, NULL, &ns);
+    LNV_REQUIRE(w != NULL);
+    LNV_CHECK_OK(lnv_platform_window_show(w));
+    fx_run(&f, 1000);
+    for (i = 0u; i < 2u; ++i) {
+        const int64_t begin = lnv_time_now_ns();
+        int64_t took;
+        bool quit = false;
+        pthread_t t;
+        LNV_REQUIRE(pthread_create(&t, NULL, send_signal, (void *)(uintptr_t)&k_signals[i]) == 0);
+        while (!quit && lnv_time_now_ns() - begin < 9000 * LNV_NS_PER_MS) {
+            LnvEvent e;
+            quit = lnv_platform_wait_event(f.p, 8000 * LNV_NS_PER_MS, &e) && e.type == LNV_EVENT_QUIT_REQUESTED;
+        }
+        took = lnv_time_now_ns() - begin;
+        (void)pthread_join(t, NULL);
+        printf("  signal %d: the event came after %d ms\n", k_signals[i], (int)(took / LNV_NS_PER_MS));
+        LNV_CHECK(quit && took < 4000 * LNV_NS_PER_MS);
+    }
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
 LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.transparent", test_cocoa_transparent},
     {"conformance.platform.cocoa.material", test_cocoa_material},
@@ -1018,5 +1067,6 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.ground", test_cocoa_ground},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},
+    {"conformance.platform.cocoa.signal", test_cocoa_signal},
 };
 LNV_TEST_SUITE_COUNT(window_cocoa);

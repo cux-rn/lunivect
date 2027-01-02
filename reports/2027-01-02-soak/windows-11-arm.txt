@@ -1,0 +1,177 @@
+lnv_soak on windows-11-arm (Cobalt 100, 4 cores), Release with MSVC, commit c1927c29f
+https://github.com/cux-rn/lunivect/actions/runs/53182112562 and 53182172258 - what the program printed
+
+==== lnv_soak --minutes 4
+20 rounds of 8 loads, 1.4 s for each load, on Microsoft Basic Render Driver
+   1  heap  25962.5 KB in   3060  process    88.6 MB  gpu     0.0 MB  handles   299  threads  12  frame   0.20 ms, p99   9.12, of 331
+   2  heap  41325.0 KB in   3061  process   146.9 MB  gpu     0.0 MB  handles   299  threads  12  frame   0.20 ms, p99   0.56, of 330
+   3  heap  41325.0 KB in   3061  process   150.7 MB  gpu     0.0 MB  handles   302  threads  12  frame   0.21 ms, p99   1.02, of 330
+   4  heap  41328.6 KB in   3082  process   143.1 MB  gpu     0.0 MB  handles   300  threads  12  frame   0.20 ms, p99   0.95, of 330
+   5  heap  41328.6 KB in   3082  process   143.8 MB  gpu     0.0 MB  handles   300  threads  12  frame   0.17 ms, p99   0.51, of 332
+   6  heap  41328.6 KB in   3082  process   147.9 MB  gpu     0.0 MB  handles   299  threads  11  frame   0.18 ms, p99   0.50, of 334
+   7  heap  41328.6 KB in   3082  process   144.8 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.17 ms, p99   1.06, of 332
+   8  heap  41328.6 KB in   3082  process   148.0 MB  gpu     0.0 MB  handles   299  threads  11  frame   0.17 ms, p99   0.52, of 331
+   9  heap  41328.6 KB in   3082  process   143.8 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.18 ms, p99   1.03, of 337
+  10  heap  41328.6 KB in   3082  process   163.9 MB  gpu     0.0 MB  handles   299  threads  11  frame   0.19 ms, p99   0.51, of 335
+  11  heap  41328.6 KB in   3082  process   163.9 MB  gpu     0.0 MB  handles   299  threads  11  frame   0.18 ms, p99   0.55, of 331
+  12  heap  41329.1 KB in   3085  process   148.2 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.18 ms, p99   0.50, of 335
+  13  heap  41331.7 KB in   3100  process   148.2 MB  gpu     0.0 MB  handles   293  threads  10  frame   0.19 ms, p99   0.54, of 340
+  14  heap  41331.7 KB in   3100  process   148.1 MB  gpu     0.0 MB  handles   295  threads  10  frame   0.18 ms, p99   0.48, of 331
+  15  heap  41331.7 KB in   3100  process   144.0 MB  gpu     0.0 MB  handles   293  threads  10  frame   0.18 ms, p99   0.50, of 337
+  16  heap  41331.7 KB in   3100  process   148.0 MB  gpu     0.0 MB  handles   295  threads  10  frame   0.18 ms, p99   0.50, of 331
+  17  heap  41331.7 KB in   3100  process   143.8 MB  gpu     0.0 MB  handles   295  threads  10  frame   0.19 ms, p99   0.52, of 331
+  18  heap  41331.7 KB in   3100  process   147.8 MB  gpu     0.0 MB  handles   293  threads  10  frame   0.18 ms, p99   0.56, of 340
+  19  heap  41331.7 KB in   3100  process   143.8 MB  gpu     0.0 MB  handles   295  threads  10  frame   0.16 ms, p99   0.49, of 331
+  20  heap  41331.7 KB in   3100  process   148.0 MB  gpu     0.0 MB  handles   295  threads  10  frame   0.16 ms, p99   0.55, of 331
+the device was lost 20 times and came back 20 times, 220 pictures
+rounds 6 to 20:
+  heap bytes     level       42323661  each round       +264.5  growth          +3703 of       423237  rising 0.80
+  heap blocks    level           3100  each round         +1.5  growth            +21 of           64  rising 0.80
+  process bytes  level      155144192  each round     -53248.0  growth        -745472 of      8388608  rising 0.37
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            295  each round         -0.3  growth             -5 of           12  rising 0.26
+  threads        level             10  each round         -0.1  growth             -1 of            2  rising 0.23
+  frame us       level            180  each round         -0.6  growth             -8 of          300  rising 0.42
+passed
+====  lnv_soak --minutes 1.8 --leak memory
+9 rounds of 8 loads, 1.4 s for each load, on Microsoft Basic Render Driver
+   1  heap  26025.9 KB in   3641  process    88.3 MB  gpu     0.0 MB  handles   299  threads  13  frame   0.17 ms, p99   5.72, of 427
+   2  heap  41403.8 KB in   3658  process   149.4 MB  gpu     0.0 MB  handles   297  threads  13  frame   0.17 ms, p99   0.61, of 423
+   3  heap  41420.2 KB in   3674  process   166.5 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.17 ms, p99   0.69, of 431
+   4  heap  41436.5 KB in   3690  process   146.9 MB  gpu     0.0 MB  handles   299  threads  11  frame   0.17 ms, p99   0.57, of 422
+   5  heap  41452.2 KB in   3706  process   147.7 MB  gpu     0.0 MB  handles   301  threads  11  frame   0.19 ms, p99   1.23, of 421
+   6  heap  41468.3 KB in   3722  process   148.0 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.17 ms, p99   1.09, of 428
+   7  heap  41484.2 KB in   3738  process   147.9 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.17 ms, p99   0.63, of 429
+   8  heap  41500.2 KB in   3754  process   147.8 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.18 ms, p99   0.62, of 428
+   9  heap  41516.2 KB in   3770  process   147.9 MB  gpu     0.0 MB  handles   297  threads  11  frame   0.17 ms, p99   0.54, of 423
+the device was lost 9 times and came back 9 times, 126 pictures
+rounds 3 to 9:
+  heap bytes     level       42463501  each round     +16384.0  growth         +98304 of       424635  rising 1.00
+  heap blocks    level           3722  each round        +16.0  growth            +96 of           64  rising 1.00  GROWS
+  process bytes  level      155070464  each round      +4096.0  growth         +24576 of      8388608  rising 0.52
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            297  each round         +0.0  growth             +0 of           12  rising 0.38
+  threads        level             11  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            174  each round         +0.0  growth             +0 of          300  rising 0.50
+144 blocks were never freed
+FAILED
+
+==== lnv_soak --minutes 1.8 --leak handle
+9 rounds of 8 loads, 1.4 s for each load, on Microsoft Basic Render Driver
+   1  heap  25961.1 KB in   3048  process    87.9 MB  gpu     0.0 MB  handles   302  threads  11  frame   0.36 ms, p99  20.03, of 306
+   2  heap  25962.2 KB in   3046  process    85.9 MB  gpu     0.0 MB  handles   303  threads  11  frame   0.35 ms, p99   1.43, of 307
+   3  heap  41322.4 KB in   3046  process   148.9 MB  gpu     0.0 MB  handles   307  threads  11  frame   0.36 ms, p99   0.81, of 307
+   4  heap  41322.4 KB in   3046  process   150.9 MB  gpu     0.0 MB  handles   312  threads  11  frame   0.35 ms, p99   1.88, of 305
+   5  heap  41322.9 KB in   3049  process   144.0 MB  gpu     0.0 MB  handles   315  threads  11  frame   0.34 ms, p99   0.74, of 309
+   6  heap  41323.4 KB in   3052  process   143.8 MB  gpu     0.0 MB  handles   315  threads  10  frame   0.32 ms, p99   0.76, of 307
+   7  heap  41325.0 KB in   3061  process   147.9 MB  gpu     0.0 MB  handles   318  threads  10  frame   0.33 ms, p99   0.81, of 307
+   8  heap  41325.0 KB in   3061  process   143.9 MB  gpu     0.0 MB  handles   321  threads  10  frame   0.33 ms, p99   0.82, of 306
+   9  heap  41325.0 KB in   3061  process   147.8 MB  gpu     0.0 MB  handles   324  threads  10  frame   0.32 ms, p99   0.76, of 310
+the device was lost 9 times and came back 9 times, 90 pictures
+rounds 3 to 9:
+  heap bytes     level       42315197  each round       +529.0  growth          +3174 of       423152  rising 0.90
+  heap blocks    level           3052  each round         +3.0  growth            +18 of           64  rising 0.90
+  process bytes  level      155017216  each round    -184320.0  growth       -1105920 of      8388608  rising 0.33
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            315  each round         +2.8  growth            +17 of           12  rising 0.98  GROWS
+  threads        level             10  each round         -0.2  growth             -1 of            2  rising 0.21
+  frame us       level            334  each round         -5.3  growth            -32 of          300  rising 0.14
+FAILED
+====  lnv_soak --minutes 1.8 --leak window
+9 rounds of 8 loads, 1.4 s for each load, on Microsoft Basic Render Driver
+   1  heap  26171.6 KB in   3702  process    88.6 MB  gpu     0.0 MB  handles   312  threads  12  frame   0.34 ms, p99   6.91, of 370
+   2  heap  26361.9 KB in   4023  process   101.1 MB  gpu     0.0 MB  handles   325  threads  13  frame   0.33 ms, p99   0.86, of 371
+   3  heap  41907.7 KB in   4328  process   136.0 MB  gpu     0.0 MB  handles   341  threads  13  frame   0.33 ms, p99   0.93, of 370
+   4  heap  42094.8 KB in   4642  process   164.7 MB  gpu     0.0 MB  handles   350  threads  13  frame   0.32 ms, p99   0.87, of 370
+   5  heap  42280.4 KB in   4947  process   148.9 MB  gpu     0.0 MB  handles   367  threads  13  frame   0.33 ms, p99   0.83, of 369
+   6  heap  42466.0 KB in   5252  process   149.1 MB  gpu     0.0 MB  handles   377  threads  11  frame   0.32 ms, p99   0.95, of 370
+   7  heap  42651.5 KB in   5557  process   149.4 MB  gpu     0.0 MB  handles   390  threads  11  frame   0.32 ms, p99   0.81, of 370
+   8  heap  42838.2 KB in   5868  process   149.9 MB  gpu     0.0 MB  handles   403  threads  11  frame   0.33 ms, p99   0.80, of 370
+   9  heap  43023.7 KB in   6173  process   149.9 MB  gpu     0.0 MB  handles   416  threads  11  frame   0.33 ms, p99   0.84, of 375
+the device was lost 9 times and came back 9 times, 99 pictures
+rounds 3 to 9:
+  heap bytes     level       43485149  each round    +190386.7  growth       +1142320 of       434851  rising 1.00  GROWS
+  heap blocks    level           5252  each round       +307.0  growth          +1842 of           64  rising 1.00  GROWS
+  process bytes  level      156696576  each round    +286720.0  growth       +1720320 of      8388608  rising 0.76
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            377  each round        +13.0  growth            +78 of           12  rising 1.00  GROWS
+  threads        level             11  each round         -0.4  growth             -2 of            2  rising 0.21
+  frame us       level            325  each round         -0.0  growth             -0 of          300  rising 0.45
+FAILED
+
+One load at a time, commit 89c8c7ca7 (the text is new in each round, so that the caches of text grow)
+https://github.com/cux-rn/lunivect/actions/runs/53180657252 and 53180690263
+
+==== lnv_soak --minutes 0.7 --only windows
+  heap bytes     level        6223999  each round         +0.0  growth             +0 of        65536  rising 0.50
+  heap blocks    level           1837  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level       28815360  each round     -29696.0  growth        -178176 of      8388608  rising 0.43
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            301  each round         +0.2  growth             +1 of           12  rising 0.79
+  threads        level             10  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            344  each round         +2.4  growth            +15 of          300  rising 0.67
+passed
+====  lnv_soak --minutes 0.7 --only theme
+  heap bytes     level        6220781  each round         +0.0  growth             +0 of        65536  rising 0.50
+  heap blocks    level           1816  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level       27734016  each round      -6826.7  growth         -40960 of      8388608  rising 0.43
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            298  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level             10  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            324  each round         -2.7  growth            -16 of          300  rising 0.10
+passed
+====  lnv_soak --minutes 0.7 --only list
+  heap bytes     level        8543565  each round    +315592.4  growth       +1893554 of        85436  rising 1.00  GROWS
+  heap blocks    level          14020  each round      +1738.2  growth         +10429 of          140  rising 1.00  GROWS
+  process bytes  level       31121408  each round    +468582.4  growth       +2811494 of      8388608  rising 1.00
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            296  each round         -0.2  growth             -1 of           12  rising 0.21
+  threads        level             10  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            375  each round         -2.0  growth            -12 of          300  rising 0.33
+FAILED
+====  lnv_soak --minutes 0.7 --only text
+  heap bytes     level       11536913  each round    +145989.0  growth        +875934 of       115369  rising 1.00  GROWS
+  heap blocks    level          15605  each round      +2334.8  growth         +14008 of          156  rising 1.00  GROWS
+  process bytes  level       48201728  each round    +282624.0  growth       +1695744 of      8388608  rising 0.81
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            294  each round         +0.2  growth             +1 of           12  rising 0.79
+  threads        level             11  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            668  each round        +13.2  growth            +79 of          300  rising 0.71
+FAILED
+
+==== lnv_soak --minutes 0.7 --only images
+  heap bytes     level        6256277  each round         +0.0  growth             +0 of        65536  rising 0.64
+  heap blocks    level           1829  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level       44687360  each round      +2730.7  growth         +16384 of      8388608  rising 0.52
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            300  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level             13  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            327  each round         -0.3  growth             -2 of          300  rising 0.48
+passed
+====  lnv_soak --minutes 0.7 --only audio
+  heap bytes     level        6220701  each round         +0.0  growth             +0 of        65536  rising 0.50
+  heap blocks    level           1816  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level       27639808  each round      -4096.0  growth         -24576 of      8388608  rising 0.43
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            300  each round         +0.2  growth             +1 of           12  rising 0.79
+  threads        level             10  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            324  each round         +1.1  growth             +6 of          300  rising 0.67
+passed
+====  lnv_soak --minutes 0.7 --only lost
+  heap bytes     level       20910109  each round      +1414.4  growth          +8486 of       209101  rising 1.00
+  heap blocks    level           1836  each round         +3.4  growth            +20 of           64  rising 1.00
+  process bytes  level       75927552  each round     -20480.0  growth        -122880 of      8388608  rising 0.40
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            294  each round         -0.2  growth             -1 of           12  rising 0.33
+  threads        level             10  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            314  each round         +0.4  growth             +2 of          300  rising 0.57
+passed
+====  lnv_soak --minutes 0.7 --only resize
+  heap bytes     level        6221181  each round         +0.0  growth             +0 of        65536  rising 0.50
+  heap blocks    level           1817  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level       27717632  each round     +22528.0  growth        +135168 of      8388608  rising 0.79
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level            296  each round         +0.2  growth             +1 of           12  rising 0.79
+  threads        level             10  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            238  each round         +0.5  growth             +3 of          300  rising 0.71
+passed
