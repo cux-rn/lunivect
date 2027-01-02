@@ -24646,6 +24646,203 @@ static void test_pro_tree_view_unbind_and_exit_reentrancy(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+typedef struct WlvRecModel_ {
+    LnvListModel base;
+    uint32_t count;
+    LnvListModelChangedFn fn;
+    void *user;
+    uint32_t unsubs;
+} WlvRecModel_;
+
+static uint32_t wlv_rm_count_(const LnvListModel *m) { return ((const WlvRecModel_ *)m)->count; }
+
+static LnvResult wlv_rm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    WlvRecModel_ *rm = (WlvRecModel_ *)m;
+    rm->fn = fn;
+    rm->user = user;
+    *out_tok = 55ull;
+    return LNV_OK;
+}
+
+static void wlv_rm_unsub_(LnvListModel *m, uint64_t tok)
+{
+    WlvRecModel_ *rm = (WlvRecModel_ *)m;
+    if (tok == 55ull) {
+        rm->fn = NULL;
+        rm->user = NULL;
+        rm->unsubs++;
+    }
+}
+
+static const LnvListModelVtbl g_wlv_rm_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl), wlv_rm_count_, NULL, NULL, NULL, wlv_rm_sub_, wlv_rm_unsub_
+};
+
+typedef struct WlvRecCtx_ {
+    LnvNode lv;
+    int action; /* 1=destroy in focus_lost during row_exit, 2=destroy in unbind during scroll-out, 3=destroy in set_model->unbind, 4=destroy in set_delegate->unbind, 5=set_delegate(NULL) in focus_lost during pool-full destroy in sync_window */
+    LnvResult nested_rc;
+    uint32_t focus_lost_calls;
+    uint32_t unbind_calls;
+    LnvNode first_row;
+    LnvNode last_bound_row;
+} WlvRecCtx_;
+
+static void wlv_rec_on_focus_lost_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    WlvRecCtx_ *c = (WlvRecCtx_ *)user;
+    (void)ev;
+    c->focus_lost_calls++;
+    if (c->action == 1 && lnv_node_is_valid(ui, c->lv)) {
+        (void)lnv_node_destroy(ui, c->lv);
+    } else if (c->action == 5 && lnv_node_is_valid(ui, c->lv)) {
+        c->nested_rc = lnv_list_view_set_delegate(ui, c->lv, NULL);
+    }
+}
+
+static LnvResult wlv_rec_create_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out_item)
+{
+    WlvRecCtx_ *c = (WlvRecCtx_ *)user;
+    LnvValue vf = lnv_value_flags(1u);
+    LnvResult r;
+    (void)vt;
+    r = lnv_node_create(ui, LNV_WIDGET_BUTTON, out_item);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set(ui, *out_item, LNV_PROP_EXIT_MOTION, &vf);
+    (void)lnv_node_on(ui, *out_item, LNV_UI_EVENT_FOCUS_LOST, 0u, wlv_rec_on_focus_lost_, c, NULL);
+    if (c->first_row.id == 0u) c->first_row = *out_item;
+    return LNV_OK;
+}
+
+static void wlv_rec_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t idx, void *user)
+{
+    WlvRecCtx_ *c = (WlvRecCtx_ *)user;
+    (void)ui; (void)m; (void)idx;
+    c->last_bound_row = item;
+}
+
+static void wlv_rec_unbind_(LnvUi *ui, LnvNode item, void *user)
+{
+    WlvRecCtx_ *c = (WlvRecCtx_ *)user;
+    (void)item;
+    c->unbind_calls++;
+    if ((c->action == 2 || c->action == 3 || c->action == 4) && c->unbind_calls == 1u && lnv_node_is_valid(ui, c->lv)) {
+        (void)lnv_node_destroy(ui, c->lv);
+    }
+}
+
+/* Destroying a ListView inside row_exit (FOCUS_LOST) or unbind_item during flush_one_, sync_window_,
+ * set_model, or set_delegate must not write to freed LnvUiListViewState_. */
+static void test_pro_list_view_recycle_destroy_and_reentrancy(void)
+{
+    LnvTrackingAllocator ta;
+    ProQuarAlloc_ qa;
+    LnvAllocator qalloc = lnv_allocator_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root;
+    LnvAllocStats st;
+    int64_t ts = 1000000LL;
+    int act;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, NULL) == LNV_OK);
+    memset(&qa, 0, sizeof(qa));
+    qa.base = &ta.iface;
+    qalloc.alloc = pro_quar_alloc_;
+    qalloc.realloc = pro_quar_realloc_;
+    qalloc.free = pro_quar_free_;
+    qalloc.user = &qa;
+    cd.allocator = &qalloc;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_enable_motion(ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    for (act = 1; act <= 5; ++act) {
+        LnvNode lv = {0u};
+        WlvRecModel_ m, m2;
+        WlvRecCtx_ rctx;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &g_wlv_rm_vtbl_;
+        m.count = (act == 5) ? 300u : ((act == 2) ? 40u : 3u);
+        memset(&m2, 0, sizeof(m2));
+        m2.base.vtbl = &g_wlv_rm_vtbl_;
+        m2.count = 1u;
+        memset(&rctx, 0, sizeof(rctx));
+        rctx.action = act;
+        rctx.nested_rc = LNV_OK;
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+        rctx.lv = lv;
+        LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(act == 5 ? 2000.0f : 80.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 28.0f));
+        del.create_item = wlv_rec_create_;
+        del.bind_item = wlv_rec_bind_;
+        del.unbind_item = wlv_rec_unbind_;
+        del.user = &rctx;
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &m.base));
+        LNV_CHECK_OK(lnv_node_append(ui, root, lv));
+        pro_step_frame_(ui, 400.0f, act == 5 ? 2200.0f : 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_REQUIRE(rctx.first_row.id != 0u);
+
+        if (act == 1) {
+            LnvListChange ch;
+            LNV_CHECK_OK(lnv_node_focus(ui, rctx.first_row, LNV_FOCUS_POINTER));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            m.count = 2u;
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_REMOVE;
+            ch.index = 0u;
+            ch.count = 1u;
+            if (m.fn != NULL) m.fn(m.user, &ch);
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK(rctx.focus_lost_calls >= 1u);
+            LNV_CHECK(!lnv_node_is_valid(ui, lv));
+        } else if (act == 2) {
+            LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 35u, LNV_LIST_SCROLL_START, false));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK(rctx.unbind_calls >= 1u);
+            LNV_CHECK(!lnv_node_is_valid(ui, lv));
+        } else if (act == 3) {
+            LnvResult sr = lnv_list_view_set_model(ui, lv, &m2.base);
+            LNV_CHECK_EQ_INT(sr, LNV_ERR_STALE_HANDLE);
+            LNV_CHECK(!lnv_node_is_valid(ui, lv));
+            LNV_CHECK_EQ_U64(m2.unsubs, 1u);
+        } else if (act == 4) {
+            LnvResult sr = lnv_list_view_set_delegate(ui, lv, NULL);
+            LNV_CHECK_EQ_INT(sr, LNV_ERR_STALE_HANDLE);
+            LNV_CHECK(!lnv_node_is_valid(ui, lv));
+        } else {
+            /* Shrink viewport so active rows exceed pool_cap (64), forcing lnv_node_destroy on the focused row. */
+            LNV_CHECK_OK(lnv_node_focus(ui, rctx.last_bound_row, LNV_FOCUS_POINTER));
+            pro_step_frame_(ui, 400.0f, 2200.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK(rctx.focus_lost_calls >= 1u);
+            LNV_CHECK_EQ_INT(rctx.nested_rc, LNV_ERR_PRECONDITION);
+            LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+            (void)lnv_node_destroy(ui, lv);
+        }
+        pro_quar_verify_and_drain_(&qa);
+        LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    pro_quar_verify_and_drain_(&qa);
+    LNV_CHECK_EQ_U64(qa.corrupted, 0u);
+    lnv_tracking_allocator_stats(&ta, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_view_grid_cell_semantics", test_pro_table_view_grid_cell_semantics},
     {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
@@ -24843,5 +25040,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_field_twoway_new_string_uaf", test_pro_text_field_twoway_new_string_uaf},
     {"ui.pro.text_area_scroll_destroy_uaf", test_pro_text_area_scroll_destroy_uaf},
     {"ui.pro.tree_view_unbind_and_exit_reentrancy", test_pro_tree_view_unbind_and_exit_reentrancy},
+    {"ui.pro.list_view_recycle_destroy_and_reentrancy", test_pro_list_view_recycle_destroy_and_reentrancy},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

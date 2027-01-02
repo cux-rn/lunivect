@@ -801,38 +801,48 @@ static bool lnv_wlv_recycle_one_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t vi
     LnvNode list_h = st->self_node;
     LnvUiListPoolBucket_ *b;
     uint32_t saved_lay = ui->in_layout_depth;
+    /* Keep delegate_depth > 0 across unbind_item, row_exit, and pool-full lnv_node_destroy so
+     * FOCUS_LOST / teardown listeners cannot replace the delegate or model mid-iteration. */
+    st->delegate_depth++;
     lnv_wlv_sticky_clear_node_(ui, node);
     if (st->has_delegate && st->delegate.unbind_item != NULL) {
         ui->in_layout_depth = 0u;
         ui->callback_depth++;
-        st->delegate_depth++;
         st->delegate.unbind_item(ui, node, st->delegate.user);
-        st->delegate_depth--;
         ui->callback_depth--;
         ui->in_layout_depth = saved_lay;
     }
+    if (lnv_ui_get_node_(ui, list_h) == NULL) return false;
     if (allow_exit) {
-        if (lnv_ui_get_node_(ui, list_h) == NULL) return false;
         if (ui->motion != NULL && st->mot_batch_open &&
             ui->motion->hooks->row_exit(ui, list_h, node, key, from_reset ? LNV_MOT_EXIT_RESET : 0u)) {
+            if (lnv_ui_get_node_(ui, list_h) == NULL) return false;
+            st->delegate_depth--;
             return true;
         }
-        if (lnv_ui_get_node_(ui, node) == NULL) return true;
+        if (lnv_ui_get_node_(ui, list_h) == NULL) return false;
+        if (lnv_ui_get_node_(ui, node) == NULL) {
+            st->delegate_depth--;
+            return true;
+        }
     }
     lnv_uitree_detach_internal_(ui, node);
     b = lnv_wlv_find_pool_(st, view_type, true);
     if (b != NULL && b->nodes.count < (size_t)max_pool && lnv_vec_push(&b->nodes, &node) == LNV_OK) {
+        st->delegate_depth--;
         return true;
     }
     ui->in_layout_depth = 0u;
     lnv_node_destroy(ui, node);
     ui->in_layout_depth = saved_lay;
-    return !allow_exit || lnv_ui_get_node_(ui, list_h) != NULL;
+    if (lnv_ui_get_node_(ui, list_h) == NULL) return false;
+    st->delegate_depth--;
+    return true;
 }
 
-static void lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t view_type, LnvNode node, uint32_t max_pool)
+static bool lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t view_type, LnvNode node, uint32_t max_pool)
 {
-    (void)lnv_wlv_recycle_one_(ui, st, view_type, node, max_pool, false, 0u, false);
+    return lnv_wlv_recycle_one_(ui, st, view_type, node, max_pool, false, 0u, false);
 }
 
 static LNV_UI_NOINLINE_ void lnv_wlv_mot_push_(LnvUi *ui, LnvUiListViewState_ *st, bool after)
@@ -894,8 +904,9 @@ static LNV_UI_NOINLINE_ void lnv_wlv_mot_clear_(LnvUi *ui, LnvUiListViewState_ *
     if (ui->motion != NULL) ui->motion->hooks->rows_end(ui, st->self_node, st->last_content, 0u, 0.0f, 0.0f);
 }
 
-static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool destroy_nodes)
+static bool lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool destroy_nodes)
 {
+    LnvNode list_h = st->self_node;
     size_t i;
     st->in_sync_or_flush = true; /* what the model says in here is for later: it would put the rows into another order */
     st->delegate_depth++; /* for the handlers that hear of a row that loses the focus */
@@ -906,18 +917,24 @@ static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool
                 ui->callback_depth++;
                 st->delegate_depth++;
                 st->delegate.unbind_item(ui, a->node, st->delegate.user);
+                if (lnv_ui_get_node_(ui, list_h) == NULL) {
+                    ui->callback_depth--;
+                    return false;
+                }
                 st->delegate_depth--;
                 ui->callback_depth--;
             }
             lnv_uitree_detach_internal_(ui, a->node);
             lnv_node_destroy(ui, a->node);
+            if (lnv_ui_get_node_(ui, list_h) == NULL) return false;
         } else {
-            lnv_wlv_recycle_node_(ui, st, a->view_type, a->node, 256u);
+            if (!lnv_wlv_recycle_node_(ui, st, a->view_type, a->node, 256u)) return false;
         }
     }
     st->active.count = 0u;
     st->delegate_depth--;
     st->in_sync_or_flush = false; /* nobody comes here from where it is set */
+    return true;
 }
 
 static void lnv_wlv_destroy_all_pools_(LnvUi *ui, LnvUiListViewState_ *st)
@@ -1766,9 +1783,6 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
             LnvUiListActive_ a = *LNV_VEC_AT(&st->active, LnvUiListActive_, i);
             if (a.pending_recycle) {
                 if (!lnv_wlv_recycle_one_(ui, st, a.view_type, a.node, 256u, true, a.key, a.mot_from_reset)) {
-                    st->active.count = w;
-                    st->delegate_depth--;
-                    st->in_sync_or_flush = false;
                     return;
                 }
             } else {
@@ -1934,7 +1948,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->sticky_node.id = 0u;
         st->sticky_active = false;
         st->sb_latched = false;
-        lnv_wlv_recycle_all_active_(ui, st, false);
+        if (!lnv_wlv_recycle_all_active_(ui, st, false)) return;
         st->sb_visible = lnv_uisb_wanted_(ui, n, false);
         lnv_wlv_mot_commit_(ui, st, horiz, 1u);
         return;
@@ -2074,11 +2088,10 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             a->keep = false;
             if (a->pending_recycle) {
                 if (!lnv_wlv_recycle_one_(ui, st, a->view_type, a->node, pool_cap, true, a->key, a->mot_from_reset)) {
-                    st->in_sync_or_flush = false;
                     return;
                 }
             } else {
-                lnv_wlv_recycle_node_(ui, st, a->view_type, a->node, pool_cap);
+                if (!lnv_wlv_recycle_node_(ui, st, a->view_type, a->node, pool_cap)) return;
             }
         }
     }
@@ -3134,7 +3147,7 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
 static void lnv_wlv_rows_unmake_(LnvUi *ui, LnvNode list, const LnvUiRowPart_ *part)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
-    if (n != NULL) lnv_wlv_recycle_node_(ui, (LnvUiListViewState_ *)n->widget_state, (uint32_t)part->tag, part->node, 64u);
+    if (n != NULL) (void)lnv_wlv_recycle_node_(ui, (LnvUiListViewState_ *)n->widget_state, (uint32_t)part->tag, part->node, 64u);
 }
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_ = {
@@ -3236,7 +3249,10 @@ static LnvResult lnv_wlv_set_model_(LnvUi *ui, LnvNode list_view, LnvListModel *
     }
     lnv_wlv_mot_clear_(ui, st);
     st->mot_last_scroll = 0.0;
-    lnv_wlv_recycle_all_active_(ui, st, false);
+    if (!lnv_wlv_recycle_all_active_(ui, st, false)) {
+        if (model != NULL && tok != 0u) model->vtbl->unsubscribe(model, tok);
+        return LNV_ERR_STALE_HANDLE;
+    }
     if (model != NULL) {
         count = model->vtbl->count(model);
         if (count > LNV_LIST_MAX_ITEMS) count = LNV_LIST_MAX_ITEMS;
@@ -3308,7 +3324,7 @@ static LnvResult lnv_wlv_set_delegate_(LnvUi *ui, LnvNode list_view, const LnvLi
     st->sticky_bad_logged = false;
     st->sb_latched = false;
     st->delegate_depth++;
-    lnv_wlv_recycle_all_active_(ui, st, true);
+    if (!lnv_wlv_recycle_all_active_(ui, st, true)) return LNV_ERR_STALE_HANDLE;
     lnv_wlv_destroy_all_pools_(ui, st);
     st->delegate_depth--;
     memset(&st->delegate, 0, sizeof(st->delegate));
