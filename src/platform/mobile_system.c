@@ -215,6 +215,20 @@ LnvResult lnv_mobile_android_set_bg_(LnvPlatform *p, const LnvMobileBgJni_ *jni,
     return LNV_OK;
 }
 
+bool lnv_mobile_android_first_frame_done_(const LnvMobileFirstFrameJni_ *jni)
+{
+    void *mid;
+    if (jni == NULL || jni->env == NULL || jni->first_frame_class == NULL || jni->activity == NULL ||
+        jni->get_static_method == NULL || jni->call_static_void_obj == NULL) {
+        return false;
+    }
+    mid = jni->get_static_method(jni->env, jni->first_frame_class, "done", "(Landroid/app/Activity;)V");
+    if (mid == NULL) return false;
+    jni->call_static_void_obj(jni->env, jni->first_frame_class, mid, jni->activity);
+    if (jni->threw != NULL && jni->threw(jni->env)) return false;
+    return true;
+}
+
 LnvResult lnv_mobile_save_(const LnvMobileSave_ *steps, void *user)
 {
     LnvResult r = steps->replace(user);

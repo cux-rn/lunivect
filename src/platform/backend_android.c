@@ -446,6 +446,7 @@ typedef struct LnvAndroidState_ {
     uint64_t delivered_bg_seq;
     bool has_vibrator;              /* probed once via JNI at init for caps_ex.haptics */
     bool has_system;                /* the program contains LnvSystem */
+    bool first_frame_pending;       /* release LnvFirstFrame on first presented frame (KI-2410) */
     LnvMobileText_ text;            /* what the soft keyboard works on */
     uint64_t text_seq;              /* the last one that it was given: LnvAndText_::seq */
     LnvMobilePast_ text_past;       /* the one before, which it may still be working on */
@@ -1694,6 +1695,10 @@ static void lnv_and_destroy(LnvPlatform *p)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     if (st == NULL) return;
+    if (st->first_frame_pending) {
+        st->first_frame_pending = false;
+        lnv_and_first_frame_done_(p);
+    }
     if (st->has_system && st->bridge != NULL) lnv_and_system_end_(p, st->bridge->bridge_id);
     if (st->back_helper_cls != NULL && st->bridge != NULL && st->bridge->activity != NULL &&
         st->bridge->activity->vm != NULL) {
@@ -1918,7 +1923,12 @@ static void lnv_and_read_display_(LnvPlatform *p, LnvAndroidState_ *st, int64_t 
 static void lnv_and_frame_drawn_(LnvPlatform *p, float limit)
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
-    if (st != NULL && lnv_mobile_pace_frame_(&st->pace, limit, lnv_time_now_ns())) lnv_and_ask_rate_(st);
+    if (st == NULL) return;
+    if (st->first_frame_pending) {
+        st->first_frame_pending = false;
+        lnv_and_first_frame_done_(p);
+    }
+    if (lnv_mobile_pace_frame_(&st->pace, limit, lnv_time_now_ns())) lnv_and_ask_rate_(st);
 }
 
 static bool lnv_and_probe_has_vibrator_(GameActivity *act)
@@ -2164,8 +2174,14 @@ static LnvResult lnv_and_noop_ok_str(LnvPlatform *p, LnvPlatformWindow *w, const
 
 static LnvResult lnv_and_window_show(LnvPlatform *p, LnvPlatformWindow *w, bool show)
 {
-    LNV_UNUSED(p); LNV_UNUSED(w);
-    return show ? LNV_OK : LNV_ERR_UNSUPPORTED; /* RFC-0025 §9: show=no-op OK, hide=UNSUPPORTED */
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    LNV_UNUSED(w);
+    if (!show) return LNV_ERR_UNSUPPORTED; /* RFC-0025 §9: show=no-op OK, hide=UNSUPPORTED */
+    if (st != NULL && st->first_frame_pending) {
+        st->first_frame_pending = false;
+        lnv_and_first_frame_done_(p);
+    }
+    return LNV_OK;
 }
 
 static bool lnv_and_load_back_helper_(JNIEnv *env, LnvAndroidState_ *st, GameActivity *act)
@@ -2509,6 +2525,7 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
     if (st == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_create: out of memory");
     memset(st, 0, sizeof(*st));
     st->bridge = br;
+    st->first_frame_pending = true;
     st->has_vibrator = lnv_and_probe_has_vibrator_(act);
     pthread_mutex_lock(&br->mu);
     if (t_lnv_android_agdk_override_) {

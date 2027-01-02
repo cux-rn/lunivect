@@ -20,6 +20,8 @@ import package_aar as pkg  # noqa: E402
 
 REQUIRED_CLASSES = (
     "org/lunivect/app/LnvAccessibility.class",
+    "org/lunivect/app/LnvActivity.class",
+    "org/lunivect/app/LnvFirstFrame.class",
     "com/google/androidgamesdk/GameActivity.class",
     "com/google/androidgamesdk/gametextinput/GameTextInput.class",
     "com/google/androidgamesdk/gametextinput/InputConnection.class",
@@ -258,9 +260,11 @@ class PackageAarTest(unittest.TestCase):
             "Settings.java",
             "State.java",
             "LnvAccessibility.java",
+            "LnvActivity.java",
             "LnvAudioFocus.java",
             "LnvBackHelper.java",
             "LnvClipProvider.java",
+            "LnvFirstFrame.java",
             "LnvMediaPlaybackService.java",
             "LnvMediaSession.java",
             "LnvSystem.java",

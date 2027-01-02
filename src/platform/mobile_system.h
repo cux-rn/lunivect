@@ -89,6 +89,18 @@ typedef struct LnvMobileBgJni_ {
 } LnvMobileBgJni_;
 LnvResult lnv_mobile_android_set_bg_(LnvPlatform *p, const LnvMobileBgJni_ *jni, LnvColor8 color);
 
+/* Android JNI bridge for LnvFirstFrame.done(Activity) (KI-2410).
+ * Pure-C indirection so desktop unit tests can exercise it through a fake JNI table. */
+typedef struct LnvMobileFirstFrameJni_ {
+    void *env;
+    void *first_frame_class;
+    void *activity;
+    void *(*get_static_method)(void *env, void *cls, const char *name, const char *sig);
+    void (*call_static_void_obj)(void *env, void *cls, void *mid, void *activity);
+    bool (*threw)(void *env);
+} LnvMobileFirstFrameJni_;
+bool lnv_mobile_android_first_frame_done_(const LnvMobileFirstFrameJni_ *jni);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_MOBILE_SYSTEM_H */

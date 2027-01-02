@@ -62,6 +62,7 @@ LnvResult lnv_and_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind);
 LnvResult lnv_and_window_set_fullscreen(LnvPlatform *p, LnvPlatformWindow *w, bool fullscreen);
 LnvResult lnv_and_window_request_headroom(LnvPlatform *p, LnvPlatformWindow *w, bool wanted);
 LnvResult lnv_and_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color);
+void lnv_and_first_frame_done_(LnvPlatform *p);
 LnvResult lnv_and_open_url(LnvPlatform *p, const char *url);
 LnvResult lnv_and_set_audio_session(LnvPlatform *p, LnvAudioSessionCategory category);
 LnvResult lnv_and_clipboard_set_text(LnvPlatform *p, const char *utf8);

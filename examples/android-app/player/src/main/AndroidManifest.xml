@@ -8,7 +8,7 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/App">
         <activity
-            android:name="com.google.androidgamesdk.GameActivity"
+            android:name="org.lunivect.app.LnvActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|keyboard|keyboardHidden|navigation">

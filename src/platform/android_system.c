@@ -18,6 +18,8 @@
 static pthread_mutex_t g_lnv_ands_mu_ = PTHREAD_MUTEX_INITIALIZER;
 static jclass g_lnv_ands_class_;                 /* as long as the process lives */
 static bool g_lnv_ands_absent_;                  /* it is not in the program: nobody looks again */
+static jclass g_lnv_andff_class_;                /* org.lunivect.app.LnvFirstFrame */
+static bool g_lnv_andff_absent_;
 
 static void JNICALL lnv_ands_tell_(JNIEnv *env, jclass cls, jlong bridge, jint what, jint value, jbyteArray text)
 {
@@ -225,6 +227,12 @@ static bool lnv_ands_jni_threw_(void *env)
     return lnv_android_threw_((JNIEnv *)env);
 }
 
+static void lnv_ands_jni_call_obj_(void *env, void *cls, void *mid, void *activity)
+{
+    JNIEnv *e = (JNIEnv *)env;
+    LNV_JNI_(e)->CallStaticVoidMethod(e, (jclass)cls, (jmethodID)mid, (jobject)activity);
+}
+
 LnvResult lnv_and_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color)
 {
     LnvAndJava_ j;
@@ -241,6 +249,35 @@ LnvResult lnv_and_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, Ln
     r = lnv_mobile_android_set_bg_(p, &jni, color);
     lnv_and_java_end_(&j);
     return r;
+}
+
+void lnv_and_first_frame_done_(LnvPlatform *p)
+{
+    jobject activity = lnv_and_activity_(p, NULL);
+    bool joined = false;
+    JNIEnv *env;
+    jclass cls;
+    LnvMobileFirstFrameJni_ jni;
+    if (activity == NULL) return;
+    env = lnv_android_enter_(&joined);
+    if (env == NULL) return;
+    pthread_mutex_lock(&g_lnv_ands_mu_);
+    if (g_lnv_andff_class_ == NULL && !g_lnv_andff_absent_) {
+        g_lnv_andff_class_ = lnv_android_class_(env, "org.lunivect.app.LnvFirstFrame", NULL, 0);
+        g_lnv_andff_absent_ = g_lnv_andff_class_ == NULL;
+    }
+    cls = g_lnv_andff_class_;
+    pthread_mutex_unlock(&g_lnv_ands_mu_);
+    if (cls != NULL) {
+        jni.env = env;
+        jni.first_frame_class = cls;
+        jni.activity = activity;
+        jni.get_static_method = lnv_ands_jni_get_static_;
+        jni.call_static_void_obj = lnv_ands_jni_call_obj_;
+        jni.threw = lnv_ands_jni_threw_;
+        (void)lnv_mobile_android_first_frame_done_(&jni);
+    }
+    lnv_android_leave_(env, joined);
 }
 
 LnvResult lnv_and_open_url(LnvPlatform *p, const char *url)

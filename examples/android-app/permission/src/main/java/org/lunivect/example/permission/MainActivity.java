@@ -3,10 +3,10 @@ package org.lunivect.example.permission;
 import android.Manifest;
 import android.content.pm.PackageManager;
 
-import com.google.androidgamesdk.GameActivity;
+import org.lunivect.app.LnvActivity;
 
 /** What only Java can ask the system for. main.c calls allowed() and ask(). */
-public final class MainActivity extends GameActivity {
+public final class MainActivity extends LnvActivity {
     /** From any thread. */
     @androidx.annotation.Keep
     boolean allowed() {

@@ -171,7 +171,7 @@ dependencies {
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/App">
         <activity
-            android:name="com.google.androidgamesdk.GameActivity"
+            android:name="org.lunivect.app.LnvActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|keyboard|keyboardHidden|navigation">
@@ -187,7 +187,7 @@ dependencies {
 </manifest>
 ```
 
-- `android.app.lib_name` 是下面 CMake 里库的名字。`GameActivity` 自己加载它。
+- `android.app.lib_name` 是下面 CMake 里库的名字。`LnvActivity` 继承 `GameActivity`，自动加载它，并把系统的启动画面留到第一帧画出来再收起，避免闪黑。自己写 `GameActivity` 子类时改继承 `LnvActivity`，或者在 `onCreate` 里调一次 `LnvFirstFrame.hold(this)`；直接用 `GameActivity` 照旧能跑。
 - `configChanges` 那一长串不要删：少一个，转个方向、改个字号，系统就会把窗口拆了重建。
 
 `hello/src/main/res/values/themes.xml`，让状态栏和底部的横条跟窗口一个颜色，深浅都跟着系统：
@@ -322,7 +322,7 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
 ```sh
 gradle :hello:assembleRelease
 adb install hello/build/outputs/apk/release/hello-release.apk
-adb shell am start -n org.lunivect.example.hello/com.google.androidgamesdk.GameActivity
+adb shell am start -n org.lunivect.example.hello/org.lunivect.app.LnvActivity
 adb logcat -s Lunivect AndroidRuntime      # 出错时看这里
 ```
 
@@ -625,10 +625,10 @@ package org.lunivect.example.permission;
 import android.Manifest;
 import android.content.pm.PackageManager;
 
-import com.google.androidgamesdk.GameActivity;
+import org.lunivect.app.LnvActivity;
 
 /** What only Java can ask the system for. main.c calls allowed() and ask(). */
-public final class MainActivity extends GameActivity {
+public final class MainActivity extends LnvActivity {
     /** From any thread. */
     @androidx.annotation.Keep
     boolean allowed() {

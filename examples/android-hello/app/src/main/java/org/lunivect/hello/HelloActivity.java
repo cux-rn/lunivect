@@ -4,9 +4,9 @@ import android.os.Bundle;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
-import com.google.androidgamesdk.GameActivity;
+import org.lunivect.app.LnvActivity;
 
-public class HelloActivity extends GameActivity {
+public class HelloActivity extends LnvActivity {
     static {
         System.loadLibrary("lnv_android_hello");
     }

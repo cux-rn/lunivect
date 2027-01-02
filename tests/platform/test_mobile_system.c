@@ -608,6 +608,84 @@ static void test_android_window_background(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct FakeFirstFrameJni_ {
+    int dummy_cls;
+    int dummy_mid;
+    int dummy_act;
+    bool has_method;
+    bool throw_exc;
+    uint32_t calls;
+    void *last_act;
+    char last_name[32];
+    char last_sig[64];
+} FakeFirstFrameJni_;
+
+static void *fake_ff_get_mid_(void *env, void *cls, const char *name, const char *sig)
+{
+    FakeFirstFrameJni_ *f = (FakeFirstFrameJni_ *)env;
+    if (cls != &f->dummy_cls) return NULL;
+    (void)snprintf(f->last_name, sizeof(f->last_name), "%s", name);
+    (void)snprintf(f->last_sig, sizeof(f->last_sig), "%s", sig);
+    return f->has_method ? &f->dummy_mid : NULL;
+}
+
+static void fake_ff_call_(void *env, void *cls, void *mid, void *activity)
+{
+    FakeFirstFrameJni_ *f = (FakeFirstFrameJni_ *)env;
+    if (cls != &f->dummy_cls || mid != &f->dummy_mid) return;
+    f->calls++;
+    f->last_act = activity;
+}
+
+static bool fake_ff_threw_(void *env)
+{
+    FakeFirstFrameJni_ *f = (FakeFirstFrameJni_ *)env;
+    bool t = f->throw_exc;
+    f->throw_exc = false;
+    return t;
+}
+
+static void test_android_first_frame(void)
+{
+    FakeFirstFrameJni_ f;
+    LnvMobileFirstFrameJni_ jni;
+
+    memset(&f, 0, sizeof(f));
+    f.has_method = true;
+    memset(&jni, 0, sizeof(jni));
+    jni.env = &f;
+    jni.first_frame_class = &f.dummy_cls;
+    jni.activity = &f.dummy_act;
+    jni.get_static_method = fake_ff_get_mid_;
+    jni.call_static_void_obj = fake_ff_call_;
+    jni.threw = fake_ff_threw_;
+
+    /* 1. Invokes LnvFirstFrame.done(Activity) with exact JNI signature. */
+    LNV_CHECK(lnv_mobile_android_first_frame_done_(&jni));
+    LNV_CHECK_EQ_U64(f.calls, 1u);
+    LNV_CHECK(f.last_act == &f.dummy_act);
+    LNV_CHECK(strcmp(f.last_name, "done") == 0);
+    LNV_CHECK(strcmp(f.last_sig, "(Landroid/app/Activity;)V") == 0);
+
+    /* 2. Java exception returns false without crashing. */
+    f.throw_exc = true;
+    LNV_CHECK(!lnv_mobile_android_first_frame_done_(&jni));
+    LNV_CHECK_EQ_U64(f.calls, 2u);
+
+    /* 3. Missing method, missing class, missing activity, or NULL jni returns false. */
+    f.has_method = false;
+    LNV_CHECK(!lnv_mobile_android_first_frame_done_(&jni));
+    LNV_CHECK_EQ_U64(f.calls, 2u);
+    f.has_method = true;
+
+    jni.first_frame_class = NULL;
+    LNV_CHECK(!lnv_mobile_android_first_frame_done_(&jni));
+    jni.first_frame_class = &f.dummy_cls;
+    jni.activity = NULL;
+    LNV_CHECK(!lnv_mobile_android_first_frame_done_(&jni));
+    LNV_CHECK(!lnv_mobile_android_first_frame_done_(NULL));
+}
+
 LNV_TEST_SUITE(mobile_system) = {
     {"mobile.settings", test_settings},
     {"mobile.settings_memory", test_settings_memory},
@@ -622,5 +700,6 @@ LNV_TEST_SUITE(mobile_system) = {
     {"mobile.audio", test_audio},
     {"mobile.save", test_save},
     {"mobile.android_window_background", test_android_window_background},
+    {"mobile.android_first_frame", test_android_first_frame},
 };
 LNV_TEST_SUITE_COUNT(mobile_system);
