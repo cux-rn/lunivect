@@ -123,10 +123,13 @@ static void my_host_request_frame(void *user)
 WHOLE_PROGRAMS = ("10-android-app.md",)
 
 
-def extract_guide_snippets(guides_dir):
+def extract_guide_snippets(guides_dir, only_files=None):
     snippets = []
+    allowed = set(only_files) if only_files else None
     for p in sorted(guides_dir.glob("*.md")):
         if p.name in WHOLE_PROGRAMS:
+            continue
+        if allowed is not None and p.name not in allowed:
             continue
         text = p.read_text(encoding="utf-8")
         for idx, m in enumerate(FENCE_C_RE.finditer(text)):
@@ -146,6 +149,11 @@ def stays_at_file_scope(body):
     return FILE_SCOPE_RE.search(body) is not None or body.startswith("typedef ")
 
 
+def _guide_tag(filename):
+    stem = pathlib.Path(filename).stem
+    return re.sub(r"[^A-Za-z0-9]+", "_", stem).strip("_")
+
+
 def build_tu(snippets, is_cpp):
     out = [PREAMBLE]
     seen_inc = set()
@@ -157,12 +165,19 @@ def build_tu(snippets, is_cpp):
     out.append("")
 
     handlers = []
+    snippet_fns = []
     for i, (name, idx, _, body) in enumerate(snippets):
+        tag = _guide_tag(name)
         if stays_at_file_scope(body):
             handlers.extend(FILE_SCOPE_RE.findall(body))
-            body = MAIN_RE.sub(lambda m, n=i: f"int lnv_guide_main_{n}({m.group(1)});\nint lnv_guide_main_{n}({m.group(1)})", body)
+            body = MAIN_RE.sub(
+                lambda m, t=tag, k=idx: f"int lnv_guide_{t}_main_{k:02d}({m.group(1)});\nint lnv_guide_{t}_main_{k:02d}({m.group(1)})",
+                body,
+            )
             out += [f"/* Source: docs/guides/{name} snippet #{idx} */", body, ""]
             continue
+        fn_name = f"guide_{tag}_{idx:02d}"
+        snippet_fns.append(fn_name)
         has_try = "TRY(" in body
         # Avoid shadowing local declarations (e.g. `LnvTextEngine *te = NULL;` or `LnvUi *ui = ...`)
         decl_te = bool(re.search(r"\bLnvTextEngine\s*\*\s*te\b", body))
@@ -192,7 +207,7 @@ def build_tu(snippets, is_cpp):
             out.append("#if !defined(__cplusplus) || (__cplusplus >= 202002L)")
 
         out.append(f"/* Source: docs/guides/{name} snippet #{idx} */")
-        out.append(f"static void guide_snippet_{i:02d}({', '.join(params)})")
+        out.append(f"static void {fn_name}({', '.join(params)})")
         out.append("{")
         for u in unused:
             out.append(f"    LNV_UNUSED({u});")
@@ -205,7 +220,7 @@ def build_tu(snippets, is_cpp):
 
         if is_cpp and uses_designator:
             out.append("#else")
-            out.append(f"static void guide_snippet_{i:02d}({', '.join(params)})")
+            out.append(f"static void {fn_name}({', '.join(params)})")
             out.append("{")
             for u in unused:
                 out.append(f"    LNV_UNUSED({u});")
@@ -228,9 +243,8 @@ def build_tu(snippets, is_cpp):
     out.append("    (void)&my_host_request_frame;")
     for name in handlers:
         out.append(f"    (void)&{name};")
-    for i, (_, _, _, body) in enumerate(snippets):
-        if not stays_at_file_scope(body):
-            out.append(f"    (void)&guide_snippet_{i:02d};")
+    for fn_name in snippet_fns:
+        out.append(f"    (void)&{fn_name};")
     out.append("}")
     out.append("")
     return "\n".join(out)
@@ -239,13 +253,25 @@ def build_tu(snippets, is_cpp):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--guides-dir", type=pathlib.Path, required=True)
-    ap.add_argument("--out", type=pathlib.Path, required=True)
+    ap.add_argument("--out", type=pathlib.Path)
+    ap.add_argument("--out-c", type=pathlib.Path, help="Write only the C TU to this exact path")
+    ap.add_argument("--files", nargs="*", help="Only extract snippets from these markdown basenames")
     a = ap.parse_args(argv)
 
-    snippets = extract_guide_snippets(a.guides_dir)
+    snippets = extract_guide_snippets(a.guides_dir, only_files=a.files)
     if not snippets:
         print(f"extract_guide_examples: no ```c snippets found in {a.guides_dir}", file=sys.stderr)
         return 1
+
+    if a.out_c is not None:
+        a.out_c.parent.mkdir(parents=True, exist_ok=True)
+        a.out_c.write_text(build_tu(snippets, is_cpp=False), encoding="utf-8", newline="\n")
+        print(f"extract_guide_examples: extracted {len(snippets)} C snippets to {a.out_c}")
+        return 0
+
+    if a.out is None:
+        print("extract_guide_examples: pass --out or --out-c", file=sys.stderr)
+        return 2
 
     a.out.mkdir(parents=True, exist_ok=True)
     c_path = a.out / "guide_examples.c"

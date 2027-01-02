@@ -1,9 +1,10 @@
-# 6. 嵌入既有 D3D11 / Vulkan / Metal 引擎
+# 6. 嵌入既有 D3D11 / D3D12 / Vulkan / Metal / GLES3 引擎
 
 Lunivect 支持像 Dear ImGui 一样嵌入到已有的 C/C++ 应用或游戏引擎中：**不接管宿主的窗口、消息循环、线程模型或 GPU 设备**，你可以只嵌入 `Render2D`，也可以嵌入完整的 `UI + Layout`。
 
 完整可编译示例：
 - D3D11 嵌入：[`examples/embed-d3d11/main.c`](../../examples/embed-d3d11/main.c)
+- D3D12 嵌入：[`examples/embed-d3d12/main.c`](../../examples/embed-d3d12/main.c)
 - Vulkan 嵌入：[`examples/embed-vulkan/main.c`](../../examples/embed-vulkan/main.c)
 - 完整 UI 嵌入：[`examples/embed-ui/main.c`](../../examples/embed-ui/main.c)
 
@@ -11,8 +12,10 @@ Lunivect 支持像 Dear ImGui 一样嵌入到已有的 C/C++ 应用或游戏引�
 
 根据宿主的图形后端包含对应公共头文件（都能以 C17 和 C++17 编译；各自依赖哪些系统头文件见每行说明）：
 - Direct3D 11：`include/lunivect/gpu_d3d11.h` → `lnv_gpu_device_import_d3d11` + `lnv_gpu_texture_import_d3d11`。D3D11 类型只做前置声明，不包含 `<d3d11.h>`；只在 Windows 上可用；
+- Direct3D 12：`include/lunivect/gpu_d3d12.h` → `lnv_gpu_device_import_d3d12` + `lnv_gpu_texture_import_d3d12`。D3D12 类型只做前置声明，不包含 `<d3d12.h>`；要求 Shader Model ≥ 6.0、单节点（`node_mask` 为 0 或 1），只在 Windows 上可用；
 - Vulkan：`include/lunivect/gpu_vulkan.h` → `lnv_gpu_device_import_vulkan` + `lnv_gpu_texture_import_vulkan`。**包含 `<vulkan/vulkan_core.h>`**，编译时需要 Vulkan 头文件：Lunivect 安装时附带它构建所用的 Vulkan-Headers（版本见 `third_party/MANIFEST.json`）；
-- Metal：`include/lunivect/gpu_metal.h` → `lnv_gpu_device_import_metal` + `lnv_gpu_texture_import_metal`。不包含任何 Apple 系统头文件，Metal 对象以 `void *` 传递；函数只在 Apple 平台启用 Metal 后端时有定义。
+- Metal：`include/lunivect/gpu_metal.h` → `lnv_gpu_device_import_metal` + `lnv_gpu_texture_import_metal`。不包含任何 Apple 系统头文件，Metal 对象以 `void *` 传递；函数只在 Apple 平台启用 Metal 后端时有定义；
+- OpenGL ES 3.0 / 桌面 OpenGL 3.3（`@stability experimental`）：`include/lunivect/gpu_gles3.h` → `lnv_gpu_device_import_gles3` + `lnv_gpu_texture_import_gles3`。不包含系统 GL 头文件，通过回调 `get_proc_address` 解析入口；默认保存并恢复宿主 GL 状态（宿主自行重置状态时可设 `LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY`）。
 
 关键契约（详见 [GPU API 参考](../api/reference/gpu.md)）：
 1. **宿主设备生命周期**：Lunivect 持有导入设备的引用，**宿主在 Lunivect 仍在使用该设备期间不得强制释放或析构其底层上下文**；销毁顺序应为先销毁 `LnvUi` / `LnvRender2D` / `LnvGpuDevice`，再销毁宿主 GPU 设备。
@@ -67,20 +70,20 @@ if (r2d != NULL) lnv_render2d_destroy(r2d);
 在宿主的每帧渲染循环中（都在 Lunivect 上下文的所有者线程上）：
 1. 推送本帧累计的输入事件（`lnv_ui_push_event`），它们由下一次 `lnv_ui_update` 处理；
 2. 调用 `lnv_ui_begin_frame(ui, &fi)` 与 `lnv_ui_update(ui)`；
-3. 导入宿主本帧的目标纹理（`lnv_gpu_texture_import_{d3d11,vulkan,metal}`）；
+3. 导入宿主本帧的目标纹理（`lnv_gpu_texture_import_{d3d11,d3d12,vulkan,metal,gles3}`）；
 4. 调用 `lnv_gpu_begin_frame(dev, &info)`；`info.frame` 是本帧的帧号；
-5. 仅 Vulkan / Metal：在 `lnv_gpu_begin_frame` **之后**、本帧第一次 `lnv_gpu_submit`（`lnv_render2d_end` 内部提交）之前，用 `lnv_gpu_vulkan_set_command_buffer` / `lnv_gpu_metal_set_command_buffer` 绑定宿主本帧的命令缓冲；在 `lnv_gpu_begin_frame` 之前调用会返回 `LNV_ERR_PRECONDITION`。Vulkan 命令缓冲要一直处于录制状态、不在任何 render pass 内，直到 `lnv_gpu_end_frame`；Metal 命令缓冲在 `lnv_gpu_submit` 与 `lnv_gpu_end_frame` 期间不能有宿主自己打开的 encoder；
+5. 仅 D3D12 / Vulkan / Metal：在 `lnv_gpu_begin_frame` **之后**、本帧第一次 `lnv_gpu_submit`（`lnv_render2d_end` 内部提交）之前，用 `lnv_gpu_d3d12_set_command_list` / `lnv_gpu_vulkan_set_command_buffer` / `lnv_gpu_metal_set_command_buffer` 绑定宿主本帧的命令列表/命令缓冲；在 `lnv_gpu_begin_frame` 之前调用会返回 `LNV_ERR_PRECONDITION`。D3D12 命令列表与 Vulkan 命令缓冲要一直处于录制状态、不在任何 render pass 内（D3D12 提交后宿主须重新绑定自己的描述符堆与管线状态）；Metal 命令缓冲在 `lnv_gpu_submit` 与 `lnv_gpu_end_frame` 期间不能有宿主自己打开的 encoder；
 6. `lnv_render2d_begin(r2d, &target, &canvas)` → `lnv_ui_draw(ui, canvas)` → `lnv_render2d_end(r2d, canvas, NULL)` → `lnv_gpu_end_frame(dev)`。`lnv_gpu_begin_frame` 成功后，中间任何一步失败也要调用 `lnv_gpu_end_frame` 关闭这一帧（`lnv_render2d_begin` 成功后同样要调用 `lnv_render2d_end`），否则下一次 `lnv_gpu_begin_frame` 返回 `LNV_ERR_PRECONDITION`；
-7. 由宿主自行提交命令缓冲并 Present：Vulkan 在导入时声明的 `queue_family` 的队列上提交；Metal 在 `lnv_gpu_end_frame` 之后（或更晚）commit，不能更早；
-8. 仅 Vulkan / Metal：宿主确认 GPU 已执行完第 N 帧后（Vulkan 的 fence；Metal 的 completed handler 要转到所有者线程），调用 `lnv_gpu_frame_completed(dev, N)`。Lunivect 据此回收上传内存和待释放的资源；一直不报告时，`frames_in_flight` 帧之后 `lnv_gpu_begin_frame` 返回 `LNV_ERR_BUSY`。D3D11 由 Lunivect 用事件查询自行跟踪完成，不需要报告。
+7. 由宿主自行提交命令缓冲并 Present：D3D12 关闭并执行命令列表；Vulkan 在导入时声明的 `queue_family` 的队列上提交；Metal 在 `lnv_gpu_end_frame` 之后（或更晚）commit，不能更早；GLES3 在所有者线程保持当前上下文并自行 SwapBuffers；
+8. 仅 D3D12 / Vulkan / Metal：宿主确认 GPU 已执行完第 N 帧后（D3D12/Vulkan 的 fence；Metal 的 completed handler 要转到所有者线程），调用 `lnv_gpu_frame_completed(dev, N)`。Lunivect 据此回收上传内存和待释放的资源；一直不报告时，`frames_in_flight` 帧之后 `lnv_gpu_begin_frame` 返回 `LNV_ERR_BUSY`。D3D11 与 GLES3 由 Lunivect 自行跟踪完成，不需要报告。
 
 ## 6.4 宿主设备丢失恢复
 
-当宿主检测到设备丢失（如 D3D11 `DXGI_ERROR_DEVICE_REMOVED`）时，在所有者线程上依次：
+当宿主检测到设备丢失（如 D3D11/D3D12 `DXGI_ERROR_DEVICE_REMOVED` 或 GL/EGL 上下文丢失）时，在所有者线程上依次：
 1. 如果有打开的帧，先调用 `lnv_gpu_end_frame` 关闭（帧打开时 `lnv_gpu_device_lost` 和恢复函数都返回 `LNV_ERR_PRECONDITION`）；
 2. 调用 `lnv_gpu_device_lost(dev)`：Lunivect 释放所有原生对象以及对宿主设备的引用，宿主随后可以销毁旧设备；
 3. 用 `lnv_gpu_texture_destroy` 销毁所有从宿主导入的纹理（它们属于旧设备；还有导入纹理存活时恢复函数返回 `LNV_ERR_PRECONDITION`）；
-4. 宿主重建自己的设备后，传入新设备调用 `lnv_gpu_device_restore_d3d11` 或 `lnv_gpu_device_restore_metal`，Lunivect 在新设备上重建所有存活对象（内部管线、图集等），无需重建整个 UI 树；
+4. 宿主重建自己的设备或上下文后，传入新设备调用 `lnv_gpu_device_restore_d3d11`、`lnv_gpu_device_restore_d3d12`、`lnv_gpu_device_restore_metal` 或 `lnv_gpu_device_restore_gles3`，Lunivect 在新设备上重建所有存活对象（内部管线、图集等），无需重建整个 UI 树；
 5. 在新设备上重新导入宿主纹理。缓冲和纹理的内容不会恢复，内容的所有者在 `lnv_gpu_device_generation` 变化后重新上传。
 
 Vulkan 导入设备目前没有恢复函数（`gpu_vulkan.h` 没有 `restore`，见 [`05-context-and-embedding.md`](../architecture/05-context-and-embedding.md) §4.2）：设备丢失后只能按 6.1 的销毁顺序销毁 Lunivect 对象和设备，再用 `lnv_gpu_device_import_vulkan` 重新导入并重建。

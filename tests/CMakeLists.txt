@@ -2368,6 +2368,44 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
             lnv_add_svg(${_gt} HEADER icons.h PREFIX app_icon_ FILES ${_lnv_guide_icons})
             lnv_add_svg(${_gt} HEADER pictures.h PREFIX app_picture_ FILES "${PROJECT_SOURCE_DIR}/apps/gallery/svg/landscape.svg")
         endforeach()
+
+        if(TARGET Lunivect::Image)
+            set(_lnv_guide_run_files
+                01-getting-started.md 02-render2d-and-text.md 05-audio-and-clocks.md
+                06-embedding.md 07-custom-widgets.md 18-troubleshooting.md)
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/docs/extract_guide_examples.py"
+                        --guides-dir "${PROJECT_SOURCE_DIR}/docs/guides"
+                        --files ${_lnv_guide_run_files}
+                        --out-c "${_lnv_guides_dir}/guide_run_snippets.c"
+                RESULT_VARIABLE _lnv_guides_run_rc)
+            if(NOT _lnv_guides_run_rc EQUAL 0)
+                message(FATAL_ERROR "Failed to extract runnable C snippets from docs/guides/")
+            endif()
+            add_executable(lnv_guide_examples_run
+                "${CMAKE_CURRENT_SOURCE_DIR}/doc/test_guide_examples_run.c"
+                "${PROJECT_SOURCE_DIR}/examples/widget-test-host/host.c")
+            target_link_libraries(lnv_guide_examples_run PRIVATE
+                Lunivect::App Lunivect::Layout Lunivect::Audio Lunivect::Image)
+            target_include_directories(lnv_guide_examples_run PRIVATE
+                "${_lnv_guides_dir}"
+                "${PROJECT_SOURCE_DIR}/examples/widget-test-host")
+            if(WIN32)
+                target_compile_definitions(lnv_guide_examples_run PRIVATE _CRT_SECURE_NO_WARNINGS)
+            else()
+                target_link_libraries(lnv_guide_examples_run PRIVATE m)
+            endif()
+            lnv_apply_defaults(lnv_guide_examples_run)
+            add_test(NAME doc.guides.run COMMAND lnv_guide_examples_run)
+            set_tests_properties(doc.guides.run PROPERTIES TIMEOUT 60 LABELS "unit")
+        endif()
+
+        if(EXISTS "${PROJECT_SOURCE_DIR}/tools/docs/check_guides.py")
+            add_test(NAME doc.guides.commands
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/docs/check_guides.py"
+                        --root "${PROJECT_SOURCE_DIR}")
+            set_tests_properties(doc.guides.commands PROPERTIES TIMEOUT 30 LABELS "unit")
+        endif()
     endif()
 endif()
 

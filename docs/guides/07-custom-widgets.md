@@ -994,7 +994,7 @@ static void lines_changed(const LnvWidgetSelf *self, uint64_t row)
 - 不用通知：焦点，节点自己的状态，内置的属性，滚动，行数变了，带 `LNV_PROP_AFFECTS_SEMANTICS` 的自己的属性。没有读屏软件时，通知几乎不花时间。
 - 只在这时要说的话（“已复制 3 行”）用 `lnv_ui_semantic_announce`。
 - 只是装饰的内部节点，把属性 `accessibleHidden` 设成 `LNV_PROP_ACCESSIBLE_HIDDEN_SELF`（里面的还在）或 `_SUBTREE`（全部不要）。
-- 检查：`host_print_semantics` 打印读屏软件会看到的树，焦点所在的那一项后面有 `<- focus`；测试里直接问用 `lnv_ui_semantic_focused(ui)`，光标在第 `r` 行时它的 `sub_id` 是 `lnv_scroll_row_id(r)`。有没有通知，用 `lnv_ui_set_semantic_observer` 登记一个函数来数。真的读屏软件目前只在 Windows 上接通（UI Automation）。
+- 检查：`host_print_semantics` 打印读屏软件会看到的树，焦点所在的那一项后面有 `<- focus`；测试里直接问用 `lnv_ui_semantic_focused(ui)`，光标在第 `r` 行时它的 `sub_id` 是 `lnv_scroll_row_id(r)`。有没有通知，用 `lnv_ui_set_semantic_observer` 登记一个函数来数。系统读屏桥接目前在 Windows（UI Automation）、macOS（`NSAccessibility`）、iOS（`UIAccessibility`）和 Android（TalkBack）上已接通，Linux 留到 1.0 以后（各平台实测状态见[特性矩阵](../status/feature-matrix.md)）。
 
 ## 7.12 基类和内部的子节点
 

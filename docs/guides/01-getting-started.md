@@ -84,8 +84,8 @@ python tools/amalgamate/amalgamate.py --profile ui --out out/
 ```
 
 生成的 `lunivect-<version>-ui/` 包含：
-- `lunivect.h` / `lunivect.c`（纯 C17，可直接以 C++17 编译）与 `lunivect_config.h`；
-- `backends/`：平台或图形后端源码，按需加入构建（`lunivect_gpu_d3d11.c` / `lunivect_gpu_vulkan.c` / `lunivect_gpu_metal.m` / `lunivect_platform_sdl3.c` / `lunivect_text_win.cpp` / `lunivect_app_a11y_win32.cpp`），GPU 后端的公共头文件为同级的 `lunivect_gpu_<name>.h`；
+- `lunivect.h` / `lunivect.c`（纯 C17，可直接以 C++17 编译）、`lunivect_config.h` 以及各 GPU 后端公共头文件（`lunivect_gpu_d3d11.h`、`lunivect_gpu_d3d12.h`、`lunivect_gpu_vulkan.h`、`lunivect_gpu_metal.h`）；
+- `backends/`：平台或图形后端源码，按需加入构建（如 `lunivect_gpu_d3d11.c` / `lunivect_gpu_d3d12.c` / `lunivect_gpu_d3d12_alloc.cpp` / `lunivect_gpu_dcomp_win32.cpp` / `lunivect_gpu_vulkan.c` / `lunivect_gpu_metal.m` / `lunivect_platform_sdl3.c` / `lunivect_text_win.cpp` / `lunivect_app_a11y_win32.cpp` 及各平台原生后端源文件）；
 - `third_party/` 与自动生成的 `THIRD_PARTY_NOTICES.txt`；
 - `AMALGAMATION.txt`：各平台精确的编译宏与系统库链接清单。
 
@@ -225,10 +225,11 @@ if (r == LNV_ERR_NO_SPACE) fprintf(stderr, "the disk is full; the old file is st
 r = lnv_fs_rename("exports/2026/list.txt", "exports/2026/songs.txt", 0u);
 if (r == LNV_ERR_ALREADY_EXISTS) printf("ask whether to replace it\n");
 if (r == LNV_ERR_UNSUPPORTED) printf("on another volume: copy it, then delete it\n");
-r = lnv_fs_remove("exports/2026/songs.txt");
 
 /* The copy has its name only when it is complete. For large files give a function that shows how far it is, or cancels. */
-r = lnv_fs_copy_file("exports/2026/list.txt", "exports/2026/copy.txt", NULL);
+if (r == LNV_OK) r = lnv_fs_copy_file("exports/2026/songs.txt", "exports/2026/copy.txt", NULL);
+if (r != LNV_OK) fprintf(stderr, "copy failed: %s\n", lnv_result_name(r));
+r = lnv_fs_remove("exports/2026/songs.txt");
 
 /* Everything in a folder of the application, for good. Links in it are deleted, what they lead to stays. */
 r = lnv_fs_remove_tree("exports/2026", NULL, NULL);
@@ -293,8 +294,6 @@ printf("%s\n", type != NULL ? type : "unknown");
 ```
 
 内容和名字不一致时听内容的：叫 `photo.png` 的 JPEG 是 `image/jpeg`。结果只是提示，读文件的代码仍然要检查每一个字节。
-
-下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。
 
 ## 1.11 常用文件夹与回收站
 
@@ -422,3 +421,5 @@ if (lnv_collator_create(&desc, &collator) == LNV_OK) {
 - 次序是系统的，各系统、各版本不一样，多音字也只有一个读音（“重庆”在 Windows 和 Linux 上按 zhong 排，在 Android 上按 chong）。只用来显示，不要存进文件，也不要拿存下来的次序做二分查找。
 - Linux 上只有装了的语言才有。没有中文数据时按 `lnv_str_cmp_natural` 排，`lnv_collator_has_language` 返回假。
 - `language` 是 `NULL` 时，收到 `LNV_EVENT_LOCALE_CHANGED` 后重新建一个。
+
+下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。
