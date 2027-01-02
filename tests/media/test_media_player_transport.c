@@ -6796,7 +6796,7 @@ typedef struct CountedReader_ {
     uint32_t        seek_at;
     bool            drag;
     int64_t         seek_to_ns; /* below 0: it is the stop button */
-    uint64_t        sleep_ns;   /* delay per read for slow-decoder tests (KI-313) */
+    LnvAtomicU64    sleep_ns;   /* delay per read for slow-decoder tests (KI-313); the worker reads while the test changes it */
 } CountedReader_;
 
 static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
@@ -6804,7 +6804,8 @@ static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
     CountedReader_ *c = (CountedReader_ *)user;
     size_t left = c->pos < c->size ? c->size - c->pos : 0u;
     size_t n = bytes < left ? bytes : left;
-    if (c->sleep_ns > 0u) lnv_sleep_ns(c->sleep_ns);
+    const uint64_t wait_ns = lnv_atomic_load_u64(&c->sleep_ns, LNV_ORDER_RELAXED);
+    if (wait_ns > 0u) lnv_sleep_ns(wait_ns);
     if (n > 0u) memcpy(out_buf, c->data + c->pos, n);
     c->pos += n;
     c->reads++;
@@ -9867,7 +9868,7 @@ static void test_fast_slow_decoder_ends_and_loops(void)
                 src->video_tables[0].samples[si].is_keyframe = false;
             }
         }
-        c.sleep_ns = 25000000ULL; /* 25 ms per read -> falls behind at 3x speed */
+        lnv_atomic_store_u64(&c.sleep_ns, 25000000ULL, LNV_ORDER_RELAXED); /* 25 ms per read -> falls behind at 3x speed */
         pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO | (mode == 1 ? LNV_MEDIA_PLAYER_LOOP : 0u);
         LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
         LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
@@ -9893,7 +9894,7 @@ static void test_fast_slow_decoder_ends_and_loops(void)
             }
             lnv_sleep_ns(20000000ULL);
         }
-        c.sleep_ns = 0u;
+        lnv_atomic_store_u64(&c.sleep_ns, 0u, LNV_ORDER_RELAXED);
         if (mode == 1) {
             LNV_CHECK(loops > 0u);
             LNV_CHECK(!ended);
