@@ -118,6 +118,54 @@ static dispatch_source_t lnv_cocoa_wake_at_signal_(int sig, LnvCocoaSysPrefsHold
     return source;
 }
 
+/*
+ * KI-2315: SDL asks the system which buttons are down now, and says that one has been released before it goes on with the movements that are
+ * still waiting: at the place where the pointer was some steps ago. A program that was busy for a moment let go of things there. The event of the
+ * release waits behind the movements and has the right place: the pointer goes there first, and is released then.
+ */
+static bool SDLCALL lnv_cocoa_release_watch_(void *user, SDL_Event *event)
+{
+    LNV_UNUSED(user);
+    if (event->type != SDL_EVENT_MOUSE_BUTTON_UP || event->button.which == SDL_TOUCH_MOUSEID || event->button.which == SDL_PEN_MOUSEID ||
+        ![NSThread isMainThread]) {
+        return true;
+    }
+    @autoreleasepool {
+        NSEvent *const now = NSApp.currentEvent;
+        SDL_Window *const window = SDL_GetWindowFromID(event->button.windowID);
+        NSWindow *const ns = (NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+        NSEvent *up;
+        int height = 0;
+        if (ns == nil || now == nil || (now.type != NSEventTypeMouseMoved && now.type != NSEventTypeLeftMouseDragged &&
+                                        now.type != NSEventTypeRightMouseDragged && now.type != NSEventTypeOtherMouseDragged)) {
+            return true;
+        }
+        up = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp
+                                untilDate:[NSDate distantPast]
+                                   inMode:NSDefaultRunLoopMode
+                                  dequeue:NO];
+        if (up != nil && SDL_GetWindowSize(window, NULL, &height)) {
+            NSPoint at = up.locationInWindow;       /* on the screen, if it has no window */
+            SDL_Event move;
+            if (up.window != ns) at = [ns convertPointFromScreen:up.window != nil ? [up.window convertPointToScreen:at] : at];
+            SDL_zero(move);
+            move.motion.type = SDL_EVENT_MOUSE_MOTION;
+            move.motion.timestamp = event->button.timestamp;
+            move.motion.windowID = event->button.windowID;
+            move.motion.which = event->button.which;
+            move.motion.state = SDL_GetMouseState(NULL, NULL) | SDL_BUTTON_MASK(event->button.button);
+            move.motion.x = (float)at.x;
+            move.motion.y = (float)((CGFloat)height - at.y);
+            move.motion.xrel = move.motion.x - event->button.x;
+            move.motion.yrel = move.motion.y - event->button.y;
+            event->button.x = move.motion.x;        /* SDL puts the event into its queue after this */
+            event->button.y = move.motion.y;
+            if (move.motion.xrel != 0.0f || move.motion.yrel != 0.0f) (void)SDL_PeepEvents(&move, 1, SDL_ADDEVENT, 0u, 0u);
+        }
+    }
+    return true;
+}
+
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
 {
     LnvCocoaSysPrefs_ *st;
@@ -164,6 +212,7 @@ void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
         }
         st->signals[0] = lnv_cocoa_wake_at_signal_(SIGTERM, holder);
         st->signals[1] = lnv_cocoa_wake_at_signal_(SIGINT, holder);
+        (void)SDL_AddEventWatch(lnv_cocoa_release_watch_, st);      /* no memory: as SDL does it */
     }
     [pool drain];
     return st;
@@ -176,6 +225,7 @@ void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
     size_t i;
     if (st == NULL) return;
 
+    SDL_RemoveEventWatch(lnv_cocoa_release_watch_, st);
     for (i = 0u; i < sizeof(st->signals) / sizeof(st->signals[0]); ++i) {
         if (st->signals[i] == NULL) continue;
         dispatch_source_cancel(st->signals[i]);

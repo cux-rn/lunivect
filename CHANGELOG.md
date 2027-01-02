@@ -17,6 +17,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Resampling between 44.1 and 48 kHz is three times as fast on every ARM processor; until now only x64 had vector instructions for it.
 - Fixed, macOS: `SIGTERM` and `SIGINT` (`kill`, Ctrl+C) end a program that has nothing to do; it waited for the next event (KI-2305).
 - Fixed: a GPU device that is lost and comes back takes no more memory each time (KI-2306, about 350 bytes).
+- Fixed, macOS: what is dragged while the program is busy is let go where the mouse button came up, not some steps before (`KI-2315`).
 - macOS: a program in C no longer keeps a few small objects for every frame it draws (`KI-2313`), nor the last picture of every window that it has closed (`KI-2314`).
 - Added `tests/soak/`, which does the same work for minutes or hours and looks for memory, handles, threads and frame times that grow; `soak.yml` runs it on Windows, Linux and macOS (`T7-COMPAT-01`).
 - The oldest macOS is 12.0. Without a `CMAKE_OSX_DEPLOYMENT_TARGET` (and `MACOSX_DEPLOYMENT_TARGET`) the libraries were for the system of the computer that built them, and now they are for 12.0; the presets say so, too. Nobody has run anything on a macOS before 26 yet.
