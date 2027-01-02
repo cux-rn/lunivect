@@ -14,6 +14,9 @@
 #include "platform_internal.h"
 #include "drop_in.h"
 #include "window_color_wayland.h"
+#if defined(LNV_TEST_PLATFORM_GPU)
+#  include "lunivect/gpu.h"
+#endif
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
 
@@ -367,7 +370,31 @@ typedef struct TWlSrvSurf {
     struct wl_resource *frac_scale_res;
     int32_t viewport_dst_w;
     int32_t viewport_dst_h;
+    /* wl_shm pixel capture on commit (KI-1106 Wayland transparent swapchain readback) */
+    struct wl_resource *pending_buf_res;
+    bool committed_has_buf;
+    uint32_t committed_buf_fmt;
+    int32_t committed_buf_w;
+    int32_t committed_buf_h;
+    uint32_t committed_px_center;
+    uint32_t buf_commit_calls;
 } TWlSrvSurf;
+
+typedef struct TWlSrvShmPool {
+    struct wl_resource *res;
+    int fd;
+    int32_t size;
+} TWlSrvShmPool;
+
+typedef struct TWlSrvShmBuf {
+    struct wl_resource *res;
+    struct wl_resource *pool_res;
+    int32_t offset;
+    int32_t width;
+    int32_t height;
+    int32_t stride;
+    uint32_t format;
+} TWlSrvShmBuf;
 
 typedef struct TWlSrvRegion {
     struct wl_resource *res;
@@ -435,6 +462,8 @@ typedef struct TWlSrv {
     TWlSrvSurf surfs[TWL_MAX_RES_];
     uint32_t surf_count;
     TWlSrvRegion regions[TWL_MAX_RES_ * 2];
+    TWlSrvShmPool shm_pools[32];
+    TWlSrvShmBuf shm_bufs[64];
 
     TWlSrvSource *sources[TWL_MAX_RES_];
     uint32_t source_count;
@@ -1011,8 +1040,14 @@ static void twl_srv_noop_ouu_(struct wl_client *c, struct wl_resource *r, struct
 static void twl_srv_noop_ouii_(struct wl_client *c, struct wl_resource *r, struct wl_resource *o, uint32_t u, int32_t x, int32_t y)
 { (void)c; (void)r; (void)o; (void)u; (void)x; (void)y; }
 
+static TWlSrvSurf *twl_srv_find_surf_(TWlSrv *s, struct wl_resource *res);
+
 static void twl_srv_surf_attach_(struct wl_client *c, struct wl_resource *r, struct wl_resource *b, int32_t x, int32_t y)
-{ (void)c; (void)r; (void)b; (void)x; (void)y; }
+{
+    TWlSrvSurf *sf = twl_srv_find_surf_(g_twl_srv_, r);
+    (void)c; (void)x; (void)y;
+    if (sf != NULL) sf->pending_buf_res = b;
+}
 static void twl_srv_surf_frame_(struct wl_client *c, struct wl_resource *r, uint32_t cb_id)
 {
     TWlSrv *s = g_twl_srv_;
@@ -1082,6 +1117,35 @@ static void twl_srv_surf_commit_(struct wl_client *c, struct wl_resource *res)
                 s->surfs[i].committed_alpha_mult = s->surfs[i].pending_alpha_mult;
                 s->surfs[i].pending_alpha_dirty = false;
                 s->surfs[i].alpha_committed_calls++;
+            }
+            if (s->surfs[i].pending_buf_res != NULL) {
+                uint32_t bi, pi;
+                struct wl_resource *bres = s->surfs[i].pending_buf_res;
+                for (bi = 0u; bi < (uint32_t)LNV_ARRAY_COUNT(s->shm_bufs); ++bi) {
+                    const TWlSrvShmBuf *buf = &s->shm_bufs[bi];
+                    if (buf->res != bres) continue;
+                    for (pi = 0u; pi < (uint32_t)LNV_ARRAY_COUNT(s->shm_pools); ++pi) {
+                        const TWlSrvShmPool *pool = &s->shm_pools[pi];
+                        if (pool->res != buf->pool_res || pool->fd < 0) continue;
+                        if (buf->width > 0 && buf->height > 0 && buf->stride >= buf->width * 4 && buf->offset >= 0) {
+                            off_t pos = (off_t)buf->offset + (off_t)(buf->height / 2) * (off_t)buf->stride +
+                                        (off_t)(buf->width / 2) * 4;
+                            uint32_t px = 0u;
+                            if (pos + 4 <= (off_t)pool->size && pread(pool->fd, &px, sizeof(px), pos) == (ssize_t)sizeof(px)) {
+                                s->surfs[i].committed_has_buf = true;
+                                s->surfs[i].committed_buf_fmt = buf->format;
+                                s->surfs[i].committed_buf_w = buf->width;
+                                s->surfs[i].committed_buf_h = buf->height;
+                                s->surfs[i].committed_px_center = px;
+                                s->surfs[i].buf_commit_calls++;
+                            }
+                        }
+                        break;
+                    }
+                    s->api.resource_post_event(bres, 0u /* wl_buffer.release */);
+                    break;
+                }
+                s->surfs[i].pending_buf_res = NULL;
             }
             if (s->surfs[i].xdg_surf_res != NULL && !s->surfs[i].configured) {
                 TWlArray states = {0u, 0u, NULL};
@@ -1208,29 +1272,96 @@ static void twl_srv_bind_comp_(struct wl_client *c, void *data, uint32_t ver, ui
     if (r != NULL) s->api.resource_set_implementation(r, &twl_srv_comp_impl_, s, NULL);
 }
 
+static void twl_srv_buf_destroy_cb_(struct wl_resource *r)
+{
+    TWlSrv *s = g_twl_srv_;
+    uint32_t i;
+    if (s == NULL) return;
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(s->shm_bufs); ++i) {
+        if (s->shm_bufs[i].res == r) memset(&s->shm_bufs[i], 0, sizeof(s->shm_bufs[i]));
+    }
+    for (i = 0u; i < s->surf_count; ++i) {
+        if (s->surfs[i].pending_buf_res == r) s->surfs[i].pending_buf_res = NULL;
+    }
+}
+
+static void twl_srv_pool_destroy_cb_(struct wl_resource *r)
+{
+    TWlSrv *s = g_twl_srv_;
+    uint32_t i;
+    if (s == NULL) return;
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(s->shm_pools); ++i) {
+        if (s->shm_pools[i].res == r) {
+            if (s->shm_pools[i].fd >= 0) close(s->shm_pools[i].fd);
+            s->shm_pools[i].res = NULL;
+            s->shm_pools[i].fd = -1;
+            s->shm_pools[i].size = 0;
+        }
+    }
+}
+
+static void twl_srv_pool_resize_(struct wl_client *c, struct wl_resource *r, int32_t sz)
+{
+    TWlSrv *s = g_twl_srv_;
+    uint32_t i;
+    (void)c;
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(s->shm_pools); ++i) {
+        if (s->shm_pools[i].res == r) {
+            s->shm_pools[i].size = sz;
+            break;
+        }
+    }
+}
+
 static const TWlSrvRelImpl twl_srv_buf_impl_ = { twl_srv_noop_destroy_ };
 static void twl_srv_pool_create_buf_(struct wl_client *c, struct wl_resource *r, uint32_t id,
                                      int32_t off, int32_t w, int32_t h, int32_t st, uint32_t fmt)
 {
     TWlSrv *s = g_twl_srv_;
     struct wl_resource *br = s->api.resource_create(c, s->api.buffer_iface, 1, id);
-    (void)r; (void)off; (void)w; (void)h; (void)st; (void)fmt;
-    if (br != NULL) s->api.resource_set_implementation(br, &twl_srv_buf_impl_, s, NULL);
+    uint32_t i;
+    if (br == NULL) return;
+    s->api.resource_set_implementation(br, &twl_srv_buf_impl_, s, twl_srv_buf_destroy_cb_);
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(s->shm_bufs); ++i) {
+        if (s->shm_bufs[i].res == NULL) {
+            s->shm_bufs[i].res = br;
+            s->shm_bufs[i].pool_res = r;
+            s->shm_bufs[i].offset = off;
+            s->shm_bufs[i].width = w;
+            s->shm_bufs[i].height = h;
+            s->shm_bufs[i].stride = st;
+            s->shm_bufs[i].format = fmt;
+            break;
+        }
+    }
 }
 typedef struct TWlSrvPoolImpl {
     void (*create_buf)(struct wl_client *, struct wl_resource *, uint32_t, int32_t, int32_t, int32_t, int32_t, uint32_t);
     void (*destroy)(struct wl_client *, struct wl_resource *);
     void (*resize)(struct wl_client *, struct wl_resource *, int32_t);
 } TWlSrvPoolImpl;
-static const TWlSrvPoolImpl twl_srv_pool_impl_ = { twl_srv_pool_create_buf_, twl_srv_noop_destroy_, twl_srv_noop_1i_ };
+static const TWlSrvPoolImpl twl_srv_pool_impl_ = { twl_srv_pool_create_buf_, twl_srv_noop_destroy_, twl_srv_pool_resize_ };
 
 static void twl_srv_shm_create_pool_(struct wl_client *c, struct wl_resource *r, uint32_t id, int32_t fd, int32_t sz)
 {
     TWlSrv *s = g_twl_srv_;
     struct wl_resource *pr = s->api.resource_create(c, s->api.shm_pool_iface, 1, id);
-    (void)r; (void)sz;
-    if (fd >= 0) close(fd);
-    if (pr != NULL) s->api.resource_set_implementation(pr, &twl_srv_pool_impl_, s, NULL);
+    uint32_t i;
+    bool stored = false;
+    (void)r;
+    if (pr != NULL) {
+        s->api.resource_set_implementation(pr, &twl_srv_pool_impl_, s, twl_srv_pool_destroy_cb_);
+        for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(s->shm_pools); ++i) {
+            if (s->shm_pools[i].res == NULL) {
+                s->shm_pools[i].res = pr;
+                s->shm_pools[i].fd = fd;
+                s->shm_pools[i].size = sz;
+                stored = true;
+                break;
+            }
+        }
+    }
+    if (!stored && fd >= 0) close(fd);
 }
 typedef struct TWlSrvShmImpl {
     void (*create_pool)(struct wl_client *, struct wl_resource *, uint32_t, int32_t, int32_t);
@@ -2113,6 +2244,10 @@ static bool twl_srv_start_full_(TWlSrv *s, bool no_seat, bool advertise_activati
     s->wake_pipe[0] = s->wake_pipe[1] = -1;
     s->probe_send_read_fd = -1;
     s->drag_send_read_fd = -1;
+    {
+        uint32_t pi;
+        for (pi = 0u; pi < (uint32_t)LNV_ARRAY_COUNT(s->shm_pools); ++pi) s->shm_pools[pi].fd = -1;
+    }
     if (!twl_load_srv_api_(&s->api)) return false;
     twl_xdg_act_activate_types_[1] = s->api.surface_iface;
     twl_xdg_tok_serial_types_[1] = s->api.seat_iface;
@@ -2186,6 +2321,13 @@ static void twl_srv_stop_(TWlSrv *s)
     if (s->dpy != NULL) {
         s->api.display_destroy(s->dpy);
         s->dpy = NULL;
+    }
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(s->shm_pools); ++i) {
+        if (s->shm_pools[i].fd >= 0 && s->shm_pools[i].res != NULL) {
+            close(s->shm_pools[i].fd);
+            s->shm_pools[i].fd = -1;
+            s->shm_pools[i].res = NULL;
+        }
     }
     for (i = 0u; i < s->source_count; ++i) {
         if (s->sources[i] != NULL) {
@@ -5115,6 +5257,145 @@ static void test_wayland_overlay_windows(void)
         twl_env_restore_(&sv);
         twl_srv_stop_(&srv);
     }
+
+#if defined(LNV_TEST_PLATFORM_GPU)
+    /* Phase C (KI-1106 / RFC-0030 §5): Vulkan transparent swapchain ARGB8888 pixel readback on Wayland
+     * via TWlSrv wl_shm capture (alpha=0 clear and premultiplied alpha=0.5 clear). */
+    {
+        TWlSrv srv;
+        TWlEnvSave sv;
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatformWindowDesc wd;
+        LnvPlatformWindow *w = NULL;
+        LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+        LnvGpuDevice *gdev = NULL;
+        LnvGpuCaps gcaps = lnv_gpu_caps_init();
+        LnvGpuSwapchainDesc scd = lnv_gpu_swapchain_desc_default();
+        LnvGpuSwapchain *sc = NULL;
+
+        if (!twl_srv_start_opts_(&srv, false, false, true)) return;
+        twl_env_set_(&sv, &srv);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+        wd = lnv_platform_window_desc_default();
+        wd.width = 128; wd.height = 64; wd.title = "WlVkAlpha";
+        wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT;
+        LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+        twl_pump_ms_(p, 60u);
+
+        gdd.backend = LNV_GPU_BACKEND_VULKAN;
+        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        if (lnv_gpu_device_create(ctx, &gdd, &gdev) != LNV_OK) {
+            gdd.flags = 0u;
+            (void)lnv_gpu_device_create(ctx, &gdd, &gdev);
+        }
+        if (gdev != NULL) {
+            LNV_CHECK_OK(lnv_gpu_device_caps(gdev, &gcaps));
+            LNV_CHECK((gcaps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u);
+            LNV_CHECK_OK(lnv_platform_window_native_surface(w, &scd.surface));
+            LNV_CHECK_EQ_INT(scd.surface.kind, LNV_NATIVE_SURFACE_WAYLAND);
+            scd.width = 128u;
+            scd.height = 64u;
+            scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+            scd.present_mode = LNV_GPU_PRESENT_FIFO;
+            if (lnv_gpu_swapchain_create(gdev, &scd, &sc) == LNV_OK) {
+                static const float k_clears[2][4] = {
+                    {0.0f, 0.0f, 0.0f, 0.0f},
+                    {0.0f, 0.25f, 0.5f, 0.5f},
+                };
+                uint32_t pass;
+                for (pass = 0u; pass < 2u; ++pass) {
+                    LnvGpuTexture back = {0};
+                    LnvGpuCommandBuffer *cmd = NULL;
+                    LnvGpuColorAttachment att;
+                    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+                    uint32_t prev_commits = 0u, got_commits = 0u, got_fmt = 0xFFFFFFFFu, got_px = 0u, i;
+                    bool got_buf = false;
+
+                    pthread_mutex_lock(&srv.mu);
+                    for (i = 0u; i < srv.surf_count; ++i) {
+                        if (srv.surfs[i].xdg_top_res != NULL) prev_commits = srv.surfs[i].buf_commit_calls;
+                    }
+                    pthread_mutex_unlock(&srv.mu);
+
+                    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+                    LNV_REQUIRE(lnv_gpu_begin_frame(gdev, NULL) == LNV_OK);
+                    LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+                    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(gdev, &cmd) == LNV_OK);
+                    memset(&att, 0, sizeof(att));
+                    att.texture = back;
+                    att.load = LNV_GPU_LOAD_CLEAR;
+                    att.store = LNV_GPU_STORE_STORE;
+                    att.clear[0] = k_clears[pass][0];
+                    att.clear[1] = k_clears[pass][1];
+                    att.clear[2] = k_clears[pass][2];
+                    att.clear[3] = k_clears[pass][3];
+                    rp.color = &att;
+                    rp.color_count = 1u;
+                    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+                    lnv_gpu_cmd_end_render_pass(cmd);
+                    LNV_CHECK_OK(lnv_gpu_submit(gdev, cmd));
+                    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+                    LNV_CHECK_OK(lnv_gpu_end_frame(gdev));
+                    LNV_CHECK_OK(lnv_gpu_wait_idle(gdev));
+                    twl_pump_ms_(p, 80u);
+
+                    pthread_mutex_lock(&srv.mu);
+                    for (i = 0u; i < srv.surf_count; ++i) {
+                        if (srv.surfs[i].xdg_top_res != NULL) {
+                            got_buf = srv.surfs[i].committed_has_buf;
+                            got_commits = srv.surfs[i].buf_commit_calls;
+                            got_fmt = srv.surfs[i].committed_buf_fmt;
+                            got_px = srv.surfs[i].committed_px_center;
+                        }
+                    }
+                    pthread_mutex_unlock(&srv.mu);
+
+                    if (got_buf && got_commits > prev_commits) {
+                        /* WL_SHM_FORMAT_ARGB8888 (0) on little-endian: byte3=A, byte2=R, byte1=G, byte0=B. */
+                        const unsigned a = (got_px >> 24) & 0xFFu;
+                        const unsigned r = (got_px >> 16) & 0xFFu;
+                        const unsigned g = (got_px >> 8) & 0xFFu;
+                        const unsigned b = got_px & 0xFFu;
+                        LNV_CHECK_EQ_U64(got_fmt, 0u);
+                        if (pass == 0u) {
+                            LNV_CHECK_EQ_U64(got_px, 0u);
+                        } else {
+                            LNV_CHECK(r <= 3u);
+                            LNV_CHECK(g >= 60u && g <= 68u);
+                            LNV_CHECK(b >= 124u && b <= 132u);
+                            LNV_CHECK(a >= 124u && a <= 132u);
+                        }
+                        printf("  executed (KI-1106 Wayland Vulkan pass %u): fmt=%u argb=(%u,%u,%u,%u)\n",
+                               pass, got_fmt, a, r, g, b);
+                    } else {
+                        printf("  note (KI-1106 Wayland Vulkan pass %u): non-wl_shm present path (commits=%u)\n",
+                               pass, got_commits);
+                    }
+                }
+                lnv_gpu_swapchain_destroy(sc);
+            } else {
+                printf("  skip (KI-1106 Wayland Vulkan): swapchain create failed: %s\n", lnv_context_last_error(ctx));
+            }
+            lnv_gpu_device_destroy(gdev);
+        } else {
+            printf("  skip (KI-1106 Wayland Vulkan): Vulkan device unavailable\n");
+        }
+
+        pthread_mutex_lock(&srv.mu);
+        LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+        pthread_mutex_unlock(&srv.mu);
+
+        lnv_platform_window_destroy(w);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        twl_env_restore_(&sv);
+        twl_srv_stop_(&srv);
+    }
+#endif
 }
 
 /* ---- Test 14: Outgoing Wayland drag with LnvDragDesc.offer & .session (RFC-0040 §6.2) ------- */

@@ -5521,6 +5521,229 @@ static bool ov_hwnd_is_own_process_(HWND hwnd)
     (void)GetWindowThreadProcessId(hwnd, &pid);
     return pid == GetCurrentProcessId();
 }
+
+#if defined(LNV_TEST_PLATFORM_GPU)
+static bool ov_dcomp_present_clear_(LnvPlatform *p, LnvGpuDevice *dev, LnvGpuSwapchain *sc,
+                                    float r, float g, float b, float a)
+{
+    int frame;
+    LnvEvent ev;
+    for (frame = 0; frame < 3; ++frame) {
+        LnvGpuTexture back = {0};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        if (lnv_gpu_swapchain_wait(sc, 2000000000) != LNV_OK) return false;
+        if (lnv_gpu_begin_frame(dev, NULL) != LNV_OK) return false;
+        if (lnv_gpu_swapchain_acquire(sc, &back) != LNV_OK) {
+            (void)lnv_gpu_end_frame(dev);
+            return false;
+        }
+        if (lnv_gpu_acquire_command_buffer(dev, &cmd) != LNV_OK) {
+            (void)lnv_gpu_end_frame(dev);
+            return false;
+        }
+        memset(&att, 0, sizeof(att));
+        att.texture = back;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        att.clear[0] = r; att.clear[1] = g; att.clear[2] = b; att.clear[3] = a;
+        memset(&rp, 0, sizeof(rp));
+        rp.size = (uint32_t)sizeof(rp);
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        if (lnv_gpu_submit(dev, cmd) != LNV_OK) {
+            (void)lnv_gpu_end_frame(dev);
+            return false;
+        }
+        if (lnv_gpu_swapchain_present(sc) != LNV_OK) {
+            (void)lnv_gpu_end_frame(dev);
+            return false;
+        }
+        if (lnv_gpu_end_frame(dev) != LNV_OK) return false;
+    }
+    (void)lnv_gpu_wait_idle(dev);
+    while (lnv_platform_poll_event(p, &ev)) {}
+    GdiFlush();
+    (void)DwmFlush();
+    (void)DwmFlush();
+    lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    return true;
+}
+
+static bool ov_read_screen_rgb_(int x, int y, unsigned *out_r, unsigned *out_g, unsigned *out_b)
+{
+    HDC dc = GetDC(NULL);
+    COLORREF px;
+    if (dc == NULL) return false;
+    px = GetPixel(dc, x, y);
+    ReleaseDC(NULL, dc);
+    if (px == CLR_INVALID) return false;
+    *out_r = (unsigned)GetRValue(px);
+    *out_g = (unsigned)GetGValue(px);
+    *out_b = (unsigned)GetBValue(px);
+    return true;
+}
+
+/* KI-1106 / RFC-0030 §5: Windows DirectComposition composited pixel readback over a solid blue
+ * background for both D3D11 and D3D12 (alpha=0, premul 50% green, opacity 0.5, opacity 1.0, click-through). */
+static void ov_dcomp_readback_backend_(LnvContext *ctx, LnvPlatform *p, LnvGpuBackend backend, const char *label)
+{
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *gdev = NULL;
+    LnvGpuCaps gcaps = lnv_gpu_caps_init();
+    WNDCLASSW bgwc;
+    HWND bg_hwnd = NULL, ov_hwnd = NULL, hit = NULL;
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *ov_w = NULL;
+    LnvNativeSurface surf;
+    LnvGpuSwapchainDesc sd = lnv_gpu_swapchain_desc_default();
+    LnvGpuSwapchain *sc = NULL;
+    RECT work = {0, 0, 800, 600};
+    int bx, by;
+    POINT pt, bg_pt;
+    LnvEvent ev;
+    unsigned r = 0u, g = 0u, b = 0u;
+    BOOL disable_trans = TRUE;
+
+    gdd.backend = backend;
+    if (lnv_gpu_device_create(ctx, &gdd, &gdev) != LNV_OK) {
+        gdd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+        if (lnv_gpu_device_create(ctx, &gdd, &gdev) != LNV_OK) {
+            if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+                lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but %s device creation failed", label);
+            } else {
+                printf("  skip (KI-1106): %s device unavailable\n", label);
+            }
+            return;
+        }
+    }
+    LNV_CHECK_OK(lnv_gpu_device_caps(gdev, &gcaps));
+    if ((gcaps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) == 0u) {
+        if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+            lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but %s lacks TRANSPARENT_SWAPCHAIN", label);
+        } else {
+            printf("  skip (KI-1106): %s lacks LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN\n", label);
+        }
+        lnv_gpu_device_destroy(gdev);
+        return;
+    }
+
+    memset(&bgwc, 0, sizeof(bgwc));
+    bgwc.lpfnWndProc = ov_ct_blue_wndproc_;
+    bgwc.hInstance = GetModuleHandleW(NULL);
+    bgwc.lpszClassName = L"LunivectDCompReadbackBlueBg";
+    (void)RegisterClassW(&bgwc);
+    (void)SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    bx = work.left + ((work.right - work.left) - 200) / 2;
+    by = work.top + ((work.bottom - work.top) - 140) / 2;
+    bg_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                              bgwc.lpszClassName, L"dcomp-bg", WS_POPUP,
+                              bx, by, 200, 140, NULL, NULL, bgwc.hInstance, NULL);
+    LNV_REQUIRE(bg_hwnd != NULL);
+    (void)DwmSetWindowAttribute(bg_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof(disable_trans));
+    ShowWindow(bg_hwnd, SW_SHOWNOACTIVATE);
+    (void)RedrawWindow(bg_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+
+    wd = lnv_platform_window_desc_default();
+    wd.width = 120;
+    wd.height = 80;
+    wd.flags = LNV_PLATFORM_WINDOW_TRANSPARENT | LNV_PLATFORM_WINDOW_BORDERLESS |
+               LNV_PLATFORM_WINDOW_NO_ACTIVATE | LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP |
+               LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.title = "DComp Overlay Readback";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &ov_w) == LNV_OK);
+    ov_hwnd = (HWND)ov_w->surface.window;
+    LNV_REQUIRE(ov_hwnd != NULL && IsWindow(ov_hwnd));
+    (void)DwmSetWindowAttribute(ov_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof(disable_trans));
+    (void)SetWindowPos(ov_hwnd, HWND_TOPMOST, bx + 40, by + 30, 120, 80, SWP_NOACTIVATE);
+    LNV_CHECK_OK(lnv_platform_window_show(ov_w));
+    while (lnv_platform_poll_event(p, &ev)) {}
+
+    LNV_CHECK_OK(lnv_platform_window_native_surface(ov_w, &surf));
+    sd.surface = surf;
+    sd.width = 120u;
+    sd.height = 80u;
+    sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+    sd.debug_name = "sdl3.dcomp.readback";
+    LNV_REQUIRE(lnv_gpu_swapchain_create(gdev, &sd, &sc) == LNV_OK);
+
+    pt.x = bx + 100;
+    pt.y = by + 70;
+    bg_pt.x = bx + 15;
+    bg_pt.y = by + 15;
+    LNV_CHECK(ov_dcomp_present_clear_(p, gdev, sc, 0.0f, 0.0f, 0.0f, 0.0f));
+    hit = WindowFromPoint(pt);
+    if (!ov_hwnd_is_own_process_(hit)) {
+        ov_print_hwnd_("in front", hit);
+        if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+            lnv_test_failf(__FILE__, __LINE__, "LNV_TEST_REQUIRE_OVERLAY=1 but %s DComp readback occluded", label);
+        } else {
+            printf("  skip (KI-1106): %s DComp pixel readback occluded\n", label);
+        }
+    } else if (!ov_read_screen_rgb_(bg_pt.x, bg_pt.y, &r, &g, &b) || r > 20u || g > 20u || b < 235u) {
+        if (env_on("LNV_TEST_REQUIRE_OVERLAY")) {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "LNV_TEST_REQUIRE_OVERLAY=1 but %s blue background readback got (%u,%u,%u)", label, r, g, b);
+        } else {
+            printf("  skip (KI-1106): %s screen readback inactive (bg=%u,%u,%u)\n", label, r, g, b);
+        }
+    } else {
+        unsigned r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3, r4, g4, b4;
+        /* 1. Clear alpha=0 -> fully transparent over solid blue background. */
+        LNV_REQUIRE(ov_read_screen_rgb_(pt.x, pt.y, &r0, &g0, &b0));
+        LNV_CHECK(r0 <= 12u && g0 <= 12u && b0 >= 243u);
+
+        /* 2. Premultiplied 50% green (0, 0.5, 0, 0.5) over blue -> ~(0, 128, 127). */
+        LNV_CHECK(ov_dcomp_present_clear_(p, gdev, sc, 0.0f, 0.5f, 0.0f, 0.5f));
+        LNV_REQUIRE(ov_read_screen_rgb_(pt.x, pt.y, &r1, &g1, &b1));
+        LNV_CHECK(r1 <= 12u && g1 >= 116u && g1 <= 140u && b1 >= 115u && b1 <= 139u);
+
+        /* 3. Visual opacity=0.5 over premul 50% green on blue -> ~(0, 64, 191). */
+        LNV_CHECK_OK(lnv_platform_window_set_opacity(p, ov_w, 0.5f));
+        while (lnv_platform_poll_event(p, &ev)) {}
+        GdiFlush();
+        (void)DwmFlush();
+        (void)DwmFlush();
+        lnv_sleep_ns(40 * LNV_NS_PER_MS);
+        LNV_REQUIRE(ov_read_screen_rgb_(pt.x, pt.y, &r2, &g2, &b2));
+        LNV_CHECK(r2 <= 12u && g2 >= 52u && g2 <= 76u && b2 >= 179u && b2 <= 203u);
+
+        /* 4. Restore opacity=1.0 -> back to ~(0, 128, 127). */
+        LNV_CHECK_OK(lnv_platform_window_set_opacity(p, ov_w, 1.0f));
+        while (lnv_platform_poll_event(p, &ev)) {}
+        GdiFlush();
+        (void)DwmFlush();
+        (void)DwmFlush();
+        lnv_sleep_ns(40 * LNV_NS_PER_MS);
+        LNV_REQUIRE(ov_read_screen_rgb_(pt.x, pt.y, &r3, &g3, &b3));
+        LNV_CHECK(r3 <= 12u && g3 >= 116u && g3 <= 140u && b3 >= 115u && b3 <= 139u);
+
+        /* 5. Click-through on DComp transparent overlay passes hit to bg_hwnd while visual stays intact. */
+        LNV_CHECK_OK(lnv_platform_window_set_click_through(p, ov_w, true));
+        while (lnv_platform_poll_event(p, &ev)) {}
+        GdiFlush();
+        (void)DwmFlush();
+        (void)DwmFlush();
+        LNV_CHECK(WindowFromPoint(pt) == bg_hwnd);
+        LNV_REQUIRE(ov_read_screen_rgb_(pt.x, pt.y, &r4, &g4, &b4));
+        LNV_CHECK(r4 <= 12u && g4 >= 116u && g4 <= 140u && b4 >= 115u && b4 <= 139u);
+        LNV_CHECK_OK(lnv_platform_window_set_click_through(p, ov_w, false));
+        LNV_CHECK(WindowFromPoint(pt) == ov_hwnd);
+
+        printf("  executed (KI-1106 %s DComp readback): a0=(%u,%u,%u) premul50=(%u,%u,%u) op50=(%u,%u,%u) op100=(%u,%u,%u) ct=(%u,%u,%u)\n",
+               label, r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3, r4, g4, b4);
+    }
+
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_gpu_device_destroy(gdev);
+    lnv_platform_window_destroy(ov_w);
+    DestroyWindow(bg_hwnd);
+    (void)UnregisterClassW(bgwc.lpszClassName, bgwc.hInstance);
+}
+#endif
 #endif
 
 static void test_overlay_window_sdl3(void)
@@ -5711,6 +5934,12 @@ static void test_overlay_window_sdl3(void)
 #endif
             lnv_platform_window_destroy(w);
             LNV_CHECK(!IsWindow(ov_hwnd));
+
+#if defined(LNV_TEST_PLATFORM_GPU)
+            /* KI-1106 / RFC-0030 §5: composited desktop pixel readback for D3D11 and D3D12 DComp overlays. */
+            ov_dcomp_readback_backend_(f.ctx, f.p, LNV_GPU_BACKEND_D3D11, "d3d11");
+            ov_dcomp_readback_backend_(f.ctx, f.p, LNV_GPU_BACKEND_D3D12, "d3d12");
+#endif
 
             /* SMOKE TEST (CONTRIBUTING §4.1): Normal (non-TRANSPARENT) click-through SLWA(255) path.
              * On Win11 10.0.26300 the window remains visible even without SetLayeredWindowAttributes,
