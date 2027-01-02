@@ -77,6 +77,11 @@ void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #  define LNV_APP_DRAGS_OUT_ 1
 #  define lnv_app_covered_ lnv_platform_window_covered_
 #endif
+#if defined(__APPLE__)
+/* What Clang makes of @autoreleasepool (its description of ARC, "Runtime support"). */
+void *objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void *pool);
+#endif
 #if defined(LNV_APP_DRAGS_OUT_)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
 bool lnv_app_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
@@ -3060,7 +3065,22 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
     return timeout;
 }
 
+static LnvResult lnv_app_turn_(LnvApp *app, bool may_sleep);
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
+{
+#if defined(__APPLE__)
+    /* Nearly every call into the system leaves objects for the pool of whoever called. A program in C has none, and then they stay until the
+     * thread ends: a few for each frame (KI-2313). */
+    void *const pool = objc_autoreleasePoolPush();
+    const LnvResult r = lnv_app_turn_(app, may_sleep);
+    objc_autoreleasePoolPop(pool);
+    return r;
+#else
+    return lnv_app_turn_(app, may_sleep);
+#endif
+}
+
+static LnvResult lnv_app_turn_(LnvApp *app, bool may_sleep)
 {
     LnvWindow *w;
     LnvEvent ev;
