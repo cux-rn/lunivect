@@ -1705,12 +1705,14 @@ static void inst_run_late_(void *user)
         for (node = inst->sync_head; node != NULL; node = node->sync_next) known++;
         inst->struct_sync_active = true;
         inst->busy_depth++;
-        for (i = 0u; inst->inputs_again && i < inst->bind_slot_count && !inst->destroying; ++i) {
-            LnvLayoutBindSlot_ *s = inst->bind_slots[i];
-            if (i == 0u) inst->inputs_again = false;
-            if (s == NULL || !s->machine_again) continue;
-            s->machine_again = false;
-            s->ui_cb(s->ui_cb_user, s->proxy_path);
+        if (inst->inputs_again) {
+            inst->inputs_again = false;
+            for (i = 0u; i < inst->bind_slot_count && !inst->destroying; ++i) {
+                LnvLayoutBindSlot_ *s = inst->bind_slots[i];
+                if (s == NULL || !s->machine_again) continue;
+                s->machine_again = false;
+                s->ui_cb(s->ui_cb_user, s->proxy_path);
+            }
         }
         sync_queue_drain_n_(inst, known);
         inst->struct_sync_active = false;

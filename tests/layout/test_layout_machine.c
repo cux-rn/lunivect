@@ -1768,6 +1768,43 @@ static void test_lm_other_context_first(void)
     lm_close_(&f);
 }
 
+/* OOM retry on a state machine input at bind_slots[i >= 1] (after another binding) must still
+ * be visited by inst_run_late_ on the next update (inputs_again must be cleared before the loop). */
+static void test_lm_no_memory_second_slot(void)
+{
+    static const char UI[] = LM_BOX(
+        "{ Text; id = \"other\"; text = bind \"m.other\"; };\n"
+        "{ Text; id = \"t\"; };\n"
+        "machine = { states = { off = {}; on = { [\"t.text\"] = bind \"m.word\"; }; };\n"
+        "            transitions = { { to = \"on\"; when = bind \"m.word ~= ''\"; }; { to = \"off\"; }; }; timing = { duration = 0; }; };");
+    static const char WORDS[2][64] = { "second slot long string one for oom retry verification check", "second slot long string two for oom retry verification check" };
+    LmFx_ f;
+    int64_t at;
+    bool done = false;
+    LNV_REQUIRE(lm_open_(&f, true));
+    lm_word_(&f, "m.other", "hello");
+    lm_word_(&f, "m.word", "");
+    LNV_REQUIRE(lm_load_(&f, UI, &f.doc) == LNV_OK);
+    LNV_REQUIRE(lm_put_(&f) == LNV_OK);
+    lm_step_(&f, 16);
+    f.count.once = true;
+    for (at = 0; at < 40 && !done; ++at) {
+        lm_word_(&f, "m.word", "");
+        lm_step_(&f, 16);
+        f.count.failed = false;
+        f.count.fail_after = at;
+        lm_word_(&f, "m.word", WORDS[at % 2]);
+        f.count.fail_after = -1;
+        done = !f.count.failed;
+        lm_step_(&f, 16);
+        lm_step_(&f, 16);
+        LM_IN(&f, "", "on");
+        LNV_CHECK(lm_text_(&f, "t", WORDS[at % 2]));
+    }
+    LNV_CHECK(done && at > 1);
+    lm_close_(&f);
+}
+
 LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.play_button", test_lm_play_button },
     { "layout.runtime.machine.pull_to_refresh", test_lm_pull_to_refresh },
@@ -1796,6 +1833,7 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.out_of_memory", test_lm_out_of_memory },
     { "layout.runtime.machine.no_memory_for_a_value", test_lm_no_memory_for_a_value },
     { "layout.runtime.machine.other_context_first", test_lm_other_context_first },
+    { "layout.runtime.machine.no_memory_second_slot", test_lm_no_memory_second_slot },
 };
 
 LNV_TEST_SUITE_COUNT(layout_machine);
