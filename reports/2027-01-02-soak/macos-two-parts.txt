@@ -1,0 +1,73 @@
+lnv_soak on macos-latest (Apple M1, virtual, Metal, Release), commit 016eba5b0 (with KI-2313 and KI-2314)
+https://github.com/cux-rn/lunivect/actions/runs/53233016166 - what the program printed
+
+48 rounds of 8 loads, 0.6 s for each load, on Apple Paravirtual device
+   1  heap   8520.0 KB in   3154  process   110.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   8.16, of 271
+   2  heap   8520.0 KB in   3152  process   106.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.33, of 273
+   3  heap   8520.0 KB in   3152  process   109.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.54, of 273
+   4  heap   8520.0 KB in   3152  process   107.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.63, of 273
+   5  heap   8520.0 KB in   3152  process   109.5 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.28, of 273
+   6  heap   8520.0 KB in   3152  process   109.7 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.73, of 273
+   7  heap   8520.0 KB in   3152  process   112.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.32, of 272
+   8  heap   8520.0 KB in   3152  process   105.5 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.29, of 272
+   9  heap   8520.0 KB in   3152  process   108.0 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   2.44, of 272
+  10  heap   8520.0 KB in   3152  process   108.4 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.36, of 272
+  11  heap   8520.0 KB in   3152  process   113.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.31 ms, p99   2.70, of 270
+  12  heap   8520.0 KB in   3152  process   111.0 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.44, of 271
+  13  heap   8520.0 KB in   3152  process   111.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.66, of 273
+  14  heap   8520.0 KB in   3152  process   111.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.54, of 273
+  15  heap   8520.0 KB in   3152  process   111.4 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.44, of 273
+  16  heap   8520.0 KB in   3152  process   108.8 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.50, of 273
+  17  heap   8520.0 KB in   3152  process   113.7 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.39, of 273
+  18  heap   8520.0 KB in   3152  process   111.5 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.02, of 273
+  19  heap   8520.0 KB in   3152  process   113.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.62, of 273
+  20  heap   8520.0 KB in   3152  process   114.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.33, of 271
+  21  heap   8520.0 KB in   3152  process   114.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.37, of 272
+  22  heap   8520.0 KB in   3152  process   114.3 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.37, of 273
+  23  heap   8520.0 KB in   3152  process   112.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.34, of 272
+  24  heap   8520.0 KB in   3152  process   116.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.42, of 272
+  25  heap   8520.0 KB in   3152  process   114.7 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.64, of 273
+  26  heap   8520.0 KB in   3152  process   112.4 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.36, of 273
+  27  heap   8520.0 KB in   3152  process   114.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.33, of 271
+  28  heap   8520.0 KB in   3152  process   112.7 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.27 ms, p99   1.25, of 271
+  29  heap   8520.0 KB in   3152  process   115.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.36, of 272
+  30  heap   8520.0 KB in   3152  process   115.4 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.27 ms, p99   1.32, of 273
+  31  heap   8520.0 KB in   3152  process   110.8 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.24, of 271
+  32  heap   8520.0 KB in   3152  process   113.3 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.21, of 271
+  33  heap   8521.5 KB in   3152  process   117.5 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.72, of 301
+  34  heap   8521.5 KB in   3152  process   120.1 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.31 ms, p99   1.76, of 299
+  35  heap   8521.5 KB in   3152  process   117.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.45, of 301
+  36  heap   8521.5 KB in   3152  process   118.0 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.32 ms, p99   1.52, of 300
+  37  heap   8521.8 KB in   3152  process   115.8 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.40, of 301
+  38  heap   8521.8 KB in   3152  process   113.5 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.31 ms, p99   2.07, of 299
+  39  heap   8521.8 KB in   3152  process   118.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.74, of 298
+  40  heap   8521.8 KB in   3152  process   116.0 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.32 ms, p99   1.64, of 300
+  41  heap   8521.8 KB in   3152  process   113.8 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.29 ms, p99   1.60, of 299
+  42  heap   8521.8 KB in   3152  process   113.9 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   1.53, of 299
+  43  heap   8521.8 KB in   3152  process   117.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.32 ms, p99   2.53, of 300
+  44  heap   8521.8 KB in   3152  process   112.6 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.28 ms, p99   2.30, of 299
+  45  heap   8521.8 KB in   3152  process   117.4 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   2.32, of 300
+  46  heap   8521.8 KB in   3152  process   117.5 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.75, of 298
+  47  heap   8521.8 KB in   3152  process   117.6 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.32 ms, p99   1.48, of 298
+  48  heap   8521.8 KB in   3152  process   115.2 MB  gpu     0.0 MB  handles    11  threads   8  frame   0.30 ms, p99   1.57, of 298
+
+the device was lost 32 times and came back 32 times, 432 pictures
+rounds 9 to 32, with the same device:
+  heap bytes     level        8724518  each round         +0.0  growth             +0 of        87245  rising 0.50
+  heap blocks    level           3152  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level      118418048  each round    +136571.5  growth       +3141145 of      8388608  rising 0.76
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level             11  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level              8  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            284  each round         -0.7  growth            -17 of          300  rising 0.34
+  frame p99 us   level           1372  each round        -14.1  growth           -325 of            0  rising 0.24
+rounds 37 to 48, in which the device is lost:
+  heap bytes     level        8726278  each round         +0.0  growth             +0 of        87263  rising 0.50
+  heap blocks    level           3152  each round         +0.0  growth             +0 of           64  rising 0.50
+  process bytes  level      121555584  each round    +114688.0  growth       +1261568 of      8388608  rising 0.61
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level             11  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level              8  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            299  each round         +0.2  growth             +2 of          300  rising 0.53
+  frame p99 us   level           1692  each round         -2.2  growth            -24 of            0  rising 0.50
+passed

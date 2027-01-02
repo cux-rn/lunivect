@@ -1,0 +1,105 @@
+lnv_soak on ubuntu (lavapipe, GCC Release), commit cd0c44867, without the fix of KI-2407
+https://github.com/cux-rn/lunivect/actions/runs/53200614814 - what the program printed
+
+48 rounds of 8 loads, 0.6 s for each load, on llvmpipe (LLVM 20.1.2, 256 bits)
+   1  heap   5200.3 KB in   3155  process    53.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.14 ms, p99   0.25, of 676
+   2  heap   5203.7 KB in   3178  process    54.9 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.12 ms, p99   0.23, of 673
+   3  heap   5206.8 KB in   3194  process    56.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.17 ms, p99   0.26, of 672
+   4  heap   5206.8 KB in   3195  process    57.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.17 ms, p99   0.51, of 674
+   5  heap   5208.9 KB in   3208  process    58.1 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.18 ms, p99   0.28, of 674
+   6  heap   5209.9 KB in   3214  process    59.2 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.18 ms, p99   0.26, of 674
+   7  heap   5211.7 KB in   3223  process    60.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.18 ms, p99   0.30, of 672
+   8  heap   5212.4 KB in   3229  process    61.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.40, of 670
+   9  heap   5212.3 KB in   3227  process    62.4 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.95, of 672
+  10  heap   5213.2 KB in   3232  process    63.5 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.18 ms, p99   0.28, of 672
+  11  heap   5213.8 KB in   3236  process    64.5 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.29, of 670
+  12  heap   5213.8 KB in   3236  process    65.6 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.32, of 671
+  13  heap   5214.7 KB in   3241  process    66.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.32, of 670
+  14  heap   5215.2 KB in   3245  process    67.8 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.61, of 671
+  15  heap   5216.2 KB in   3250  process    68.8 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.60, of 669
+  16  heap   5217.7 KB in   3259  process    69.8 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.59, of 669
+  17  heap   5218.8 KB in   3266  process    70.8 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.21 ms, p99   0.39, of 668
+  18  heap   5219.3 KB in   3269  process    71.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.22 ms, p99   0.45, of 669
+  19  heap   5220.3 KB in   3275  process    72.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.21 ms, p99   0.61, of 669
+  20  heap   5220.3 KB in   3275  process    73.6 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.22 ms, p99   0.72, of 668
+  21  heap   5220.4 KB in   3276  process    74.6 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.21 ms, p99   0.37, of 669
+  22  heap   5221.3 KB in   3281  process    75.6 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.22 ms, p99   0.78, of 664
+  23  heap   5221.3 KB in   3281  process    76.5 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   1.08, of 670
+  24  heap   5221.8 KB in   3284  process    77.5 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.35, of 671
+  25  heap   5221.9 KB in   3286  process    78.5 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.56, of 669
+  26  heap   5221.9 KB in   3285  process    79.4 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.32, of 671
+  27  heap   5221.8 KB in   3283  process    80.4 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.45, of 670
+  28  heap   5221.9 KB in   3285  process    81.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.21 ms, p99   0.43, of 669
+  29  heap   5221.8 KB in   3284  process    82.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.21 ms, p99   0.40, of 670
+  30  heap   5222.3 KB in   3287  process    83.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.22 ms, p99   0.37, of 668
+  31  heap   5222.3 KB in   3287  process    84.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.44, of 671
+  32  heap   5227.1 KB in   3315  process    85.2 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.54, of 670
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  33  heap   5228.1 KB in   3318  process    93.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.83, of 677
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  34  heap   5229.3 KB in   3319  process    94.2 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.30, of 678
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  35  heap   5229.3 KB in   3319  process    94.8 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.35, of 677
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  36  heap   5229.3 KB in   3319  process    95.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.18 ms, p99   0.32, of 675
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  37  heap   5229.3 KB in   3319  process    95.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.38, of 677
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  38  heap   5229.3 KB in   3319  process    95.3 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.30, of 676
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  39  heap   5229.3 KB in   3319  process    95.6 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.47, of 676
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  40  heap   5229.3 KB in   3319  process    95.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.40, of 675
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  41  heap   5229.3 KB in   3319  process    95.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.30, of 676
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  42  heap   5229.3 KB in   3319  process    95.7 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.30, of 677
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  43  heap   5229.3 KB in   3319  process    95.8 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.58, of 676
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  44  heap   5229.9 KB in   3323  process    95.9 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.19 ms, p99   0.45, of 674
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  45  heap   5229.6 KB in   3319  process    96.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.32, of 676
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  46  heap   5229.6 KB in   3319  process    96.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.31, of 675
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  47  heap   5229.8 KB in   3322  process    96.0 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.28, of 673
+[error] core: LNV_ERR_DEVICE_LOST: lnv_gpu_swapchain_wait: the device is lost
+[warn] app: GPU device lost; recovering (./src/app/app.c:2434)
+  48  heap   5229.8 KB in   3322  process    96.2 MB  gpu     0.0 MB  handles    13  threads  15  frame   0.20 ms, p99   0.28, of 676
+
+the device was lost 16 times and came back 16 times, 1152 pictures
+rounds 9 to 32, with the same device:
+  heap bytes     level        5345662  each round       +511.5  growth         +11765 of        65536  rising 0.96
+  heap blocks    level           3276  each round         +3.0  growth            +69 of           64  rising 0.96  GROWS
+  process bytes  level       77721600  each round   +1018258.3  growth      +23419941 of      8388608  rising 1.00  GROWS
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level             13  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level             15  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            199  each round         +0.6  growth            +14 of          300  rising 0.64
+  frame p99 us   level            441  each round         +2.7  growth            +61 of            0  rising 0.53
+rounds 37 to 48, in which the device is lost:
+  heap bytes     level        5354836  each round        +45.3  growth           +498 of        65536  rising 0.73
+  heap blocks    level           3319  each round         +0.0  growth             +0 of           64  rising 0.66
+  process bytes  level      100446208  each round     +74020.6  growth        +814226 of      8388608  rising 1.00
+  gpu bytes      level              0  each round         +0.0  growth             +0 of      8388608  rising 0.50
+  handles        level             13  each round         +0.0  growth             +0 of           12  rising 0.50
+  threads        level             15  each round         +0.0  growth             +0 of            2  rising 0.50
+  frame us       level            195  each round         +1.2  growth            +13 of          300  rising 0.85
+  frame p99 us   level            314  each round         -7.6  growth            -84 of            0  rising 0.33
+FAILED

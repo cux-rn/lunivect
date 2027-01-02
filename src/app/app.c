@@ -78,6 +78,11 @@ void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #  define LNV_APP_DRAGS_OUT_ 1
 #  define lnv_app_covered_ lnv_platform_window_covered_
 #endif
+#if defined(__APPLE__)
+/* What Clang makes of @autoreleasepool (its description of ARC, "Runtime support"). */
+void *objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void *pool);
+#endif
 #if defined(LNV_APP_DRAGS_OUT_)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
 bool lnv_app_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
@@ -166,6 +171,9 @@ struct LnvWindow {
     bool animating;      /* the last frame callback asked for another */
     bool visible;
     bool minimized;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    bool full_screen;    /* has a space of its own, which SDL leaves before it hides the window */
+#endif
     bool surface_lost;   /* Android/iOS: native surface detached while GPU device stays alive (RFC-0025 §3.2) */
     bool sc_retire_pending;   /* SURFACE_DESTROYED arrived during an open GPU frame */
     bool pending_surface_ack; /* defer SURFACE_DESTROYED ack until w->sc is destroyed */
@@ -904,6 +912,10 @@ static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
     }
     w->present_feedback_active = false;
     if (w->sc == NULL) return;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    /* The window is about to be hidden or destroyed, or this would not happen on a Mac. Nobody is to see that its picture goes (KI-2314). */
+    if (!w->full_screen) (void)lnv_platform_window_hide(w->pw);
+#endif
     lnv_gpu_swapchain_destroy(w->sc);
     w->sc = NULL;
     w->sc_retire_pending = false;
@@ -2136,6 +2148,11 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             /* fall through */
         case LNV_EVENT_WINDOW_ENTER_FULLSCREEN:
         case LNV_EVENT_WINDOW_LEAVE_FULLSCREEN:
+#if defined(__APPLE__) && TARGET_OS_OSX
+            if (ev->type == LNV_EVENT_WINDOW_ENTER_FULLSCREEN || ev->type == LNV_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+                w->full_screen = ev->type == LNV_EVENT_WINDOW_ENTER_FULLSCREEN;
+            }
+#endif
             lnv_app_free_(w);
             w->dirty = true;
             if (w->is_floating_aux && w->owner_window != NULL && !w->owner_window->dead) {
@@ -3061,7 +3078,22 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
     return timeout;
 }
 
+static LnvResult lnv_app_turn_(LnvApp *app, bool may_sleep);
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
+{
+#if defined(__APPLE__)
+    /* Nearly every call into the system leaves objects for the pool of whoever called. A program in C has none, and then they stay until the
+     * thread ends: a few for each frame (KI-2313). */
+    void *const pool = objc_autoreleasePoolPush();
+    const LnvResult r = lnv_app_turn_(app, may_sleep);
+    objc_autoreleasePoolPop(pool);
+    return r;
+#else
+    return lnv_app_turn_(app, may_sleep);
+#endif
+}
+
+static LnvResult lnv_app_turn_(LnvApp *app, bool may_sleep)
 {
     LnvWindow *w;
     LnvEvent ev;

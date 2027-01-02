@@ -2923,6 +2923,10 @@ static void test_output_change_with_a_wrong_header(void)
             int i, n;
             od.spec.channels = has;
             LNV_REQUIRE(lnv_audio_output_open(g.eng, &od, &hifi) == LNV_OK);
+            if (k == 1) lnv_sleep_ns(TP_MS(1100)); /* as on a busy computer */
+            /* Without an output the time of the computer goes on, and the track is a second long. */
+            if (d.no_output) LNV_CHECK_OK(lnv_media_player_seek(g.player, 0, LNV_MEDIA_SEEK_EXACT));
+            LNV_CHECK(!d.no_output || g.src->active_decoder == NULL);
             LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, hifi, K_TP_MASTER_));
             if (d.no_output) at = tp_pos_(&g).content_ns; /* until then the time went on */
             else LNV_CHECK_EQ_INT(tp_pos_(&g).content_ns, at);

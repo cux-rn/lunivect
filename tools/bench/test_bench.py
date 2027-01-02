@@ -48,6 +48,39 @@ def minimal_report():
                                     {"name": "cold_start_ms", "not_measured": "needs a reboot"}]}]}
 
 
+class WithoutPsutilTest(unittest.TestCase):
+    """KI-1114: the size of a program is read from the file; a machine without psutil can do it, and is told what it cannot do."""
+
+    def run_main(self, suites):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = pathlib.Path(tmp) / "build"
+            (build / "examples").mkdir(parents=True)
+            (build / "examples" / f"hello-quad{bench.EXE}").write_bytes(b"x" * 4096)
+            out = pathlib.Path(tmp) / "out"
+            err, text = io.StringIO(), io.StringIO()
+            had = sys.modules.get("psutil")
+            sys.modules["psutil"] = None
+            try:
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(text):
+                    rc = bench.main(["--build-dir", str(build), "--out", str(out), "--suites", suites, "--quick", "--software"])
+            finally:
+                sys.modules["psutil"] = had
+            reports = [json.loads(p.read_text(encoding="utf-8")) for p in out.glob("*.json")] if out.exists() else []
+            return rc, err.getvalue(), reports
+
+    def test_size_does_not_need_it(self):
+        rc, err, reports = self.run_main("size")
+        self.assertEqual((rc, len(reports)), (0, 1), err)
+        jsonschema.validate(reports[0], SCHEMA)
+        self.assertEqual(reports[0]["environment"]["software"]["top_processes"], {"not_measured": "psutil not installed"})
+        self.assertTrue(reports[0]["suites"])
+
+    def test_memory_does(self):
+        rc, err, reports = self.run_main("size,mem")
+        self.assertEqual((rc, reports), (1, []))
+        self.assertIn("psutil", err)
+
+
 class StatsTest(unittest.TestCase):
     def test_percentiles(self):
         s = bench.stats(list(range(1, 101)))

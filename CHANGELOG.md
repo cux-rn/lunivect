@@ -9,10 +9,16 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Fixed: on Windows the modules of Media Foundation stay loaded until the program ends. `mfreadwrite.dll` was unloaded with the last decoder, while a thread of the system could still be in it (KI-1256).
+- Fixed: a program crashed, or its memory was overwritten, when a screen reader set the value of a widget of the application that says it is a list of tabs (KI-2308).
+- Fixed, iOS: a file that another program opens with this one, and an address of its own, come as `LNV_EVENT_OPEN_FILES`, also when that is what starts the program (KI-2289).
+- Fixed: memory that one large picture needed on its way to the GPU is given back after a second of drawing; until now a program kept 64 to 128 MB for a 4K photograph until it ended (KI-2307).
 - Windows on ARM64 (`T7-WIN-01`, experimental; it has run on GitHub's Windows 11 on ARM, a virtual machine, never on a real computer): the same sources with MSVC and clang-cl, the package with the static and the shared libraries, and `lib/pkgconfig/lunivect.pc` for the shared one. Direct3D 11 and 12 with the software renderer; Vulkan is built and has not run there, for lack of a driver.
 - Resampling between 44.1 and 48 kHz is three times as fast on every ARM processor; until now only x64 had vector instructions for it.
 - Fixed, macOS: `SIGTERM` and `SIGINT` (`kill`, Ctrl+C) end a program that has nothing to do; it waited for the next event (KI-2305).
 - Fixed: a GPU device that is lost and comes back takes no more memory each time (KI-2306, about 350 bytes).
+- Fixed, macOS: what is dragged while the program is busy is let go where the mouse button came up, not some steps before (`KI-2315`).
+- macOS: a program in C no longer keeps a few small objects for every frame it draws (`KI-2313`), nor the last picture of every window that it has closed (`KI-2314`).
 - Fixed, Vulkan, since the first version: a program took more memory with every frame (KI-2407), about 1.7 KB on lavapipe, which is what draws on a Linux without a graphics card; drivers that stop at the size of a descriptor pool only used somewhat more than needed.
 - Added `tests/soak/`, which does the same work for minutes or hours and looks for memory, handles, threads and frame times that grow; `soak.yml` runs it on Windows, Linux and macOS (`T7-COMPAT-01`).
 - The oldest macOS is 12.0. Without a `CMAKE_OSX_DEPLOYMENT_TARGET` (and `MACOSX_DEPLOYMENT_TARGET`) the libraries were for the system of the computer that built them, and now they are for 12.0; the presets say so, too. Nobody has run anything on a macOS before 26 yet.
@@ -274,7 +280,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `lnv_list_view_*`, `lnv_video_view_*` and the other functions for one kind of control return `LNV_ERR_INVALID_ARGUMENT` for a node of a derived class that has only its own state; they wrote into that (KI-2139).
 - `lnv_ui_register_widget`: `min_value` and `max_value` that are both 0 mean "no limits", `default_value.type` 0 is the zero of the type, and `state_align` 0 is enough for every type; a property with the limits 0 and 0 could only be 0, and the other two were errors. Each error has a text now. A class or property whose name a layout cannot use is registered as before, with a warning in the log.
 - `metadata`: `ScrollArea` is the name of a class of the framework now, once `lnv_ui_register_widget_scroll_area` is called. It is in no group, so a class of an application with this name still works.
-- The cursor is that of what is under the pointer when an update ends, or of what holds the pointer: a `cursor` that a widget sets when it hears of a move counts at once, also while a button is held and when the pointer does not move (KI-2203). While text is selected in a `TextArea` or a `RichText`, or the edge of a column, a splitter or a divider is dragged, their cursor stays wherever the pointer goes.
+- The cursor is that of what is under the pointer when an update ends, or of what holds the pointer: a `cursor` that a widget sets when it hears of a move counts at once, also while a button is held and when the pointer does not move (KI-2203). So is a link of a `RichText`, or the divider of a `SplitView`, that comes to a pointer that rests (KI-2309). While text is selected in a `TextArea` or a `RichText`, or the edge of a column, a splitter or a divider is dragged, their cursor stays wherever the pointer goes.
+- In a `Row` with `crossAlign = baseline`, a `Stack` says where the line of a child is that it has made higher, such as a `Button`: the text beside it was up to half of the added height too high (KI-2311).
+- Files that are moved by dragging stay where they are if some of them could not be taken (`LnvDropEventArgs.skipped`), unless the target answers `LNV_DRAG_ACTION_MOVE` itself: the source was told of a move before, and deleted what had not arrived (KI-2312).
 - `LNV_CURSOR_GRAB` and `LNV_CURSOR_GRABBING`, `LNV_CURSOR_COUNT` is 15: a host of its own can be asked for them, and treats a number that it does not know as `LNV_CURSOR_DEFAULT`.
 - `lnv_node_focus` works at once on a control that has just been enabled or made visible; it needed a frame in between.
 - `metadata`: every node has the property `accessibleHidden` now. A custom widget class that registers this name itself with another type fails to register: rename it.
@@ -330,6 +338,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Render2D (RFC-0029 §5, `T6-FX-06`: `in progress`)
 
+- Waves under text that `lnv_canvas_draw_text_layout`, `lnv_canvas_draw_text_layout_ex` or `lnv_canvas_draw_text_decorations` draws come out of the atlas: 1,000 of them cost 0.3 ms of CPU time in a frame instead of 1.5, and 0.3 instead of 73 while they scroll (Release, D3D11, the development computer). Programs without them are not a byte larger (KI-2241).
 - `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width. Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
 - `lnv_canvas_fill_shape`: patterns (an image that repeats), diamond gradients, and a transform of its own for every paint. Gradients of the new functions are dithered. `lnv_canvas_draw_mesh_gradient`: a mesh of 2 x 2 to 8 x 8 colours.
 - `lnv_canvas_draw_border`: a width and a colour for each side.
@@ -359,6 +368,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### UI widgets & DockSpace
 
+- A program has the code of TextField, TextArea, ListView, TabView, ToolBar, StatusBar, SplitView and MenuBar only if it registers them: `hello-ui` is 84 KB smaller, and so is every other program without them (KI-2278).
 - First batch of pro widgets: `TextArea`, `ComboBox`, `Toast`, `SpinBox`, read-only `RichText`, string overrides, Windows UIA rich text (#290, #292–#297); reopened and completed against RFC-0023 Revision 5: `TextArea` with a shared edit core (#335), `ComboBox`/`Toast` (#338), editable/filterable `ComboBox` (#344) — `T5-UI-05` stays `in progress` until KI-280–KI-282 are closed.
 - `TreeView`, `TableView` (background sort), `PropertyGrid` (#299, #300), completed with `RichText`/`SpinBox` and review fixes (#341).
 - Default theme and widget visual upgrade, multi-DPI/RTL Goldens (#306, #310, #313, #317, #323), pixel-snapped dividers (#345).
@@ -369,6 +379,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A property of the application with `LNV_PROP_INHERITS` can be on any widget, for those below it, as in C.
   - `layoutc check`, `layoutc build` and `lnvl-ls` read them from a file: `--widgets ui/widgets.json`, written by `lnv_layout_schema_write_json`.
   - Programs that call neither do not contain them.
+- A list of what 1.0 is known not to do, or to do in another way than one would expect, with what to do about it: `docs/guides/11-known-limits.md`.
 - A guide on writing widgets of one's own, `docs/guides/07-custom-widgets.md` (`T5-UI-13`, RFC-0043 §12): from one of 60 lines to hex viewers, terminals and timelines, with code that CI compiles.
   - `examples/custom-widget`: a log of ten million lines with selection, keys, fingers, screen readers and themes, used in a layout. `examples/widget-test-host`: two files to copy into a project that test widgets without a window: input, frames, pictures, leaks.
   - `docs/api/theme-tokens.md`: every token of the themes, what it is for and its values; generated.
@@ -401,6 +412,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Destroying `SpinBox`, an editable/filterable `ComboBox`, `DateTimePicker`, or `PropertyGrid` mid-edit no longer commits pending values or emits `onChange`/`onValueCommitted`; a second pointer pressing a dragging `Slider` or `ColorPicker` commits the first drag without dropping the first finger from two-finger gestures (KI-2125 items 1–2, KI-1200, KI-1201).
   - Editable/filterable `ComboBox` keeps the application's `tabIndex` intact, skips the outer node during Tab traversal (`LNV_UI_NODE_FLAG_NO_TAB`), and forwards `tabIndex` (including `-1`) to its internal text field; `FontPicker` forwards `tabIndex` through its `ComboBox` (KI-2122).
   - `ComboBox` dropdown width now tracks the box width when opened before first layout or resized while open (KI-2123).
+  - A filterable `ComboBox` that had no memory for all matching rows, or for the text of one, fills the list half a second later instead of leaving it short until the next key (KI-2310).
   - Changing `editable` or `text` inside a `ComboBox` `selectedIndex` change callback (or two-way model `set`) is no longer ignored or clobbered (KI-2001); switching a read-only `ComboBox` with a selected item to `editable = true` syncs that item's text to `text` and any bound model unless `text` was changed after `selectedIndex` (or a `text` binding is pending), in which case `text` wins and `selectedIndex` becomes `-1` if unmatched (KI-2003).
   - `DateTimePicker` accepts Unicode decimal digits (`Nd`) and case-folded AM/PM initials (KI-2117), and names its popup time field via the new built-in string `LNV_UI_STR_TIME` (`"Time"`, KI-2119 item 1).
   - `FontPicker` retries failed row `accessibleName` writes and failed language/font relists after out-of-memory, backing off by 0.5 s on persistent OOM so an idle main loop can sleep (KI-2124 item 1).
@@ -435,6 +447,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Text
 
+- Runs of a text that differ only in colour or in their decoration are shaped as one: Arabic letters stay joined, and ligatures and kerning stay as they are, where the colour changes within a word, on every system. A glyph of several characters has the colour of the first (KI-072).
 - `lnv_font_family_list_create`: the font families of a collection and of the system, with a name to store and one to show in a language, without loading the fonts; `lnv_font_face_is_symbol` (RFC-0041) (#495).
 - `LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS`: the fonts of the system that a collection has loaded are freed with it. Without it they stay in memory as long as the engine (KI-2113) (#495).
 

@@ -454,7 +454,7 @@ static int32_t lnv_wtab_index_of_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode 
     return ch.id != 0u ? i : -1;
 }
 
-void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child)
+static void lnv_wtab_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
     LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
@@ -473,7 +473,7 @@ void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode chil
     }
 }
 
-void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page)
+static void lnv_wtab_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page)
 {
     LnvUiTabViewState_ *st;
     int32_t cur_sel, next_sel;
@@ -526,7 +526,7 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     }
 }
 
-LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before)
+static LnvResult lnv_wtab_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
     const LnvUiNode_ *moved = lnv_ui_get_node_(ui, page);
@@ -552,7 +552,7 @@ LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, L
     return LNV_OK;
 }
 
-LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg)
+static LnvResult lnv_wtab_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_node);
     int32_t idx;
@@ -1748,12 +1748,15 @@ static bool lnv_wtab_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 a
     return true;
 }
 
+static const LnvUiTabHooks_ lnv_kind_tab_view_ = {lnv_wtab_child_removed_, lnv_wtab_child_inserted_, lnv_wtab_move_page_, lnv_wtab_set_semantic_value_};
+
 LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
                                                     sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
     if (r == LNV_OK) {
         lnv_uireg_set_hooks_(ui, LNV_WIDGET_TAB_VIEW, &lnv_hooks_tab_view_);
+        ui->kind.tab_view = &lnv_kind_tab_view_;
         lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TAB_VIEW, lnv_wtab_touch_part_);
     }
     return r;

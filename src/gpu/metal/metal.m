@@ -41,6 +41,7 @@
 /* Local protocols keep Lunivect::GPU free of any AppKit header or link dependency (ADR-0012). */
 @protocol LnvMtlCocoaWindow_ <NSObject>
 - (CGFloat)backingScaleFactor;
+- (BOOL)isVisible;
 @end
 
 @protocol LnvMtlCocoaView_ <NSObject>
@@ -2420,6 +2421,41 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     }
 }
 
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+/* Whether the layer is that of a view in a window that has been hidden. */
+static bool lnv_mtl_layer_is_hidden_(CAMetalLayer *layer)
+{
+    id owner = (id)layer.delegate;      /* the view, if it is the layer of one */
+    id<LnvMtlCocoaWindow_> window = nil;
+    if ([NSThread isMainThread] && [owner respondsToSelector:@selector(window)]) window = [(id<LnvMtlCocoaView_>)owner window];
+    return window != nil && ![window isVisible];
+}
+
+/* The system keeps the last picture of a window that is closed for as long as the program runs, whatever is released and in whatever order: 420 KB
+ * for 400 x 240 on macOS 26, also without any of our code. It only gives it back when a smaller one has come after it, and that one has to get there
+ * before the system learns that the layer has left its window, which is at the end of this turn of the main loop (KI-2314). So the layer gets one of
+ * a single pixel now. */
+static void lnv_mtl_forget_picture_(CAMetalLayer *layer, id<MTLCommandQueue> queue)
+{
+    MTLRenderPassDescriptor *pass;
+    id<CAMetalDrawable> drawable;
+    id<MTLCommandBuffer> cb;
+    layer.displaySyncEnabled = NO;              /* does not wait for the screen; the next swapchain sets it anew */
+    layer.drawableSize = CGSizeMake(1.0, 1.0);
+    drawable = [layer nextDrawable];
+    cb = drawable != nil ? [queue commandBuffer] : nil;
+    if (cb == nil) return;
+    pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = drawable.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    [[cb renderCommandEncoderWithDescriptor:pass] endEncoding];
+    [cb presentDrawable:drawable];
+    [cb commit];
+    [cb waitUntilCompleted];
+}
+#endif
+
 static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
 {
     LnvMtl_ *d = lnv_mtl_(self);
@@ -2443,8 +2479,11 @@ static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
         s->feedback_enabled = false;
         s->layer.opaque = s->layer_opaque ? YES : NO;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-        if (s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer) {
-            [s->attached_view setLayer:nil];
+        {
+            const bool ours = s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer;
+            const bool unseen = ours || lnv_mtl_layer_is_hidden_(s->layer);       /* in a window that is shown the last picture stays */
+            if (ours) [s->attached_view setLayer:nil];
+            if (unseen && !d->device_lost) lnv_mtl_forget_picture_(s->layer, d->queue);
         }
         s->attached_view = nil;
 #endif

@@ -127,6 +127,8 @@ jobs:
           python3 tools/ios/device_test.py --app dist/device-test.app --out shots/iphone-alone --alone || result=1
           # Over an application that had a scene of its own, as an update installs it.
           python3 tools/ios/update_test.py --app dist/device-test.app --out shots/iphone-update || result=1
+          # Another program opens a file with it: that starts it, and comes while it is there.
+          python3 tools/ios/open_test.py --app dist/device-test.app --out shots/iphone-open || result=1
           xcrun simctl shutdown "$LNV_IOS_SIMULATOR" || true   # two at a time are too much for the machine
           eval "export $(python3 tools/ios/simulators.py boot ipad)"
           python3 tools/ios/device_test.py --app dist/device-test.app --out shots/ipad || result=1

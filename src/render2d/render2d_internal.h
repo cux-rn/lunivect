@@ -588,6 +588,9 @@ struct LnvCanvas {
     float white_nits;          /* > 0 */
     float headroom;            /* >= 1 */
     LnvColor8 current;         /* lnv_r2d_canvas_set_current_ */
+    /* While a function that draws text with its lines is running: draws a wave quickly (KI-2241). False: not this one. NULL: as paths.
+     * Here because only a program that calls those needs the code. */
+    bool (*waves)(LnvCanvas *c, const LnvRect *r, double line_left, float width, const LnvPaint *paint);
     const LnvPaint *ink;       /* while text with a wide colour is drawn: LNV_PAINT_SOLID | LNV_PAINT_WIDE; NULL = the colour of the run */
 
     LnvResult error;           /* nothing is drawn, and later calls are ignored: no memory, no device, a stack that does not fit */
@@ -1010,6 +1013,19 @@ bool lnv_r2d_kept_fits_(const LnvRender2D *r, size_t bytes);
 bool lnv_r2d_kept_path_(LnvRender2D *r, const LnvPathData *path, LnvFillRule rule, const LnvStroke *stroke, LnvR2dInk_ ink, const LnvMat3 *mp,
                         LnvR2dKeep_ *out);
 void lnv_r2d_kept_mesh_(const LnvR2dKeep_ *k, LnvR2dTessMesh_ *out_mesh);   /* from the whole pixels k->at */
+/* Waves under text (KI-2241): LNV_R2D_WAVE_W columns of the wave of a line of text, as pixels in the atlas. Column 0 of part 0 is the pixel
+ * in which the line begins, `at` / LNV_R2D_WAVE_FRACTIONS from its left edge; the middle of the wave is `down` / the same below the top of
+ * row LNV_R2D_WAVE_TOP(width). `width`: of the stroke, 1 to LNV_R2D_WAVE_WIDTH_MOST pixels. NULL: there is no room for it now. */
+#define LNV_R2D_WAVE_W 256
+#define LNV_R2D_WAVE_FRACTIONS 32
+#define LNV_R2D_WAVE_WIDTH_MOST 16
+#define LNV_R2D_WAVE_TOP(width) ((int32_t)ceilf(1.5f * (width)))
+#define LNV_R2D_WAVE_HIGH_MOST (3 * LNV_R2D_WAVE_WIDTH_MOST + 1) /* 2 * LNV_R2D_WAVE_TOP(the widest) + 1 */
+const LnvR2dKeptShape_ *lnv_r2d_kept_wave_(LnvRender2D *r, float width, int32_t part, uint32_t at, uint32_t down);
+/* LnvCanvas::waves */
+bool lnv_r2d_wave_strips_(LnvCanvas *canvas, const LnvRect *r, double line_left, float width, const LnvPaint *paint);
+/* `w` columns of a SPRITE from column `from` on, with its left upper corner at a whole pixel. */
+void lnv_r2d_emit_sprite_(LnvCanvas *c, const LnvR2dKeptShape_ *e, float x, float y, uint32_t from, uint32_t w, const LnvPaint *paint);
 /* lnv_canvas_fill_path. `triangles`: also a small one, for a caller that changes what has been recorded. */
 void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint, bool triangles);
 /* Keeps the path if it came in an earlier frame. True: draw what is kept now, it has pixels. False: draw the mesh, kept or not. */

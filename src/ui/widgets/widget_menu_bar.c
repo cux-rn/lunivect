@@ -949,7 +949,7 @@ static void lnv_wmb_root_pointer_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 
 /* Called by ui_events.c. Some systems release Alt just before the window loses the focus (Alt+Tab), which looks like a
  * tap: clear Alt tracking on every bar in the viewport, and if a bar has the focus give it back (KI-1290). */
-void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport)
+static void lnv_wmb_window_blurred_(LnvUi *ui, LnvViewportId viewport)
 {
     uint32_t cursor = 0u;
     LnvNode bar = {0u};
@@ -968,7 +968,7 @@ void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport)
 }
 
 /* Called by ui_events.c when the keymap consumes a key before widget preview handlers see it (KI-1290). */
-void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods)
+static void lnv_wmb_key_consumed_(LnvUi *ui, LnvKeyMods mods)
 {
     uint32_t cursor = 0u;
     LnvNode bar = {0u};
@@ -1399,10 +1399,14 @@ static const LnvUiCallbacksSem_ lnv_cb_menu_bar_ = {
     lnv_wmb_sem_hit_test_sub_
 };
 
+static const LnvUiMenuBarHooks_ lnv_kind_menu_bar_ = {lnv_wmb_window_blurred_, lnv_wmb_key_consumed_};
+
 LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_bar_, &lnv_cb_menu_bar_,
-                                             sizeof(LnvUiMenuBarState_), LNV_ALIGNOF(LnvUiMenuBarState_));
+    const LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_bar_, &lnv_cb_menu_bar_,
+                                                          sizeof(LnvUiMenuBarState_), LNV_ALIGNOF(LnvUiMenuBarState_));
+    if (r == LNV_OK) ui->kind.menu_bar = &lnv_kind_menu_bar_;
+    return r;
 }
 
 /* ==== MenuBar API ============================================================================ */

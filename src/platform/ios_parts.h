@@ -82,6 +82,9 @@ LnvResult lnv_ios_file_token(LnvPlatform *p, const char *uri, uint32_t flags, Ln
 /* All that the descriptor holds becomes the text of the user's file, or that stays as it was. `steps` is for tests: what is in it instead
  * of our own `replace` and `write`; NULL. */
 LnvResult lnv_ios_files_save_(NSURL *url, int from, const LnvMobileSave_ *steps);
+/* Another program has opened these with this one: LNV_EVENT_OPEN_FILES. `p` NULL: there is no platform yet, and lnv_ios_files_begin_ says it. */
+void lnv_ios_files_opened_(LnvPlatform *p, NSArray<NSURL *> *urls, int64_t ns);
+void lnv_ios_files_begin_(LnvPlatform *p);
 /* The platform ends: a browser that is still open goes, and with the second what the user has chosen. */
 void lnv_ios_files_close_(void);
 void lnv_ios_files_end_(void);

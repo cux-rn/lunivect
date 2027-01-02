@@ -5274,6 +5274,109 @@ static void test_gles3_color_spaces_linux(void)
 }
 #endif
 
+/* KI-296: steady-state GLES3 frames make zero Lunivect allocator allocations once upload slots settle.
+ * Simulates bench-render2d's frame-0 texture upload (<1 MiB) + >1 MiB transient upload (which splits
+ * slot 1 on frame 0 and coalesces it on frame 2), warms up 4 frames, then checks 30 steady frames. */
+static void test_gles3_steady_frame_zero_allocs(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt, tex;
+    LnvAllocStats before, after;
+    unsigned char pixels[64u * 64u * 4u];
+    uint32_t f;
+    LnvResult r;
+
+    memset(&rt, 0, sizeof(rt));
+    memset(&tex, 0, sizeof(tex));
+    memset(&before, 0, sizeof(before));
+    memset(&after, 0, sizeof(after));
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_GLES3;
+#if defined(LNV_PLATFORM_LINUX)
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    r = lnv_gpu_device_create(ctx, &dd, &dev);
+#if defined(_WIN32)
+    if (r == LNV_ERR_UNSUPPORTED) {
+        printf("  gles3 (win32): skipped steady_frame_zero_allocs (%s)\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+#endif
+    LNV_REQUIRE(r == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 64u;
+    td.height = 64u;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+    memset(pixels, 0x7F, sizeof(pixels));
+
+    for (f = 0u; f < 34u; ++f) {
+        LnvGpuFrameInfo fi;
+        LnvGpuTransient tr_big, tr_uni;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuColorAttachment ca;
+
+        if (f == 4u) lnv_tracking_allocator_stats(&tr, &before);
+        memset(&fi, 0, sizeof(fi));
+        memset(&tr_big, 0, sizeof(tr_big));
+        memset(&tr_uni, 0, sizeof(tr_uni));
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, &fi) == LNV_OK);
+        if (f == 0u) {
+            LNV_REQUIRE(lnv_gpu_texture_update(dev, tex, NULL, pixels, 64u * 4u) == LNV_OK);
+        }
+        /* > 1 MiB transient upload (matching bench-render2d's >2 MiB instance upload). */
+        LNV_REQUIRE(lnv_gpu_frame_alloc(dev, 1500u * 1024u, 16u, &tr_big) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_frame_alloc(dev, 64u, 16u, &tr_uni) == LNV_OK);
+        memset(tr_uni.data, 0, 64u);
+
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = rt;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.store = LNV_GPU_STORE_STORE;
+        ca.clear[0] = 0.1f;
+        ca.clear[1] = 0.2f;
+        ca.clear[2] = 0.3f;
+        ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    }
+
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK_EQ_U64(after.total_count - before.total_count, 0u);
+
+    lnv_gpu_wait_idle(dev);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.loader_version_and_limit_rejection", test_gles3_loader_rejection},
     {"gpu.gles3.device_and_caps", test_gles3_device_and_caps},
@@ -5294,6 +5397,7 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.android_auto_policy", test_gles3_android_auto_policy},
     {"gpu.gles3.desktop_auto_fallback_order", test_gles3_desktop_auto_fallback_order},
     {"gpu.gles3.auto_probe_quiet_vs_error", test_gpu_auto_probe_quiet_vs_error},
+    {"gpu.gles3.steady_frame_zero_allocs", test_gles3_steady_frame_zero_allocs},
 #if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
     {"gpu.gles3.swapchain_render_and_depth_msaa", test_gles3_swapchain_render_and_depth_msaa},
     {"gpu.gles3.swapchain_surface_loss_busy", test_gles3_swapchain_surface_loss_busy},

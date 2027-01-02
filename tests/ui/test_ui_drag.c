@@ -2147,10 +2147,10 @@ static void test_offer(void)
     dr_up(&s.f, 110.0f, 20.0f);
 #if defined(_WIN32)
     DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [C:\\\xC3\xA4 b.txt] [D:\\c] [\\\\nas\\s\\d] 1 skipped) "
-                    "finish(card move remove)");
+                    "finish(card copy)");
 #else
     DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [/\xC3\xA4 b.txt] [/c] 1 skipped) "
-                    "finish(card move remove)");
+                    "finish(card copy)");
 #endif
     /* An offer with a text of its own is asked for it, also when the description has another one. */
     dr_types(s.box, "text/plain");
@@ -4662,6 +4662,51 @@ static void test_foreign_content_is_here(void)
     dr_close(&s.f);
 }
 
+static LnvDragAction g_dr_says;
+
+static void dr_says_hook(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_ui_drop_accept(self->f->ui, g_dr_says, NULL));
+}
+
+/* Files of which some have not arrived are not moved: the source would delete what nobody has. Unless the target says so. */
+static void test_skipped_files_are_kept(void)
+{
+#if defined(_WIN32)
+    static const char *const files[] = { "C:\\a" };
+#else
+    static const char *const files[] = { "/a" };
+#endif
+    uint32_t k;
+    for (k = 0u; k < 5u; ++k) {     /* nothing is missing; the target says nothing; it says MOVE; there is no COPY; it says NONE */
+        static const LnvDragAction told[] = { LNV_DRAG_ACTION_MOVE, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_MOVE, LNV_DRAG_ACTION_NONE,
+                                              LNV_DRAG_ACTION_NONE };
+        DrScene s;
+        LnvDropInput in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        LnvDropReply reply;
+        if (!dr_scene(&s)) return;
+        dr_types(s.box, "text/uri-list");
+        in.allowed = k == 3u ? (uint32_t)LNV_DRAG_ACTION_MOVE : (uint32_t)(LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_COPY);
+        in.proposed = LNV_DRAG_ACTION_MOVE;
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_MOVE);
+        if (k == 2u || k == 4u) {
+            g_dr_says = k == 2u ? LNV_DRAG_ACTION_MOVE : LNV_DRAG_ACTION_NONE;
+            s.box->hook = dr_says_hook;
+            s.box->hook_in = LNV_UI_EVENT_DROP;
+        }
+        in.phase = LNV_DROP_PHASE_DROP;
+        in.type = "text/uri-list";
+        in.files = files;
+        in.file_count = 1u;
+        in.skipped = k == 0u ? 0u : 1u;
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        if (reply.action != told[k]) lnv_test_failf(__FILE__, __LINE__, "%u: the source hears %d", (unsigned)k, (int)reply.action);
+        dr_close(&s.f);
+    }
+}
+
 /* Nothing of a drag is left for the next one. */
 static void test_nothing_is_left(void)
 {
@@ -6001,6 +6046,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.foreign_actions", test_foreign_actions},
     {"ui.drag.answers_in_drop", test_answers_in_drop},
     {"ui.drag.foreign_content_is_here", test_foreign_content_is_here},
+    {"ui.drag.skipped_files_are_kept", test_skipped_files_are_kept},
     {"ui.drag.nothing_is_left", test_nothing_is_left},
     {"ui.drag.arguments", test_arguments},
     {"ui.drag.end_arguments", test_end_arguments},

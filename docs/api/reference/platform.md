@@ -1884,6 +1884,8 @@ from the next time the system erases part of the window: to cover the time befor
 use LnvPlatformWindowDesc::background or call this before showing the window.
 `color.a == 0` removes the colour; any other alpha is treated as opaque. It has no effect on
 LNV_PLATFORM_WINDOW_TRANSPARENT windows, where such areas show what is behind the window.
+Supported on Windows, macOS (with a Metal swapchain), Linux X11, iOS, and Android (when LnvSystem
+is present). Linux Wayland and the host backend return LNV_ERR_UNSUPPORTED.
 @thread platform-thread
 @ownership Borrows `window`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED (see

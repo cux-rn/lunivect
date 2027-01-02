@@ -371,6 +371,7 @@ static void r2d_tex_decorations(const R2dTex_ *t, uint32_t which, const LnvColor
     const LnvPaint *ink = c->ink;
     uint32_t i;
     if (n == 0u || scale_y <= 1e-6f) return;
+    c->waves = lnv_r2d_wave_strips_;        /* the same pixels as under text that stands still */
     for (i = 0u; i < n && c->error == LNV_OK; ++i) {
         const uint32_t line = lnv_text_layout_decoration_line_(t->layout, i);
         const bool own = t->d->decoration_color.a != 0u || lnv_text_layout_decoration_has_color_(t->layout, i);
@@ -413,6 +414,7 @@ static void r2d_tex_decorations(const R2dTex_ *t, uint32_t which, const LnvColor
             x = end;
         }
     }
+    c->waves = NULL;
 }
 
 /* ---- Paints that are not one colour ------------------------------------------------------------ */

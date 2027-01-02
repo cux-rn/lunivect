@@ -164,11 +164,17 @@ class TestCheckUnusedParts(unittest.TestCase):
         layout, basic = guard.FUNCTION_PARTS["ui_layout_only"], guard.FUNCTION_PARTS["ui_basic_only"]
         without = MSVC_UNUSED + line("lnv_ui_register_widget_row") + line("lnv_ui_register_widget_scroll_view")
         with_basic = without + line("lnv_ui_register_widget_check_box")
-        every = with_basic + line("lnv_ui_register_widget_split_view") + line("lnv_ui_register_widget_table_view")
+        every = with_basic + line("lnv_ui_register_widget_split_view") + line("lnv_ui_register_widget_table_view") + line("lnv_r2d_wave_strips_")
+        for prefix in ("wtf", "wta", "wlv", "wtab", "wds", "wtlb", "wstb", "wsv", "wmb"):
+            every += line(f"lnv_{prefix}_init_")
         self.assertEqual(guard.check(without, every, layout), [])
         self.assertEqual(guard.check(with_basic, every, basic), [])
         self.assertEqual(len(guard.check(with_basic, every, layout)), 1)
-        self.assertEqual(len(guard.check(every, every, basic)), 2)
+        self.assertEqual(len(guard.check(every, every, basic)), 3 + 8)
+        self.assertEqual(guard.check(with_basic + line("lnv_wtf_draw_") + line("lnv_wmb_edit_"), every, basic), [])
+        self.assertEqual(len(guard.check(with_basic + line("lnv_wtf_draw_"), every, layout)), 2)
+        self.assertEqual(len(guard.check(with_basic + line("lnv_wlv_flush_models_"), every, basic)), 1)
+        self.assertEqual(len(guard.check(with_basic + line("lnv_r2d_kept_wave_"), every, basic)), 1)
         self.assertEqual(len(guard.check(without + line("lnv_ui_register_pro_widgets"), every, basic)), 1)
 
     def test_parts_of_3d(self) -> None:
@@ -206,6 +212,31 @@ class TestCheckUnusedParts(unittest.TestCase):
         text = " 0002:00000999  ??_C@_0DM@LNOGAKPD@lnv_date_time_format?3?5out?5of?5memory@  0000000140001000  x.obj\n"
         self.assertEqual(guard.check(MSVC_UNUSED + text, MSVC_USED), [])
         self.assertTrue(guard.check(MSVC_UNUSED + text.replace("??_C@_0DM@LNOGAKPD@", "").replace("?3?5out?5of?5memory@", ""), MSVC_USED))
+
+    def test_linux_drag_out(self) -> None:
+        """Linux programs that never start a drag must not link X11/Wayland drag-out functions (KI-2408)."""
+        def sec(name):
+            return f" .text.{name}\n                0x0000000000002000      0x100 liblunivect_platform.a(drag.c.o)\n"
+        names = ("lnv_x11_handle_motion_", "lnv_x11_find_target_at_", "lnv_wl_drain_lazy_sends_")
+        without = GNU_UNUSED
+        with_drag = GNU_UNUSED + "".join(sec(n) for n in names)
+        parts = guard.FUNCTION_PARTS["linux_drag_out"]
+        self.assertEqual(guard.check(without, with_drag, parts), [])
+        self.assertEqual(len(guard.check(with_drag, with_drag, parts)), 3)
+        self.assertEqual(len(guard.check(without, without, parts)), 3)
+        for leaked in names:
+            errors = guard.check(without + sec(leaked), with_drag, parts)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn(leaked, errors[0])
+        with tempfile.TemporaryDirectory() as folder:
+            u, w = pathlib.Path(folder, "u.map"), pathlib.Path(folder, "w.map")
+            u.write_text(without + sec(names[0]), encoding="utf-8")
+            w.write_text(with_drag, encoding="utf-8")
+            args = ["--of", "linux_drag_out", "--unused-map", str(u), "--used-map", str(w)]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(guard.main(args), 0)
+                self.assertEqual(guard.main(args + ["--functions=1"]), 1)
+            self.assertIn(names[0], err.getvalue())
 
     def test_wrong_file(self) -> None:
         self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))

@@ -13,6 +13,7 @@
 
 #define LNV_GPU_UPLOAD_MAX_ALLOC ((uint64_t)256u << 20)
 #define LNV_GPU_UPLOAD_DEFAULT_RING ((uint64_t)1u << 20)
+#define LNV_GPU_UPLOAD_QUIET_FRAMES 30u   /* of one slot: then a large chunk is given back; a film of 24 pictures a second keeps it */
 #define LNV_GPU_MAX_SHADER_BINDINGS (LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP)
 #define LNV_GPU_MAX_TIMESTAMPS (2u + 2u * LNV_GPU_MAX_TIMING_SCOPES)
 
@@ -128,6 +129,8 @@ typedef struct LnvGpuUploadChunk_ {
 typedef struct LnvGpuUploadSlot_ {
     LnvVec chunks;                /* LnvGpuUploadChunk_ */
     uint64_t next_capacity;       /* size of the next chunk; grows when a frame needed more */
+    uint64_t quiet_most;          /* the most that one of the last `quiet` frames needed */
+    uint32_t quiet;               /* frames in a row that needed a quarter of the chunk or less */
 } LnvGpuUploadSlot_;
 
 typedef struct LnvGpuRetired_ {

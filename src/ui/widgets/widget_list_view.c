@@ -1797,7 +1797,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
                                        LNV_UI_DIRTY_SEMANTICS);
 }
 
-void lnv_w_list_view_flush_models_(LnvUi *ui)
+static void lnv_wlv_flush_models_(LnvUi *ui)
 {
     size_t i;
     for (i = 0u; i < ui->list_views.count; ++i) {
@@ -1824,7 +1824,7 @@ static LnvUiNode_ *lnv_wlv_catch_up_node_(LnvUi *ui, LnvNode list_view)
     return n;
 }
 
-void lnv_w_list_view_catch_up_(LnvUi *ui)
+static void lnv_wlv_catch_up_(LnvUi *ui)
 {
     bool behind = true;
     uint32_t tries;
@@ -1844,7 +1844,7 @@ void lnv_w_list_view_catch_up_(LnvUi *ui)
     }
 }
 
-bool lnv_w_list_view_needs_frame_(const LnvUi *ui)
+static bool lnv_wlv_needs_frame_(const LnvUi *ui)
 {
     size_t i;
     for (i = 0u; i < ui->list_views.count; ++i) {
@@ -2917,7 +2917,7 @@ static LnvResult lnv_wlv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     return LNV_OK;
 }
 
-bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
+static bool lnv_wlv_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
                                         LnvSemanticInfo *io_info)
 {
     const LnvUiListViewState_ *st;
@@ -2950,7 +2950,7 @@ bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_no
     return false;
 }
 
-LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
+static LnvResult lnv_wlv_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
                                                const LnvValue *arg)
 {
     LnvUiNode_ *ln;
@@ -2962,7 +2962,7 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
 
     /* The row keeps its node, and what is moved or selected has to have its current number in the model (KI-2095). */
     if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
-        lnv_w_list_view_catch_up_(ui);
+        lnv_wlv_catch_up_(ui);
         ln = lnv_ui_get_node_(ui, lv_node);
     } else {
         ln = lnv_wlv_catch_up_node_(ui, lv_node);
@@ -3165,11 +3165,15 @@ static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, ln
                                                        lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
                                                        lnv_wlv_draw_more_, NULL};
 
+static const LnvUiListHooks_ lnv_kind_list_view_ = {lnv_wlv_flush_models_, lnv_wlv_catch_up_, lnv_wlv_needs_frame_, lnv_wlv_row_semantic_info_,
+                                                    lnv_wlv_row_semantic_action_};
+
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_list_view_, &lnv_cb_list_view_,
                                              sizeof(LnvUiListViewState_), LNV_ALIGNOF(LnvUiListViewState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_LIST_VIEW, &lnv_hooks_list_view_);
+    if (r == LNV_OK) ui->kind.list_view = &lnv_kind_list_view_;
     return r;
 }
 

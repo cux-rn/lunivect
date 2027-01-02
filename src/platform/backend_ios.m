@@ -531,14 +531,28 @@ static void lnv_ios_will_enter_foreground_(void)
     lnv_ios_to_front_();
 }
 
+static void lnv_ios_opened_(NSArray<NSURL *> *urls)
+{
+    lnv_ios_files_opened_(g_lnv_ios_.platform, urls, lnv_time_now_ns());
+    if (g_lnv_ios_.platform != NULL) lnv_ios_kick_();
+}
+
+static NSArray<NSURL *> *lnv_ios_urls_(NSSet<UIOpenURLContext *> *contexts)
+{
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    for (UIOpenURLContext *c in contexts) [urls addObject:c.URL];
+    return urls;
+}
+
 @implementation LnvIosSceneDelegate_
 - (void)dealloc { [_window release]; [super dealloc]; }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options
 {
     LNV_UNUSED(session);
-    LNV_UNUSED(options);
+    lnv_ios_opened_(lnv_ios_urls_(options.URLContexts));   /* first, as the window makes the platform */
     if ([scene isKindOfClass:[UIWindowScene class]]) self.window = lnv_ios_open_((UIWindowScene *)scene);
 }
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts { LNV_UNUSED(scene); lnv_ios_opened_(lnv_ios_urls_(contexts)); }
 - (void)sceneWillEnterForeground:(UIScene *)scene { LNV_UNUSED(scene); lnv_ios_will_enter_foreground_(); }
 - (void)sceneDidBecomeActive:(UIScene *)scene { LNV_UNUSED(scene); lnv_ios_did_become_active_(); }
 - (void)sceneWillResignActive:(UIScene *)scene { LNV_UNUSED(scene); lnv_ios_will_resign_active_(); }
@@ -553,6 +567,14 @@ static void lnv_ios_will_enter_foreground_(void)
     LNV_UNUSED(options);
     /* With scenes UIKit asks for the window later, and calls the functions of the scene and not the four below. */
     if ([[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"] == nil) self.window = lnv_ios_open_(nil);
+    return YES;
+}
+/* Without scenes, also for the one that has started the program. */
+- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options
+{
+    LNV_UNUSED(app);
+    LNV_UNUSED(options);
+    lnv_ios_opened_(@[url]);
     return YES;
 }
 - (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)session
@@ -838,6 +860,7 @@ LnvResult lnv_platform_ios_init_(LnvPlatform *p)
     p->be_state = &g_lnv_ios_;
     g_lnv_ios_.platform = p;
     lnv_ios_system_begin_(p);
+    lnv_ios_files_begin_(p);
     lnv_mobile_theme_(p, &g_lnv_ios_.shell, lnv_ios_theme_(g_lnv_ios_.view.traitCollection), lnv_time_now_ns());
     return LNV_OK;
 }
