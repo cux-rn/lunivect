@@ -23,7 +23,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     size_t len = size > 4096u ? 4096u : size;
-    char *exact = (char *)malloc(len > 0u ? len : 1u);
+    char *exact = (char *)calloc(len > 0u ? len : 1u, 1u); /* malloc: GCC in release builds warns of the one unused byte */
     double v = 0.0;
     size_t consumed = 0u;
     LnvResult r;
