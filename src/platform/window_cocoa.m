@@ -218,7 +218,12 @@ void lnv_cocoa_layer_ground_(void *layer, LnvColor8 color)
 bool lnv_cocoa_layer_pulled_(void *nswindow, void *layer, bool *on)
 {
     const bool pulled = ((NSWindow *)nswindow).inLiveResize;
-    if (pulled != *on) ((CAMetalLayer *)layer).presentsWithTransaction = pulled;
+    CAMetalLayer *l = (CAMetalLayer *)layer;
+    if (pulled) {
+        if (!l.presentsWithTransaction) l.presentsWithTransaction = YES;
+    } else if (*on) {
+        l.presentsWithTransaction = NO;
+    }
     *on = pulled;
     return pulled;
 }

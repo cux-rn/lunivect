@@ -2508,7 +2508,10 @@ static LnvResult lnv_mtl_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
         }
 #endif
         if (width != 0 && height != 0) {
-            s->layer.drawableSize = CGSizeMake((CGFloat)width, (CGFloat)height);
+            const CGSize want = CGSizeMake((CGFloat)width, (CGFloat)height);
+            if (s->layer.drawableSize.width != want.width || s->layer.drawableSize.height != want.height) {
+                s->layer.drawableSize = want;
+            }
         }
     }
     return LNV_OK;
@@ -2535,6 +2538,7 @@ static LnvResult lnv_mtl_swapchain_set_color_space(void *self, LnvGpuNative n, L
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: no swapchain with color space %u and this format", (unsigned)color_space);
     }
     @autoreleasepool {
+        const BOOL had_tx = s->layer.presentsWithTransaction;
         bool ok;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -2542,12 +2546,13 @@ static LnvResult lnv_mtl_swapchain_set_color_space(void *self, LnvGpuNative n, L
         if (ok) {
             s->layer.pixelFormat = lnv_mtl_format_(chosen);
             /* A picture goes to the screen when it is ready, the layer when its transaction is over: the old picture would be shown with
-             * the new colours for a frame, or the other way round. Once, they go together. */
-            s->layer.presentsWithTransaction = YES;
+             * the new colours for a frame, or the other way round. Once, they go together. If Platform already asked for the transaction
+             * (live resize), keep it under Platform's ownership so present does not turn it back off mid-drag (KI-2412). */
+            if (!had_tx) s->layer.presentsWithTransaction = YES;
         }
         [CATransaction commit];
         if (!ok) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: no color space %u", (unsigned)color_space);
-        s->with_layer = true;
+        if (!had_tx) s->with_layer = true;
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
         s->format = chosen;
@@ -2564,6 +2569,7 @@ static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t time
     @autoreleasepool {
         const int64_t begin = lnv_time_now_ns();
         for (;;) {
+            const bool sync_tx = s->with_layer || s->layer.presentsWithTransaction;
             bool idle;
             int64_t left;
             lnv_mtl_swapchain_drain_(d, s);
@@ -2574,7 +2580,10 @@ static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t time
             left = timeout_ns < 0 ? LNV_NS_PER_SEC : timeout_ns - (lnv_time_now_ns() - begin);   /* a second: ask again after it */
             if (left < 0) left = 0;
             idle = s->present_count < s->max_in_flight;
-            if (idle && (s->present_mode == LNV_GPU_PRESENT_IMMEDIATE || [s->display_box roomWithin:left])) {
+            /* With presentsWithTransaction (live resize, color-space change), presentedHandler cannot fire before the caller returns
+             * and Core Animation commits the transaction; waiting on display_box would stall for LNV_MTL_QUEUE_PATIENCE_NS_ (KI-2412).
+             * GPU command-buffer completion (present_count < max_in_flight) still bounds in-flight work. */
+            if (idle && (s->present_mode == LNV_GPU_PRESENT_IMMEDIATE || sync_tx || [s->display_box roomWithin:left])) {
                 s->slot_ready = true;
                 return LNV_OK;
             }
@@ -2640,63 +2649,68 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
             LNV_MTL_RELEASE(s->drawable);
             return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil on present");
         }
-#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)   /* its MTLDrawable does not say when it was shown */
         {
+            const bool sync_tx = s->with_layer || s->layer.presentsWithTransaction;
+#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)   /* its MTLDrawable does not say when it was shown */
             const uint64_t present_id = s->feedback_enabled ? s->next_feedback_present++ : 0u;
-            /* Under MRC, Block_copy retains captured ObjC objects automatically and releases on block dealloc. */
-            LnvMtlFeedbackBox_ *box = s->display_box;
-            const uint64_t given = [box give];
-            [s->drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
-                CFTimeInterval pt = presentedDrawable.presentedTime;
-                int64_t display_ns = -1;
-                uint32_t flags = 0u;
-                [box gone:given seen:pt > 0.0];
-                if (present_id == 0u) return;
-                if (pt <= 0.0) {
-                    flags = LNV_GPU_PRESENT_FEEDBACK_DROPPED;
-                } else {
-                    CFTimeInterval now_ca = 0.0;
-                    int64_t now_lnv = 0, best_span = INT64_MAX;
-                    double delta_ns;
-                    int attempt;
-                    for (attempt = 0; attempt < 4; ++attempt) {
-                        int64_t t0 = lnv_time_now_ns();
-                        CFTimeInterval ca = CACurrentMediaTime();
-                        int64_t t1 = lnv_time_now_ns();
-                        int64_t span = (t1 >= t0) ? (t1 - t0) : INT64_MAX;
-                        if (span < best_span) {
-                            best_span = span;
-                            now_ca = ca;
-                            now_lnv = t0 + (span / 2);
+            if (!sync_tx || present_id != 0u) {
+                /* Under MRC, Block_copy retains captured ObjC objects automatically and releases on block dealloc.
+                 * Transaction-bound presents are paced by Core Animation's transaction commit, not LnvMtlQueue_, so
+                 * counting them in display_box would stall swapchain_wait before the transaction commits (KI-2412). */
+                LnvMtlFeedbackBox_ *box = s->display_box;
+                const uint64_t given = sync_tx ? 0u : [box give];
+                [s->drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
+                    CFTimeInterval pt = presentedDrawable.presentedTime;
+                    int64_t display_ns = -1;
+                    uint32_t flags = 0u;
+                    if (given != 0u) [box gone:given seen:pt > 0.0];
+                    if (present_id == 0u) return;
+                    if (pt <= 0.0) {
+                        flags = LNV_GPU_PRESENT_FEEDBACK_DROPPED;
+                    } else {
+                        CFTimeInterval now_ca = 0.0;
+                        int64_t now_lnv = 0, best_span = INT64_MAX;
+                        double delta_ns;
+                        int attempt;
+                        for (attempt = 0; attempt < 4; ++attempt) {
+                            int64_t t0 = lnv_time_now_ns();
+                            CFTimeInterval ca = CACurrentMediaTime();
+                            int64_t t1 = lnv_time_now_ns();
+                            int64_t span = (t1 >= t0) ? (t1 - t0) : INT64_MAX;
+                            if (span < best_span) {
+                                best_span = span;
+                                now_ca = ca;
+                                now_lnv = t0 + (span / 2);
+                            }
+                            if (best_span <= 200000) break;
                         }
-                        if (best_span <= 200000) break;
-                    }
-                    delta_ns = (pt - now_ca) * 1e9;
-                    if (isfinite(delta_ns) && fabs(delta_ns) < 60e9) {
-                        int64_t d_ns = (int64_t)llround(delta_ns);
-                        if (d_ns >= 0 || now_lnv >= -d_ns) {
-                            display_ns = now_lnv + d_ns;
+                        delta_ns = (pt - now_ca) * 1e9;
+                        if (isfinite(delta_ns) && fabs(delta_ns) < 60e9) {
+                            int64_t d_ns = (int64_t)llround(delta_ns);
+                            if (d_ns >= 0 || now_lnv >= -d_ns) {
+                                display_ns = now_lnv + d_ns;
+                            }
                         }
                     }
-                }
-                [box pushPresent:present_id displayNs:display_ns flags:flags];
-            }];
-        }
-#endif
-        if (s->with_layer || s->layer.presentsWithTransaction) {
-            [cb commit];
-            [cb waitUntilScheduled];           /* not until it is drawn */
-            [s->drawable present];
-            /* Whoever else has set it wants the picture together with what they do to the window: Platform, while the user pulls at the
-             * border. Their transaction ends by itself. */
-            if (s->with_layer) {
-                s->layer.presentsWithTransaction = NO;
-                [CATransaction flush];         /* now, and not when somebody comes to the run loop: swapchain_wait may be before that */
-                s->with_layer = false;
+                    [box pushPresent:present_id displayNs:display_ns flags:flags];
+                }];
             }
-        } else {
-            [cb presentDrawable:s->drawable];
-            [cb commit];
+#endif
+            if (sync_tx) {
+                [cb commit];
+                [cb waitUntilScheduled];           /* not until it is drawn */
+                [s->drawable present];
+                /* Whoever else has set it wants the picture together with what they do to the window: Platform, while the user pulls at the
+                 * border. Their transaction ends by itself. */
+                if (s->with_layer) {
+                    s->layer.presentsWithTransaction = NO;
+                    [CATransaction flush];         /* now, and not when somebody comes to the run loop: swapchain_wait may be before that */
+                    s->with_layer = false;
+                }
+            } else {
+                [cb presentDrawable:s->drawable];
+                [cb commit];
+            }
         }
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);

@@ -504,6 +504,8 @@ static void ar_run_mode(ArFx *f, NSWindow *ns, const char *label, LnvFrameMode m
            g_ar.drw_pres_calls > 0u ? (double)g_ar.drw_pres_ns / g_ar.drw_pres_calls / 1e6 : 0.0, g_ar.drw_pres_calls,
            atomic_load(&g_ar.ph_added), atomic_load(&g_ar.ph_fired), atomic_load(&g_ar.ph_seen), atomic_load(&g_ar.ph_dropped));
     LNV_CHECK(f->resizes >= 5u);
+    LNV_CHECK_EQ_U64(g_ar.wait_timeouts, 0u);
+    LNV_CHECK(g_ar.max_wait_ns < 50 * LNV_NS_PER_MS);
 }
 
 static void test_macos_resize(void)
@@ -576,6 +578,7 @@ static void test_macos_resize(void)
     if (g_ar.m_present != NULL && g_ar.orig_present != NULL) (void)method_setImplementation(g_ar.m_present, (IMP)g_ar.orig_present);
     if (g_ar.m_addph != NULL && g_ar.orig_addph != NULL) (void)method_setImplementation(g_ar.m_addph, (IMP)g_ar.orig_addph);
     lnv_app_set_present_hooks_for_test_(NULL);
+    lnv_window_destroy(f.win);
     lnv_app_destroy(f.app);
     lnv_context_destroy(f.ctx);
 }

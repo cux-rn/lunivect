@@ -1339,7 +1339,7 @@ static void *rp_hand(void *user)
 }
 
 static void rp_run_case(CocoaFx *f, LnvPlatformWindow *w, NSWindow *ns, LnvGpuSwapchain *sc,
-                        const char *label, bool call_wait, bool standin)
+                        const char *label, bool call_wait, bool standin, int64_t delay_ns, int64_t max_allowed_wait_ns)
 {
     RpDrag u;
     pthread_t hand;
@@ -1354,10 +1354,10 @@ static void rp_run_case(CocoaFx *f, LnvPlatformWindow *w, NSWindow *ns, LnvGpuSw
     [ns setFrame:NSMakeRect(160, 260, 420, 300) display:YES];
     [ns orderFrontRegardless];
     fx_run(f, 100);
-    rp_hooks_reset(standin, 7 * LNV_NS_PER_MS);
+    rp_hooks_reset(standin, delay_ns);
     fx_fill(f, sc, 0.0f, 0.5f, 0.0f, 1.0f);
     fx_run(f, 100);
-    rp_hooks_reset(standin, 7 * LNV_NS_PER_MS);
+    rp_hooks_reset(standin, delay_ns);
 
     LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, rp_live, &u));
     u.x = NSMaxX(ns.frame) - 2.0;
@@ -1385,6 +1385,8 @@ static void rp_run_case(CocoaFx *f, LnvPlatformWindow *w, NSWindow *ns, LnvGpuSw
            u.steps > 0u ? (double)u.sum_end_ns / u.steps / 1e6 : 0.0, (double)u.max_step_ns / 1e6,
            atomic_load(&g_rp.ph_added), atomic_load(&g_rp.ph_fired), atomic_load(&g_rp.ph_seen), atomic_load(&g_rp.ph_dropped));
     LNV_CHECK(u.steps >= 5u);
+    LNV_CHECK_EQ_U64(u.together, u.steps);
+    if (max_allowed_wait_ns > 0) LNV_CHECK(u.max_wait_ns < max_allowed_wait_ns);
 }
 
 static void test_cocoa_resize_pace(void)
@@ -1417,19 +1419,19 @@ static void test_cocoa_resize_pace(void)
 
     rp_hooks_install((CAMetalLayer *)s.layer);
     /* 1A: raw platform+GPU with swapchain_wait (as in test_cocoa_ground), real VM presentedHandler. */
-    rp_run_case(&f, w, ns, sc, "raw+wait vm", true, false);
-    /* 1B: raw platform+GPU with swapchain_wait, stand-in real-display presentedHandler (fires only after tx commit). */
-    rp_run_case(&f, w, ns, sc, "raw+wait standin", true, true);
+    rp_run_case(&f, w, ns, sc, "raw+wait vm", true, false, 7 * LNV_NS_PER_MS, 25 * LNV_NS_PER_MS);
+    /* 1B: raw platform+GPU with swapchain_wait, stand-in real-display presentedHandler (fires only after tx commit + 18 ms). */
+    rp_run_case(&f, w, ns, sc, "raw+wait standin", true, true, 18 * LNV_NS_PER_MS, 15 * LNV_NS_PER_MS);
     /* 1C: raw platform+GPU without swapchain_wait (as in lnv_app_live_resize_), stand-in real-display presentedHandler. */
-    rp_run_case(&f, w, ns, sc, "raw-nowait standin", false, true);
+    rp_run_case(&f, w, ns, sc, "raw-nowait standin", false, true, 18 * LNV_NS_PER_MS, 0);
 
     /* 1D: color-space switch with stand-in real-display presentedHandler (normal + while presentsWithTransaction is YES). */
     {
         int i;
         int64_t t_wait_sum = 0, t_wait_max = 0, t_pres_sum = 0;
-        rp_hooks_reset(true, 7 * LNV_NS_PER_MS);
+        rp_hooks_reset(true, 18 * LNV_NS_PER_MS);
         fx_fill(&f, sc, 0.0f, 0.5f, 0.0f, 1.0f);
-        fx_run(&f, 50);
+        fx_run(&f, 80);
         for (i = 0; i < 6; ++i) {
             const LnvGpuColorSpace cs = (i % 2 == 0) ? LNV_GPU_COLOR_SPACE_DISPLAY_P3 : LNV_GPU_COLOR_SPACE_SRGB;
             LnvGpuTexture back = {0};
@@ -1465,7 +1467,8 @@ static void test_cocoa_resize_pace(void)
         }
         printf("  [color-space standin] 6 switches: wait(avg=%.2f max=%.2f ms) pres(avg=%.2f ms)\n",
                (double)t_wait_sum / 6.0 / 1e6, (double)t_wait_max / 1e6, (double)t_pres_sum / 6.0 / 1e6);
-        /* Check whether set_color_space clobbers an externally set presentsWithTransaction (live resize). */
+        LNV_CHECK(t_wait_max < 20 * LNV_NS_PER_MS);
+        /* Check that set_color_space does not clobber an externally set presentsWithTransaction (live resize). */
         ((CAMetalLayer *)s.layer).presentsWithTransaction = YES;
         LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
         {
@@ -1490,9 +1493,46 @@ static void test_cocoa_resize_pace(void)
             LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
             printf("  [color-space during live-resize] presentsWithTransaction after present: %d\n",
                    ((CAMetalLayer *)s.layer).presentsWithTransaction ? 1 : 0);
+            LNV_CHECK(((CAMetalLayer *)s.layer).presentsWithTransaction);
         }
         ((CAMetalLayer *)s.layer).presentsWithTransaction = NO;
         LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+        /* Finish the one-shot color-space present, then verify normal (non-transaction) KI-2271 pacing still waits. */
+        fx_fill(&f, sc, 0.0f, 0.5f, 0.0f, 1.0f);
+        LNV_CHECK(!((CAMetalLayer *)s.layer).presentsWithTransaction);
+        rp_hooks_reset(true, 25 * LNV_NS_PER_MS);
+        {
+            int64_t t0, waited_ns;
+            for (i = 0; i < 2; ++i) {
+                LnvGpuTexture back = {0};
+                LnvGpuCommandBuffer *cmd = NULL;
+                LnvGpuColorAttachment att;
+                LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+                LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2 * LNV_NS_PER_SEC));
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+                LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+                memset(&att, 0, sizeof(att));
+                att.texture = back;
+                att.load = LNV_GPU_LOAD_CLEAR;
+                att.store = LNV_GPU_STORE_STORE;
+                att.clear[2] = 0.5f;
+                att.clear[3] = 1.0f;
+                rp.color = &att;
+                rp.color_count = 1u;
+                lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+                lnv_gpu_cmd_end_render_pass(cmd);
+                LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+                LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            }
+            t0 = lnv_time_now_ns();
+            LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2 * LNV_NS_PER_SEC));
+            waited_ns = lnv_time_now_ns() - t0;
+            printf("  [normal pacing standin] 3rd frame waited %.2f ms (expect >= 15 ms)\n", (double)waited_ns / 1e6);
+            LNV_CHECK(waited_ns >= 15 * LNV_NS_PER_MS && waited_ns < 90 * LNV_NS_PER_MS);
+            fx_run(&f, 80);
+        }
     }
 
     rp_hooks_remove();

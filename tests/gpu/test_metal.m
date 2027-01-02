@@ -551,6 +551,15 @@ static void test_metal_color_space(void)
         LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
         mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
 
+        /* KI-2412: if Platform already set presentsWithTransaction (live resize), a color-space switch must not clear it. */
+        layer.presentsWithTransaction = YES;
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+        mtl_draw_present_frame(f.dev, sc, 1.0f, 0.5f, 0.0f);
+        LNV_CHECK(layer.presentsWithTransaction);
+        layer.presentsWithTransaction = NO;
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+
         /* Without a picture in between, and also while there is no size. */
         LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));
         LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
