@@ -948,6 +948,155 @@ static void test_x11_focus_repeat_window(void)
     x11_close(&f, &u);
 }
 
+static bool on_generic_count_(void *user, const void *xevent)
+{
+    int *const count = (int *)user;
+    const int type = *(const int *)xevent;
+    if (type == 35) ++(*count); /* GenericEvent */
+    return true;
+}
+
+typedef struct EarlyReleaseCtx_ {
+    User *u;
+    void *sdl_dpy;
+    int (*ungrab_kbd)(void *, unsigned long);
+    int (*sync_sdl)(void *, int);
+    unsigned long other;
+    bool fired;
+} EarlyReleaseCtx_;
+
+static bool SDLCALL on_hotkey_press_release_early_(void *user, SDL_Event *event)
+{
+    EarlyReleaseCtx_ *const ctx = (EarlyReleaseCtx_ *)user;
+    if (!ctx->fired && event->type >= SDL_EVENT_USER) {
+        ctx->fired = true;
+        /* Drop our passive grab's active keyboard grab and release F9 before XISelectEvents runs
+         * so neither core KeyRelease nor XI_RawKeyRelease can reach us. */
+        (void)ctx->ungrab_kbd(ctx->sdl_dpy, 0ul);
+        (void)ctx->sync_sdl(ctx->sdl_dpy, 0);
+        (void)ctx->u->focus(ctx->u->dpy, ctx->other, 1, 0ul);
+        (void)ctx->u->sync(ctx->u->dpy, 0);
+        user_key(ctx->u, XK_F9, false);
+    }
+    return true;
+}
+
+/* Review-27 #2: XI_RawKeyRelease must only be selected while a registered hotkey is physically held
+ * so unrelated typing never wakes an idle app. */
+static void test_x11_xi2_on_demand(void)
+{
+    const LnvHotkey h = hk(1u, F(9), 0u, "xi2-on-demand");
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *window = NULL;
+    unsigned long ours = 0ul, other;
+    void *sdl_dpy = NULL;
+    SDL_Window **list;
+    int count = 0, generic_seen = 0, i;
+    User u;
+    Hx f;
+    if (!x11_open(&f, &u)) return;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "xi2-idle";
+    wd.width = wd.height = 100;
+    LNV_CHECK_OK(lnv_platform_window_create(f.p, &wd, &window));
+    list = SDL_GetWindows(&count);
+    LNV_REQUIRE(list != NULL && count == 1);
+    ours = (unsigned long)SDL_GetNumberProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    sdl_dpy = SDL_GetPointerProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    SDL_free(list);
+    LNV_REQUIRE(sdl_dpy != NULL);
+
+    other = u.window(u.dpy, u.root, 320, 320, 50u, 50u, 0u, 0ul, 0ul);
+    (void)u.map(u.dpy, other);
+    (void)u.focus(u.dpy, other, 1, 0ul);
+    (void)u.sync(u.dpy, 0);
+    /* Warm up XTEST once so Xorg's one-time XI_DeviceChanged (switching master keyboard slave to XTEST)
+     * is delivered before we count GenericEvents during idle typing. */
+    user_tap(&u, 'a');
+
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 120), 0);
+    lnv_x11_hook_set_(LNV_X11_HOOK_DRAG_, on_generic_count_, &generic_seen);
+
+    /* 1. Idle (registered, not pressed): 20 unrelated keys in another app -> 0 GenericEvents. */
+    LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+    generic_seen = 0;
+    for (i = 0; i < 20; ++i) user_tap(&u, (unsigned long)('a' + (i % 20)));
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 150), 0);
+    LNV_CHECK_EQ_INT(generic_seen, 0);
+
+    /* 2. Hotkey held while focus shifts (ends active core grab so XI_RawKeyRelease delivers releases):
+     *    XI_RawKeyRelease is selected and GenericEvents arrive until the hotkey is released. */
+    (void)u.focus(u.dpy, ours, 1, 0ul);
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+    user_key(&u, XK_F9, true);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+    LNV_CHECK(test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+    (void)u.focus(u.dpy, other, 1, 0ul);
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+    generic_seen = 0;
+    user_tap(&u, 'a');
+    user_key(&u, XK_F9, false);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 150), 0);
+    LNV_CHECK(generic_seen > 0);
+
+    /* 3. Released: XI_RawKeyRelease unselected again, 20 more unrelated keys -> 0 GenericEvents. */
+    LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+    generic_seen = 0;
+    for (i = 0; i < 20; ++i) user_tap(&u, (unsigned long)('a' + (i % 20)));
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 150), 0);
+    LNV_CHECK_EQ_INT(generic_seen, 0);
+
+    /* 4. Press & release without focus change (core KeyRelease path) also turns XI_RawKeyRelease back off. */
+    user_key(&u, XK_F9, true);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+    LNV_CHECK(test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+    user_key(&u, XK_F9, false);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 120), 0);
+    LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+
+    /* 5. Race window: key released + focus lost inside KeyPress handling BEFORE XISelectEvents runs.
+     * XQueryKeymap after XISelectEvents + XSync must notice the key is already up, unselect XI2,
+     * and allow the next press immediately instead of treating it as auto-repeat. */
+    {
+        EarlyReleaseCtx_ early;
+        void *const x11_lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+        memset(&early, 0, sizeof(early));
+        early.u = &u;
+        early.sdl_dpy = sdl_dpy;
+        early.other = other;
+        LNV_REQUIRE(x11_lib != NULL &&
+                    sym(x11_lib, "XUngrabKeyboard", &early.ungrab_kbd) &&
+                    sym(x11_lib, "XSync", &early.sync_sdl));
+        (void)u.focus(u.dpy, ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 60), 0);
+        LNV_CHECK(SDL_AddEventWatch(on_hotkey_press_release_early_, &early));
+        user_key(&u, XK_F9, true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+        SDL_RemoveEventWatch(on_hotkey_press_release_early_, &early);
+        LNV_CHECK(early.fired);
+        LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+        generic_seen = 0;
+        for (i = 0; i < 20; ++i) user_tap(&u, (unsigned long)('a' + (i % 20)));
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 150), 0);
+        LNV_CHECK_EQ_INT(generic_seen, 0);
+        user_key(&u, XK_F9, true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+        user_key(&u, XK_F9, false);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 120), 0);
+        LNV_CHECK(!test_x11_root_has_xi_bit_(sdl_dpy, u.root, 14));
+    }
+
+    lnv_x11_hook_set_(LNV_X11_HOOK_DRAG_, NULL, NULL);
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+    lnv_platform_window_destroy(window);
+    x11_close(&f, &u);
+}
+
 /* Two layouts at once, as with "setxkbmap us,de": Y and Z change places when the user goes to the second. And a letter that the
  * layouts write with a number from before Unicode. */
 static void test_x11_second_layout(void)
@@ -1297,6 +1446,7 @@ LNV_TEST_SUITE(platform_hotkeys_sdl3) = {
     {"conformance.platform.hotkeys_x11_layout", test_x11_layout},
     {"conformance.platform.hotkeys_x11_focus", test_x11_focus},
     {"conformance.platform.hotkeys_x11_focus_repeat_window", test_x11_focus_repeat_window},
+    {"conformance.platform.hotkeys_x11_xi2_on_demand", test_x11_xi2_on_demand},
     {"conformance.platform.hotkeys_x11_second_layout", test_x11_second_layout},
     {"conformance.platform.hotkeys_x11_num_lock_moves", test_x11_num_lock_moves},
     {"conformance.platform.hotkeys_x11_other_library", test_x11_other_library},

@@ -156,7 +156,6 @@ LnvDBusMessage_ *lnv_dbus_client_call_(const LnvDBusApi_ *api, LnvDBusConnection
                                        bool *out_aborted)
 {
     uint32_t serial = 0u;
-    bool peer_hup = false;
 
     if (out_aborted != NULL) *out_aborted = false;
     if (api == NULL || conn == NULL || msg == NULL) return NULL;
@@ -203,7 +202,7 @@ LnvDBusMessage_ *lnv_dbus_client_call_(const LnvDBusApi_ *api, LnvDBusConnection
                 api->msg_unref(m);
             }
         }
-        if (!rw_ok || peer_hup ||
+        if (!rw_ok ||
             (api->conn_get_is_connected != NULL && !api->conn_get_is_connected(conn))) {
             if (out_broken != NULL) *out_broken = true;
             if (out_aborted != NULL) *out_aborted = true;
@@ -258,17 +257,16 @@ LnvDBusMessage_ *lnv_dbus_client_call_(const LnvDBusApi_ *api, LnvDBusConnection
             if (out_aborted != NULL) *out_aborted = true;
             return NULL;
         }
-        if (dbus_idx >= 0 && (fds[dbus_idx].revents & (POLLHUP | POLLERR)) != 0) {
-            /* Do one final read_write + pop_message pass to collect buffered bytes before failing. */
-            peer_hup = true;
-            continue;
-        }
         if (wake_idx >= 0 && (fds[wake_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             if (ops->on_wake != NULL) ops->on_wake(ops->ctx);
             if (lnv_dbus_cli_stopping_(ops)) {
                 if (out_aborted != NULL) *out_aborted = true;
                 return NULL;
             }
+        }
+        if (dbus_idx >= 0 && (fds[dbus_idx].revents & (POLLHUP | POLLERR)) != 0) {
+            /* Keep draining libdbus (~2 KiB per read_write pass) until reply pops or EOF disconnects. */
+            continue;
         }
     }
 }

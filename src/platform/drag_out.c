@@ -48,8 +48,127 @@ void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl)
     if (pl->preview_rgba8 != NULL) {
         lnv_free(a, pl->preview_rgba8, pl->preview_bytes, 1u);
     }
+    if (pl->offer_cache != NULL) {
+        for (i = 0u; i < pl->offer_cache_count; ++i) {
+            if (pl->offer_cache[i].bytes != NULL && pl->offer_cache[i].len > 0u) {
+                lnv_free(a, pl->offer_cache[i].bytes, pl->offer_cache[i].len, 1u);
+            }
+        }
+        lnv_free(a, pl->offer_cache, (size_t)pl->offer_cache_count * sizeof(LnvDragOfferCacheEntry_),
+                 LNV_ALIGNOF(LnvDragOfferCacheEntry_));
+    }
     lnv_free(a, pl, sizeof(LnvDragPayload_), LNV_ALIGNOF(LnvDragPayload_));
 }
+
+static bool lnv_drag_is_text_alias_(const char *mime);
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+static bool lnv_drag_offer_provide_malloc_(LnvPlatform *p, LnvDragPayload_ *pl, const char *mime,
+                                           bool dropped_external, uint8_t **out_data, size_t *out_size,
+                                           bool *out_is_files)
+{
+    LnvClipOffer_ *o;
+    char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    bool want_plain = false;
+    uint32_t i, match = UINT32_MAX;
+    LnvDragOfferCacheEntry_ *ent;
+
+    if (out_data != NULL) *out_data = NULL;
+    if (out_size != NULL) *out_size = 0u;
+    if (out_is_files != NULL) *out_is_files = false;
+    if (p == NULL || pl == NULL || pl->offer == NULL || mime == NULL || mime[0] == '\0' ||
+        out_data == NULL || out_size == NULL || p->in_provide) {
+        return false;
+    }
+    o = pl->offer;
+    if (o->lost) return false;
+
+    if (lnv_drag_is_text_alias_(mime)) {
+        want_plain = true;
+        canon[0] = '\0';
+    } else if (lnv_platform_mime_canonicalize_(mime, canon, NULL)) {
+        want_plain = lnv_platform_mime_is_plain_utf8_(canon);
+    } else {
+        return false;
+    }
+
+    for (i = 0u; i < o->offer.type_count; ++i) {
+        if ((canon[0] != '\0' && strcmp(o->canon[i], canon) == 0) ||
+            (want_plain && lnv_platform_mime_is_plain_utf8_(o->canon[i]))) {
+            match = i;
+            break;
+        }
+    }
+    if (match == UINT32_MAX || match >= pl->offer_cache_count || pl->offer_cache == NULL) return false;
+
+    ent = &pl->offer_cache[match];
+    if (!ent->tried) {
+        LnvStrBuf sb;
+        LnvResult r;
+        lnv_strbuf_init(&sb, p->allocator);
+        r = lnv_clip_offer_provide_(p, o, match, &sb);
+        if (r == LNV_OK && sb.len > 0u && lnv_platform_mime_is_plain_utf8_(o->canon[match]) &&
+            (memchr(sb.data, 0, sb.len) != NULL || !lnv_utf8_validate(sb.data, sb.len, NULL))) {
+            LNV_LOG_WARNF(p->ctx, "platform", "drag: '%s' is no UTF-8 text", o->canon[match]);
+            r = LNV_ERR_INVALID_DATA;
+        }
+        if (r == LNV_OK && sb.len > 0u) {
+            uint8_t *copy = (uint8_t *)lnv_alloc(p->allocator, sb.len, 1u);
+            if (copy == NULL) {
+                r = LNV_ERR_OUT_OF_MEMORY;
+            } else {
+                memcpy(copy, sb.data, sb.len);
+                ent->bytes = copy;
+                ent->len = sb.len;
+            }
+        }
+        lnv_strbuf_destroy(&sb);
+        /* Only OOM may retry on the next request; other failures stick until the drag ends (RFC-0040 §3.1). */
+        if (r == LNV_ERR_OUT_OF_MEMORY) return false;
+        ent->tried = true;
+        ent->result = r;
+    }
+    if (ent->result != LNV_OK) return false;
+
+    if (lnv_clip_offer_is_files_(o, match)) {
+        if (out_is_files != NULL) *out_is_files = true;
+        if (dropped_external && lnv_clip_offer_files_(p, o) != LNV_OK) return false;
+    }
+
+    if (ent->len > 0u) {
+        uint8_t *buf = (uint8_t *)malloc(ent->len);
+        if (buf == NULL) return false;
+        memcpy(buf, ent->bytes, ent->len);
+        *out_data = buf;
+        *out_size = ent->len;
+    }
+    return true;
+}
+
+static LnvResult lnv_drag_offer_make_files_(LnvPlatform *p, LnvDragPayload_ *pl)
+{
+    if (p == NULL || pl == NULL || pl->offer == NULL) return LNV_OK;
+    return lnv_clip_offer_files_(p, pl->offer);
+}
+
+static LnvResult lnv_drag_offer_files_result_(const LnvDragPayload_ *pl)
+{
+    return (pl != NULL && pl->offer != NULL) ? pl->offer->files_result : LNV_OK;
+}
+#endif
+
+static const LnvDragOfferOps_ lnv_drag_offer_ops_ = {
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    lnv_drag_offer_provide_malloc_,
+    lnv_drag_offer_make_files_,
+    lnv_drag_offer_files_result_,
+#else
+    NULL,
+    NULL,
+    NULL,
+#endif
+    lnv_clip_offer_end_,
+};
 
 static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const LnvDragDesc *d,
                                          LnvDragPayload_ **out_payload)
@@ -277,7 +396,19 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
             lnv_drag_payload_free_(a, pl);
             return r;
         }
-        pl->end_offer = lnv_clip_offer_end_;
+        pl->offer_ops = &lnv_drag_offer_ops_;
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+        pl->offer_cache_count = pl->offer->offer.type_count;
+        pl->offer_cache = (LnvDragOfferCacheEntry_ *)lnv_alloc_array(
+            a, pl->offer_cache_count, sizeof(LnvDragOfferCacheEntry_), LNV_ALIGNOF(LnvDragOfferCacheEntry_));
+        if (pl->offer_cache == NULL) {
+            lnv_clip_offer_free_(p, pl->offer);
+            pl->offer = NULL;
+            lnv_drag_payload_free_(a, pl);
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+        memset(pl->offer_cache, 0, (size_t)pl->offer_cache_count * sizeof(LnvDragOfferCacheEntry_));
+#endif
     }
 
     *out_payload = pl;
@@ -288,7 +419,9 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
 static void lnv_platform_drag_let_go_(LnvPlatform *p, LnvDragPayload_ *pl)
 {
     if (pl == NULL) return;
-    if (pl->offer != NULL) pl->end_offer(p, pl->offer);
+    if (pl->offer != NULL && pl->offer_ops != NULL && pl->offer_ops->end != NULL) {
+        pl->offer_ops->end(p, pl->offer);
+    }
     lnv_drag_payload_free_(p->allocator, pl);
 }
 
@@ -333,6 +466,40 @@ void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction a
     end.result = result;
     end.accepted = accepted;
     end.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE;
+    lnv_platform_drag_end_(p, &end);
+}
+
+void lnv_platform_drag_finish_ex_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
+                                  LnvResult result, bool accepted,
+                                  bool dropped, bool outside, float x, float y,
+                                  bool own_moves)
+{
+    const LnvDragPayload_ *pl = (p != NULL && p->active_drag_id == drag_id) ? p->active_drag_payload : NULL;
+    LnvDragOutEventData end;
+    memset(&end, 0, sizeof(end));
+    end.drag_id = drag_id;
+    if (pl != NULL && pl->offer != NULL && pl->offer_ops != NULL && pl->offer_ops->files_result != NULL) {
+        LnvResult fr = pl->offer_ops->files_result(pl);
+        if (fr != LNV_OK) {
+            end.result = fr;
+            lnv_platform_drag_end_(p, &end);
+            return;
+        }
+    }
+    end.action = action;
+    end.result = result;
+    end.accepted = accepted;
+    end.dropped = dropped;
+    end.outside = outside;
+    end.x = x;
+    end.y = y;
+    lnv_platform_drag_settle_(pl, &end);
+    if (own_moves) {
+        end.remove_source = false;
+        if (end.accepted && pl != NULL && (end.action & ~pl->allowed_actions) != 0u) {
+            end.action = pl->allowed_actions & (0u - pl->allowed_actions);
+        }
+    }
     lnv_platform_drag_end_(p, &end);
 }
 
@@ -425,11 +592,13 @@ void lnv_platform_drag_on_destroy_(LnvPlatform *p)
     p->active_drag_complete_emitted = true;
 }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 bool lnv_platform_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours)
 {
 #if defined(LNV_CLIP_COCOA_)
     if (w->platform->kind != LNV_PLATFORM_BACKEND_HOST) return lnv_cocoa_window_covered_(w, at, out_ours);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    if (w->platform->kind != LNV_PLATFORM_BACKEND_HOST) return lnv_x11_window_covered_(w, at, out_ours);
 #endif
     LNV_UNUSED(w);
     LNV_UNUSED(at);
@@ -471,6 +640,12 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
 #if defined(LNV_CLIP_COCOA_)
     if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {      /* as above */
         start = lnv_sdl_cocoa_start_drag_;
+        on_demand = true;
+    }
+#endif
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+    if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {      /* as above */
+        start = lnv_sdl_linux_start_drag_;
         on_demand = true;
     }
 #endif
@@ -916,6 +1091,20 @@ bool lnv_drag_shell_copy_mime_list_malloc_(LnvDragShell_ *shell, char **out_nul_
         for (i = 0u; ok && i < pl->mime_count; ++i) {
             ok = lnv_drag_nul_list_append_(&buf, &used, &cap, &count, pl->mimes[i].canon_mime);
         }
+#if defined(__linux__) && !defined(__ANDROID__)
+        /* On a Mac an offer has items of its own (offer_cocoa.m). A second one with the same types, and the Finder takes none of them. */
+        if (pl->offer != NULL) {
+            for (i = 0u; ok && i < pl->offer->offer.type_count; ++i) {
+                const char *cm = pl->offer->canon[i];
+                if (lnv_platform_mime_is_plain_utf8_(cm)) {
+                    ok = ok && lnv_drag_nul_list_append_(&buf, &used, &cap, &count, "text/plain;charset=utf-8");
+                    ok = ok && lnv_drag_nul_list_append_(&buf, &used, &cap, &count, "text/plain");
+                } else {
+                    ok = lnv_drag_nul_list_append_(&buf, &used, &cap, &count, cm);
+                }
+            }
+        }
+#endif
     }
     lnv_mutex_unlock(&shell->mu);
 
