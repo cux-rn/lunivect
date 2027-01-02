@@ -147,6 +147,21 @@ class PackageSdkTests(unittest.TestCase):
                         count += 1
             self.assertGreater(count, 20)
 
+    def test_cited_example_files_ignores_external_urls(self):
+        """External URLs containing /apps/<seg> or /examples/<seg> must not be treated as repo directories."""
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_url_") as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "docs" / "guides").mkdir(parents=True)
+            (repo / "examples" / "demo").mkdir(parents=True)
+            (repo / "examples" / "demo" / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            (repo / "docs" / "guides" / "01.md").write_text(
+                "See [MS](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies) "
+                "and `examples/demo/main.c`.\n",
+                encoding="utf-8",
+            )
+            cited = [rel for rel, _ in package_sdk.cited_example_files(repo)]
+            self.assertEqual(cited, ["examples/demo/main.c"])
+
     def test_links_are_made_for_the_sdk(self):
         with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
             repo = pathlib.Path(tmp)
