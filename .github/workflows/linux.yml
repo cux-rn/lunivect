@@ -7,29 +7,8 @@
 name: Linux, some tests
 
 on:
-  workflow_dispatch:
-    inputs:
-      some:
-        description: "program group group; program group"
-        type: string
-        required: true
-      presets:
-        description: "The builds, as a JSON list"
-        type: string
-        default: '["linux-clang-debug"]'
-      display:
-        description: "x11 or wayland"
-        type: choice
-        options: [x11, wayland]
-        default: x11
-      times:
-        description: "How often"
-        type: string
-        default: '1'
-      broken:
-        description: "A patch to build with, in base64"
-        type: string
-        default: ''
+  push:
+    branches: ['try/linux-n31doc']
 
 permissions: {}
 
@@ -43,12 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: ${{ fromJSON(inputs.presets) }}
+        preset: [linux-gcc-release,linux-clang-asan]
     env:
-      LNV_SOME: ${{ inputs.some }}
-      LNV_BROKEN: ${{ inputs.broken }}
-      LNV_TIMES: ${{ inputs.times }}
-      LNV_DISPLAY: ${{ inputs.display }}
+      LNV_SOME: "lnv_guide_examples_run; lnv_skill_examples"
+      LNV_BROKEN: ""
+      LNV_TIMES: "1"
+      LNV_DISPLAY: "x11"
       LNV_PRESET: ${{ matrix.preset }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
