@@ -654,7 +654,11 @@ typedef uint64_t LnvGpuFeatureFlags;
 #define LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN             (1ULL << 13)
 ```
 
-Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental
+Transparent premultiplied-alpha swapchain supported (RFC-0030 §2).
+ On Linux (Vulkan, GLES3) the device exists before any window, so this bit means the system/driver
+ may support transparent swapchains; `lnv_gpu_swapchain_create` still checks the actual window surface
+ (32-bit ARGB visual / alpha-8 config / `supportedCompositeAlpha`) and returns `LNV_ERR_UNSUPPORTED`
+ when that surface cannot composite with alpha. @stability experimental
 
 ```c
 #define LNV_GPU_FEAT_WIDE_SWAPCHAIN                    (1ULL << 14)
@@ -1934,7 +1938,7 @@ Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` 
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 ```
 
-Accepts NULL. Must not be called between acquire and present in the same frame. @thread owner thread @ownership Consumes `swapchain`. @return None.
+Accepts NULL. Must not be called between acquire and present in the same frame. macOS: if the window is closed next, hide it first (`lnv_platform_window_hide`, `-[NSWindow orderOut:]`), or the system keeps its last picture in memory; `lnv_window_destroy` does. @thread owner thread @ownership Consumes `swapchain`. @return None.
 
 #### `lnv_gpu_swapchain_format`
 

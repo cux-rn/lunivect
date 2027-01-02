@@ -10,6 +10,7 @@
 #include "platform_internal.h"
 #include "window_color_android.h"
 #include "window_color_apple.h"
+#include "window_color_wayland.h"
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
 #  include "window_color_win32.h"
 #endif
@@ -555,11 +556,117 @@ static void test_color_windows(void)
 
 #endif
 
+/* ==== The calls to Wayland (RFC-0055 section 10.2) ============================================ */
+
+static struct {
+    bool has_cm;
+    bool props_ok;
+    float sdr_white;
+    float headroom;
+    bool hdr_enabled;
+    uint32_t props_calls;
+} wls_;
+
+static const void *const wls_state_ = (const void *)(uintptr_t)0x88u;
+static void *const wls_window_ = (void *)(uintptr_t)0x99u;
+
+static bool wls_has_cm_(const void *wl_state)
+{
+    LNV_CHECK(wl_state == wls_state_);
+    return wls_.has_cm;
+}
+
+static bool wls_hdr_props_(void *sdl_window, float *out_sdr_white, float *out_headroom, bool *out_hdr_enabled)
+{
+    LNV_CHECK(sdl_window == wls_window_);
+    wls_.props_calls++;
+    if (!wls_.props_ok) return false;
+    *out_sdr_white = wls_.sdr_white;
+    *out_headroom = wls_.headroom;
+    *out_hdr_enabled = wls_.hdr_enabled;
+    return true;
+}
+
+static const LnvWaylandColorSystem_ wls_system_ = {wls_has_cm_, wls_hdr_props_};
+
+static void wls_expect_(int line, LnvDisplayColor kind, float white, float nits, float headroom)
+{
+    LnvWindowDisplayColor c;
+    memset(&c, 0xAB, sizeof(c));
+    lnv_wayland_display_color_(wls_state_, wls_window_, &c);
+    if (c.kind != kind || fabsf(c.white - white) > 1e-5f || fabsf(c.white_nits - nits) > 1e-3f ||
+        fabsf(c.headroom - headroom) > 1e-4f || c.max_headroom != c.headroom || c.size != sizeof(c)) {
+        lnv_test_failf(__FILE__, line, "kind %u white %f nits %f headroom %f",
+                       (unsigned)c.kind, (double)c.white, (double)c.white_nits, (double)c.headroom);
+    }
+}
+
+#define WL_EXPECT_(kind, white, nits, headroom) wls_expect_(__LINE__, LNV_DISPLAY_COLOR_##kind, white, nits, headroom)
+
+static void test_color_wayland(void)
+{
+    memset(&wls_, 0, sizeof(wls_));
+    lnv_wayland_color_use_for_test_(&wls_system_);
+
+    /* Compositor without wp_color_manager_v1 / frog_color_management_factory_v1 -> UNKNOWN without asking props. */
+    wls_.has_cm = false;
+    wls_.props_ok = true;
+    wls_.sdr_white = 2.5f;
+    wls_.headroom = 5.0f;
+    wls_.hdr_enabled = true;
+    WL_EXPECT_(UNKNOWN, 1.0f, 0.0f, 1.0f);
+    LNV_CHECK_EQ_U64(wls_.props_calls, 0u);
+
+    /* Compositor with color management, but SDL window props unavailable -> UNKNOWN. */
+    wls_.has_cm = true;
+    wls_.props_ok = false;
+    WL_EXPECT_(UNKNOWN, 1.0f, 0.0f, 1.0f);
+    LNV_CHECK_EQ_U64(wls_.props_calls, 1u);
+
+    /* SDR output (headroom 1.0, hdr_enabled false): white=1, white_nits=0, headroom=1. */
+    wls_.props_ok = true;
+    wls_.sdr_white = 1.0f;
+    wls_.headroom = 1.0f;
+    wls_.hdr_enabled = false;
+    WL_EXPECT_(SRGB, 1.0f, 0.0f, 1.0f);
+
+    /* HDR output: 200 nits reference white (2.5 * 80) and 1000 nits peak (headroom 5.0). */
+    wls_.sdr_white = 2.5f;
+    wls_.headroom = 5.0f;
+    wls_.hdr_enabled = true;
+    WL_EXPECT_(HDR, 2.5f, 200.0f, 5.0f);
+
+    /* Headroom > 1.0 triggers HDR even if boolean flag lags or is false. */
+    wls_.sdr_white = 2.0f;
+    wls_.headroom = 3.5f;
+    wls_.hdr_enabled = false;
+    WL_EXPECT_(HDR, 2.0f, 160.0f, 3.5f);
+
+    /* Invalid / NaN / out-of-range HDR values are sanitized cleanly. */
+    wls_.sdr_white = 0.0f;
+    wls_.headroom = 0.5f;
+    wls_.hdr_enabled = true;
+    WL_EXPECT_(HDR, 1.0f, 80.0f, 1.0f);
+
+    wls_.sdr_white = NAN;
+    wls_.headroom = NAN;
+    wls_.hdr_enabled = true;
+    WL_EXPECT_(HDR, 1.0f, 80.0f, 1.0f);
+
+    wls_.sdr_white = 1.0e9f;
+    wls_.headroom = 1.0e9f;
+    wls_.hdr_enabled = true;
+    WL_EXPECT_(HDR, 1.0f, 80.0f, 1.0e4f);
+
+    lnv_wayland_color_use_for_test_(NULL);
+}
+
 LNV_TEST_SUITE(window_color) = {
     {"color.window", test_color_window},
     {"color.live", test_color_live},
     {"color.apple", test_color_apple},
     {"color.android", test_color_android},
+    {"color.wayland", test_color_wayland},
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
     {"color.win32", test_color_windows},
 #endif

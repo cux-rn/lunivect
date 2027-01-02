@@ -21,6 +21,8 @@
 #if defined(__ANDROID__)
 #  include <android/hardware_buffer.h>
 #  include <dlfcn.h>
+#elif defined(LNV_PLATFORM_LINUX)
+#  include <dlfcn.h>
 #endif
 
 #include <stdio.h>
@@ -914,8 +916,8 @@ static void test_vulkan_embed(void)
 /* ---- device loss recovery (T2-GPU-01 step 1, RFC-0001) ------------------------------------------ */
 
 /* One frame: clear f->rt to black and draw a centered quad over pixels 16..47 in (r, g, b).
- * Ends the frame even when a call fails; returns the first error. */
-static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
+ * Ends the frame even when a call fails; returns the first error. `host_cb`: of an imported device, otherwise NULL. */
+static LnvResult vk_draw_quad_frame(RenderFx *f, VkCommandBuffer host_cb, float r, float g, float b)
 {
     LnvGpuCommandBuffer *cmd = NULL;
     LnvGpuColorAttachment att;
@@ -924,7 +926,9 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
     Params p;
     LnvResult res = lnv_gpu_begin_frame(f->dev, NULL), e;
     if (res != LNV_OK) return res;
-    res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
+    memset(&vt, 0, sizeof(vt));
+    if (host_cb != VK_NULL_HANDLE) res = lnv_gpu_vulkan_set_command_buffer(f->dev, host_cb);
+    if (res == LNV_OK) res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
     if (res == LNV_OK) res = lnv_gpu_acquire_command_buffer(f->dev, &cmd);
     if (res == LNV_OK) {
         render_quad((Vtx *)vt.data, -0.5f, -0.5f, 0.5f, 0.5f);
@@ -949,6 +953,132 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
     }
     e = lnv_gpu_end_frame(f->dev);
     return res != LNV_OK ? res : e;
+}
+
+/* ---- the descriptor pools of a frame (KI-2407) ------------------------------------------------------ */
+
+enum { POOLS_MOST = 32 };
+
+typedef struct PoolWatch {
+    PFN_vkGetInstanceProcAddr gipa;
+    PFN_vkGetDeviceProcAddr gdpa;
+    PFN_vkAllocateDescriptorSets allocate;
+    PFN_vkResetDescriptorPool reset;
+    VkDescriptorPool pools[POOLS_MOST];
+    uint32_t sets[POOLS_MOST];   /* given out since the last reset */
+    uint32_t count, total, most;
+} PoolWatch;
+
+static PoolWatch g_pools;
+
+static uint32_t pools_find(VkDescriptorPool pool)
+{
+    uint32_t i;
+    for (i = 0; i < g_pools.count; ++i) {
+        if (g_pools.pools[i] == pool) return i;
+    }
+    if (g_pools.count == POOLS_MOST) return 0;
+    g_pools.pools[g_pools.count] = pool;
+    return g_pools.count++;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL pools_allocate(VkDevice device, const VkDescriptorSetAllocateInfo *info, VkDescriptorSet *sets)
+{
+    const VkResult vr = g_pools.allocate(device, info, sets);
+    if (vr == VK_SUCCESS) {
+        uint32_t *alive = &g_pools.sets[pools_find(info->descriptorPool)];
+        *alive += info->descriptorSetCount;
+        g_pools.total += info->descriptorSetCount;
+        if (*alive > g_pools.most) g_pools.most = *alive;
+    }
+    return vr;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL pools_reset(VkDevice device, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags)
+{
+    g_pools.sets[pools_find(pool)] = 0;
+    return g_pools.reset(device, pool, flags);
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL pools_gdpa(VkDevice device, const char *name)
+{
+    PFN_vkVoidFunction fn = g_pools.gdpa(device, name);
+    if (strcmp(name, "vkAllocateDescriptorSets") == 0) {
+        g_pools.allocate = (PFN_vkAllocateDescriptorSets)fn;
+        return (PFN_vkVoidFunction)pools_allocate;
+    }
+    if (strcmp(name, "vkResetDescriptorPool") == 0) {
+        g_pools.reset = (PFN_vkResetDescriptorPool)fn;
+        return (PFN_vkVoidFunction)pools_reset;
+    }
+    return fn;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL pools_gipa(VkInstance instance, const char *name)
+{
+    PFN_vkVoidFunction fn = g_pools.gipa(instance, name);
+    if (strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        g_pools.gdpa = (PFN_vkGetDeviceProcAddr)fn;
+        return (PFN_vkVoidFunction)pools_gdpa;
+    }
+    return fn;
+}
+
+/* A frame starts with empty pools. The last one in use was left as it was, and a driver that does not stop at the size a pool was made for
+ * (lavapipe) gave out more and more sets, for as long as the program ran. */
+static void test_vulkan_descriptor_pools_reset(void)
+{
+    RenderFx f;
+    Host h;
+    LnvGpuVulkanImport imp;
+    uint32_t frame, first = 0;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_context(&f));
+    if (!host_create(&h)) {
+        host_destroy(&h);
+        lnv_test_failf(__FILE__, __LINE__, "the test host could not create its Vulkan instance and device");
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+    memset(&g_pools, 0, sizeof(g_pools));
+    g_pools.gipa = h.gipa;
+    memset(&imp, 0, sizeof(imp));
+    imp.size = (uint32_t)sizeof(imp);
+    imp.get_instance_proc_addr = pools_gipa;
+    imp.instance = h.instance;
+    imp.physical_device = h.phys;
+    imp.device = h.device;
+    imp.queue_family = h.qf;
+    imp.api_version = VK_API_VERSION_1_3;
+    imp.flags = LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING;
+    LNV_REQUIRE(lnv_gpu_device_import_vulkan(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+    LNV_REQUIRE(render_fx_setup(&f));
+    for (frame = 1; frame <= 40u; ++frame) {
+        VkCommandBufferBeginInfo cbi;
+        VkSubmitInfo si;
+        memset(&cbi, 0, sizeof(cbi));
+        cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        LNV_REQUIRE(h.dt.vkBeginCommandBuffer(h.cb, &cbi) == VK_SUCCESS);
+        LNV_CHECK_OK(vk_draw_quad_frame(&f, h.cb, 1.0f, 0.5f, 0.0f));
+        LNV_REQUIRE(h.dt.vkEndCommandBuffer(h.cb) == VK_SUCCESS);
+        memset(&si, 0, sizeof(si));
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &h.cb;
+        LNV_REQUIRE(h.dt.vkQueueSubmit(h.queue, 1, &si, h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkWaitForFences(h.device, 1, &h.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetFences(h.device, 1, &h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetCommandBuffer(h.cb, 0) == VK_SUCCESS);
+        lnv_gpu_frame_completed(f.dev, frame);
+        if (frame == 1u) first = g_pools.total;
+    }
+    LNV_CHECK(first > 0);
+    LNV_CHECK_EQ_U64(g_pools.total, 40u * first);
+    LNV_CHECK_EQ_U64(g_pools.most, first);
+    render_fx_destroy(&f, __LINE__);          /* the host is idle, as the import contract requires */
+    if (h.log.messages != 0) lnv_test_failf(__FILE__, __LINE__, "%d validation message(s); the last: %s", h.log.messages, h.log.last);
+    host_destroy(&h);
 }
 
 /* Simulation method: call lnv_gpu_device_simulate_loss() on a standalone Vulkan device created by
@@ -985,7 +1115,7 @@ static void test_vulkan_recover(void)
     init.row_pitch = 8;
     LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &extra));
 
-    LNV_CHECK_OK(vk_draw_quad_frame(&f, 1, 0, 0));
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, VK_NULL_HANDLE, 1, 0, 0));
     LNV_REQUIRE(render_read_rt(&f, px));
     CHECK_PX(px, 32, 32, 255, 0, 0, 255);
 
@@ -997,7 +1127,7 @@ static void test_vulkan_recover(void)
     LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) == inst_before);
     LNV_CHECK(lnv_gpu_vulkan_device(f.dev) != VK_NULL_HANDLE && lnv_gpu_vulkan_physical_device(f.dev) != VK_NULL_HANDLE);
     LNV_CHECK(lnv_gpu_vulkan_queue_family(f.dev) != UINT32_MAX);
-    LNV_CHECK_OK(vk_draw_quad_frame(&f, 0, 1, 0));
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, VK_NULL_HANDLE, 0, 1, 0));
     LNV_REQUIRE(render_read_rt(&f, px));
     CHECK_PX(px, 32, 32, 0, 255, 0, 255);
     CHECK_PX(px, 4, 4, 0, 0, 0, 255);
@@ -1007,7 +1137,7 @@ static void test_vulkan_recover(void)
     LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
     LNV_CHECK(!lnv_gpu_device_is_lost(f.dev) && lnv_gpu_device_generation(f.dev) == 2);
     LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) == inst_before);
-    LNV_CHECK_OK(vk_draw_quad_frame(&f, 0, 0, 1));
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, VK_NULL_HANDLE, 0, 0, 1));
     LNV_REQUIRE(render_read_rt(&f, px));
     CHECK_PX(px, 32, 32, 0, 0, 255, 255);
     CHECK_PX(px, 4, 4, 0, 0, 0, 255);
@@ -1575,6 +1705,365 @@ static void test_vulkan_samples(void)
     render_fx_destroy(&f, __LINE__);
 }
 
+#if defined(LNV_PLATFORM_LINUX)
+typedef struct VkX11VisInfo_ {
+    void *visual;
+    unsigned long visualid;
+    int screen;
+    int depth;
+    int cls;
+    unsigned long red_mask, green_mask, blue_mask;
+    int colormap_size, bits_per_rgb;
+} VkX11VisInfo_;
+
+typedef struct VkX11SetAttr_ {
+    unsigned long background_pixmap, background_pixel;
+    unsigned long border_pixmap, border_pixel;
+    int bit_gravity, win_gravity, backing_store;
+    unsigned long backing_planes, backing_pixel;
+    int save_under;
+    long event_mask, do_not_propagate_mask;
+    int override_redirect;
+    unsigned long colormap, cursor;
+} VkX11SetAttr_;
+
+typedef struct VkX11Img_ {
+    int width, height, xoffset, format;
+    char *data;
+    int byte_order, bitmap_unit, bitmap_bit_order, bitmap_pad, depth, bytes_per_line, bits_per_pixel;
+    unsigned long red_mask, green_mask, blue_mask;
+    void *obdata;
+    struct {
+        void *(*create_image)(void);
+        int (*destroy_image)(struct VkX11Img_ *);
+        unsigned long (*get_pixel)(struct VkX11Img_ *, int, int);
+        int (*put_pixel)(struct VkX11Img_ *, int, int, unsigned long);
+        struct VkX11Img_ *(*sub_image)(struct VkX11Img_ *, int, int, unsigned int, unsigned int);
+        int (*add_pixel)(struct VkX11Img_ *, long);
+    } f;
+} VkX11Img_;
+
+static unsigned char vk_x11_chan_(unsigned long px, unsigned long mask)
+{
+    unsigned long v;
+    int shift = 0;
+    if (mask == 0ul) return 0u;
+    while (((mask >> shift) & 1ul) == 0ul && shift < 32) shift++;
+    v = (px & mask) >> shift;
+    return (unsigned char)(v & 0xFFul);
+}
+
+/* Batch 28 Item 4 (RFC-0030 §4.2): Linux Vulkan transparent swapchain cap, 24-bit rejection,
+ * and 32-bit ARGB X11 translucent draw + ARGB pixel readback. */
+static void test_vulkan_transparent_swapchain_linux(void)
+{
+    typedef void *(*PfnOpen)(const char *);
+    typedef int (*PfnClose)(void *);
+    typedef int (*PfnScr)(void *);
+    typedef unsigned long (*PfnRoot)(void *, int);
+    typedef unsigned long (*PfnSimple)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                                       unsigned int, unsigned long, unsigned long);
+    typedef VkX11VisInfo_ *(*PfnGetVis)(void *, long, VkX11VisInfo_ *, int *);
+    typedef unsigned long (*PfnCreateCmap)(void *, unsigned long, void *, int);
+    typedef int (*PfnFreeCmap)(void *, unsigned long);
+    typedef unsigned long (*PfnCreateWin)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                                          unsigned int, int, unsigned int, void *, unsigned long, void *);
+    typedef int (*PfnDestroyWin)(void *, unsigned long);
+    typedef int (*PfnMap)(void *, unsigned long);
+    typedef int (*PfnSync)(void *, int);
+    typedef int (*PfnFree)(void *);
+    typedef VkX11Img_ *(*PfnGetImg)(void *, unsigned long, int, int, unsigned int, unsigned int, unsigned long, int);
+
+    void *lx = NULL, *dpy = NULL;
+    PfnOpen p_open = NULL;
+    PfnClose p_close = NULL;
+    PfnScr p_scr = NULL;
+    PfnRoot p_root = NULL;
+    PfnSimple p_simple = NULL;
+    PfnGetVis p_get_vis = NULL;
+    PfnCreateCmap p_create_cmap = NULL;
+    PfnFreeCmap p_free_cmap = NULL;
+    PfnCreateWin p_create_win = NULL;
+    PfnDestroyWin p_destroy_win = NULL;
+    PfnMap p_map = NULL;
+    PfnSync p_sync = NULL;
+    PfnFree p_free = NULL;
+    PfnGetImg p_get_img = NULL;
+    int screen, nvis = 0, i;
+    unsigned long root, opaque_win = 0ul, argb_win = 0ul, cmap = 0ul;
+    VkX11VisInfo_ tmpl, *vlist = NULL, chosen;
+    VkX11SetAttr_ sattr;
+    RenderFx f;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuFormat sc_fmt;
+    LnvGpuPipeline pipe = {0u};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuVertexBufferLayout vbl;
+    LnvGpuVertexAttribute va[2];
+    LnvGpuTexture back = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment ca;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTransient vt;
+    static const Params k_half = {{0.0f, 0.25f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f, 0.0f}};
+    VkX11Img_ *img = NULL;
+
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    if (getenv("DISPLAY") == NULL || getenv("DISPLAY")[0] == '\0') {
+        printf("  SKIP gpu.vulkan.transparent_swapchain_linux: DISPLAY not set\n");
+        return;
+    }
+    lx = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    LNV_REQUIRE(lx != NULL);
+    {
+        void *s;
+        s = dlsym(lx, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+        s = dlsym(lx, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+        s = dlsym(lx, "XDefaultScreen"); memcpy(&p_scr, &s, sizeof(s));
+        s = dlsym(lx, "XRootWindow"); memcpy(&p_root, &s, sizeof(s));
+        s = dlsym(lx, "XCreateSimpleWindow"); memcpy(&p_simple, &s, sizeof(s));
+        s = dlsym(lx, "XGetVisualInfo"); memcpy(&p_get_vis, &s, sizeof(s));
+        s = dlsym(lx, "XCreateColormap"); memcpy(&p_create_cmap, &s, sizeof(s));
+        s = dlsym(lx, "XFreeColormap"); memcpy(&p_free_cmap, &s, sizeof(s));
+        s = dlsym(lx, "XCreateWindow"); memcpy(&p_create_win, &s, sizeof(s));
+        s = dlsym(lx, "XDestroyWindow"); memcpy(&p_destroy_win, &s, sizeof(s));
+        s = dlsym(lx, "XMapWindow"); memcpy(&p_map, &s, sizeof(s));
+        s = dlsym(lx, "XSync"); memcpy(&p_sync, &s, sizeof(s));
+        s = dlsym(lx, "XFree"); memcpy(&p_free, &s, sizeof(s));
+        s = dlsym(lx, "XGetImage"); memcpy(&p_get_img, &s, sizeof(s));
+    }
+    LNV_REQUIRE(p_open && p_close && p_scr && p_root && p_simple && p_get_vis &&
+                p_create_cmap && p_free_cmap && p_create_win && p_destroy_win &&
+                p_map && p_sync && p_free && p_get_img);
+    dpy = p_open(NULL);
+    LNV_REQUIRE(dpy != NULL);
+    screen = p_scr(dpy);
+    root = p_root(dpy, screen);
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK((caps.features & LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN) != 0u);
+
+    /* 1. Opaque 24-bit X11 window MUST reject LNV_GPU_ALPHA_PREMULTIPLIED with LNV_ERR_UNSUPPORTED. */
+    opaque_win = p_simple(dpy, root, 0, 0, 128u, 64u, 0u, 0ul, 0ul);
+    LNV_REQUIRE(opaque_win != 0ul);
+    (void)p_map(dpy, opaque_win);
+    (void)p_sync(dpy, 0);
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+    scd.surface.display = dpy;
+    scd.surface.window_id = (uint64_t)opaque_win;
+    scd.width = 128u;
+    scd.height = 64u;
+    scd.alpha_mode = 99u;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &scd, &sc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(sc == NULL);
+    scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &scd, &sc), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(sc == NULL);
+
+    /* 1b. Already-destroyed X11 Window ID MUST return an error cleanly (never trigger Xlib exit()). */
+    {
+        unsigned long dead_win = p_simple(dpy, root, 0, 0, 64u, 64u, 0u, 0ul, 0ul);
+        LNV_REQUIRE(dead_win != 0ul);
+        (void)p_destroy_win(dpy, dead_win);
+        (void)p_sync(dpy, 0);
+        scd.surface.window_id = (uint64_t)dead_win;
+        scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+        LNV_CHECK(lnv_gpu_swapchain_create(f.dev, &scd, &sc) != LNV_OK);
+        LNV_CHECK(sc == NULL);
+        scd.surface.window_id = (uint64_t)opaque_win;
+    }
+
+    /* 2. 32-bit ARGB TrueColor X11 window MUST succeed and preserve ARGB alpha through present. */
+    memset(&tmpl, 0, sizeof(tmpl));
+    tmpl.screen = screen;
+    tmpl.depth = 32;
+    tmpl.cls = 4; /* TrueColor */
+    vlist = p_get_vis(dpy, 0x2L | 0x4L | 0x8L, &tmpl, &nvis);
+    LNV_REQUIRE(vlist != NULL && nvis > 0);
+    chosen = vlist[0];
+    for (i = 0; i < nvis; ++i) {
+        if (vlist[i].red_mask == 0xFF0000ul && vlist[i].green_mask == 0xFF00ul && vlist[i].blue_mask == 0xFFul) {
+            chosen = vlist[i];
+            break;
+        }
+    }
+    (void)p_free(vlist);
+    cmap = p_create_cmap(dpy, root, chosen.visual, 0);
+    LNV_REQUIRE(cmap != 0ul);
+    memset(&sattr, 0, sizeof(sattr));
+    sattr.background_pixel = 0ul;
+    sattr.border_pixel = 0ul;
+    sattr.colormap = cmap;
+    argb_win = p_create_win(dpy, root, 0, 0, 128u, 64u, 0u, 32, 1u, chosen.visual,
+                            (1UL << 1) | (1UL << 3) | (1UL << 13), &sattr);
+    LNV_REQUIRE(argb_win != 0ul);
+    (void)p_map(dpy, argb_win);
+    (void)p_sync(dpy, 0);
+
+    scd.surface.window_id = (uint64_t)argb_win;
+    scd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &scd, &sc) == LNV_OK);
+    sc_fmt = lnv_gpu_swapchain_format(sc);
+
+    memset(&ct, 0, sizeof(ct));
+    ct.format = sc_fmt;
+    vbl.stride = (uint32_t)sizeof(Vtx);
+    vbl.step = LNV_GPU_STEP_VERTEX;
+    memset(va, 0, sizeof(va));
+    va[0].location = 0u; va[0].format = LNV_GPU_VERTEX_FLOAT2; va[0].offset = 0u;
+    va[1].location = 1u; va[1].format = LNV_GPU_VERTEX_FLOAT2; va[1].offset = 8u;
+    pd = lnv_gpu_pipeline_desc_default();
+    pd.vertex_shader = f.vs;
+    pd.fragment_shader = f.ps_color;
+    pd.vertex_buffers = &vbl;
+    pd.vertex_buffer_count = 1u;
+    pd.attributes = va;
+    pd.attribute_count = 2u;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(Vtx), 16u, &vt) == LNV_OK);
+    render_quad((Vtx *)vt.data, 0.0f, -1.0f, 1.0f, 1.0f); /* right half */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = back;
+    ca.load = LNV_GPU_LOAD_CLEAR;
+    ca.store = LNV_GPU_STORE_STORE;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vt.buffer, vt.offset);
+    lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, &k_half, sizeof(k_half));
+    lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+    (void)p_sync(dpy, 0);
+
+    img = p_get_img(dpy, argb_win, 0, 0, 128u, 64u, ~0UL, 2 /* ZPixmap */);
+    LNV_REQUIRE(img != NULL && img->f.get_pixel != NULL);
+    {
+        unsigned long amask = ~(img->red_mask | img->green_mask | img->blue_mask) & 0xFFFFFFFFul;
+        unsigned long p_left = img->f.get_pixel(img, 32, 32) & 0xFFFFFFFFul;
+        unsigned long p_right = img->f.get_pixel(img, 96, 32) & 0xFFFFFFFFul;
+        unsigned char lr = vk_x11_chan_(p_left, img->red_mask);
+        unsigned char lg = vk_x11_chan_(p_left, img->green_mask);
+        unsigned char lb = vk_x11_chan_(p_left, img->blue_mask);
+        unsigned char la = vk_x11_chan_(p_left, amask);
+        unsigned char rr = vk_x11_chan_(p_right, img->red_mask);
+        unsigned char rg = vk_x11_chan_(p_right, img->green_mask);
+        unsigned char rb = vk_x11_chan_(p_right, img->blue_mask);
+        unsigned char ra = vk_x11_chan_(p_right, amask);
+        LNV_CHECK_EQ_U64(lr, 0u);
+        LNV_CHECK_EQ_U64(lg, 0u);
+        LNV_CHECK_EQ_U64(lb, 0u);
+        LNV_CHECK_EQ_U64(la, 0u);
+        LNV_CHECK(rr <= 3u);
+        LNV_CHECK(rg >= 60u && rg <= 68u);
+        LNV_CHECK(rb >= 124u && rb <= 132u);
+        LNV_CHECK(ra >= 124u && ra <= 132u);
+    }
+    (void)img->f.destroy_image(img);
+
+    lnv_gpu_pipeline_destroy(f.dev, pipe);
+    lnv_gpu_swapchain_destroy(sc);
+    render_fx_destroy(&f, __LINE__);
+    (void)p_destroy_win(dpy, argb_win);
+    (void)p_free_cmap(dpy, cmap);
+    (void)p_destroy_win(dpy, opaque_win);
+    (void)p_sync(dpy, 0);
+    (void)p_close(dpy);
+    dlclose(lx);
+}
+
+/* RFC-0055 §10: Linux Vulkan color spaces — X11 reports SRGB only and rejects non-sRGB swapchain spaces. */
+static void test_vulkan_color_spaces_linux(void)
+{
+    void *lx;
+    void *(*p_open)(const char *) = NULL;
+    int (*p_close)(void *) = NULL;
+    int (*p_scr)(void *) = NULL;
+    unsigned long (*p_root)(void *, int) = NULL;
+    unsigned long (*p_simple)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                              unsigned int, unsigned long, unsigned long) = NULL;
+    int (*p_destroy_win)(void *, unsigned long) = NULL;
+    int (*p_map)(void *, unsigned long) = NULL;
+    int (*p_sync)(void *, int) = NULL;
+    void *dpy;
+    unsigned long root, win;
+    RenderFx f;
+    LnvGpuSwapchainDesc scd;
+    LnvGpuSwapchain *sc = NULL;
+    uint32_t before, after;
+    const uint32_t srgb_only = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    if (getenv("DISPLAY") == NULL || getenv("DISPLAY")[0] == '\0') {
+        printf("  SKIP gpu.vulkan.color_spaces_linux: DISPLAY not set\n");
+        return;
+    }
+    lx = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    LNV_REQUIRE(lx != NULL);
+    {
+        void *s;
+        s = dlsym(lx, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+        s = dlsym(lx, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+        s = dlsym(lx, "XDefaultScreen"); memcpy(&p_scr, &s, sizeof(s));
+        s = dlsym(lx, "XRootWindow"); memcpy(&p_root, &s, sizeof(s));
+        s = dlsym(lx, "XCreateSimpleWindow"); memcpy(&p_simple, &s, sizeof(s));
+        s = dlsym(lx, "XDestroyWindow"); memcpy(&p_destroy_win, &s, sizeof(s));
+        s = dlsym(lx, "XMapWindow"); memcpy(&p_map, &s, sizeof(s));
+        s = dlsym(lx, "XSync"); memcpy(&p_sync, &s, sizeof(s));
+    }
+    LNV_REQUIRE(p_open && p_close && p_scr && p_root && p_simple && p_destroy_win && p_map && p_sync);
+    dpy = p_open(NULL);
+    LNV_REQUIRE(dpy != NULL);
+    root = p_root(dpy, p_scr(dpy));
+    win = p_simple(dpy, root, 0, 0, 128u, 64u, 0u, 0ul, 0ul);
+    LNV_REQUIRE(win != 0ul);
+    (void)p_map(dpy, win);
+    (void)p_sync(dpy, 0);
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    scd = lnv_gpu_swapchain_desc_default();
+    scd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+    scd.surface.display = dpy;
+    scd.surface.window_id = (uint64_t)win;
+    scd.width = 128u;
+    scd.height = 64u;
+
+    before = lnv_gpu_surface_color_spaces(f.dev, &scd.surface);
+    LNV_CHECK_EQ_U64(before, srgb_only);
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &scd, &sc) == LNV_OK);
+    after = lnv_gpu_surface_color_spaces(f.dev, &scd.surface);
+    LNV_CHECK_EQ_U64(after, srgb_only);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+
+    lnv_gpu_swapchain_destroy(sc);
+    render_fx_destroy(&f, __LINE__);
+    (void)p_destroy_win(dpy, win);
+    (void)p_sync(dpy, 0);
+    (void)p_close(dpy);
+    dlclose(lx);
+}
+#endif
+
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
     {"gpu.vulkan.samples", test_vulkan_samples},
@@ -1583,6 +2072,7 @@ LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.egl_first", test_vulkan_egl_first},
 #endif
     {"gpu.vulkan.recover", test_vulkan_recover},
+    {"gpu.vulkan.descriptor_pools_reset", test_vulkan_descriptor_pools_reset},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},
     {"gpu.vulkan.ki2162_swapchain_wait_no_present_wait", test_vulkan_ki2162_swapchain_wait_no_present_wait},
@@ -1594,5 +2084,9 @@ LNV_TEST_SUITE(gpu_vulkan) = {
 #endif
     {"gpu.vulkan.qa_audit_regressions", test_vulkan_qa_audit_regressions},
     {"gpu.vulkan.pretransform_and_extent", test_vulkan_pretransform_and_extent},
+#if defined(LNV_PLATFORM_LINUX)
+    {"gpu.vulkan.transparent_swapchain_linux", test_vulkan_transparent_swapchain_linux},
+    {"gpu.vulkan.color_spaces_linux", test_vulkan_color_spaces_linux},
+#endif
 };
 LNV_TEST_SUITE_COUNT(gpu_vulkan);

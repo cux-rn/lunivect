@@ -357,8 +357,16 @@ static void test_cocoa_material(void)
                 printf("  the program does not go to the back\n");
             }
             front = fx_front(&f, w, ns);
-            fx_run(&f, 600);
-            if (front && !plain) LNV_CHECK(fx_see(&f, ns, 30, 100).b - fx_see(&f, ns, 30, 100).r > 15);
+            if (front && !plain) {
+                /* The system takes its time: mostly half a second, now and then more on a slow machine. */
+                MacPixel blue;
+                int tries = 0;
+                do {
+                    fx_run(&f, 250);
+                    blue = fx_see(&f, ns, 30, 100);
+                } while (blue.b - blue.r <= 15 && ++tries < 20);
+                LNV_CHECK(blue.b - blue.r > 15);
+            }
         }
         if (look && front) {
             /* What is drawn lies on it. */
@@ -601,7 +609,9 @@ static void test_cocoa_release_behind_two(void)
     for (i = 1; i <= 6; ++i) {
         mac_mouse(i <= 3 ? kCGEventLeftMouseDragged : kCGEventRightMouseDragged, x + 10.0 * i, y - 15.0 * i);
         lnv_sleep_ns(12 * LNV_NS_PER_MS);
-        if (i == 3) mac_mouse(kCGEventLeftMouseUp, x + 30.0, y - 45.0);
+        if (i != 3) continue;
+        mac_mouse(kCGEventLeftMouseUp, x + 30.0, y - 45.0);
+        lnv_sleep_ns(12 * LNV_NS_PER_MS);       /* or the system may say that it was where the next movement goes */
     }
     mac_mouse(kCGEventRightMouseUp, x + 60.0, y - 90.0);
     lnv_sleep_ns(100 * LNV_NS_PER_MS);
@@ -672,6 +682,111 @@ static void fx_release_late(bool entered)
     printf("  after %s: %u pressed, %u released, at %.1f %.1f\n", entered ? "entering" : "a movement", downs, ups, (double)up.x, (double)up.y);
     LNV_CHECK(downs == 1u && ups == 1u);
     LNV_CHECK(fabs((double)up.x - 80.0) < 1.0 && fabs((double)up.y - 110.0) < 1.0);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
+typedef struct Gone {
+    double x, y;                 /* where the button is pressed */
+    double to_x, to_y;           /* and let go */
+    double in_x, in_y;           /* in the window, where the mouse goes then */
+    _Atomic int64_t released;
+    atomic_bool done;
+} Gone;
+
+static void *gone_hand(void *user)
+{
+    Gone *g = (Gone *)user;
+    int i;
+    mac_mouse(kCGEventMouseMoved, g->x, g->y);
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);
+    mac_mouse(kCGEventLeftMouseDown, g->x, g->y);
+    lnv_sleep_ns(300 * LNV_NS_PER_MS);
+    for (i = 1; i <= 10; ++i) {
+        mac_mouse(kCGEventLeftMouseDragged, g->x + (g->to_x - g->x) * 0.1 * i, g->y + (g->to_y - g->y) * 0.1 * i);
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    }
+    atomic_store(&g->released, lnv_time_now_ns());
+    mac_mouse(kCGEventLeftMouseUp, g->to_x, g->to_y);
+    for (i = 0; i < 40; ++i) {
+        mac_mouse(kCGEventMouseMoved, g->in_x + i, g->in_y);
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+    atomic_store(&g->done, true);
+    return NULL;
+}
+
+/* KI-2315: the system has the release to itself, and SDL says only with the next movement that the button is up. Nobody waits for the event then. */
+static void test_cocoa_release_gone(void)
+{
+    static const char *const names[3] = {"a menu", "the border", "the title"};
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LnvNativeSurface s;
+    int i;
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        return;
+    }
+    LNV_REQUIRE(fx_init(&f));
+    d.title = "Gone";
+    d.width = 300;
+    d.height = 200;
+    d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &w) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &s) == LNV_OK);
+    ns = ((NSView *)s.window).window;
+    for (i = 0; i < 3; ++i) {
+        Gone g;
+        NSRect r;
+        pthread_t hand;
+        int64_t longest = 0;
+        uint32_t downs = 0u, ups = 0u, moves = 0u;
+        [ns setFrameOrigin:NSMakePoint(300, 300)];
+        (void)fx_front(&f, w, ns);
+        r = ns.frame;
+        memset(&g, 0, sizeof(g));
+        g.x = i == 1 ? NSMaxX(r) - 2.0 : NSMidX(r);
+        g.y = i == 1 ? NSMinY(r) + 2.0 : i == 2 ? NSMaxY(r) - 10.0 : NSMidY(r);
+        g.to_x = i == 0 ? NSMinX(r) - 60.0 : g.x + 40.0;           /* not on an entry of the menu: it closes */
+        g.to_y = g.y - 40.0;
+        g.in_x = NSMinX(r) + 100.0;
+        g.in_y = NSMinY(r) + 60.0;
+        LNV_REQUIRE(pthread_create(&hand, NULL, gone_hand, &g) == 0);
+        while (!atomic_load(&g.done)) {
+            LnvEvent e;
+            const int64_t t0 = lnv_time_now_ns();
+            int64_t released, now;
+            bool got;
+            @autoreleasepool {
+                got = lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_MS, &e);
+            }
+            now = lnv_time_now_ns();
+            released = atomic_load(&g.released);            /* before that the system may keep us as long as the button is down */
+            if (released != 0 && now - (released > t0 ? released : t0) > longest) longest = now - (released > t0 ? released : t0);
+            if (!got) continue;
+            moves += released != 0 && e.type == LNV_EVENT_POINTER_MOVE ? 1u : 0u;
+            ups += e.type == LNV_EVENT_POINTER_UP ? 1u : 0u;
+            if (e.type != LNV_EVENT_POINTER_DOWN) continue;
+            downs += 1u;
+            if (i == 0) {
+                @autoreleasepool {
+                    NSMenu *const menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+                    (void)[menu addItemWithTitle:@"One" action:NULL keyEquivalent:@""];
+                    (void)[menu addItemWithTitle:@"Two" action:NULL keyEquivalent:@""];
+                    (void)[menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(160, 90) inView:(NSView *)s.window];
+                }
+            }
+        }
+        (void)pthread_join(hand, NULL);
+        fx_run(&f, 100);
+        printf("  %s: pressed %u, released %u, moved %u; the longest wait for an event %.1f ms\n", names[i], downs, ups, moves, (double)longest / 1e6);
+        if (i == 0) LNV_CHECK(downs == 1u && ups == 1u);
+        LNV_CHECK(moves > 3u);
+        LNV_CHECK(longest < 120 * LNV_NS_PER_MS);
+    }
     lnv_platform_window_destroy(w);
     fx_done(&f);
 }
@@ -1221,6 +1336,7 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.release_behind", test_cocoa_release_behind},
     {"conformance.platform.cocoa.release_behind_two", test_cocoa_release_behind_two},
     {"conformance.platform.cocoa.release_late", test_cocoa_release_late},
+    {"conformance.platform.cocoa.release_gone", test_cocoa_release_gone},
     {"conformance.platform.cocoa.ground", test_cocoa_ground},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},

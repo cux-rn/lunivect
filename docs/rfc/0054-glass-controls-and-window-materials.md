@@ -89,7 +89,7 @@ LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
 | Windows 11 22621 起 | `DWMWA_SYSTEMBACKDROP_TYPE` 2、4、3，`DwmExtendFrameIntoClientArea` 整个窗口，深浅跟着主题（`DWMWA_USE_IMMERSIVE_DARK_MODE`） | 做 |
 | Windows 10、更早的 11、Vulkan 后端 | 报告不能用 | 做 |
 | macOS | `NSVisualEffectView` 垫在内容下面：`MAIN` 是 `UnderWindowBackground`，`TABBED` 是 `Titlebar`，`TRANSIENT` 是 `Popover`；系统有 `NSGlassEffectView`（macOS 26）时 `TRANSIENT` 用它，运行时找，旧的 SDK 也能编。深浅跟着 `dark` 参数 | 做（2027-01-01） |
-| Linux | `ext-background-effect-v1`、`org_kde_kwin_blur`；要先有 Wayland 的透明窗口（`RFC-0040` 第 7 项） | 和那一项一起 |
+| Linux | **1.0 不做**：能力位为 0，调用返回 `LNV_ERR_UNSUPPORTED`，退回程序内模糊（`ext-background-effect-v1` / `org_kde_kwin_blur` 放 1.x） | 不做 |
 | Android、iOS | 主窗口没有意义 | 不做 |
 
 1. 透明效果被用户关掉、省电、远程桌面、窗口失去焦点时，系统自己换成纯色，不用管。`LnvSystemPrefs.reduced_transparency` 时 `lnv_app` 仍然用材质：系统给的就是纯色。

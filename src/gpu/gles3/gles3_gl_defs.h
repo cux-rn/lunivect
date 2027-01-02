@@ -573,6 +573,7 @@ struct LnvGlPlatformCtx_ {
     bool has_robustness;
     bool has_srgb_swapchain;
     bool has_p3_swapchain;       /* swapchain_set_p3 can work, on an Android window */
+    bool has_transparent_swapchain; /* Linux GLX/EGL: driver exposes 32-bit/alpha-8 window config (RFC-0030) */
     bool has_window_surface;
     bool has_display_times;      /* swapchain_wait and the two for feedback do something */
     LnvGlGetProcFn_ get_proc;
@@ -582,7 +583,7 @@ struct LnvGlPlatformCtx_ {
     bool (*make_current)(LnvGlPlatformCtx_ *self);
     /* Optional swapchain surface hooks (Part 2 / 3b). */
     LnvResult (*swapchain_create)(LnvGlPlatformCtx_ *self, LnvContext *ctx, const LnvNativeSurface *surface,
-                                  uint32_t width, uint32_t height, bool srgb, void **out_sc);
+                                  uint32_t width, uint32_t height, bool srgb, bool premul, void **out_sc);
     void (*swapchain_destroy)(LnvGlPlatformCtx_ *self, void *sc);
     LnvResult (*swapchain_resize)(LnvGlPlatformCtx_ *self, void *sc, uint32_t width, uint32_t height);
     bool (*swapchain_query_size)(LnvGlPlatformCtx_ *self, void *sc, uint32_t *out_w, uint32_t *out_h);

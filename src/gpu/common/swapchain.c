@@ -8,6 +8,9 @@
  */
 #include "gpu_internal.h"
 
+#if defined(LNV_PLATFORM_LINUX)
+#  include <dlfcn.h>
+#endif
 #include <string.h>
 
 bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f)
@@ -487,3 +490,111 @@ uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapchain,
     }
     return dev->be->swapchain_poll_present_feedback(dev->be_self, swapchain->native, out, capacity);
 }
+
+#if defined(LNV_PLATFORM_LINUX)
+typedef int (*LnvGpuX11ErrFn_)(void *dpy, void *ev);
+typedef struct LnvGpuXWinAttr_ {
+    int x, y, width, height, border_width, depth;
+    void *visual;
+    unsigned char pad[256];
+} LnvGpuXWinAttr_;
+typedef void *(*LnvGpuXOpenFn_)(const char *);
+typedef int (*LnvGpuXCloseFn_)(void *);
+typedef int (*LnvGpuXAttrsFn_)(void *, unsigned long, LnvGpuXWinAttr_ *);
+typedef unsigned long (*LnvGpuXVisIdFn_)(void *);
+typedef int (*LnvGpuXSyncFn_)(void *, int);
+typedef LnvGpuX11ErrFn_ (*LnvGpuXSetErrFn_)(LnvGpuX11ErrFn_);
+
+static LnvAtomicPtr g_lnv_gpu_x11_trap_dpy_;
+static LnvAtomicU32 g_lnv_gpu_x11_trap_err_;
+static LnvAtomicU64 g_lnv_gpu_x11_trap_prev_;
+
+static LnvGpuX11ErrFn_ lnv_gpu_x11_load_prev_(void)
+{
+    uint64_t raw = lnv_atomic_load_u64(&g_lnv_gpu_x11_trap_prev_, LNV_ORDER_ACQUIRE);
+    LnvGpuX11ErrFn_ fn = NULL;
+    LNV_STATIC_ASSERT(sizeof(fn) <= sizeof(raw), "X11 error handler pointer fits in uint64_t");
+    memcpy(&fn, &raw, sizeof(fn));
+    return fn;
+}
+
+static void lnv_gpu_x11_store_prev_(LnvGpuX11ErrFn_ fn)
+{
+    uint64_t raw = 0u;
+    memcpy(&raw, &fn, sizeof(fn));
+    lnv_atomic_store_u64(&g_lnv_gpu_x11_trap_prev_, raw, LNV_ORDER_RELEASE);
+}
+
+static int lnv_gpu_x11_trap_(void *dpy, void *ev)
+{
+    LnvGpuX11ErrFn_ prev = lnv_gpu_x11_load_prev_();
+    if (dpy == NULL || dpy != lnv_atomic_load_ptr(&g_lnv_gpu_x11_trap_dpy_, LNV_ORDER_ACQUIRE)) {
+        return prev != NULL ? prev(dpy, ev) : 0;
+    }
+    lnv_atomic_store_u32(&g_lnv_gpu_x11_trap_err_, 1u, LNV_ORDER_RELEASE);
+    return 0;
+}
+
+bool lnv_gpu_x11_window_visual_depth32_(void *dpy, uint64_t win_id, unsigned long *out_visual_id)
+{
+    static bool probed = false;
+    static LnvGpuXOpenFn_ p_open = NULL;
+    static LnvGpuXCloseFn_ p_close = NULL;
+    static LnvGpuXAttrsFn_ p_attrs = NULL;
+    static LnvGpuXVisIdFn_ p_vid = NULL;
+    static LnvGpuXSyncFn_ p_sync = NULL;
+    static LnvGpuXSetErrFn_ p_set_err = NULL;
+    void *use_dpy = dpy;
+    bool own_dpy = false;
+    LnvGpuXWinAttr_ wa;
+    LnvGpuX11ErrFn_ before, prev_saved;
+    int rc = 0;
+    bool ok = false;
+
+    if (out_visual_id != NULL) *out_visual_id = 0ul;
+    if (win_id == 0u) return false;
+    if (!probed) {
+        void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+        probed = true;
+        if (lib != NULL) {
+            void *s;
+            s = dlsym(lib, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+            s = dlsym(lib, "XCloseDisplay"); memcpy(&p_close, &s, sizeof(s));
+            s = dlsym(lib, "XGetWindowAttributes"); memcpy(&p_attrs, &s, sizeof(s));
+            s = dlsym(lib, "XVisualIDFromVisual"); memcpy(&p_vid, &s, sizeof(s));
+            s = dlsym(lib, "XSync"); memcpy(&p_sync, &s, sizeof(s));
+            s = dlsym(lib, "XSetErrorHandler"); memcpy(&p_set_err, &s, sizeof(s));
+        }
+    }
+    if (p_attrs == NULL || p_sync == NULL || p_set_err == NULL) return false;
+    if (out_visual_id != NULL && p_vid == NULL) return false;
+    if (use_dpy == NULL) {
+        if (p_open == NULL || p_close == NULL) return false;
+        use_dpy = p_open(NULL);
+        if (use_dpy == NULL) return false;
+        own_dpy = true;
+    }
+
+    (void)p_sync(use_dpy, 0);
+    lnv_atomic_store_u32(&g_lnv_gpu_x11_trap_err_, 0u, LNV_ORDER_RELAXED);
+    before = p_set_err(lnv_gpu_x11_trap_);
+    if (before != lnv_gpu_x11_trap_) lnv_gpu_x11_store_prev_(before);
+    lnv_atomic_store_ptr(&g_lnv_gpu_x11_trap_dpy_, use_dpy, LNV_ORDER_RELEASE);
+
+    memset(&wa, 0, sizeof(wa));
+    rc = p_attrs(use_dpy, (unsigned long)win_id, &wa);
+    (void)p_sync(use_dpy, 0);
+
+    prev_saved = lnv_gpu_x11_load_prev_();
+    lnv_atomic_store_ptr(&g_lnv_gpu_x11_trap_dpy_, NULL, LNV_ORDER_RELEASE);
+    (void)p_set_err(prev_saved != NULL ? prev_saved : before);
+
+    if (lnv_atomic_load_u32(&g_lnv_gpu_x11_trap_err_, LNV_ORDER_ACQUIRE) == 0u &&
+        rc != 0 && wa.depth == 32 && wa.visual != NULL) {
+        if (out_visual_id != NULL) *out_visual_id = p_vid(wa.visual);
+        ok = true;
+    }
+    if (own_dpy) (void)p_close(use_dpy);
+    return ok;
+}
+#endif

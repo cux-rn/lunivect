@@ -468,7 +468,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 ## 10. 每个后端能做到什么
 
-“能”表示照官方文档这样做。做好的：Windows 的三个后端，和 Metal（2026-12-31，在 iPad Pro M4 真机和 iOS 模拟器里跑过；macOS 只在 CI 的虚拟机里跑过，那里的屏幕没有 HDR），Android 的两个后端（2026-12-31，一台 Android 13 平板的 GLES3，一台 Android 16 手机的 Vulkan 和 GLES3）。Wayland 还没有做。
+“能”表示照官方文档这样做。做好的：Windows 的三个后端，和 Metal（2026-12-31，在 iPad Pro M4 真机和 iOS 模拟器里跑过；macOS 只在 CI 的虚拟机里跑过，那里的屏幕没有 HDR），Android 的两个后端（2026-12-31，一台 Android 13 平板的 GLES3，一台 Android 16 手机的 Vulkan 和 GLES3），以及 Linux Wayland（2027-01-02，Vulkan 走 `lnv_gpu_surface_color_spaces`，屏幕信息从 SDL3 属性和事件来；GitHub CI 的 Mesa 与 weston 均无 `color-management-v1`，**未在真实 `color-management-v1` 合成器上实测**；X11 与 GLX 只报 `SRGB`）。
 
 | 后端 | 广色域 | HDR | 怎么做 | 做不到时 |
 |---|---|---|---|---|
@@ -559,7 +559,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 3. **图片**：说明的读取、矩阵和灰度的 ICC、PNG 的块、浮点图片、图片提供者、动图。
 4. **视频**：PQ、HLG、色调映射、元数据。不依赖第 2 批：普通窗口里就看得出差别，可以最先做。
 5. **属性和主题**：`COLOR_WIDE`、节点自己画的部分、布局文件。
-6. **其他系统**：Metal（macOS 和 iOS）做完了，2026-12-31，`T7-IOS-01`。Android 做完了，2026-12-31，`T7-AND-01`。Wayland 移到大段二，和 Linux 的别的工作一起做。
+6. **其他系统**：Metal（macOS 和 iOS）做完了，2026-12-31，`T7-IOS-01`。Android 做完了，2026-12-31，`T7-AND-01`。Wayland 做完了，2027-01-02（Vulkan + SDL3 属性/事件，用可替换函数表测试；未在真实 `color-management-v1` 合成器上测试）。
 
 写的顺序是 4、1、2、3、5。
 

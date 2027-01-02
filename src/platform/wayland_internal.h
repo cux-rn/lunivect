@@ -54,13 +54,16 @@ typedef int32_t lnv_wl_fixed_t_;
 #define LNV_WL_DISPLAY_GET_REGISTRY_            1u
 #define LNV_WL_REGISTRY_BIND_                   0u
 #define LNV_WL_COMPOSITOR_CREATE_SURFACE_       0u
+#define LNV_WL_COMPOSITOR_CREATE_REGION_        1u
 #define LNV_WL_SHM_CREATE_POOL_                 0u
 #define LNV_WL_SHM_POOL_CREATE_BUFFER_          0u
 #define LNV_WL_SHM_POOL_DESTROY_                1u
 #define LNV_WL_BUFFER_DESTROY_                  0u
+#define LNV_WL_REGION_DESTROY_                  0u
 #define LNV_WL_SURFACE_DESTROY_                 0u
 #define LNV_WL_SURFACE_ATTACH_                  1u
 #define LNV_WL_SURFACE_DAMAGE_                  2u
+#define LNV_WL_SURFACE_SET_INPUT_REGION_        5u
 #define LNV_WL_SURFACE_COMMIT_                  6u
 #define LNV_WL_SURFACE_SET_BUFFER_SCALE_        8u
 #define LNV_WL_DATA_OFFER_ACCEPT_               0u
@@ -132,6 +135,7 @@ typedef struct LnvWlApi_ {
     const struct wl_interface *do_iface;
     const struct wl_interface *compositor_iface;
     const struct wl_interface *surface_iface;
+    const struct wl_interface *region_iface;
     const struct wl_interface *shm_iface;
     const struct wl_interface *shm_pool_iface;
     const struct wl_interface *buffer_iface;
@@ -177,6 +181,8 @@ typedef struct LnvWlClipOfferHooks_ {
 /* ---- Core helpers exported by drag_out_wayland.c -------------------------------------------- */
 bool lnv_wl_is_wayland_driver_(void);
 void *lnv_sdl_wayland_drag_state_(const LnvPlatform *p);
+bool lnv_sdl_window_hdr_props_(void *sdl_window, float *out_sdr_white_level, float *out_hdr_headroom,
+                               bool *out_hdr_enabled);
 
 const LnvWlApi_ *lnv_wl_core_api_(const LnvWlDragState_ *st);
 struct wl_display *lnv_wl_core_display_(const LnvWlDragState_ *st);
@@ -209,7 +215,13 @@ void lnv_wl_core_dnd_set_accept_(LnvWlDragState_ *st, LnvWlOffer_ *offer, uint32
                                  bool own_session);
 void lnv_wl_core_dnd_leave_hover_(LnvWlDragState_ *st, uint32_t session_gen);
 void lnv_wl_core_dnd_finish_offer_(LnvWlDragState_ *st, LnvWlOffer_ *offer, bool accepted);
+void lnv_wl_core_note_own_drop_(LnvWlDragState_ *st);
 LnvResult lnv_wl_window_raise_(LnvPlatform *p, void *state, LnvPlatformWindow *w, const char *activation_token);
+bool lnv_wl_has_compositor_(const void *state);
+bool lnv_wl_has_alpha_modifier_(const void *state);
+bool lnv_wl_has_color_manager_(const void *state);
+LnvResult lnv_wl_window_set_click_through_(LnvPlatform *p, void *state, LnvPlatformWindow *w, bool enabled);
+void lnv_wl_window_commit_(void *state, LnvPlatformWindow *w);
 
 #define LNV_WL_KEEP_DD_CLIP_ (1u << 0)
 #define LNV_WL_KEEP_DD_DROP_ (1u << 1)
