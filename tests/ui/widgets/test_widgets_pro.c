@@ -2260,6 +2260,91 @@ static void test_pro_combo_box_set_while_open_oom(void)
     }
 }
 
+/* How many rows the list in the popup has: what a screen reader says of the first one. */
+static uint32_t cb_rows_in_popup_(const CbBound_ *b, const char *first)
+{
+    const LnvVec *all = &b->f.ui->popups;
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    LnvNode row = {0u};
+    if (all->count > 0u) row = cb_around_(b->f.ui, LNV_VEC_AT(all, LnvUiPopupEntry_, all->count - 1u)->content, first);
+    for (; row.id != 0u; row = lnv_node_parent(b->f.ui, row)) {
+        if (lnv_ui_semantic_info(b->f.ui, lnv_semantic_id_node(row), &info) == LNV_OK && info.set_size > 0u) return info.set_size;
+    }
+    return 0u;
+}
+
+/* What the user types matches more items than there was room for, and there is no memory for the list: those that are missing
+ * come when there is some again, without another key. */
+static void test_pro_combo_box_filter_oom(void)
+{
+    static char texts[100][8];
+    static const char *items[100];
+    CbBound_ b;
+    int64_t at;
+    int k;
+    uint32_t i, was_short = 0u;
+    for (i = 0u; i < 100u; ++i) {
+        (void)snprintf(texts[i], sizeof(texts[i]), "row %u", (unsigned)i);
+        items[i] = texts[i];
+    }
+    for (k = 0; k < 2; ++k) {       /* items of the box; a model whose formatter needs memory */
+        bool done = false;
+        for (at = 0; at < 600 && !done; ++at) {
+            LnvListModelVtbl vt = k_cb_model_vtbl_;
+            CbGrowModel_ m;
+            vt.count = cb_grow_count_;
+            vt.subscribe = cb_grow_subscribe_;
+            vt.unsubscribe = cb_grow_unsubscribe_;
+            memset(&m, 0, sizeof(m));
+            m.base.vtbl = &vt;
+            m.count = 100u;
+            LNV_REQUIRE(cb_bound_open_(&b, -1, ""));
+            LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+            if (k == 0) LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, items, 100u));
+            else LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, &m.base, cb_grow_format_, NULL));
+            LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+            cb_bound_step_(&b);
+            b.f.stats.fail_once = true;
+            b.f.stats.fail_after = at;
+            {
+                LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+                LnvEvent ev;
+                LnvResult r;
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_TEXT_INPUT;
+                ev.u.text.text = "r";
+                r = lnv_ui_push_event(b.f.ui, &ev);
+                LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+                b.now += 1000000LL;
+                fi.time_ns = b.now;
+                fi.width = 800.0f;
+                fi.height = 600.0f;
+                LNV_CHECK_OK(lnv_ui_begin_frame(b.f.ui, &fi));
+                r = lnv_ui_update(b.f.ui);
+                LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+            }
+            done = b.f.stats.fail_after > 0;
+            b.f.stats.fail_after = -1;
+            cb_bound_step_(&b);
+            if (b.f.ui->popups.count > 0u && cb_rows_in_popup_(&b, "row 0") != 100u) was_short++;
+            b.now += LNV_NS_PER_SEC;
+            cb_bound_step_(&b);
+            cb_bound_step_(&b);
+            if (b.f.ui->popups.count > 0u) {
+                const uint32_t rows = cb_rows_in_popup_(&b, "row 0");
+                if (rows != 100u) {
+                    lnv_test_failf(__FILE__, __LINE__, "%d, allocation %d: %u rows", k, (int)at, (unsigned)rows);
+                }
+            } else {
+                LNV_CHECK(!done);
+            }
+            cb_bound_close_(&b);
+        }
+        LNV_CHECK(done);
+    }
+    LNV_CHECK(was_short > 0u);      /* else this has not shown anything */
+}
+
 static void cb_count_values_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
 {
     const CbBound_ *b = (const CbBound_ *)user;
@@ -24038,6 +24123,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_fewer_rows_in_the_formatter", test_pro_combo_box_fewer_rows_in_the_formatter},
     {"ui.pro.combo_box_changed_by_its_model", test_pro_combo_box_changed_by_its_model},
     {"ui.pro.combo_box_return_oom", test_pro_combo_box_return_oom},
+    {"ui.pro.combo_box_filter_oom", test_pro_combo_box_filter_oom},
     {"ui.pro.combo_box_editable_oom", test_pro_combo_box_editable_oom},
     {"ui.pro.combo_box_popup_looks_like_a_menu", test_pro_combo_box_popup_looks_like_a_menu},
     {"ui.pro.combo_box_editable_while_typing", test_pro_combo_box_editable_while_typing},

@@ -1200,6 +1200,71 @@ static void test_compact_storage_10k_nodes(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2409: a clock, a counter or a log shows a new text again and again. The table of the strings cleans itself then, and does not double each time. */
+static void test_new_strings_keep_memory(void)
+{
+    enum { KEPT = 300, WARM = 2000, TURNS = 40000 };
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvAllocator ca = lnv_allocator_init();
+    CountAllocState cas;
+    LnvWidgetClassDesc wd;
+    LnvWidgetClassId text_id = 0u;
+    static LnvNode kept[KEPT];
+    LnvNode clock = {0u};
+    uint64_t warm = 0u;
+    char text[32];
+    uint32_t i;
+
+    memset(&cas, 0, sizeof(cas));
+    ca.alloc = ca_alloc;
+    ca.realloc = ca_realloc;
+    ca.free = ca_free;
+    ca.user = &cas;
+    cd.allocator = &ca;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.base = "Control";
+    wd.name = "Text";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &text_id) == LNV_OK);
+    for (i = 0u; i < KEPT; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, text_id, &kept[i]) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), kept[i]) == LNV_OK);
+        (void)snprintf(text, sizeof(text), "kept %u", (unsigned)i);
+        LNV_CHECK_OK(lnv_node_set_string(ui, kept[i], LNV_PROP_LANG, text));
+    }
+    LNV_REQUIRE(lnv_node_create(ui, text_id, &clock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), clock) == LNV_OK);
+
+    for (i = 0u; i < WARM + TURNS; ++i) {
+        (void)snprintf(text, sizeof(text), "turn %07u", (unsigned)i);
+        LNV_CHECK_OK(lnv_node_set_string(ui, clock, LNV_PROP_LANG, text));
+        if (i % 100u == 99u) LNV_CHECK_OK(lnv_ui_update(ui));
+        if (i == WARM - 1u) warm = cas.live_bytes;
+    }
+    printf("  %llu bytes after %u texts, %llu after %u\n", (unsigned long long)warm, (unsigned)WARM, (unsigned long long)cas.live_bytes,
+           (unsigned)(WARM + TURNS));
+    LNV_CHECK_EQ_U64(cas.live_bytes, warm);
+
+    /* What stays is still found: the same text again is no new string. */
+    for (i = 0u; i < KEPT; ++i) {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        (void)snprintf(text, sizeof(text), "kept %u", (unsigned)i);
+        LNV_CHECK_OK(lnv_node_get(ui, kept[i], LNV_PROP_LANG, &v));
+        LNV_CHECK(v.u.str.len == strlen(text) && memcmp(v.u.str.ptr, text, v.u.str.len) == 0);
+        LNV_CHECK_OK(lnv_node_set_string(ui, clock, LNV_PROP_LANG, text));
+        LNV_CHECK(cas.live_bytes < warm);
+    }
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(cas.live_bytes, 0u);
+}
+
 /* ==== 8. Re-entrancy Regressions (T5-QA-01) ================================================= */
 
 /* A widget whose callbacks destroy nodes, create nodes, or start animations while the UI is still
@@ -3021,6 +3086,7 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},
     {"ui.core.randomized_tree_ops", test_randomized_tree_ops},
     {"ui.core.compact_storage_10k_nodes", test_compact_storage_10k_nodes},
+    {"ui.core.new_strings_keep_memory", test_new_strings_keep_memory},
     {"ui.core.reentry_style_prop_changed_destroy", test_reentry_style_prop_changed_destroy},
     {"ui.core.reentry_set_prop_changed_destroy", test_reentry_set_prop_changed_destroy},
     {"ui.core.reentry_destroy_focus_lost", test_reentry_destroy_focus_lost},

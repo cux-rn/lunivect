@@ -1562,6 +1562,31 @@ static void fk_sound_file_(IMFByteStream *file, void *user)
     s->file = file;
 }
 
+/* KI-1256: threads of the system may still be in its modules when the last decoder is gone. So these stay until the program ends, however
+ * often somebody gives back a reference. */
+static void test_media_mf_modules_stay(void)
+{
+    static const wchar_t *const names[2] = {L"mfplat.dll", L"mfreadwrite.dll"};
+    LnvMediaVideoDecoder *dec;
+    uint32_t i, k;
+    Film_ m;
+    if (!film_open_(&m)) return;
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+    film_close_(&m);
+    for (i = 0u; i < 2u; ++i) {
+        HMODULE h = GetModuleHandleW(names[i]);
+        LNV_CHECK(h != NULL);
+        for (k = 0u; k < 64u && h != NULL; ++k) {
+            (void)FreeLibrary(h);
+            h = GetModuleHandleW(names[i]);
+        }
+        if (h == NULL) lnv_test_failf(__FILE__, __LINE__, "%ls is gone after %u times", names[i], (unsigned)k);
+    }
+}
+
 static void test_media_mf_sound_outlives_all(void)
 {
     static const uint8_t frame[13] = {0xFFu, 0xF1u, 0x50u, 0x80u, 0x01u, 0xBFu, 0xFCu, 0x21u, 0x00u, 0x00u, 0x00u, 0x00u, 0x1Cu}; /* silence */
@@ -2817,6 +2842,83 @@ static void test_media_mf_pictures_copied_slowly(void)
 #endif
 }
 
+/* The decoder is destroyed while the application is copying a picture on another thread: the code that the sample is released
+ * with goes with the decoder, so it waits for the copy. There is no memory to move pictures, so nothing else needs the device. */
+#if defined(LNV_HAS_GPU)
+typedef struct Close_ {
+    LnvMediaVideoDecoder *dec;
+    LnvAtomicU32          closed;
+} Close_;
+
+static void fk_close_(void *user)
+{
+    Close_ *c = (Close_ *)user;
+    lnv_media_video_decoder_destroy(c->dec);
+    fk_set_(&c->closed, 1u);
+}
+#endif
+
+static void test_media_mf_destroyed_while_copied(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const GUID mt_id = {0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
+    static Film_ m;
+    static LnvMediaVideoFrame *want[FK_PICTURES];
+    LnvMediaVideoFrame *f = NULL;
+    LnvGpuDevice *gpu;
+    LnvThread *th[3] = {NULL, NULL, NULL};
+    Leaving_ l;
+    Back_ b;
+    Close_ z;
+    Copy_ c;
+    Host_ h;
+    int64_t t;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m) && film_software_(&m, want));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL && back_open_(&b, gpu, want[0]));
+    memset(&h, 0, sizeof(h));
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(lnv_gpu_d3d11_device(gpu), &mt_id, (void **)&h.mt)));
+    fk_leaving_open_(&l, 0u);
+    fk_begin_(FK_MS(2000));
+    g_fk_.leaving = &l;
+    memset(&z, 0, sizeof(z));
+    z.dec = fk_gpu_decoder_(&m, gpu);
+    LNV_REQUIRE(z.dec != NULL);
+    LNV_CHECK_OK(lnv_media_video_decoder_read_frame(z.dec, &f));
+    g_fk_.no_textures = true;
+    LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(m.ctx), fk_host_, &h, "host", &th[0]) == LNV_OK);
+    while (fk_get_(&h.has) == 0u) lnv_sleep_ns(FK_MS(1));
+    memset(&c, 0, sizeof(c));
+    c.b = &b;
+    c.f = f;
+    c.want = want[0];
+    LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(m.ctx), fk_copy_, &c, "copy", &th[1]) == LNV_OK);
+    t = lnv_time_now_ns();
+    while (InterlockedCompareExchange(&l.refcount, 0, 0) != 3 && fk_ms_since_(t) < 2000.0) lnv_sleep_ns(FK_MS(1));
+    LNV_CHECK_EQ_INT(InterlockedCompareExchange(&l.refcount, 0, 0), 3);
+    LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(m.ctx), fk_close_, &z, "close", &th[2]) == LNV_OK);
+    t = lnv_time_now_ns();
+    while (fk_get_(&z.closed) == 0u && fk_ms_since_(t) < 1000.0) lnv_sleep_ns(FK_MS(1));
+    LNV_CHECK_EQ_U64(fk_get_(&z.closed), 0u);
+    fk_set_(&h.leaves, 1u);
+    for (n = 0u; n < 3u; ++n) lnv_thread_join(th[n]);
+    LNV_CHECK_EQ_U64(fk_get_(&h.had_enough), 0u);
+    LNV_CHECK(c.same);
+    LNV_CHECK_EQ_INT(l.refcount, 1);
+    lnv_media_video_frame_release(f);
+    LNV_CHECK_EQ_INT(l.refcount, 1);
+    fk_end_();
+    for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
+    ID3D10Multithread_Release(h.mt);
+    back_close_(&b);
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
 /* There was no memory to move a picture, and to release the reader takes so long that the pictures give up their places. The
  * reader is done before the thread that lets go of them is: the decoder waits for that, too. */
 static void test_media_mf_pictures_let_go_slowly(void)
@@ -3685,6 +3787,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.late_answers", test_media_mf_late_answers},
     {"media.mf.outlives_all", test_media_mf_outlives_all},
     {"media.mf.sound_outlives_all", test_media_mf_sound_outlives_all},
+    {"media.mf.modules_stay", test_media_mf_modules_stay},
     {"media.mf.unused_answers", test_media_mf_unused_answers},
     {"media.mf.slow_decoder", test_media_mf_slow_decoder},
     {"media.mf.late_look", test_media_mf_late_look},
@@ -3706,6 +3809,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.pictures_released_without_device", test_media_mf_pictures_released_without_device},
     {"media.mf.pictures_leaving", test_media_mf_pictures_leaving},
     {"media.mf.pictures_copied_slowly", test_media_mf_pictures_copied_slowly},
+    {"media.mf.destroyed_while_copied", test_media_mf_destroyed_while_copied},
     {"media.mf.pictures_let_go_slowly", test_media_mf_pictures_let_go_slowly},
     {"media.mf.pictures_give_memory_back", test_media_mf_pictures_give_memory_back},
     {"media.mf.pictures_no_memory", test_media_mf_pictures_no_memory},

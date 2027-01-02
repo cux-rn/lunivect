@@ -516,7 +516,7 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 
 /* A double click changes the panes by properties, so their sizes are known only after the layout. The event must not
  * be sent from within it: handlers may change or destroy nodes. */
-void lnv_w_split_view_flush_resize_(LnvUi *ui)
+static void lnv_wsv_flush_resize_(LnvUi *ui)
 {
     const size_t mark = ui->widget_node_scratch.count;
     size_t end, i;
@@ -1076,7 +1076,9 @@ static LnvSystemCursor lnv_wsv_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
     const LnvUiSplitViewState_ *st;
     if (n == NULL || n->widget_state == NULL) return LNV_CURSOR_DEFAULT;
     st = (const LnvUiSplitViewState_ *)n->widget_state;
-    if (st->hover_splitter >= 0 || st->drag_splitter >= 0) {
+    /* Asked where the pointer is now: the divider may have come to it. */
+    if (st->drag_splitter >= 0 ||
+        lnv_wsv_hit_splitter_(ui, n, lnv_uiev_vp_to_local_(ui, n, ui->last_pointer_pos), NULL) >= 0) {
         return lnv_wsv_is_vertical_(ui, n) ? LNV_CURSOR_RESIZE_NS : LNV_CURSOR_RESIZE_EW;
     }
     return LNV_CURSOR_DEFAULT;
@@ -1342,6 +1344,7 @@ LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_split_view_, &lnv_cb_split_view_,
                                              sizeof(LnvUiSplitViewState_), LNV_ALIGNOF(LnvUiSplitViewState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SPLIT_VIEW, &lnv_hooks_split_view_);
+    if (r == LNV_OK) ui->kind.split_flush_resize = lnv_wsv_flush_resize_;
     if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_SPLIT_VIEW, lnv_wsv_touch_part_);
     return r;
 }

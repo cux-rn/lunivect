@@ -1264,6 +1264,65 @@ static LnvResult ay_text_base_init_(const LnvWidgetSelf *self)
     return LNV_OK;
 }
 
+/* KI-2308: a widget of an application may say that it is a list of tabs. It is no TabView, and its state is its own. */
+typedef struct AyTabs_ {
+    unsigned char mark[512];
+} AyTabs_;
+
+static LnvResult ay_tabs_init_(const LnvWidgetSelf *self)
+{
+    memset(self->state, 0xA5, sizeof(AyTabs_));
+    return LNV_OK;
+}
+
+static LnvResult ay_tabs_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io)
+{
+    LNV_UNUSED(self);
+    if (sub_id == 0u) {
+        io->base.role = LNV_ROLE_TAB_LIST;
+        io->base.actions |= LNV_SEM_ACTION_SET_VALUE;
+    }
+    return LNV_OK;
+}
+
+static void test_a11y_a_tab_list_that_is_no_tab_view(void)
+{
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    const LnvValue second = lnv_value_int(1);
+    LnvWidgetClassId id = 0u;
+    LnvNode tabs = {0u};
+    uint32_t i, other = 0u;
+    PkUi f;
+    if (!ay_open_(&f, false)) return;
+    cb = lnv_widget_callbacks_init();
+    cb.init = ay_tabs_init_;
+    cb.semantic_info = ay_tabs_info_;
+    d.name = "AyTabs";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.callbacks = &cb;
+    d.state_size = sizeof(AyTabs_);
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+    LNV_CHECK_OK(lnv_node_create(f.ui, id, &tabs));
+    for (i = 0u; i < 3u; ++i) {
+        LnvNode page = {0u};
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &page));
+        LNV_CHECK_OK(lnv_node_append(f.ui, tabs, page));
+    }
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), tabs));
+    pk_step(&f);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tabs), &info));
+    LNV_CHECK_EQ_U64(info.base.role, LNV_ROLE_TAB_LIST);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action(f.ui, tabs, LNV_SEM_ACTION_SET_VALUE, &second), LNV_ERR_UNSUPPORTED);
+    for (i = 0u; i < sizeof(AyTabs_); ++i) {
+        if (((const unsigned char *)lnv_ui_get_node_(f.ui, tabs)->widget_state)[i] != 0xA5u) other++;
+    }
+    LNV_CHECK_EQ_U64(other, 0u);
+    pk_step(&f);
+    pk_close(&f);
+}
+
 /* KI-1267: lnv_ui_semantic_text_{unit_range,rects,hit_test} must use lnv_uisem_class_ so a derived
  * class's callbacks are never invoked before its init has completed. */
 static void test_a11y_text_semantics_not_before_init(void)
@@ -1398,13 +1457,14 @@ static void ki2149_noop_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t
     if (seen != NULL) *seen += count;
 }
 
+/* The fastest of the rounds: a machine that does something else at the same time only makes them slower. */
 static double ki2149_measure_depth_ms_(uint32_t depth, bool with_observer)
 {
     enum { N = 1000, ROUNDS = 5 };
     PkUi f;
     LnvNode parent, sliders[N];
     uint32_t d, i, r, seen = 0u;
-    int64_t t0, t1;
+    int64_t best = INT64_MAX;
     if (!pk_open(&f, false)) return 0.0;
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
     parent = lnv_ui_root(f.ui);
@@ -1421,19 +1481,21 @@ static double ki2149_measure_depth_ms_(uint32_t depth, bool with_observer)
     pk_step(&f);
     if (with_observer) LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, ki2149_noop_obs_, &seen));
 
-    t0 = lnv_time_now_ns();
     for (r = 0u; r < ROUNDS; ++r) {
         const float val = (float)(r + 1u);
+        const int64_t t0 = lnv_time_now_ns();
+        int64_t took;
         for (i = 0u; i < N; ++i) {
             (void)lnv_node_set_float(f.ui, sliders[i], LNV_PROP_VALUE, val);
         }
         pk_step(&f);
+        took = lnv_time_now_ns() - t0;
+        if (took < best) best = took;
     }
-    t1 = lnv_time_now_ns();
     LNV_CHECK(!f.ui->sem_any_hidden);
     if (with_observer) LNV_CHECK_EQ_U64(seen, (uint64_t)N * ROUNDS);
     pk_close(&f);
-    return (double)(t1 - t0) / (1e6 * (double)ROUNDS);
+    return (double)best / 1e6;
 }
 
 static void test_a11y_hidden_fast_path(void)
@@ -1689,6 +1751,7 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
     {"ui.a11y.destroyed_drops_pending_events", test_a11y_destroyed_drops_pending_events},
     {"ui.a11y.hidden_subtree_focused_container", test_a11y_hidden_subtree_focused_container},
+    {"ui.a11y.a_tab_list_that_is_no_tab_view", test_a11y_a_tab_list_that_is_no_tab_view},
     {"ui.a11y.text_semantics_not_before_init", test_a11y_text_semantics_not_before_init},
     {"ui.a11y.hidden_fast_path", test_a11y_hidden_fast_path},
     {"ui.a11y.hidden_focused_moved_and_viewport", test_a11y_hidden_focused_moved_and_viewport},

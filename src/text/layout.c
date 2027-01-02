@@ -456,6 +456,35 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
     return LNV_OK;
 }
 
+/* ---- What of a style is only for drawing ------------------------------------------------------ */
+
+static bool ly_same_text(const char *a, const char *b)
+{
+    return a == b || strcmp(a != NULL ? a : "", b != NULL ? b : "") == 0;
+}
+
+/* True if text in the one has the glyphs of text in the other, in the same places: they differ in colours and lines at most. Such a
+ * change does not cut a word (KI-072); who emits the glyphs looks up the style of each (LyParaEmitCtx_.cp_styles). */
+static bool ly_same_shape(const LnvTextStyle *styles, uint32_t ia, uint32_t ib)
+{
+    const LnvTextStyle *a = &styles[ia], *b = &styles[ib];
+    uint32_t i;
+    if (ia == ib) return true;
+    if (a->size != b->size || a->letter_spacing != b->letter_spacing || a->feature_count != b->feature_count ||
+        a->font.weight != b->font.weight || a->font.style != b->font.style || a->font.stretch != b->font.stretch ||
+        a->font.variation_count != b->font.variation_count || !ly_same_text(a->font.family, b->font.family) ||
+        !ly_same_text(a->lang, b->lang)) {
+        return false;
+    }
+    for (i = 0u; i < a->feature_count; ++i) {
+        if (a->features[i].tag != b->features[i].tag || a->features[i].value != b->features[i].value) return false;
+    }
+    for (i = 0u; i < a->font.variation_count; ++i) {
+        if (a->font.variations[i].tag != b->font.variations[i].tag || a->font.variations[i].value != b->font.variations[i].value) return false;
+    }
+    return true;
+}
+
 /* ---- Growable internal builders -------------------------------------------------------------- */
 
 typedef struct LyCluster_ {
@@ -474,7 +503,7 @@ typedef struct LyCluster_ {
 typedef struct LyItemRun_ {
     size_t cp_start;
     size_t cp_end;
-    uint32_t style_idx;
+    uint32_t style_idx;          /* of its first character; the others may have other colours (ly_same_shape) */
     const LnvFontFace *face;
     uint32_t synthesis;
     uint8_t bidi_level;
@@ -798,8 +827,8 @@ static float ly_compute_tab_stop(LnvFontCollection *fonts, const LnvTextStyle *s
 static LnvResult ly_emit_shaped_run(LyBuilder_ *b, uint32_t line_idx, const LnvFontFace *face, uint32_t synthesis,
                                     uint32_t style_idx, const LnvTextStyle *st, uint8_t bidi_level,
                                     hb_script_t hb_script, bool is_ellipsis, size_t run_byte_start,
-                                    size_t run_byte_end, const LnvTextShapedGlyph_ *sg, uint32_t ng, float *io_pen_x,
-                                    uint32_t *io_missing_glyphs, const uint32_t *cps, const size_t *byte_starts,
+                                    size_t run_byte_end, size_t shaped_byte_start, const LnvTextShapedGlyph_ *sg,
+                                    uint32_t ng, float *io_pen_x, uint32_t *io_missing_glyphs, const uint32_t *cps, const size_t *byte_starts,
                                     size_t cp_start, size_t cp_end)
 {
     LnvResult r;
@@ -822,7 +851,7 @@ static LnvResult ly_emit_shaped_run(LyBuilder_ *b, uint32_t line_idx, const LnvF
         float adv = (float)sg[gi].x_advance * scale;
         float xoff = (float)sg[gi].x_offset * scale;
         float yoff = (float)sg[gi].y_offset * scale;
-        size_t cl_byte = is_ellipsis ? run_byte_start : (run_byte_start + (size_t)sg[gi].cluster_delta);
+        size_t cl_byte = is_ellipsis ? run_byte_start : (shaped_byte_start + (size_t)sg[gi].cluster_delta);
 
         /* Letter spacing: DIP after each grapheme cluster (skip inside cursive joins, RFC-0008 §3). */
         if (apply_ls) {
@@ -1170,6 +1199,7 @@ typedef struct LyParaEmitCtx_ {
     const char *text_copy;
     const uint32_t *cps;
     const size_t *byte_starts;
+    const uint32_t *cp_styles;   /* of each codepoint; the same in all of a grapheme cluster */
     const LyItemRun_ *items;
     size_t nitems;
     float tab_stop;
@@ -1188,6 +1218,43 @@ static bool ly_is_l1_passed(SBBidiType bt)
 {
     return bt == SBBidiTypeBN || bt == SBBidiTypeLRE || bt == SBBidiTypeRLE || bt == SBBidiTypeLRO ||
            bt == SBBidiTypeRLO || bt == SBBidiTypePDF;
+}
+
+/* The glyphs of [s0, s1) in `it`, one run for each colour. A glyph that stands for several characters has the style of the first. */
+static LnvResult ly_emit_painted(const LyParaEmitCtx_ *ec, uint32_t line_idx, const LyItemRun_ *it, uint8_t rlevel, size_t s0,
+                                 size_t s1, const LnvTextShapedGlyph_ *sg, uint32_t ng, float *io_pen_x)
+{
+    const bool rtl = (rlevel & 1u) != 0u;
+    const size_t base = ec->byte_starts[s0], end = ec->byte_starts[s1];
+    size_t cp = rtl ? s1 - 1u : s0, done = rtl ? end : base; /* the bytes before (behind) `done` are in the runs so far */
+    uint32_t from = 0u, gi, style = 0u;
+
+    for (gi = 0u; gi < ng; ++gi) {
+        const size_t at = base + (size_t)sg[gi].cluster_delta;
+        uint32_t here;
+        /* Clusters go one way only, so this walks over the range once. */
+        if (rtl) {
+            while (cp > s0 && ec->byte_starts[cp] > at) cp--;
+        } else {
+            while (cp + 1u < s1 && ec->byte_starts[cp + 1u] <= at) cp++;
+        }
+        here = ec->cp_styles[cp];
+        if (gi != 0u && here != style) {
+            const size_t edge = rtl ? base + (size_t)sg[gi - 1u].cluster_delta : at;
+            const LnvResult r = ly_emit_shaped_run(ec->b, line_idx, it->face, it->synthesis, style, &ec->desc->styles[style],
+                                                   rlevel, it->hb_script, false, rtl ? edge : done, rtl ? done : edge, base,
+                                                   sg + from, gi - from, io_pen_x, ec->missing_glyphs, ec->cps, ec->byte_starts,
+                                                   s0, s1);
+            if (r != LNV_OK) return r;
+            done = edge;
+            from = gi;
+        }
+        style = here;
+    }
+    if (ng == 0u) return LNV_OK;
+    return ly_emit_shaped_run(ec->b, line_idx, it->face, it->synthesis, style, &ec->desc->styles[style], rlevel, it->hb_script,
+                              false, rtl ? base : done, rtl ? done : end, base, sg + from, ng - from, io_pen_x,
+                              ec->missing_glyphs, ec->cps, ec->byte_starts, s0, s1);
 }
 
 static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx, size_t r0, size_t r1, uint8_t rlevel,
@@ -1241,9 +1308,7 @@ static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx,
         }
 
         if (s0 == it->cp_start && s1 == it->cp_end && rlevel == it->bidi_level) {
-            res = ly_emit_shaped_run(ec->b, line_idx, it->face, it->synthesis, it->style_idx, st, rlevel,
-                                     it->hb_script, false, ec->byte_starts[s0], ec->byte_starts[s1], it->glyphs,
-                                     it->glyph_count, io_pen_x, ec->missing_glyphs, ec->cps, ec->byte_starts, s0, s1);
+            res = ly_emit_painted(ec, line_idx, it, rlevel, s0, s1, it->glyphs, it->glyph_count, io_pen_x);
         } else {
             const char *lang = (st->lang != NULL && st->lang[0] != '\0') ? st->lang : ec->engine->default_lang;
             LnvTextShapedGlyph_ *sub_g = NULL;
@@ -1253,9 +1318,7 @@ static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx,
                                  st->features, st->feature_count, ly_style_is_spaced(st, it->hb_script), &sub_g,
                                  &sub_ng);
             if (res == LNV_OK) {
-                res = ly_emit_shaped_run(ec->b, line_idx, it->face, it->synthesis, it->style_idx, st, rlevel,
-                                         it->hb_script, false, ec->byte_starts[s0], ec->byte_starts[s1], sub_g, sub_ng,
-                                         io_pen_x, ec->missing_glyphs, ec->cps, ec->byte_starts, s0, s1);
+                res = ly_emit_painted(ec, line_idx, it, rlevel, s0, s1, sub_g, sub_ng, io_pen_x);
             }
             if (sub_g != NULL) {
                 lnv_free(ec->alloc, sub_g, (size_t)sub_ng * sizeof(LnvTextShapedGlyph_),
@@ -1499,8 +1562,8 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
                         res = ly_emit_shaped_run(ec->b, line_idx, ell_face, ell_synth, dr->ellipsis_style,
                                                  &ec->desc->styles[dr->ellipsis_style], segs[si].level,
                                                  HB_SCRIPT_COMMON, true, ec->byte_starts[segs[si].cp0],
-                                                 ec->byte_starts[segs[si].cp1], ell_glyphs, ell_ng, &pen_x, NULL, NULL,
-                                                 NULL, 0u, 0u);
+                                                 ec->byte_starts[segs[si].cp1], 0u, ell_glyphs, ell_ng, &pen_x, NULL,
+                                                 NULL, NULL, 0u, 0u);
                     }
                 } else {
                     size_t c0_ctx = segs[si].is_suffix ? s_cp0 : p_cp0;
@@ -1927,8 +1990,9 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     LyCluster_ *cl;
 
                     while (c1 + 1u < content_len && gbreaks[c1] == GRAPHEMEBREAK_NOBREAK &&
-                           cp_styles[para_cp + c1 + 1u] == st0) {
+                           ly_same_shape(desc->styles, cp_styles[para_cp + c1 + 1u], st0)) {
                         c1++;
+                        cp_styles[para_cp + c1] = st0;      /* a letter and its marks have one colour */
                     }
                     c1++; /* exclusive */
 
@@ -1968,7 +2032,8 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     /* Keep default-ignorables with the previous run's font if same style/bidi/script,
                      * otherwise primary matched font. */
                     if (nitems > 0u && !items[nitems - 1u].is_tab && !items[nitems - 1u].is_hard_break &&
-                        items[nitems - 1u].style_idx == cl->style_idx && items[nitems - 1u].bidi_level == blevel) {
+                        items[nitems - 1u].bidi_level == blevel &&
+                        ly_same_shape(desc->styles, items[nitems - 1u].style_idx, cl->style_idx)) {
                         match.face = items[nitems - 1u].face;
                         match.synthesis = items[nitems - 1u].synthesis;
                         hbs = items[nitems - 1u].hb_script;
@@ -1986,9 +2051,9 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
 
                 if (nitems > 0u && !cl->is_tab && !cl->is_hard_break) {
                     const LyItemRun_ *prev = &items[nitems - 1u];
-                    if (!prev->is_tab && !prev->is_hard_break && prev->style_idx == cl->style_idx &&
-                        prev->face == match.face && prev->synthesis == match.synthesis &&
-                        prev->bidi_level == blevel && prev->hb_script == hbs) {
+                    if (!prev->is_tab && !prev->is_hard_break && prev->face == match.face &&
+                        prev->synthesis == match.synthesis && prev->bidi_level == blevel && prev->hb_script == hbs &&
+                        ly_same_shape(desc->styles, prev->style_idx, cl->style_idx)) {
                         can_merge = true;
                     }
                 }
@@ -2203,6 +2268,7 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                 ec.text_copy = text_copy;
                 ec.cps = cps;
                 ec.byte_starts = byte_starts;
+                ec.cp_styles = cp_styles;
                 ec.items = items;
                 ec.nitems = nitems;
                 ec.tab_stop = tab_stop;

@@ -1,11 +1,12 @@
 /*
- * Tests: saving over a file of the user's on iOS (T7-IOS-01, RFC-0025 §7), with real files in the folder for temporary ones. Runs in the
- * simulator. Which step follows which is tested everywhere (mobile.save).
+ * Tests: saving over a file of the user's on iOS (T7-IOS-01, RFC-0025 §7), and files that another program opens with this one (RFC-0032 §3), with
+ * real files in the folder for temporary ones. Runs in the simulator. Which step follows which is tested everywhere (mobile.save).
  * Manual reference counting (ADR-0012).
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
+#include "lunivect/platform.h"
 #include "ios_parts.h"
 
 #include <errno.h>
@@ -138,7 +139,70 @@ static void test_save_files(void)
     }
 }
 
+static bool next_opened(LnvPlatform *p, LnvEvent *ev)
+{
+    while (lnv_platform_poll_event(p, ev)) {
+        if (ev->type == LNV_EVENT_OPEN_FILES) return true;
+    }
+    return false;
+}
+
+/* KI-2289: what UIKit says before there is a platform, as it does when the file starts the program, is the platform's first event of this kind;
+ * afterwards it comes at once. The file can be read by the text of the event, and by no other. */
+static void test_opened_files(void)
+{
+    @autoreleasepool {
+        LnvPlatformDesc d = lnv_platform_desc_default();
+        NSString *folder = folder_new();
+        NSURL *url, *second, *web = [NSURL URLWithString:@"lunivect-test://open/7"];
+        LnvContext *ctx = NULL;
+        LnvPlatform *p = NULL;
+        LnvFilePart_ part;
+        LnvEvent ev;
+        char got[32] = {0}, uri[1200];
+        LNV_REQUIRE(folder != nil);
+        url = file_new(folder, "from outside");
+        second = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:@"caf\u00e9 2.txt"]];
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        d.backend = LNV_PLATFORM_BACKEND_HOST;
+
+        lnv_ios_files_opened_(NULL, @[], 1);
+        lnv_ios_files_opened_(NULL, @[url, web], 2);
+        LNV_REQUIRE(lnv_platform_create(ctx, &d, &p) == LNV_OK);
+        lnv_ios_files_begin_(p);
+        LNV_REQUIRE(next_opened(p, &ev));
+        LNV_CHECK_EQ_U64(ev.window_id, 0u);
+        LNV_CHECK_EQ_INT(ev.timestamp_ns, 2);
+        LNV_REQUIRE(ev.u.open_files.count == 2u);
+        LNV_CHECK(ev.u.open_files.working_dir == NULL && ev.u.open_files.activation_token == NULL);
+        LNV_CHECK(strcmp(ev.u.open_files.paths[0], url.absoluteString.UTF8String) == 0);
+        LNV_CHECK(strcmp(ev.u.open_files.paths[1], "lunivect-test://open/7") == 0);
+        (void)snprintf(uri, sizeof(uri), "%s", ev.u.open_files.paths[0]);
+        LNV_CHECK(!next_opened(p, &ev));
+
+        memset(&part, 0, sizeof(part));
+        LNV_REQUIRE(lnv_ios_file_open(p, uri, LNV_PLATFORM_FILE_READ, &part) == LNV_OK);
+        LNV_CHECK(read(part.fd, got, sizeof(got) - 1u) == 12 && strcmp(got, "from outside") == 0);
+        close(part.fd);
+        LNV_CHECK_EQ_INT(lnv_ios_file_open(p, second.absoluteString.UTF8String, LNV_PLATFORM_FILE_READ, &part), LNV_ERR_ACCESS_DENIED);
+        LNV_CHECK_EQ_INT(lnv_ios_file_open(p, "lunivect-test://open/7", LNV_PLATFORM_FILE_READ, &part), LNV_ERR_ACCESS_DENIED);
+
+        lnv_ios_files_opened_(p, @[second], 3);
+        LNV_REQUIRE(next_opened(p, &ev));
+        LNV_CHECK_EQ_INT(ev.timestamp_ns, 3);
+        LNV_CHECK(ev.u.open_files.count == 1u && strcmp(ev.u.open_files.paths[0], second.absoluteString.UTF8String) == 0);
+        lnv_ios_files_begin_(p);                   /* nothing is said twice */
+        LNV_CHECK(!next_opened(p, &ev));
+
+        lnv_ios_files_end_();
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        LNV_CHECK([[NSFileManager defaultManager] removeItemAtPath:folder error:NULL]);
+    }
+}
+
 LNV_TEST_SUITE(ios_files) = {
+    {"platform.file.ios_opened", test_opened_files},
     {"platform.file.ios_save", test_save_files},
 };
 LNV_TEST_SUITE_COUNT(ios_files);

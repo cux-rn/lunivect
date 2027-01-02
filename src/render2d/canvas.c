@@ -2342,24 +2342,30 @@ static void r2d_emit_here(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, float x, fl
                        c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
 }
 
+void lnv_r2d_emit_sprite_(LnvCanvas *c, const LnvR2dKeptShape_ *e, float x, float y, uint32_t from, uint32_t w, const LnvPaint *paint)
+{
+    const LnvR2dKept_ *k = c->r2d->kept;
+    const float inv = 1.0f / (float)c->r2d->atlas_page_size;
+    LnvR2dInstance_ inst;
+    r2d_a8_quad(&inst, x, y, (float)w, (float)e->h, (float)(e->x + from) * inv, (float)e->y * inv, (float)(e->x + from + w) * inv,
+                (float)(e->y + e->h) * inv, k->page_array, k->page_layer);
+    inst.meta[2] = (float)(k->page_array == 0u ? LNV_R2D_TEX_A8_0_NEAREST : LNV_R2D_TEX_A8_1_NEAREST);
+    lnv_r2d_paint_color_(c, paint, LNV_R2D_PAINT_ITSELF_, c->opacity, inst.paint0);
+    r2d_emit_item_tex(c, &inst, 0u);
+}
+
 /* Draw what kept.c has of a path. */
 static void r2d_emit_kept(LnvCanvas *c, const LnvR2dKeep_ *keep, const LnvPaint *paint)
 {
     const LnvR2dKeptShape_ *e = keep->shape;
-    const float x = (float)keep->at[0], y = (float)keep->at[1], inv = 1.0f / (float)c->r2d->atlas_page_size;
-    const LnvR2dKept_ *k = c->r2d->kept;
-    LnvR2dInstance_ inst;
+    const float x = (float)keep->at[0], y = (float)keep->at[1];
     if (e->state == LNV_R2D_SHAPE_MESH) {
         LnvR2dTessMesh_ mesh;
         lnv_r2d_kept_mesh_(keep, &mesh);
         r2d_emit_here(c, &mesh, x, y, paint);
         return;
     }
-    r2d_a8_quad(&inst, x + e->left, y + e->top, (float)e->w, (float)e->h, (float)e->x * inv, (float)e->y * inv, (float)(e->x + e->w) * inv,
-                (float)(e->y + e->h) * inv, k->page_array, k->page_layer);
-    inst.meta[2] = (float)(k->page_array == 0u ? LNV_R2D_TEX_A8_0_NEAREST : LNV_R2D_TEX_A8_1_NEAREST);
-    lnv_r2d_paint_color_(c, paint, LNV_R2D_PAINT_ITSELF_, c->opacity, inst.paint0);
-    r2d_emit_item_tex(c, &inst, 0u);
+    lnv_r2d_emit_sprite_(c, e, x + e->left, y + e->top, 0u, e->w, paint);
 }
 
 static void r2d_emit_new(LnvCanvas *c, LnvR2dKeep_ *keep, const LnvPathData *path, const LnvR2dTessMesh_ *mesh, const LnvPaint *paint)

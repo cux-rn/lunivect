@@ -95,11 +95,14 @@ typedef struct BaselineLeafSpec {
     float baseline;
 } BaselineLeafSpec;
 
+static uint32_t g_leaf_measures;       /* all there have been */
+
 static LnvMeasureResult baseline_leaf_measure(const LnvWidgetSelf *self, LnvConstraints c)
 {
     const BaselineLeafSpec *st = (const BaselineLeafSpec *)lnv_node_user(self->ui, self->node);
     LnvMeasureResult r;
     LNV_UNUSED(c);
+    g_leaf_measures++;
     r.size = st != NULL ? lnv_vec2(st->pref_w, st->pref_h) : lnv_vec2(0.0f, 0.0f);
     r.baseline = st != NULL ? st->baseline : NAN;
     return r;
@@ -3557,6 +3560,180 @@ static void test_layout_stack_and_fill_max_height_baseline(void)
     }
 }
 
+/* A collapsed child of a Row, a Column or a Stack is as good as none: no room, no gap, no margin, no part of what is left over, no line
+ * of its own, and the line of the next one is that of the container. */
+static void test_layout_collapsed_is_no_child(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_ROW, LNV_WIDGET_COLUMN, LNV_WIDGET_STACK};
+    uint32_t b, align, cross, where, wrap;
+    for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
+        for (align = 0u; align < 6u; ++align) {
+            for (cross = 0u; cross < (boxes[b] == LNV_WIDGET_ROW ? 5u : 4u); ++cross) {
+                for (where = 0u; where < 8u; ++where) {       /* 0 to 3: before which one it is; 4 to 7: the container is as large as they are */
+                    for (wrap = 0u; wrap < (b < 2u ? 2u : 1u); ++wrap) {
+                        LnvRect with[5], without[5];
+                        uint32_t k, i;
+                        for (k = 0u; k < 2u; ++k) {
+                            OneFix f;
+                            LnvNode row, beside, kids[3], gone;
+                            LnvValue v;
+                            one_open(&f, boxes[b], false);
+                            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+                            LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &beside) == LNV_OK);
+                            lnv_node_set_user(f.ui, beside, (void *)(uintptr_t)&g_one_leaf);
+                            LNV_CHECK_OK(lnv_node_set_enum(f.ui, row, LNV_PROP_CROSS_ALIGN, 4u)); /* baseline */
+                            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), row));
+                            LNV_CHECK_OK(lnv_node_append(f.ui, row, f.box));
+                            LNV_CHECK_OK(lnv_node_append(f.ui, row, beside));
+                            lnv_node_destroy(f.ui, f.child);
+                            if (boxes[b] != LNV_WIDGET_STACK) {
+                                LNV_CHECK_OK(lnv_node_set_float(f.ui, f.box, LNV_PROP_GAP, 7.0f));
+                                LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_MAIN_ALIGN, align));
+                                LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_CROSS_ALIGN, cross));
+                                LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.box, LNV_PROP_WRAP, wrap != 0u));
+                            }
+                            if (where < 4u) one_size(&f, false, wrap != 0u ? 50.0f : 120.0f, wrap != 0u ? 50.0f : 120.0f);
+                            for (i = 0u; i < 4u; ++i) {
+                                if (i == where % 4u && k == 0u) {
+                                    LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &gone) == LNV_OK);
+                                    lnv_node_set_user(f.ui, gone, (void *)(uintptr_t)&g_one_leaf);
+                                    v = v_thick(5.0f, 5.0f, 5.0f, 5.0f);
+                                    LNV_CHECK_OK(lnv_node_set(f.ui, gone, LNV_PROP_MARGIN, &v));
+                                    v = v_len(1.0f, LNV_UNIT_FILL);
+                                    LNV_CHECK_OK(lnv_node_set(f.ui, gone, b == 1u ? LNV_PROP_HEIGHT : LNV_PROP_WIDTH, &v));
+                                    LNV_CHECK_OK(lnv_node_set_enum(f.ui, gone, LNV_PROP_VISIBILITY, 2u));
+                                    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, gone));
+                                }
+                                if (i == 3u) break;
+                                LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &kids[i]) == LNV_OK);
+                                lnv_node_set_user(f.ui, kids[i], (void *)(uintptr_t)&g_one_leaf);
+                                LNV_CHECK_OK(lnv_node_append(f.ui, f.box, kids[i]));
+                            }
+                            v = v_thick(0.0f, 2.0f * (float)align, 0.0f, 0.0f);
+                            LNV_CHECK_OK(lnv_node_set(f.ui, kids[0], LNV_PROP_MARGIN, &v));
+                            step_frame(f.ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+                            for (i = 0u; i < 5u; ++i) {
+                                (k == 0u ? with : without)[i] = lnv_node_window_bounds(f.ui, i < 3u ? kids[i] : i == 3u ? f.box : beside);
+                            }
+                            one_close(&f);
+                        }
+                        for (i = 0u; i < 5u; ++i) {
+                            if (fabsf(with[i].x - without[i].x) + fabsf(with[i].y - without[i].y) + fabsf(with[i].w - without[i].w) +
+                                    fabsf(with[i].h - without[i].h) > 0.01f) {
+                                lnv_test_failf(__FILE__, __LINE__, "box %u, mainAlign %u, crossAlign %u, at %u, wrap %u: %u is at %g, %g and not at %g, %g",
+                                               (unsigned)b, (unsigned)align, (unsigned)cross, (unsigned)where, (unsigned)wrap, (unsigned)i,
+                                               (double)with[i].x, (double)with[i].y, (double)without[i].x, (double)without[i].y);
+                            }
+                        }
+                        if (b == 2u && align + cross > 0u) where = 8u;      /* a Stack has none of them */
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* A child of a Stack is as high as the Stack unless it says something else, and a Button has its text in the middle of that: what is
+ * beside it on the line stands where it does for a Button that is that high by itself. */
+static void test_layout_stack_baseline_of_a_stretched_child(void)
+{
+    /* 0: the Button itself; 1, 2: in a Panel, a Stack of that height; 3: in a Stack that is as high because of another child;
+     * 4: that in one more Stack; 5: in a Stack with a maxHeight of its own, which it is smaller than */
+    static const char *const how[] = {"alone", "Panel", "Stack", "Stack with a high child", "Stack in a Stack", "maxHeight"};
+    float y[LNV_ARRAY_COUNT(how)] = {0};
+    uint32_t k;
+    for (k = 0u; k < LNV_ARRAY_COUNT(how); ++k) {
+        const LnvValue none = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+        OneFix f;
+        LnvNode row, beside, tall, in;
+        one_open(&f, LNV_WIDGET_BUTTON, false);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &beside) == LNV_OK);
+        lnv_node_set_user(f.ui, beside, (void *)(uintptr_t)&g_one_leaf);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, row, LNV_PROP_CROSS_ALIGN, 4u)); /* baseline */
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), row));
+        in = f.box;
+        if (k != 0u) {
+            LNV_REQUIRE(lnv_node_create(f.ui, k == 1u ? LNV_WIDGET_PANEL : LNV_WIDGET_STACK, &in) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set(f.ui, in, LNV_PROP_PADDING, &none));
+            LNV_CHECK_OK(lnv_node_set(f.ui, in, LNV_PROP_BORDER_THICKNESS, &none));
+            LNV_CHECK_OK(lnv_node_append(f.ui, in, f.box));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_STRETCH));
+        }
+        if (k == 4u) {
+            LnvNode outer = {0u};
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_STACK, &outer) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, outer, in));
+            in = outer;
+        }
+        if (k == 3u) {
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &tall) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, tall, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+            LNV_CHECK_OK(lnv_node_append(f.ui, in, tall));
+        } else {
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, in, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+        }
+        if (k == 5u) LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_MAX_HEIGHT, lnv_length_dp(40.0f)));
+        LNV_CHECK_OK(lnv_node_append(f.ui, row, in));
+        LNV_CHECK_OK(lnv_node_append(f.ui, row, beside));
+        step_frame(f.ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        {
+            const LnvRect child = lnv_node_window_bounds(f.ui, f.child), at = lnv_node_window_bounds(f.ui, beside);
+            y[k] = at.y;
+            if (fabsf(child.y - at.y) > 0.01f) {
+                lnv_test_failf(__FILE__, __LINE__, "%s: the text in the button is at %g, that beside it at %g", how[k], (double)child.y, (double)at.y);
+            }
+        }
+        one_close(&f);
+    }
+    LNV_CHECK_NEAR(y[2], y[0], 0.01f);
+}
+
+/* To know where the line of a stretched child is, a Stack measures it twice. What is inside of it must not be measured again for that,
+ * neither at once nor in the next layouts: a page in a Stack of the size of the window is the usual thing. */
+static void test_layout_stack_measures_little(void)
+{
+    uint32_t boxed;
+    uint32_t first[2], later[2];
+    for (boxed = 0u; boxed < 2u; ++boxed) {       /* 0: the page in a Panel; 1: in two Stacks */
+        OneFix f;
+        LnvNode page, row, leaf = {0u}, second = {0u};
+        uint32_t i, k;
+        one_open(&f, boxed != 0u ? LNV_WIDGET_STACK : LNV_WIDGET_PANEL, false);
+        one_size(&f, false, 400.0f, 300.0f);
+        lnv_node_destroy(f.ui, f.child);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &page) == LNV_OK);
+        if (boxed != 0u) {
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_STACK, &second) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.box, second));
+        }
+        LNV_CHECK_OK(lnv_node_append(f.ui, boxed != 0u ? second : f.box, page));
+        for (i = 0u; i < 10u; ++i) {
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, page, row));
+            for (k = 0u; k < 10u; ++k) {
+                LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &leaf) == LNV_OK);
+                lnv_node_set_user(f.ui, leaf, (void *)(uintptr_t)&g_one_leaf);
+                LNV_CHECK_OK(lnv_node_append(f.ui, row, leaf));
+            }
+        }
+        g_leaf_measures = 0u;
+        step_frame(f.ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        first[boxed] = g_leaf_measures;
+        g_leaf_measures = 0u;
+        for (i = 0u; i < 10u; ++i) {
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, leaf, LNV_PROP_MIN_WIDTH, lnv_length_dp((float)(21u + i))));
+            step_frame(f.ui, (int64_t)(17u + i) * 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        }
+        later[boxed] = g_leaf_measures;
+        one_close(&f);
+    }
+    if (first[1] > first[0] || later[1] > later[0]) {
+        lnv_test_failf(__FILE__, __LINE__, "leaves measured: first %u in a Panel, %u in Stacks; then %u and %u for ten changes of one",
+                       (unsigned)first[0], (unsigned)first[1], (unsigned)later[0], (unsigned)later[1]);
+    }
+}
+
 /* KI-2102: Grid % tracks and Absolute % edges on an axis measured without an upper bound
  * must behave the same in arrange (track -> auto, edge -> 0) as in measure. */
 static void test_layout_unbounded_percent_grid_and_absolute(void)
@@ -4124,6 +4301,9 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.rtl_island", test_layout_rtl_island},
     {"ui.layout.rtl_column_cross_align", test_layout_rtl_column_cross_align},
     {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
+    {"ui.layout.stack_measures_little", test_layout_stack_measures_little},
+    {"ui.layout.collapsed_is_no_child", test_layout_collapsed_is_no_child},
+    {"ui.layout.stack_baseline_of_a_stretched_child", test_layout_stack_baseline_of_a_stretched_child},
     {"ui.layout.unbounded_percent_grid_and_absolute", test_layout_unbounded_percent_grid_and_absolute},
     {"ui.layout.definite_size_exceeds_parent", test_layout_definite_size_exceeds_parent},
     {"ui.layout.random_changes", test_layout_random_changes},

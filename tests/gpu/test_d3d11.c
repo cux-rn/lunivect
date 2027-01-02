@@ -29,11 +29,12 @@ static void test_d3d11_device(void)
     LnvGpuCaps caps;
     LnvGpuDevice *any = NULL;
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    const bool had_dcomp = GetModuleHandleW(L"dcomp.dll") != NULL; /* another test of this process has used it (KI-360) */
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
     caps = lnv_gpu_caps_init();
     LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     /* RFC-0030: querying caps must NOT load dcomp.dll when no transparent swapchain is created. */
-    LNV_CHECK(GetModuleHandleW(L"dcomp.dll") == NULL);
+    LNV_CHECK(had_dcomp || GetModuleHandleW(L"dcomp.dll") == NULL);
     printf("  test device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version, caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11 && caps.shader_format == LNV_GPU_SHADER_DXBC);
     LNV_CHECK((caps.features & (LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |

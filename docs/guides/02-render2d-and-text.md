@@ -205,6 +205,8 @@ if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
 
 ## 2.5 省略位置、两端对齐与装饰线
 
+**一段文字里换颜色**：`LnvTextLayoutDesc.runs` 给每一段指一个样式。只有颜色和装饰线不同的段不影响字形：连字、阿拉伯文的连写、字间距调整都和单色时一样，在词中间换颜色也不会断开。几个字符合成一个字形时（连字、带附加符号的字母），整个字形用第一个字符的颜色。
+
 除句末省略外，`LnvTextLayoutDesc` 还支持开头省略（`LNV_TEXT_OVERFLOW_ELLIPSIS_START`）、中间省略（`LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE`，适合保留长路径/文件名扩展名）以及段落两端对齐（`LNV_TEXT_ALIGN_JUSTIFY`，仅对自动换行的非末行拉开词间空格与汉字/假名/全角标点间距，不拉开拉丁字母或阿拉伯文连写）。
 
 装饰线支持下划线（`LNV_TEXT_UNDERLINE`）、删除线（`LNV_TEXT_STRIKETHROUGH`）和上划线（`LNV_TEXT_OVERLINE`），样式除实线、点线、粗线外还支持波浪线（`LNV_TEXT_DECORATION_WAVY`）、虚线（`LNV_TEXT_DECORATION_DASHED`）和双线（`LNV_TEXT_DECORATION_DOUBLE`），并可在 `LnvTextStyle` 上设置 `decoration_thickness` 与 `decoration_offset`（`0` 使用字体默认粗细；下划线向下偏移、上划线向上偏移，删除线不受偏移影响）。同一行跨段时波浪线和虚线的相位按行左对齐连续绘制；自定义控件若自己画字形，可调用 `lnv_canvas_draw_text_decorations` 复用同一套绘制实现：

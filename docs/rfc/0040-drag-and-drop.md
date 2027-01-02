@@ -284,6 +284,8 @@ typedef struct LnvDragFinishEventArgs {
 
 `remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上看内容里有没有文件（`file_paths`，或者有 `text/uri-list` 这个类型）：
 
+**有文件没收下时不算移动**（2027-01-02，`KI-2312`）：`LnvDropEventArgs.skipped` 不为 0、动作是 `MOVE`，而应用在 `onDrop` 里没有调用 `lnv_ui_drop_accept`，就回答 `COPY`（来源不给 `COPY` 时回答 `NONE`）。原来回答 `MOVE`，来源会把没送到的也删掉。应用确定那些不要紧，自己回答 `MOVE`。别的程序拖来的也一样。
+
 - **有文件**，按微软给外壳定的规定：`DoDragDrop` 返回的效果和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
 - **没有文件**（2026-12-26 审查时改）：目标写了 `Performed DropEffect`，仍然要两处都是“移动”；**根本没写**，就按 OLE 的老规矩，返回值是“移动”就由来源删除。写字板、Word 这类目标收下文字后只返回 `DROPEFFECT_MOVE`，不写第二处；照文件的规定判断，“移动”就变成了复制。“写了 0”和“没写”是两回事，写得读不懂也算写了。还有一道保险：**松手以后**目标一次内容都没有要过，就算它什么也没拿到，这时不删。松手以前读的不算：浏览器在拖动一进来就读全部内容，网页不要它也照样返回“移动”（Firefox 在允许 `COPY | MOVE` 时默认就是移动）。代价是浏览器的文本框收下时“移动”变成复制。
 

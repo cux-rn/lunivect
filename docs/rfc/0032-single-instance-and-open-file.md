@@ -141,7 +141,7 @@ LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwak
 | **macOS** | **受 `sockaddr_un.sun_path` 104 字节上限约束**：优先在短 `0700` 目录（如 `/tmp/lnv-<uid>/`）创建短哈希套接字名（`s-<16hex>.sock`，`0600`），避免超长 `$TMPDIR` 截断；拼接前严格检查 `< sizeof(sun_path)`，超长则回退更短目录或返回 `LNV_ERR_LIMIT_EXCEEDED`（绝不静默截断）。配 `flock` 防竞态 | `NSApp activateIgnoringOtherApps:` / `orderFrontRegardless` | **`application:openFile:`、`application:openFiles:`、`application:openURLs:`**（Launch Services 原生注入，Cocoa 层统一转为 `LNV_EVENT_OPEN_FILES` 并与 SDL3 `SDL_EVENT_DROP_FILE` 去重） |
 | **Linux** | `$XDG_RUNTIME_DIR/lunivect/`（校验长度与权限，缺失退回 `0700` `/tmp/lunivect-<uid>/`）下 `flock` + `0600` Unix 域套接字 | 读取并转发 `XDG_ACTIVATION_TOKEN`（Wayland `xdg_activation_v1`）或 `DESKTOP_STARTUP_ID`（X11 startup notification + `_NET_ACTIVE_WINDOW`） | 命令行 argv / `.desktop` `%U` `%F` 启动参数转发 |
 | **Android** | 系统 `launchMode="singleTask"` / `singleTop`（`acquire` 恒返 `is_primary = true`） | 系统 Intent 拉起 | `Activity.onCreate` / `onNewIntent` 的 `Intent.ACTION_VIEW` URI（统一转为 `LNV_EVENT_OPEN_FILES`；同一个 Intent 只说一次，从最近任务里再打开不重说） |
-| **iOS** | 系统原生单实例（`acquire` 恒返 `is_primary = true`） | 系统拉起 | `scene(_:openURLContexts:)` / `application(_:open:options:)`（转为 `LNV_EVENT_OPEN_FILES`） |
+| **iOS** | 系统原生单实例（`acquire` 恒返 `is_primary = true`） | 系统拉起 | `scene(_:openURLContexts:)`、启动时的 `connectionOptions.urlContexts`，没有场景的程序是 `application(_:open:options:)`（转为 `LNV_EVENT_OPEN_FILES`；文件的 `NSURL` 留着，读写照用户选过的文件）|
 
 ### 3.1 移动端 URI 只读打开（复用 `RFC-0025` §7，不重复造接口）
 

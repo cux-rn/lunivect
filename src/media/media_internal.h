@@ -619,6 +619,9 @@ void lnv_media_mf_video_tidy_(LnvMediaVideoDecoder *dec);
  * its allocator are gone, too. So they are on the heap of the process. All zero. */
 void    *lnv_media_mf_shared_alloc_(size_t size);
 void     lnv_media_mf_shared_free_(void *p);
+/* LoadLibrary for a module of Media Foundation, which then stays until the program ends: a thread of the system may be in it, or about to call
+ * it for a file that it still has, when the last decoder gives back its reference (KI-1256). An HMODULE; NULL: there is none. */
+void    *lnv_media_mf_module_(const wchar_t *name);
 /* How many of them there are, of all decoders, also of those that are gone. */
 uint32_t lnv_media_mf_shared_for_test_(void);
 /* `seen` is called with each file that a decoder for sound gives to the system from now on. NULL: with none. Not while a

@@ -1138,6 +1138,45 @@ bool lnv_r2d_check_text_layout_(LnvCanvas *canvas, const LnvTextLayout *layout, 
     return true;
 }
 
+/* A wave across the middle of `r` as strips of pixels from the atlas, each pixel column where it belongs in the whole line: so parts of one line
+ * in different colours fit together, and a line that scrolls is not worked out again. */
+bool lnv_r2d_wave_strips_(LnvCanvas *canvas, const LnvRect *r, double line_left, float width, const LnvPaint *paint)
+{
+    const LnvMat3 mp = lnv_r2d_canvas_phys_transform_(canvas);
+    const double s = (double)mp.m[0], n = (double)LNV_R2D_WAVE_FRACTIONS;
+    const float w = (float)((double)width * s);
+    LnvR2dKeptShape_ strips[16];          /* not where they are: the table may move when the next one comes in */
+    double left, y, x0, x1;
+    int32_t from, to, part, i;
+    uint32_t at, down;
+    if (!lnv_r2d_canvas_is_axis_aligned_positive_(&mp) || mp.m[0] != mp.m[4] || w < 0.999f ||
+        w > (float)LNV_R2D_WAVE_WIDTH_MOST || LNV_R2D_PAINT_KIND_(paint) != LNV_PAINT_SOLID) {
+        return false;
+    }
+    left = floor(((double)mp.m[6] + line_left * s) * n + 0.5);          /* in parts of a pixel */
+    y = floor(((double)mp.m[7] + ((double)r->y + 0.5 * (double)r->h) * s) * n + 0.5);
+    x0 = floor((double)mp.m[6] + (double)r->x * s + 0.5) - floor(left / n);       /* columns, from the one in which the line begins */
+    x1 = floor((double)mp.m[6] + ((double)r->x + (double)r->w) * s + 0.5) - floor(left / n);
+    if (!(fabs(left) < 1e8 && fabs(y) < 1e8 && fabs(x0) < 1e6 && x1 - x0 < 15.0 * LNV_R2D_WAVE_W)) return false;
+    from = (int32_t)x0;
+    to = x1 > x0 ? (int32_t)x1 : from + 1;
+    at = (uint32_t)(left - floor(left / n) * n);
+    down = (uint32_t)(y - floor(y / n) * n);
+    part = (int32_t)floor(x0 / (double)LNV_R2D_WAVE_W);
+    for (i = 0; (part + i) * LNV_R2D_WAVE_W < to; ++i) {                /* all of them first: half a wave is worse than none */
+        const LnvR2dKeptShape_ *e = lnv_r2d_kept_wave_(canvas->r2d, w, part + i, at, down);
+        if (e == NULL) return false;
+        strips[i] = *e;
+    }
+    for (i = 0; (part + i) * LNV_R2D_WAVE_W < to; ++i) {
+        const int32_t start = (part + i) * LNV_R2D_WAVE_W, a = from > start ? from : start;
+        const int32_t b = to < start + LNV_R2D_WAVE_W ? to : start + LNV_R2D_WAVE_W;
+        lnv_r2d_emit_sprite_(canvas, &strips[i], (float)(floor(left / n) + (double)a), (float)(floor(y / n) - (double)LNV_R2D_WAVE_TOP(w)),
+                             (uint32_t)(a - start), (uint32_t)(b - a), paint);
+    }
+    return true;
+}
+
 void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect *dec_in,
                                   LnvRect r, double line_left, LnvColor8 c8, float min_h)
 {
@@ -1185,6 +1224,7 @@ void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect
         on_len = is_wavy ? step : (step * (is_dashed ? 0.6 : 0.5));
         k = (int64_t)floor((rx0 - phase0) / step);
         if (phase0 + (double)k * step + on_len <= rx0 + 1e-9) k++;
+        if (is_wavy && canvas->waves != NULL && canvas->waves(canvas, &r, phase0, t_draw, &paint)) return;
         if (is_wavy) {
             /* One path for the whole line. lnv_canvas_stroke_curves could draw it as well, but it would bring its shaders into
              * every program that has text; stroking a path is there anyway, and goes into one batch with rectangles. */
@@ -1299,7 +1339,9 @@ void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layo
 void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
                                       LnvColor8 color)
 {
+    if (canvas != NULL) canvas->waves = lnv_r2d_wave_strips_;
     lnv_r2d_draw_text_decorations_(canvas, layout, origin, color, NULL, NULL);
+    if (canvas != NULL) canvas->waves = NULL;
 }
 
 void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin)
@@ -1318,5 +1360,7 @@ void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout,
         }
     }
 
+    canvas->waves = lnv_r2d_wave_strips_;
     r2d_draw_decorations_internal(canvas, layout, origin, lnv_color8(0u, 0u, 0u, 0u), NULL, NULL);
+    canvas->waves = NULL;
 }

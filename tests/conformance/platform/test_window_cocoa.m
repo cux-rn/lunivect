@@ -528,6 +528,288 @@ static void test_cocoa_click_through(void)
     fx_done(&f);
 }
 
+/* A program that is busy while somebody drags and lets go (KI-2315). */
+static void test_cocoa_release_behind(void)
+{
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w;
+    LnvVec2 pulled = {-1.0f, -1.0f}, up = {-1.0f, -1.0f};
+    uint32_t ups = 0u;
+    double x, y;
+    int64_t end;
+    int i;
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        return;
+    }
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_BORDERLESS, &ns);
+    LNV_REQUIRE(w != NULL);
+    (void)fx_front(&f, w, ns);
+    x = NSMinX(ns.frame) + 20.0;
+    y = NSMaxY(ns.frame) - 20.0;
+    mac_mouse(kCGEventMouseMoved, x, y);
+    fx_run(&f, 100);
+    mac_mouse(kCGEventLeftMouseDown, x, y);
+    fx_run(&f, 100);
+    for (i = 1; i <= 6; ++i) {
+        mac_mouse(kCGEventLeftMouseDragged, x + 10.0 * i, y - 15.0 * i);
+        lnv_sleep_ns(12 * LNV_NS_PER_MS);
+    }
+    mac_mouse(kCGEventLeftMouseUp, x + 60.0, y - 90.0);
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);
+    end = lnv_time_now_ns() + LNV_NS_PER_SEC;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent e;
+        if (!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_MS, &e)) continue;
+        if (e.type == LNV_EVENT_POINTER_MOVE && (e.u.pointer.buttons & LNV_BUTTON_MASK(LNV_BUTTON_LEFT)) != 0u) {
+            pulled.x = e.u.pointer.x;
+            pulled.y = e.u.pointer.y;
+        } else if (e.type == LNV_EVENT_POINTER_UP) {
+            up.x = e.u.pointer.x;
+            up.y = e.u.pointer.y;
+            ups += 1u;
+        }
+    }
+    printf("  pulled to %.1f %.1f, released at %.1f %.1f\n", (double)pulled.x, (double)pulled.y, (double)up.x, (double)up.y);
+    LNV_CHECK_EQ_U64(ups, 1u);
+    LNV_CHECK(fabs((double)up.x - 80.0) < 1.0 && fabs((double)up.y - 110.0) < 1.0);
+    LNV_CHECK(fabs((double)pulled.x - 80.0) < 1.0 && fabs((double)pulled.y - 110.0) < 1.0);       /* there with the button down, too */
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
+/* KI-2315: the left button and the right one are held together, and let go one after the other in different places. */
+static void test_cocoa_release_behind_two(void)
+{
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w;
+    LnvVec2 left = {-1.0f, -1.0f}, right = {-1.0f, -1.0f};
+    uint32_t ups = 0u;
+    double x, y;
+    int64_t end;
+    int i;
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        return;
+    }
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_BORDERLESS, &ns);
+    LNV_REQUIRE(w != NULL);
+    (void)fx_front(&f, w, ns);
+    x = NSMinX(ns.frame) + 20.0;
+    y = NSMaxY(ns.frame) - 20.0;
+    mac_mouse(kCGEventMouseMoved, x, y);
+    fx_run(&f, 100);
+    mac_mouse(kCGEventLeftMouseDown, x, y);
+    mac_mouse(kCGEventRightMouseDown, x, y);
+    fx_run(&f, 100);
+    for (i = 1; i <= 6; ++i) {
+        mac_mouse(i <= 3 ? kCGEventLeftMouseDragged : kCGEventRightMouseDragged, x + 10.0 * i, y - 15.0 * i);
+        lnv_sleep_ns(12 * LNV_NS_PER_MS);
+        if (i != 3) continue;
+        mac_mouse(kCGEventLeftMouseUp, x + 30.0, y - 45.0);
+        lnv_sleep_ns(12 * LNV_NS_PER_MS);       /* or the system may say that it was where the next movement goes */
+    }
+    mac_mouse(kCGEventRightMouseUp, x + 60.0, y - 90.0);
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);
+    end = lnv_time_now_ns() + LNV_NS_PER_SEC;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent e;
+        if (!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_MS, &e) || e.type != LNV_EVENT_POINTER_UP) continue;
+        ups += 1u;
+        if (e.u.pointer.button == LNV_BUTTON_LEFT) {
+            left.x = e.u.pointer.x;
+            left.y = e.u.pointer.y;
+        } else if (e.u.pointer.button == LNV_BUTTON_RIGHT) {
+            right.x = e.u.pointer.x;
+            right.y = e.u.pointer.y;
+        }
+    }
+    printf("  released: left at %.1f %.1f, right at %.1f %.1f\n", (double)left.x, (double)left.y, (double)right.x, (double)right.y);
+    LNV_CHECK_EQ_U64(ups, 2u);
+    LNV_CHECK(fabs((double)left.x - 50.0) < 1.0 && fabs((double)left.y - 65.0) < 1.0);
+    LNV_CHECK(fabs((double)right.x - 80.0) < 1.0 && fabs((double)right.y - 110.0) < 1.0);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
+static NSEvent *fx_event(NSWindow *ns, NSEventType type, double x, double y)
+{
+    return [NSEvent mouseEventWithType:type location:NSMakePoint(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:ns.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1.0f];
+}
+
+/* KI-2315: the system says that the button is up, but the event of it is still on its way. These events are only of this program, so no button is
+ * down for the system at any time. `entered`: what comes before it is not a movement but that the pointer gets into a window. */
+static void fx_release_late(bool entered)
+{
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w;
+    LnvVec2 up = {-1.0f, -1.0f};
+    uint32_t downs = 0u, ups = 0u;
+    int64_t end;
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_BORDERLESS, &ns);
+    LNV_REQUIRE(w != NULL);
+    (void)fx_front(&f, w, ns);
+    @autoreleasepool {
+        const double h = ns.contentView.frame.size.height;
+        NSEvent *const late = fx_event(ns, NSEventTypeLeftMouseUp, 80.0, h - 110.0);
+        [NSApp postEvent:fx_event(ns, NSEventTypeLeftMouseDown, 20.0, h - 20.0) atStart:NO];
+        [NSApp postEvent:!entered ? fx_event(ns, NSEventTypeLeftMouseDragged, 50.0, h - 65.0)
+                                  : [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSMakePoint(50.0, h - 65.0) modifierFlags:0
+                                                          timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:ns.windowNumber context:nil
+                                                        eventNumber:0 trackingNumber:0 userData:NULL]
+                 atStart:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * LNV_NS_PER_MS), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0u), ^{
+            [NSApp postEvent:late atStart:NO];
+        });
+        end = lnv_time_now_ns() + LNV_NS_PER_SEC / 2;
+        while (lnv_time_now_ns() < end) {
+            LnvEvent e;
+            if (!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_MS, &e)) continue;
+            downs += e.type == LNV_EVENT_POINTER_DOWN ? 1u : 0u;
+            if (e.type != LNV_EVENT_POINTER_UP) continue;
+            up.x = e.u.pointer.x;
+            up.y = e.u.pointer.y;
+            ups += 1u;
+        }
+    }
+    printf("  after %s: %u pressed, %u released, at %.1f %.1f\n", entered ? "entering" : "a movement", downs, ups, (double)up.x, (double)up.y);
+    LNV_CHECK(downs == 1u && ups == 1u);
+    LNV_CHECK(fabs((double)up.x - 80.0) < 1.0 && fabs((double)up.y - 110.0) < 1.0);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
+typedef struct Gone {
+    double x, y;                 /* where the button is pressed */
+    double to_x, to_y;           /* and let go */
+    double in_x, in_y;           /* in the window, where the mouse goes then */
+    _Atomic int64_t released;
+    atomic_bool done;
+} Gone;
+
+static void *gone_hand(void *user)
+{
+    Gone *g = (Gone *)user;
+    int i;
+    mac_mouse(kCGEventMouseMoved, g->x, g->y);
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);
+    mac_mouse(kCGEventLeftMouseDown, g->x, g->y);
+    lnv_sleep_ns(300 * LNV_NS_PER_MS);
+    for (i = 1; i <= 10; ++i) {
+        mac_mouse(kCGEventLeftMouseDragged, g->x + (g->to_x - g->x) * 0.1 * i, g->y + (g->to_y - g->y) * 0.1 * i);
+        lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    }
+    atomic_store(&g->released, lnv_time_now_ns());
+    mac_mouse(kCGEventLeftMouseUp, g->to_x, g->to_y);
+    for (i = 0; i < 40; ++i) {
+        mac_mouse(kCGEventMouseMoved, g->in_x + i, g->in_y);
+        lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    }
+    atomic_store(&g->done, true);
+    return NULL;
+}
+
+/* The longest that the program has stood still from the release to the first movement that it hears of. */
+static int64_t gone_once(CocoaFx *f, LnvPlatformWindow *w, int which)
+{
+    static const char *const names[3] = {"a menu", "the border", "the title"};
+    LnvNativeSurface s;
+    NSWindow *ns;
+    Gone g;
+    NSRect r;
+    pthread_t hand;
+    int64_t longest = 0;
+    uint32_t downs = 0u, ups = 0u, moves = 0u;
+    if (lnv_platform_window_native_surface(w, &s) != LNV_OK) return INT64_MAX;
+    ns = ((NSView *)s.window).window;
+    [ns setFrameOrigin:NSMakePoint(300, 300)];
+    (void)fx_front(f, w, ns);
+    r = ns.frame;
+    memset(&g, 0, sizeof(g));
+    g.x = which == 1 ? NSMaxX(r) - 2.0 : NSMidX(r);
+    g.y = which == 1 ? NSMinY(r) + 2.0 : which == 2 ? NSMaxY(r) - 10.0 : NSMidY(r);
+    g.to_x = which == 0 ? NSMinX(r) - 60.0 : g.x + 40.0;       /* not on an entry of the menu: it closes */
+    g.to_y = g.y - 40.0;
+    g.in_x = NSMinX(r) + 100.0;
+    g.in_y = NSMinY(r) + 60.0;
+    if (pthread_create(&hand, NULL, gone_hand, &g) != 0) return INT64_MAX;
+    while (!atomic_load(&g.done)) {
+        LnvEvent e;
+        const int64_t t0 = lnv_time_now_ns();
+        int64_t released, now;
+        bool got;
+        @autoreleasepool {
+            got = lnv_platform_wait_event(f->p, 5 * LNV_NS_PER_MS, &e);
+        }
+        now = lnv_time_now_ns();
+        released = atomic_load(&g.released);                    /* before that the system may keep us as long as the button is down */
+        if (released != 0 && moves == 0u && now - (released > t0 ? released : t0) > longest) longest = now - (released > t0 ? released : t0);
+        if (!got) continue;
+        moves += released != 0 && e.type == LNV_EVENT_POINTER_MOVE ? 1u : 0u;
+        ups += e.type == LNV_EVENT_POINTER_UP ? 1u : 0u;
+        if (e.type != LNV_EVENT_POINTER_DOWN) continue;
+        downs += 1u;
+        if (which == 0) {
+            @autoreleasepool {
+                NSMenu *const menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+                (void)[menu addItemWithTitle:@"One" action:NULL keyEquivalent:@""];
+                (void)[menu addItemWithTitle:@"Two" action:NULL keyEquivalent:@""];
+                (void)[menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(160, 90) inView:(NSView *)s.window];
+            }
+        }
+    }
+    (void)pthread_join(hand, NULL);
+    fx_run(f, 100);
+    printf("  %s: pressed %u, released %u, moved %u; stood still for %.1f ms at most\n", names[which], downs, ups, moves, (double)longest / 1e6);
+    if (which == 0) LNV_CHECK(downs == 1u && ups == 1u);
+    LNV_CHECK(moves > 0u);
+    return longest;
+}
+
+/* KI-2315: the system has the release to itself, and SDL says only with the next movement that the button is up. Nobody waits for the event then. */
+static void test_cocoa_release_gone(void)
+{
+    CocoaFx f;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    int i;
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        return;
+    }
+    LNV_REQUIRE(fx_init(&f));
+    d.title = "Gone";
+    d.width = 300;
+    d.height = 200;
+    d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &w) == LNV_OK);
+    for (i = 0; i < 3; ++i) {
+        int64_t best = INT64_MAX;
+        int tries;
+        /* The fastest of three: a busy Mac only makes it longer, and who always waits does so each time. */
+        for (tries = 0; tries < 3 && best >= 120 * LNV_NS_PER_MS; ++tries) {
+            const int64_t longest = gone_once(&f, w, i);
+            if (longest < best) best = longest;
+        }
+        LNV_CHECK(best < 120 * LNV_NS_PER_MS);
+    }
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
+static void test_cocoa_release_late(void)
+{
+    fx_release_late(false);
+    fx_release_late(true);
+}
+
 /* ==== A window that does not take the keyboard (RFC-0030 section 4.3) ============================================== */
 
 static bool fx_wait_other(CocoaFx *f, Other *o, const char *line)
@@ -1064,6 +1346,10 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.material", test_cocoa_material},
     {"conformance.platform.cocoa.fullscreen", test_cocoa_fullscreen},
     {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
+    {"conformance.platform.cocoa.release_behind", test_cocoa_release_behind},
+    {"conformance.platform.cocoa.release_behind_two", test_cocoa_release_behind_two},
+    {"conformance.platform.cocoa.release_late", test_cocoa_release_late},
+    {"conformance.platform.cocoa.release_gone", test_cocoa_release_gone},
     {"conformance.platform.cocoa.ground", test_cocoa_ground},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},

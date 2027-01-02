@@ -1725,11 +1725,6 @@ def main(argv=None):
         return 3
     if a.build_dir is None or a.out is None:
         ap.error("--build-dir and --out are required unless --sanitize-report is given")
-    try:
-        import psutil
-    except ImportError:
-        print("bench: psutil is required (python -m pip install psutil)", file=sys.stderr)
-        return 1
     build = a.build_dir.resolve()
     extra = ["--software"] if a.software else []
     VALID_SUITES = {
@@ -1746,6 +1741,14 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 2
+    # Only the memory of a running program is asked for through psutil; the other suites go without the list of what else was running.
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+    if psutil is None and "mem" in chosen:
+        print("bench: the suite mem needs psutil (python -m pip install psutil)", file=sys.stderr)
+        return 1
     need_hq = bool(chosen & {"size", "start", "mem", "frames"})
     programs = []
     hq = None

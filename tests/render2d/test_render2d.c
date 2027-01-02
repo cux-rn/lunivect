@@ -4213,18 +4213,11 @@ static void run_text_decorations(LnvGpuBackend backend)
                         if (d > most) most = d;
                     }
                 }
-                /* Split-run phase matches whole-run phase continuously: exact 0 for rect styles, only for WAVY the soft
-                 * ends of the two halves, where the colour changes anyway: at most two columns of pixels, and no gap. */
-                {
-                    uint32_t max_seam = (new_styles[st_i] == LNV_TEXT_DECORATION_WAVY)
-                                            ? (uint32_t)(12.5f * scales[si] + 0.5f)
-                                            : 0u;
-                    LNV_CHECK(most <= 90);
-                    if (diff_px > max_seam) {
-                        lnv_test_failf(__FILE__, __LINE__, "style=%u scale=%.2f diff_px=%u (max %u)",
-                                       (unsigned)new_styles[st_i], (double)scales[si], (unsigned)diff_px,
-                                       (unsigned)max_seam);
-                    }
+                /* Two halves of a line look like the whole line, whatever its style: no more than rounding. */
+                LNV_CHECK(most <= 1);
+                if (diff_px != 0u) {
+                    lnv_test_failf(__FILE__, __LINE__, "style=%u scale=%.2f diff_px=%u", (unsigned)new_styles[st_i],
+                                   (double)scales[si], (unsigned)diff_px);
                 }
             }
             lnv_text_layout_destroy(ly_split);
@@ -4289,6 +4282,112 @@ static void run_text_decorations(LnvGpuBackend backend)
     lnv_text_engine_destroy(eng1);
     r2d_fx_destroy(&f);
     free(ttf);
+}
+
+/* One wave from `x` to `x` + `w` of a line of text that begins at `line_left`; all in DIP. */
+static bool wave_picture(R2dFx *f, float scale, float x, float y, float w, float line_left, float thickness, float turn, bool path,
+                         unsigned char *px, uint64_t *out_upload)
+{
+    LnvRender2DStats stats = lnv_render2d_stats_init();
+    const LnvMat3 m = lnv_mat3_rotate(turn);
+    LnvTextDecorationRect dec;
+    const LnvRender2DTarget t = r2d_target(f, lnv_color8(255u, 255u, 255u, 255u), scale);
+    LnvCanvas *c = NULL;
+    memset(&dec, 0, sizeof(dec));
+    dec.rect = lnv_rect(x, y, w, 3.0f * thickness);
+    dec.style = LNV_TEXT_DECORATION_WAVY;
+    dec.color = lnv_color8(0u, 0u, 0u, 255u);
+    dec.thickness = thickness;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_CHECK_OK(lnv_render2d_begin(f->r2d, &t, &c));
+    if (turn != 0.0f) lnv_canvas_push_transform(c, &m);
+    c->waves = path ? NULL : lnv_r2d_wave_strips_;
+    lnv_r2d_draw_decoration_one_(c, &dec, dec.rect, (double)line_left, dec.color, 1.0f / scale);
+    if (turn != 0.0f) lnv_canvas_pop(c);
+    LNV_CHECK_OK(lnv_render2d_end(f->r2d, c, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    lnv_render2d_stats(f->r2d, &stats);
+    if (out_upload != NULL) *out_upload = stats.upload_bytes;
+    return r2d_readback(f, px);
+}
+
+/* KI-2241: a wave under text comes out of the atlas. It looks like the stroked path, parts of a line are parts of one wave, and what scrolls is
+ * not sent again. */
+static void run_waves(LnvGpuBackend backend)
+{
+    static const struct { float scale, x, y, w, before, thickness; } cases[] = {
+        {1.0f, 4.0f, 20.0f, 50.0f, 0.0f, 1.0f},   {1.25f, 3.3f, 14.2f, 40.0f, 1.7f, 1.0f}, {1.5f, 2.0f, 9.0f, 36.5f, 3.0f, 1.4f},
+        {2.0f, 1.25f, 8.1f, 28.0f, 0.5f, 2.0f},   {1.0f, 5.5f, 20.5f, 48.0f, 400.0f, 1.0f}, {1.0f, 3.0f, 9.0f, 58.0f, 2.0f, 8.0f},
+        {1.0f, 4.0f, 20.5f, 50.0f, 0.0f, 2.0f},   /* as the first, and only thicker */
+    };
+    static const struct { float w, thickness, turn; } paths[] = {{40.0f, 2.0f, 0.4f}, {60.0f, 18.0f, 0.0f}};
+    static unsigned char a[R2D_SZ * R2D_SZ * 4u], b[R2D_SZ * R2D_SZ * 4u];
+    uint64_t first, later = 0u;
+    uint32_t i, x, y;
+    R2dFx f;
+    if (!r2d_fx_init(&f, backend)) return;
+    for (i = 0u; i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); ++i) {
+        double ink[2] = {0.0, 0.0};
+        int most = 0;
+        /* The path is cut off at right angles to itself, a strip between two columns. */
+        const uint32_t cut = (uint32_t)(cases[i].thickness * cases[i].scale);
+        const uint32_t ends[2] = {(uint32_t)(cases[i].x * cases[i].scale) + cut, (uint32_t)((cases[i].x + cases[i].w) * cases[i].scale) - cut};
+        LNV_REQUIRE(wave_picture(&f, cases[i].scale, cases[i].x, cases[i].y, cases[i].w, cases[i].x - cases[i].before, cases[i].thickness, 0.0f, false, a, NULL));
+        LNV_REQUIRE(wave_picture(&f, cases[i].scale, cases[i].x, cases[i].y, cases[i].w, cases[i].x - cases[i].before, cases[i].thickness, 0.0f, true, b, NULL));
+        for (y = 0u; y < R2D_SZ; ++y) {
+            for (x = 0u; x < R2D_SZ; ++x) {
+                const int p = (int)a[(y * R2D_SZ + x) * 4u], q = (int)b[(y * R2D_SZ + x) * 4u];
+                if (x + cut + 1u < ends[0] || x > ends[1] + cut + 1u) LNV_CHECK_EQ_INT(p, 255);
+                if (x <= ends[0] || x + 1u >= ends[1]) continue;
+                ink[0] += (double)(255 - p);
+                ink[1] += (double)(255 - q);
+                if (abs(p - q) > most) most = abs(p - q);
+            }
+        }
+        LNV_CHECK(ink[1] > 10000.0 && fabs(ink[0] - ink[1]) < 0.04 * ink[1]);
+        /* The path is made of straight lines that are up to a quarter of a pixel inside the curve (path.c). */
+        if (most > 64) lnv_test_failf(__FILE__, __LINE__, "case %u: %d from the path, ink %.0f and %.0f", (unsigned)i, most, ink[0], ink[1]);
+    }
+
+    /* Two parts beside each other are the whole. */
+    LNV_REQUIRE(wave_picture(&f, 1.0f, 3.0f, 20.0f, 56.0f, 1.5f, 1.3f, 0.0f, false, a, NULL));
+    LNV_REQUIRE(wave_picture(&f, 1.0f, 3.0f, 20.0f, 21.4f, 1.5f, 1.3f, 0.0f, false, b, NULL));
+    for (y = 0u; y < R2D_SZ; ++y) {
+        for (x = 0u; x < R2D_SZ; ++x) LNV_CHECK_EQ_INT(b[(y * R2D_SZ + x) * 4u], x < 24u ? a[(y * R2D_SZ + x) * 4u] : 255u);
+    }
+    LNV_REQUIRE(wave_picture(&f, 1.0f, 24.4f, 20.0f, 34.6f, 1.5f, 1.3f, 0.0f, false, b, NULL));
+    for (y = 0u; y < R2D_SZ; ++y) {
+        for (x = 0u; x < R2D_SZ; ++x) LNV_CHECK_EQ_INT(b[(y * R2D_SZ + x) * 4u], x >= 24u ? a[(y * R2D_SZ + x) * 4u] : 255u);
+    }
+
+    /* Scrolled by whole pixels: the same pixels elsewhere, and only the quad is sent. */
+    LNV_REQUIRE(wave_picture(&f, 1.25f, 3.0f, 10.3f, 40.0f, 1.0f, 1.0f, 0.0f, false, a, &first));
+    LNV_REQUIRE(wave_picture(&f, 1.25f, 3.0f, 26.3f, 40.0f, 1.0f, 1.0f, 0.0f, false, b, &later));
+    LNV_CHECK(later < 512u && first > later + 1000u);
+    for (y = 0u; y + 20u < R2D_SZ; ++y) {
+        for (x = 0u; x < R2D_SZ; ++x) LNV_CHECK_EQ_INT(b[((y + 20u) * R2D_SZ + x) * 4u], a[(y * R2D_SZ + x) * 4u]);
+    }
+
+    /* What is drawn again is still in use: its sheet is not filled anew. The reading of the picture was a frame as well. */
+    LNV_CHECK_EQ_U64(f.r2d->kept->sheets[f.r2d->kept->sheet].frame + 1u, lnv_gpu_completed_frame(f.dev));
+
+    /* Turned, or very thick: as a path. */
+    for (i = 0u; i < (uint32_t)(sizeof(paths) / sizeof(paths[0])); ++i) {
+        LNV_REQUIRE(wave_picture(&f, 1.0f, 10.0f, 6.0f, paths[i].w, 10.0f, paths[i].thickness, paths[i].turn, false, a, NULL));
+        LNV_REQUIRE(wave_picture(&f, 1.0f, 10.0f, 6.0f, paths[i].w, 10.0f, paths[i].thickness, paths[i].turn, true, b, NULL));
+        LNV_CHECK(r2d_count_nonbg_px(a, lnv_color8(255, 255, 255, 255)) > 60u);
+        for (y = 0u; y < R2D_SZ * R2D_SZ; ++y) LNV_REQUIRE(abs((int)a[y * 4u] - (int)b[y * 4u]) <= 2);   /* the second time it is a path that is kept */
+    }
+
+    /* The table of what is kept grows between the two strips of a line: both are still right. */
+    for (i = 0u; i < 150u; ++i) {
+        const float thickness = 1.0f + 0.01f * (float)i;
+        if (i == 75u) LNV_REQUIRE(wave_picture(&f, 1.0f, 2.0f, 9.0f, 20.0f, 2.0f, 3.3f, 0.0f, false, a, NULL));   /* one strip: now it grows at the other */
+        LNV_REQUIRE(wave_picture(&f, 1.0f, 2.0f, 9.0f, 60.0f, -228.0f, thickness, 0.0f, false, a, NULL));
+        LNV_REQUIRE(wave_picture(&f, 1.0f, 2.0f, 9.0f, 60.0f, -228.0f, thickness, 0.0f, false, b, NULL));
+        LNV_REQUIRE(memcmp(a, b, sizeof(a)) == 0);
+    }
+    r2d_fx_destroy(&f);
 }
 
 static void run_color_glyphs(LnvGpuBackend backend)
@@ -5669,10 +5768,12 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
 #  define R2D_DEFINE_GLYPHS_FN(name, backend_enum)                                  \
      static void r2d_##name##_glyphs(void) { run_glyphs(backend_enum); }            \
      static void r2d_##name##_text_decorations(void) { run_text_decorations(backend_enum); } \
+     static void r2d_##name##_waves(void) { run_waves(backend_enum); }              \
      static void r2d_##name##_color_glyphs(void) { run_color_glyphs(backend_enum); }
 #  define R2D_REGISTER_GLYPHS_ENTRY(name)                                           \
      {"render2d." #name ".glyphs", r2d_##name##_glyphs},                            \
      {"render2d." #name ".text_decorations", r2d_##name##_text_decorations},        \
+     {"render2d." #name ".waves", r2d_##name##_waves},                              \
      {"render2d." #name ".color_glyphs", r2d_##name##_color_glyphs},
 #else
 #  define R2D_DEFINE_GLYPHS_FN(name, backend_enum)
