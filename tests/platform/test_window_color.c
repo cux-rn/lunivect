@@ -552,6 +552,22 @@ static void test_color_windows(void)
     ws_.count = 0u;                          /* QueryDisplayConfig has failed, for instance in a remote session */
     WC_EXPECT_(UNKNOWN, 1.0f, 0.0f, 1.0f);
     lnv_win32_color_use_for_test_(NULL);
+
+    /* Audit P6: real max_luminance must compare DeviceName up to NUL (not 64-byte memcmp past NUL). */
+    {
+        const LnvWin32ColorSystem_ *real = lnv_win32_color_real_for_test_();
+        uint16_t name[32];
+        memset(name, 0, sizeof(name));
+        if (real->monitor(NULL, name) && name[0] != 0u) {
+            float nits_clean = real->max_luminance(name);
+            if (nits_clean > 0.0f) {
+                uint32_t i = 0u;
+                while (i < 32u && name[i] != 0u) ++i;
+                for (i = i + 1u; i < 32u; ++i) name[i] = 0x5A5Au;
+                LNV_CHECK(fabsf(real->max_luminance(name) - nits_clean) < 1e-3f);
+            }
+        }
+    }
 }
 
 #endif

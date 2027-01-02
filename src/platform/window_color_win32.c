@@ -129,6 +129,16 @@ static bool lnv_wcol_sdr_white_(const LnvWin32ColorPath_ *path, uint32_t *out_le
 #  define LNV_WCOL_IID_(id) (&(id))
 #endif
 
+static bool lnv_wcol_same_name_(const uint16_t *a, const uint16_t *b)
+{
+    uint32_t i;
+    for (i = 0; i < 32u; ++i) {
+        if (a[i] != b[i]) return false;
+        if (a[i] == 0u) return true;   /* what is behind the end does not count */
+    }
+    return true;
+}
+
 static float lnv_wcol_max_luminance_(const uint16_t name[32])
 {
     IDXGIFactory1 *factory = NULL;
@@ -142,8 +152,9 @@ static float lnv_wcol_max_luminance_(const uint16_t name[32])
         for (o = 0u; !found && SUCCEEDED(LNV_WCOL_CALL_(adapter, EnumOutputs, o, &output)); ++o) {
             IDXGIOutput6 *o6 = NULL;
             DXGI_OUTPUT_DESC1 d;
+            memset(&d, 0, sizeof(d));
             if (SUCCEEDED(LNV_WCOL_CALL_(output, QueryInterface, LNV_WCOL_IID_(IID_IDXGIOutput6), (void **)&o6)) && o6 != NULL) {
-                if (SUCCEEDED(LNV_WCOL_CALL_(o6, GetDesc1, &d)) && memcmp(d.DeviceName, name, 32u * sizeof(uint16_t)) == 0) {
+                if (SUCCEEDED(LNV_WCOL_CALL_(o6, GetDesc1, &d)) && lnv_wcol_same_name_(d.DeviceName, name)) {
                     nits = d.MaxLuminance;
                     found = true;
                 }
@@ -168,17 +179,12 @@ void lnv_win32_color_use_for_test_(const LnvWin32ColorSystem_ *system)
     lnv_wcol_system_ = system != NULL ? system : &lnv_wcol_real_;
 }
 
-/* ==== What it means =========================================================================== */
-
-static bool lnv_wcol_same_name_(const uint16_t *a, const uint16_t *b)
+const LnvWin32ColorSystem_ *lnv_win32_color_real_for_test_(void)
 {
-    uint32_t i;
-    for (i = 0; i < 32u; ++i) {
-        if (a[i] != b[i]) return false;
-        if (a[i] == 0u) return true;   /* what is behind the end does not count */
-    }
-    return true;
+    return &lnv_wcol_real_;
 }
+
+/* ==== What it means =========================================================================== */
 
 static LnvDisplayColor lnv_wcol_kind_(const LnvWin32ColorPath_ *path)
 {

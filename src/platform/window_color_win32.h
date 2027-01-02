@@ -41,6 +41,7 @@ void lnv_win32_display_color_(void *hwnd, float *io_max_nits, LnvWindowDisplayCo
 
 /* From now on these calls instead of the system's; NULL: the system's again. */
 void lnv_win32_color_use_for_test_(const LnvWin32ColorSystem_ *system);
+const LnvWin32ColorSystem_ *lnv_win32_color_real_for_test_(void);
 
 LNV_EXTERN_C_END
 
