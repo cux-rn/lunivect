@@ -991,10 +991,25 @@ LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host)
 
 /* ==== Registration =========================================================================== */
 
+/* The host covers the window, and only where a toast is there is something of it (KI-2317). */
+static bool lnv_wto_hit_test_(const LnvWidgetSelf *self, LnvVec2 at)
+{
+    const LnvUiToastState_ *st = (const LnvUiToastState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t i;
+    if (st == NULL || n == NULL) return false;
+    for (i = 0u; i < st->count; ++i) {
+        const LnvRect r = lnv_wto_card_rect_(st, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h), i,
+                                             lnv_wto_placement_(self->ui, n), n->layout_cache.direction == 2u);
+        if (at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h) return true;
+    }
+    return false;
+}
+
 static const LnvUiCallbacksShort_ lnv_cb_toast_ = {
     (uint32_t)sizeof(LnvUiCallbacksShort_),
     lnv_wto_init_, lnv_wto_fini_, lnv_wto_measure_, lnv_wto_arrange_, lnv_wto_draw_,
-    lnv_wto_event_, lnv_wto_semantics_, NULL, NULL
+    lnv_wto_event_, lnv_wto_semantics_, NULL, lnv_wto_hit_test_
 };
 
 LnvResult lnv_ui_register_widget_toast(LnvUi *ui)
