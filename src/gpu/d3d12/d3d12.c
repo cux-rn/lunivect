@@ -3989,32 +3989,127 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             const LnvGpuCopyTexture *ct = c->u.copy_tex_to_tex;
             LnvD12Texture_ *src = LNV_D12_PTR(LnvD12Texture_, ct->src);
             LnvD12Texture_ *dst = LNV_D12_PTR(LnvD12Texture_, ct->dst);
+            uint32_t planes = src->plane_count < dst->plane_count ? src->plane_count : dst->plane_count;
+            uint32_t plane;
             D3D12_TEXTURE_COPY_LOCATION dst_loc, src_loc;
             D3D12_BOX box;
-            r = lnv_d12_transition_tex_all_planes_(d, src, ct->src_region.mip, ct->src_region.layer,
-                                                   D3D12_RESOURCE_STATE_COPY_SOURCE);
-            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
-            r = lnv_d12_transition_tex_all_planes_(d, dst, ct->dst_region.mip, ct->dst_region.layer,
-                                                   D3D12_RESOURCE_STATE_COPY_DEST);
-            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
-            lnv_d12_flush_barriers_(d);
-            memset(&dst_loc, 0, sizeof(dst_loc));
-            dst_loc.pResource = dst->resource;
-            dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            dst_loc.SubresourceIndex = lnv_d12_subresource_(dst, ct->dst_region.mip, ct->dst_region.layer, 0u);
-            memset(&src_loc, 0, sizeof(src_loc));
-            src_loc.pResource = src->resource;
-            src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            src_loc.SubresourceIndex = lnv_d12_subresource_(src, ct->src_region.mip, ct->src_region.layer, 0u);
+            bool self_sub = (src == dst && ct->src_region.mip == ct->dst_region.mip &&
+                             ct->src_region.layer == ct->dst_region.layer);
             box.left = ct->src_region.x;
             box.top = ct->src_region.y;
             box.front = 0u;
             box.right = ct->src_region.x + ct->src_region.width;
             box.bottom = ct->src_region.y + ct->src_region.height;
             box.back = 1u;
-            LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, ct->dst_region.x, ct->dst_region.y, 0u, &src_loc, &box);
-            r = lnv_d12_tex_clear_init_(d, dst, lnv_d12_state_index_(dst, ct->dst_region.mip, ct->dst_region.layer, 0u));
-            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+            if (self_sub) {
+                /* D3D12 forbids one subresource being COPY_SOURCE and COPY_DEST simultaneously; stage via a temp texture (H3). */
+                D3D12_RESOURCE_DESC trd;
+                D3D12_BOX tmp_box;
+                LnvD12Allocation_ *tmp_alloc = NULL;
+                ID3D12Resource *tmp_res = NULL;
+                bool is_depth = lnv_gpu_format_is_depth_(src->format);
+                HRESULT hr;
+                if (lnv_d12_reserve_staging_(d, 1u) != LNV_OK) {
+                    lnv_d12_abort_list_(d);
+                    return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+                }
+                memset(&trd, 0, sizeof(trd));
+                trd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                trd.Width = ct->src_region.width;
+                trd.Height = ct->src_region.height;
+                trd.DepthOrArraySize = 1u;
+                trd.MipLevels = 1u;
+                trd.Format = (is_depth && (src->usage & LNV_GPU_TEXTURE_SAMPLED) != 0u)
+                                 ? lnv_d12_depth_typeless_(src->format)
+                                 : src->view_format;
+                trd.SampleDesc.Count = src->sample_count != 0u ? src->sample_count : 1u;
+                trd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                trd.Flags = is_depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_NONE;
+                hr = lnv_d12_ma_create_resource_(d->ma, D3D12_HEAP_TYPE_DEFAULT, &trd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 NULL, false, &tmp_alloc, &tmp_res);
+                if (FAILED(hr) || tmp_res == NULL) {
+                    lnv_d12_abort_list_(d);
+                    return lnv_d12_result_(d, FAILED(hr) ? hr : E_FAIL, "D3D12MA::CreateResource (tex self-copy tmp)");
+                }
+                r = lnv_d12_transition_tex_all_planes_(d, src, ct->src_region.mip, ct->src_region.layer,
+                                                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+                if (r != LNV_OK) {
+                    lnv_d12_ma_free_resource_(tmp_alloc, tmp_res);
+                    lnv_d12_abort_list_(d);
+                    return r;
+                }
+                lnv_d12_flush_barriers_(d);
+                for (plane = 0u; plane < planes; ++plane) {
+                    memset(&dst_loc, 0, sizeof(dst_loc));
+                    dst_loc.pResource = tmp_res;
+                    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst_loc.SubresourceIndex = plane;
+                    memset(&src_loc, 0, sizeof(src_loc));
+                    src_loc.pResource = src->resource;
+                    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    src_loc.SubresourceIndex = lnv_d12_subresource_(src, ct->src_region.mip, ct->src_region.layer, plane);
+                    LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, 0u, 0u, 0u, &src_loc, &box);
+                }
+                lnv_d12_push_transition_(d, tmp_res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                r = lnv_d12_transition_tex_all_planes_(d, dst, ct->dst_region.mip, ct->dst_region.layer,
+                                                       D3D12_RESOURCE_STATE_COPY_DEST);
+                if (r != LNV_OK) {
+                    lnv_d12_ma_free_resource_(tmp_alloc, tmp_res);
+                    lnv_d12_abort_list_(d);
+                    return r;
+                }
+                lnv_d12_flush_barriers_(d);
+                tmp_box.left = 0u;
+                tmp_box.top = 0u;
+                tmp_box.front = 0u;
+                tmp_box.right = ct->src_region.width;
+                tmp_box.bottom = ct->src_region.height;
+                tmp_box.back = 1u;
+                for (plane = 0u; plane < planes; ++plane) {
+                    memset(&dst_loc, 0, sizeof(dst_loc));
+                    dst_loc.pResource = dst->resource;
+                    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst_loc.SubresourceIndex = lnv_d12_subresource_(dst, ct->dst_region.mip, ct->dst_region.layer, plane);
+                    memset(&src_loc, 0, sizeof(src_loc));
+                    src_loc.pResource = tmp_res;
+                    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    src_loc.SubresourceIndex = plane;
+                    LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, ct->dst_region.x, ct->dst_region.y, 0u,
+                                &src_loc, &tmp_box);
+                    r = lnv_d12_tex_clear_init_(d, dst,
+                                                lnv_d12_state_index_(dst, ct->dst_region.mip, ct->dst_region.layer, plane));
+                    if (r != LNV_OK) {
+                        lnv_d12_ma_free_resource_(tmp_alloc, tmp_res);
+                        lnv_d12_abort_list_(d);
+                        return r;
+                    }
+                }
+                (void)lnv_d12_defer_staging_(d, frame, tmp_res, tmp_alloc);
+            } else {
+                r = lnv_d12_transition_tex_all_planes_(d, src, ct->src_region.mip, ct->src_region.layer,
+                                                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+                if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+                r = lnv_d12_transition_tex_all_planes_(d, dst, ct->dst_region.mip, ct->dst_region.layer,
+                                                       D3D12_RESOURCE_STATE_COPY_DEST);
+                if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+                lnv_d12_flush_barriers_(d);
+                for (plane = 0u; plane < planes; ++plane) {
+                    memset(&dst_loc, 0, sizeof(dst_loc));
+                    dst_loc.pResource = dst->resource;
+                    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst_loc.SubresourceIndex = lnv_d12_subresource_(dst, ct->dst_region.mip, ct->dst_region.layer, plane);
+                    memset(&src_loc, 0, sizeof(src_loc));
+                    src_loc.pResource = src->resource;
+                    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    src_loc.SubresourceIndex = lnv_d12_subresource_(src, ct->src_region.mip, ct->src_region.layer, plane);
+                    LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, ct->dst_region.x, ct->dst_region.y, 0u,
+                                &src_loc, &box);
+                    r = lnv_d12_tex_clear_init_(d, dst,
+                                                lnv_d12_state_index_(dst, ct->dst_region.mip, ct->dst_region.layer, plane));
+                    if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+                }
+            }
             break;
         }
         case LNV_GPU_CMD_TIMESTAMP:

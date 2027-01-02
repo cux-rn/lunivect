@@ -2342,6 +2342,222 @@ static void test_d3d12_out_of_memory(void)
     LNV_CHECK(refused > 3 && i < 60);
 }
 
+/* Audit H3: (1) non-overlapping same-subresource LNV_GPU_CMD_COPY_TEXTURE must preserve pixels
+ * without invalid D3D12 resource state transitions; (2) copying a 2-plane D24_UNORM_S8_UINT texture
+ * must copy the stencil plane (plane 1) as well as depth (plane 0). */
+static void test_d3d12_copy_texture_self_and_stencil(void)
+{
+    D12Fx_ f;
+    if (!d12_fx_init_(&f)) return;
+
+    /* Part 1: non-overlapping same-subresource copy (left 2x2 -> right 2x2 of a 4x2 RGBA8 texture). */
+    {
+        uint8_t init_px[4 * 2 * 4];
+        uint8_t got[512];
+        LnvGpuTextureDesc td;
+        LnvGpuTextureData init_data;
+        LnvGpuTexture tex = {0};
+        LnvGpuBufferDesc bd;
+        LnvGpuBuffer rb = {0};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion sr, dr, rr;
+        uint32_t x, y;
+
+        for (y = 0u; y < 2u; ++y) {
+            for (x = 0u; x < 4u; ++x) {
+                uint8_t *p = &init_px[(y * 4u + x) * 4u];
+                if (x < 2u) {
+                    p[0] = (uint8_t)(40u + x * 50u);
+                    p[1] = (uint8_t)(80u + y * 60u);
+                    p[2] = 200u;
+                    p[3] = 255u;
+                } else {
+                    p[0] = 0u; p[1] = 0u; p[2] = 0u; p[3] = 255u;
+                }
+            }
+        }
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.width = 4u; td.height = 2u; td.mip_levels = 1u; td.array_layers = 1u; td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+        memset(&init_data, 0, sizeof(init_data));
+        init_data.data = init_px;
+        init_data.row_pitch = 4u * 4u;
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init_data, &tex) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 512u;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&sr, 0, sizeof(sr)); sr.x = 0u; sr.y = 0u; sr.width = 2u; sr.height = 2u;
+        memset(&dr, 0, sizeof(dr)); dr.x = 2u; dr.y = 0u; dr.width = 2u; dr.height = 2u;
+        lnv_gpu_cmd_copy_texture(cmd, tex, &sr, tex, &dr);
+        memset(&rr, 0, sizeof(rr)); rr.width = 4u; rr.height = 2u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &rr, rb, 0u, 256u);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(got, 0, sizeof(got));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0u, got, 512u));
+        /* Right half (x=2,3) must match left half (x=0,1). */
+        LNV_CHECK(got[8] == 40u && got[9] == 80u && got[10] == 200u && got[11] == 255u);
+        LNV_CHECK(got[12] == 90u && got[13] == 80u && got[14] == 200u && got[15] == 255u);
+        LNV_CHECK(got[256 + 8] == 40u && got[256 + 9] == 140u && got[256 + 10] == 200u && got[256 + 11] == 255u);
+        LNV_CHECK(got[256 + 12] == 90u && got[256 + 13] == 140u && got[256 + 14] == 200u && got[256 + 15] == 255u);
+
+        lnv_gpu_buffer_destroy(f.dev, rb);
+        lnv_gpu_texture_destroy(f.dev, tex);
+        d12_flush_deferred_(f.dev);
+    }
+
+    /* Part 2: 2-plane D24_UNORM_S8_UINT copy must copy stencil (plane 1) in addition to depth (plane 0). */
+    {
+        static const D12Vtx_ k_quad[6] = {
+            {-1.0f, -1.0f, 0.0f, 1.0f}, { 1.0f, -1.0f, 1.0f, 1.0f}, { 1.0f,  1.0f, 1.0f, 0.0f},
+            {-1.0f, -1.0f, 0.0f, 1.0f}, { 1.0f,  1.0f, 1.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 0.0f},
+        };
+        LnvGpuShaderDesc vsd, psd;
+        LnvGpuShader vs = {0}, ps = {0};
+        LnvGpuVertexBufferLayout vbl = {sizeof(D12Vtx_), LNV_GPU_STEP_VERTEX};
+        LnvGpuVertexAttribute attrs[2] = {
+            {0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u},
+            {1u, LNV_GPU_VERTEX_FLOAT2, 8u, 0u},
+        };
+        LnvGpuColorTarget ct;
+        LnvGpuDepthStencilState dss;
+        LnvGpuPipelineDesc pd;
+        LnvGpuPipeline pipe = {0};
+        LnvGpuBufferDesc bd;
+        LnvGpuBuffer vb = {0}, ub_grn = {0}, rb = {0};
+        LnvGpuTextureDesc td;
+        LnvGpuTexture rt = {0}, ds_src = {0}, ds_dst = {0};
+        LnvGpuBindGroupEntry e0;
+        LnvGpuBindGroupDesc bgd;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuDepthStencilAttachment da;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuTextureRegion reg;
+        D12Params_ grn;
+        uint8_t px[4];
+
+        memset(&grn, 0, sizeof(grn));
+        grn.color[1] = 1.0f; grn.color[3] = 1.0f;
+        LNV_REQUIRE(lnv_shader_basic_vs_main(LNV_GPU_SHADER_DXIL, &vsd));
+        LNV_REQUIRE(lnv_shader_basic_ps_color(LNV_GPU_SHADER_DXIL, &psd));
+        LNV_REQUIRE(lnv_gpu_shader_create(f.dev, &vsd, &vs) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_shader_create(f.dev, &psd, &ps) == LNV_OK);
+
+        memset(&ct, 0, sizeof(ct));
+        ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        memset(&dss, 0, sizeof(dss));
+        dss.format = LNV_GPU_FORMAT_D24_UNORM_S8_UINT;
+        dss.stencil_test = true;
+        dss.stencil_read_mask = 0xFFu;
+        dss.stencil_write_mask = 0x00u;
+        dss.stencil_front.compare = LNV_GPU_COMPARE_EQUAL;
+        dss.stencil_back.compare = LNV_GPU_COMPARE_EQUAL;
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.vertex_shader = vs; pd.fragment_shader = ps;
+        pd.vertex_buffers = &vbl; pd.vertex_buffer_count = 1u;
+        pd.attributes = attrs; pd.attribute_count = 2u;
+        pd.color_targets = &ct; pd.color_target_count = 1u;
+        pd.depth_stencil = &dss;
+        LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd); bd.byte_size = sizeof(k_quad);
+        bd.usage = LNV_GPU_BUFFER_VERTEX; bd.memory = LNV_GPU_MEMORY_GPU;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, k_quad, &vb) == LNV_OK);
+        bd.byte_size = sizeof(grn); bd.usage = LNV_GPU_BUFFER_UNIFORM;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, &grn, &ub_grn) == LNV_OK);
+        bd.byte_size = 256u; bd.usage = LNV_GPU_BUFFER_COPY_DST; bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td); td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM; td.width = 4u; td.height = 4u;
+        td.mip_levels = 1u; td.array_layers = 1u; td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt) == LNV_OK);
+
+        td.format = LNV_GPU_FORMAT_D24_UNORM_S8_UINT;
+        td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &ds_src) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &ds_dst) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+
+        /* Clear ds_src stencil to 0x5A, ds_dst stencil to 0x00. */
+        rp = lnv_gpu_render_pass_desc_default();
+        memset(&da, 0, sizeof(da));
+        da.texture = ds_src; da.depth_load = LNV_GPU_LOAD_CLEAR; da.clear_depth = 1.0f;
+        da.stencil_load = LNV_GPU_LOAD_CLEAR; da.clear_stencil = 0x5Au;
+        rp.depth_stencil = &da;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        da.texture = ds_dst; da.clear_stencil = 0x00u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        /* Copy ds_src -> ds_dst (must copy both depth and stencil planes). */
+        memset(&reg, 0, sizeof(reg)); reg.width = 4u; reg.height = 4u;
+        lnv_gpu_cmd_copy_texture(cmd, ds_src, &reg, ds_dst, &reg);
+
+        /* Draw green into red-cleared rt only where ds_dst stencil == 0x5A. */
+        rp = lnv_gpu_render_pass_desc_default();
+        memset(&att, 0, sizeof(att));
+        att.texture = rt; att.load = LNV_GPU_LOAD_CLEAR; att.clear[0] = 1.0f; att.clear[3] = 1.0f;
+        rp.color = &att; rp.color_count = 1u;
+        memset(&da, 0, sizeof(da));
+        da.texture = ds_dst; da.depth_load = LNV_GPU_LOAD_LOAD; da.stencil_load = LNV_GPU_LOAD_LOAD;
+        rp.depth_stencil = &da;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe);
+        lnv_gpu_cmd_set_stencil_reference(cmd, 0x5Au);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        memset(&e0, 0, sizeof(e0)); e0.binding = 0u; e0.buffer = ub_grn; e0.range = sizeof(grn);
+        bgd.entries = &e0; bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        reg.width = 1u; reg.height = 1u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, 256u);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(px, 0, sizeof(px));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0u, px, 4u));
+        LNV_CHECK(px[0] == 0u && px[1] == 255u && px[2] == 0u && px[3] == 255u);
+
+        lnv_gpu_buffer_destroy(f.dev, rb);
+        lnv_gpu_buffer_destroy(f.dev, ub_grn);
+        lnv_gpu_buffer_destroy(f.dev, vb);
+        lnv_gpu_texture_destroy(f.dev, ds_dst);
+        lnv_gpu_texture_destroy(f.dev, ds_src);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        lnv_gpu_pipeline_destroy(f.dev, pipe);
+        lnv_gpu_shader_destroy(f.dev, ps);
+        lnv_gpu_shader_destroy(f.dev, vs);
+        d12_flush_deferred_(f.dev);
+    }
+
+    d12_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(gpu_d3d12) = {
     {"gpu.d3d12.device_and_caps", test_d3d12_device_and_caps},
     {"gpu.d3d12.out_of_memory", test_d3d12_out_of_memory},
@@ -2358,5 +2574,6 @@ LNV_TEST_SUITE(gpu_d3d12) = {
     {"gpu.d3d12.batch3_fixes", test_d3d12_batch3_fixes},
     {"gpu.d3d12.transparent_swapchain", test_d3d12_transparent_swapchain},
     {"gpu.d3d12.destroy_swapchain_in_frame", test_d3d12_destroy_swapchain_in_frame},
+    {"gpu.d3d12.copy_texture_self_and_stencil", test_d3d12_copy_texture_self_and_stencil},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d12);
