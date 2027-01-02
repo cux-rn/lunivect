@@ -1,7 +1,7 @@
 # 15. iOS / iPadOS 分发：App Store
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
-> 工程搭建、Swift 包接入、后台音频与隐私清单配置见[第 8 章](08-ios.md)和[第 9 章](09-ios-app.md)；生成 `Info.plist`、图标与打包配置的方法见 `lnv_add_app`。
+> 工程搭建、Swift 包接入、后台音频与隐私清单配置见[第 8 章](08-ios.md)和[第 9 章](09-ios-app.md)；生成 `Info.plist`、图标与打包配置的方法 1.0 会带 `lnv_add_app`。
 
 ---
 
@@ -17,7 +17,7 @@
 
 ## 15.2 SDK 版本与 App Store Connect 必备文件
 
-生成 `Info.plist`、应用图标与打包配置的方法见 `lnv_add_app`。提交到 App Store Connect 前需满足：
+生成 `Info.plist`、应用图标与打包配置的方法 1.0 会带 `lnv_add_app`。提交到 App Store Connect 前需满足：
 
 1. **Xcode 与 iOS SDK 最低要求**：
    - 自 **2026 年 4 月 28 日**起，上传到 App Store Connect 的构建必须使用 **Xcode 26 及以上版本**与 **iOS / iPadOS 26 SDK** 构建；自 **2026 年 9 月 9 日**起，最低部署目标（Deployment Target）须为 **iOS 13 或更高**（[Upcoming Requirements](https://developer.apple.com/support/upcoming-requirements/)，核对日期：2027-01-02）。

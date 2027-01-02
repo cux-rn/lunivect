@@ -1,7 +1,7 @@
 # 13. Linux 分发：Flathub 与 AppImage
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
-> 工程里生成 `.desktop`、图标与 AppStream 元数据的方法，见 `lnv_add_app`。
+> 工程里生成 `.desktop`、图标与 AppStream 元数据的方法，1.0 会带 `lnv_add_app`。
 
 Linux 桌面跨发行版分发主要走两条路：**Flathub（Flatpak 沙盒应用商店）** 与 **AppImage（单文件免安装可执行镜像）**。Lunivect 在 Linux 上支持 Wayland 与 X11，渲染使用 Vulkan / OpenGL ES 3.0，音频通过 PulseAudio / PipeWire（PulseAudio 兼容套接字），并已直接对接多项 XDG Desktop Portal。
 
@@ -16,7 +16,7 @@ Linux 桌面跨发行版分发主要走两条路：**Flathub（Flatpak 沙盒应
 
 ### 需要的文件与核心规则
 
-元数据与图标的生成方式见 `lnv_add_app`。Flathub 提交要求齐备以下文件并通过两类检查：
+元数据与图标的生成方式 1.0 会带 `lnv_add_app`。Flathub 提交要求齐备以下文件并通过两类检查：
 
 1. **反向域名应用 ID（App ID）**：至少 3 段、最多 6 段，不能超过 255 字符，段首不能是数字，不能以小写 `.desktop` 结尾；使用 GitHub/GitLab 托管域名时须为 4 段且首段为 `io`（Codeberg 为 `page`），域名对应网址须可达，且清单文件名必须与 App ID 完全一致（[Flatpak builder lint](https://docs.flathub.org/docs/for-app-authors/linter)，核对日期：2027-01-02）。
 2. **Flatpak 清单（`<id>.yml` / `<id>.json`）**：
@@ -67,7 +67,7 @@ Linux 桌面跨发行版分发主要走两条路：**Flathub（Flatpak 沙盒应
 
 ### 需要的文件（AppDir 结构）
 
-最小 `AppDir` 目录结构如下（[Manual packaging](https://docs.appimage.org/packaging-guide/manual.html)，核对日期：2027-01-02）；生成 `.desktop` 与图标的方法见 `lnv_add_app`：
+最小 `AppDir` 目录结构如下（[Manual packaging](https://docs.appimage.org/packaging-guide/manual.html)，核对日期：2027-01-02）；生成 `.desktop` 与图标的方法 1.0 会带 `lnv_add_app`：
 
 ```
 MyApp.AppDir/

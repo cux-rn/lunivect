@@ -1,7 +1,7 @@
 # 12. macOS 分发：Mac App Store 与公证（Notarization）
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
-> 工程里生成 `.app` 束、`Info.plist`、图标与权限文件的方法，见 `lnv_add_app`。
+> 工程里生成 `.app` 束、`Info.plist`、图标与权限文件的方法，1.0 会带 `lnv_add_app`。
 
 macOS 应用有两条官方分发路径：**Mac App Store**（强制启用 App Sandbox 并通过 App Review）与**商店外自行分发**（使用 Developer ID 签名、启用 Hardened Runtime 并完成 Apple 公证，以通过 Gatekeeper 检查）（[Distributing macOS apps](https://developer.apple.com/macos/distribution/)，核对日期：2027-01-02）。Lunivect 在 macOS 上最低支持 **macOS 12.0**，图形后端为 Metal。
 
@@ -50,7 +50,7 @@ Apple 公证服务已于 2023 年 11 月 1 日起停止接受 `altool` 及 Xcode
    xcrun stapler staple "MyApp.app"
    ```
 
-应用束与图标的生成方式见 `lnv_add_app`。
+应用束与图标的生成方式 1.0 会带 `lnv_add_app`。
 
 ---
 

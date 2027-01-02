@@ -1,7 +1,7 @@
 # 14. Android 分发：Google Play
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
-> 工程搭建、AAR 接入、后台音乐服务与权限示例见[第 10 章](10-android-app.md)；生成应用清单与图标资源的方法见 `lnv_add_app`。
+> 工程搭建、AAR 接入、后台音乐服务与权限示例见[第 10 章](10-android-app.md)；生成应用清单与图标资源的方法 1.0 会带 `lnv_add_app`。
 
 ---
 
@@ -19,7 +19,7 @@
 
 ## 14.2 需要的文件与技术门槛
 
-生成清单、图标与签名配置的方法见 `lnv_add_app`。上架 Google Play 必须满足以下技术与合规要求：
+生成清单、图标与签名配置的方法 1.0 会带 `lnv_add_app`。上架 Google Play 必须满足以下技术与合规要求：
 
 1. **Android App Bundle（`.aab`）格式**：
    - 自 2021 年 8 月起新应用必须以 `.aab` 发布（自 2023 年 6 月起 TV 应用亦同）；不支持旧版 `.obb` 扩展文件，单次下载的压缩 APK 总大小上限为 **4 GB**（[About Android App Bundles](https://developer.android.com/guide/app-bundle)，核对日期：2027-01-02）。

@@ -2414,6 +2414,11 @@ if(NOT ANDROID AND NOT IOS AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_pack
                 COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/sdk/test_compare_repro.py")
             set_tests_properties(sdk.compare_repro.self_test PROPERTIES TIMEOUT 60 LABELS "unit")
         endif()
+        if(EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_check_release_tag.py")
+            add_test(NAME sdk.check_release_tag.self_test
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/sdk/test_check_release_tag.py")
+            set_tests_properties(sdk.check_release_tag.self_test PROPERTIES TIMEOUT 60 LABELS "unit")
+        endif()
     endif()
 endif()
 foreach(t ${LNV_FUZZ_TARGETS})

@@ -25,8 +25,27 @@ on:
 permissions: {}
 
 jobs:
+  validate-publish:
+    name: Validate release tag and version
+    if: inputs.publish == true
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify tag matches CMakeLists.txt version and GITHUB_SHA
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 tools/sdk/check_release_tag.py --tag "$TAG" --sha "${GITHUB_SHA}"
+
   sdk-windows-x64:
     name: SDK Windows x64 + repro
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: windows-latest
@@ -66,7 +85,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform windows-x64 --check-reproducible
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          $arcA = (Get-ChildItem dist/lunivect-*.zip | Select-Object -First 1).FullName
+          python tools/checks/check_install_smoke.py --archive "$arcA" --build-dir build/win-msvc-release --require-shared
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build 2 (clean) and byte-compare reproducibility
         shell: pwsh
@@ -101,6 +121,8 @@ jobs:
 
   sdk-windows-arm64:
     name: SDK Windows ARM64
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: windows-11-arm
@@ -130,7 +152,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform windows-arm64 --check-reproducible
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          $arcA = (Get-ChildItem dist/lunivect-*.zip | Select-Object -First 1).FullName
+          python tools/checks/check_install_smoke.py --archive "$arcA" --build-dir build/win-msvc-release --require-shared
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows ARM64 SDK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -142,6 +165,8 @@ jobs:
 
   sdk-linux-x64:
     name: SDK Linux x64 + repro
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -164,7 +189,8 @@ jobs:
           cmake --build --preset linux-gcc-release
           cmake --install build/linux-gcc-release --prefix stage/prefix-a
           python3 tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform linux-x64 --check-reproducible
-          python3 tools/checks/check_install_smoke.py --build-dir build/linux-gcc-release --require-shared
+          arc_a=$(ls dist/lunivect-*.tar.gz | head -n 1)
+          python3 tools/checks/check_install_smoke.py --archive "$arc_a" --build-dir build/linux-gcc-release --require-shared
       - name: Build 2 (clean) and byte-compare reproducibility
         run: |
           rm -rf build/linux-gcc-release
@@ -192,6 +218,8 @@ jobs:
 
   sdk-macos-arm64:
     name: SDK macOS arm64 + repro
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: macos-latest
@@ -211,7 +239,8 @@ jobs:
           cmake --build --preset macos-clang-release
           cmake --install build/macos-clang-release --prefix stage/prefix-a
           python3 tools/sdk/package_sdk.py --prefix stage/prefix-a --out dist --platform macos-arm64 --check-reproducible
-          python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-release --require-shared
+          arc_a=$(ls dist/lunivect-*.tar.gz | head -n 1)
+          python3 tools/checks/check_install_smoke.py --archive "$arc_a" --build-dir build/macos-clang-release --require-shared
       - name: Build 2 (clean) and byte-compare reproducibility
         run: |
           rm -rf build/macos-clang-release
@@ -239,6 +268,8 @@ jobs:
 
   android-aar:
     name: Android Prefab AAR
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -322,6 +353,8 @@ jobs:
 
   ios-xcframework:
     name: iOS XCFrameworks + Swift package
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: macos-latest
@@ -406,6 +439,8 @@ jobs:
 
   amalgamation-and-source:
     name: Amalgamations and source archive
+    needs: [validate-publish]
+    if: ${{ always() && (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -580,7 +615,7 @@ jobs:
 
   publish:
     name: Create draft release and Artifact Attestations
-    needs: [assemble]
+    needs: [validate-publish, assemble]
     if: inputs.publish == true
     permissions:
       contents: write
@@ -589,14 +624,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Validate release tag input
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "publish=true requires a valid semver tag (e.g. v1.0.0), got: '$TAG'" >&2
-            exit 1
-          fi
       - name: Download assembled release bundle
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with:

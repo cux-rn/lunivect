@@ -1,7 +1,7 @@
 # 11. Windows 分发：Microsoft Store 与 winget
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
-> 工程里生成应用清单、图标与安装包元数据的方法，见 `lnv_add_app`。
+> 工程里生成应用清单、图标与安装包元数据的方法，1.0 会带 `lnv_add_app`。
 
 Windows 上最常见的两条正式分发渠道是 **Microsoft Store**（MSIX 或传统 MSI/EXE）和 **Windows Package Manager（winget）社区仓库**。Lunivect 桌面程序在 Windows 上支持 x64 与 ARM64，图形后端为 D3D11（默认）、D3D12 与 Vulkan，全部第三方组件均为宽松许可（完整列表在发行包里的 `THIRD_PARTY_NOTICES.txt`，不含 GPL/LGPL 代码）。
 
@@ -19,7 +19,7 @@ Windows 上最常见的两条正式分发渠道是 **Microsoft Store**（MSIX �
 
 ### 需要的文件与两种打包方式
 
-Microsoft Store 接受两种打包方式，生成清单与图标资源的方法见 `lnv_add_app`：
+Microsoft Store 接受两种打包方式，生成清单与图标资源的方法 1.0 会带 `lnv_add_app`：
 
 1. **MSIX / MSIXBundle / MSIXUpload（官方推荐）**：
    - 支持 `.msix`、`.msixbundle`、`.msixupload`（以及 `.appx`/`.appxbundle`/`.appxupload`）；单包或单 bundle 上限 **25 GB**，块映射哈希必须用 SHA2-256（[App package requirements for MSIX app](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)，核对日期：2027-01-02）。
@@ -62,7 +62,7 @@ Microsoft Store 接受两种打包方式，生成清单与图标资源的方法�
 ### 账户与提交流程
 
 - **所需账户**：仅需一个 GitHub 账号；向 `microsoft/winget-pkgs` 仓库提 Pull Request，首次提交需要签署 Microsoft Contributor License Agreement（CLA），不收费（[Manifest Validation §01](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md)，核对日期：2027-01-02）。
-- **常用生成工具**：可用 `winget install wingetcreate` 安装 WinGetCreate，执行 `wingetcreate new` 交互生成多文件清单并自动提 PR，或在本地先用 `winget validate --manifest <目录>` 与 `winget install --manifest <目录>` 自检（[Create your package manifest](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)；[Manifest Validation §02、§08](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md)，核对日期：2027-01-02）。安装包本身的生成方法见 `lnv_add_app`。
+- **常用生成工具**：可用 `winget install wingetcreate` 安装 WinGetCreate，执行 `wingetcreate new` 交互生成多文件清单并自动提 PR，或在本地先用 `winget validate --manifest <目录>` 与 `winget install --manifest <目录>` 自检（[Create your package manifest](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)；[Manifest Validation §02、§08](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md)，核对日期：2027-01-02）。安装包本身的生成方法 1.0 会带 `lnv_add_app`。
 
 ### 需要的文件与核心规则
 

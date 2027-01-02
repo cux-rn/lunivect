@@ -9,6 +9,7 @@ would: from the files of the SDK archive, with the CMakeLists.txt that comes wit
 
 Usage:
   python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release [--require-shared]
+  python tools/checks/check_install_smoke.py --archive dist/lunivect-0.1.0-linux-x64.tar.gz [--build-dir DIR] [--require-shared]
 SPDX-License-Identifier: MIT
 """
 import argparse
@@ -54,11 +55,11 @@ def verify_installed_files(prefix):
         prefix / "bin" / f"layoutc{exe}",
         prefix / "bin" / f"lnvl-ls{exe}",
         prefix / "bin" / f"svgc{exe}",
-        prefix / "share" / "doc" / "lunivect" / "LICENSE",
-        prefix / "share" / "doc" / "lunivect" / "TRADEMARK.md",
-        prefix / "share" / "doc" / "lunivect" / "THIRD_PARTY_NOTICES.txt",
     ]
     missing = [str(p.relative_to(prefix)) for p in required if not p.is_file()]
+    for legal in ("LICENSE", "TRADEMARK.md", "THIRD_PARTY_NOTICES.txt"):
+        if not (prefix / legal).is_file() and not (prefix / "share" / "doc" / "lunivect" / legal).is_file():
+            missing.append(f"{legal} (or share/doc/lunivect/{legal})")
     # CMake config lives under lib/ or lib64/ depending on GNUInstallDirs.
     cfg = list(prefix.glob("lib*/cmake/Lunivect/LunivectConfig.cmake"))
     if not cfg:
@@ -66,6 +67,18 @@ def verify_installed_files(prefix):
     if missing:
         raise RuntimeError(f"installed prefix missing expected files: {', '.join(missing)}")
     return cfg[0], prefix / "bin" / f"layoutc{exe}"
+
+
+def has_shared_library(prefix):
+    if (prefix / "bin" / "lunivect.dll").is_file():
+        return True
+    for lib_dir in prefix.glob("lib*"):
+        if not lib_dir.is_dir():
+            continue
+        for pat in ("liblunivect.so*", "liblunivect*.dylib"):
+            if any(lib_dir.glob(pat)):
+                return True
+    return False
 
 
 def run_consumer(mode, prefix, work_dir, cache, build_type):
@@ -123,7 +136,12 @@ def run_pkgconfig(sdk_dir, work_dir, cache):
     if tool is None:
         print("install smoke: no pkg-config on this machine; lunivect.pc is installed and was not used")
         return
-    compiler = cache["CMAKE_C_COMPILER"]
+    compiler = cache.get("CMAKE_C_COMPILER") or next(
+        (shutil.which(c) for c in (("cl", "clang-cl") if os.name == "nt" else ("cc", "gcc", "clang")) if shutil.which(c)),
+        None,
+    )
+    if not compiler:
+        raise RuntimeError("no C compiler found for pkg-config smoke check")
     msvc = pathlib.Path(compiler).stem.lower() in ("cl", "clang-cl")
     env = dict(os.environ, PKG_CONFIG_PATH=str(found[0].parent))
     flags = subprocess.run([tool, "--cflags", "--libs"] + (["--msvc-syntax"] if msvc else []) + ["lunivect"],
@@ -152,17 +170,23 @@ def run_pkgconfig(sdk_dir, work_dir, cache):
     print("install smoke: the program that pkg-config helped to build runs")
 
 
-def unpack_sdk(out_dir, work_dir):
-    archives = [p for p in out_dir.iterdir() if p.name.endswith((".zip", ".tar.gz"))]
-    if len(archives) != 1:
-        raise RuntimeError(f"expected one SDK archive in {out_dir}, found {[p.name for p in archives]}")
+def unpack_sdk_archive(archive_path, work_dir):
+    if not archive_path.is_file():
+        raise RuntimeError(f"SDK archive not found: {archive_path}")
     dest = work_dir / "sdk"
     dest.mkdir()
-    shutil.unpack_archive(str(archives[0]), str(dest))
+    shutil.unpack_archive(str(archive_path), str(dest))
     roots = [p for p in dest.iterdir() if p.is_dir()]
     if len(roots) != 1:
         raise RuntimeError(f"expected one folder in the SDK archive, found {[p.name for p in roots]}")
     return roots[0]
+
+
+def unpack_sdk(out_dir, work_dir):
+    archives = [p for p in out_dir.iterdir() if p.name.endswith((".zip", ".tar.gz"))]
+    if len(archives) != 1:
+        raise RuntimeError(f"expected one SDK archive in {out_dir}, found {[p.name for p in archives]}")
+    return unpack_sdk_archive(archives[0], work_dir)
 
 
 def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
@@ -253,21 +277,22 @@ def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--build-dir", required=True, type=pathlib.Path, help="existing Lunivect build directory")
+    ap.add_argument("--build-dir", type=pathlib.Path, default=None,
+                    help="existing Lunivect build directory (required unless --archive is given)")
+    ap.add_argument("--archive", type=pathlib.Path, default=None,
+                    help="existing packaged SDK archive (.zip or .tar.gz) to unpack and smoke-test directly")
     ap.add_argument("--require-shared", action="store_true",
                     help="fail if the installed prefix does not include Lunivect::Lunivect shared library")
     ap.add_argument("--work-dir", type=pathlib.Path, default=None,
                     help="optional persistent working directory (default: temporary directory)")
     args = ap.parse_args(argv)
 
-    build_dir = args.build_dir.resolve()
-    cache = read_cmake_cache(build_dir)
+    if args.build_dir is None and args.archive is None:
+        ap.error("at least one of --build-dir or --archive is required")
+
+    build_dir = args.build_dir.resolve() if args.build_dir is not None else None
+    cache = read_cmake_cache(build_dir) if build_dir is not None else {}
     build_type = cache.get("CMAKE_BUILD_TYPE") or "Release"
-    has_shared = cache.get("LNV_BUILD_SHARED", "OFF").upper() in ("ON", "TRUE", "1")
-    if args.require_shared and not has_shared:
-        print("install smoke: error: --require-shared set, but LNV_BUILD_SHARED is OFF in build dir",
-              file=sys.stderr)
-        return 1
 
     tmp_ctx = None
     if args.work_dir is not None:
@@ -280,8 +305,30 @@ def main(argv=None):
         work_dir = pathlib.Path(tmp_ctx.name)
 
     try:
-        prefix = work_dir / "prefix"
-        run(["cmake", "--install", str(build_dir), "--prefix", str(prefix)])
+        if args.archive is not None:
+            archive_path = args.archive.resolve()
+            run([
+                sys.executable,
+                str(ROOT / "tools" / "sdk" / "package_sdk.py"),
+                "--verify-archive", str(archive_path),
+            ])
+            sdk = unpack_sdk_archive(archive_path, work_dir)
+            prefix = sdk
+            has_shared = has_shared_library(prefix)
+            if args.require_shared and not has_shared:
+                raise RuntimeError("--require-shared set, but unpacked SDK archive has no shared Lunivect library")
+            has_pkgconfig = bool(list(sdk.glob("lib*/pkgconfig/lunivect.pc")))
+        else:
+            has_shared = cache.get("LNV_BUILD_SHARED", "OFF").upper() in ("ON", "TRUE", "1")
+            if args.require_shared and not has_shared:
+                print("install smoke: error: --require-shared set, but LNV_BUILD_SHARED is OFF in build dir",
+                      file=sys.stderr)
+                return 1
+            prefix = work_dir / "prefix"
+            run(["cmake", "--install", str(build_dir), "--prefix", str(prefix)])
+            sdk = None
+            has_pkgconfig = cache.get("LNV_INSTALL_PKGCONFIG") == "ON"
+
         cfg, layoutc = verify_installed_files(prefix)
         print(f"install smoke: verified installed SDK prefix ({cfg.relative_to(prefix)})")
 
@@ -303,23 +350,24 @@ def main(argv=None):
         if has_shared:
             run_consumer("shared", prefix, work_dir, cache, build_type)
         else:
-            print("install smoke: LNV_BUILD_SHARED=OFF in build dir; skipping shared mode")
+            print("install smoke: LNV_BUILD_SHARED=OFF; skipping shared mode")
 
         # Negative config guards (SDL3 version mismatch, Linux Fontconfig missing for static Text).
         run_negative_config_checks(prefix, cfg, work_dir, cache)
 
-        # Reproducible SDK release archive + SBOM + SHA256SUMS verification (T4S-SDK-01, ADR-0018 §4.2-4.3).
-        sdk_out = work_dir / "sdk-archive"
-        run([
-            sys.executable,
-            str(ROOT / "tools" / "sdk" / "package_sdk.py"),
-            "--prefix", str(prefix),
-            "--out", str(sdk_out),
-            "--check-reproducible",
-        ])
-        sdk = unpack_sdk(sdk_out, work_dir)
+        if sdk is None:
+            # Reproducible SDK release archive + SBOM + SHA256SUMS verification (T4S-SDK-01, ADR-0018 §4.2-4.3).
+            sdk_out = work_dir / "sdk-archive"
+            run([
+                sys.executable,
+                str(ROOT / "tools" / "sdk" / "package_sdk.py"),
+                "--prefix", str(prefix),
+                "--out", str(sdk_out),
+                "--check-reproducible",
+            ])
+            sdk = unpack_sdk(sdk_out, work_dir)
         run_example(sdk, work_dir, cache, build_type)
-        if has_shared and cache.get("LNV_INSTALL_PKGCONFIG") == "ON":
+        if has_shared and has_pkgconfig:
             run_pkgconfig(sdk, work_dir, cache)
     except RuntimeError as e:
         print(f"install smoke: ERROR: {e}", file=sys.stderr)
