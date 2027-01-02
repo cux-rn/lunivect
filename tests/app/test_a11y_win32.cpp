@@ -5425,6 +5425,215 @@ static void test_a11y_checkable_toggle_pattern(void)
     DestroyWindow(hwnd);
 }
 
+/* ---- H2 + UI7: dying provider eviction (COM identity) & shrinking semantic_children_ex ---------- */
+
+struct ReleaseIdentityProbe {
+    LnvA11yWin32Bridge *bridge;
+    IRawElementProviderFragment *parent_frag;
+    IRawElementProviderFragment *held_p2;
+    uint32_t hits;
+    bool revived;
+    bool same_identity;
+    uint32_t live_during_hook;
+};
+
+static void release_identity_hook(void *user, IRawElementProviderFragment *dying)
+{
+    ReleaseIdentityProbe *p = static_cast<ReleaseIdentityProbe *>(user);
+    IRawElementProviderFragment *p2 = nullptr;
+    IRawElementProviderFragment *p3 = nullptr;
+    lnv_a11y_win32_set_release_hook_for_test_(p->bridge, nullptr, nullptr);
+    p->hits++;
+    if (SUCCEEDED(p->parent_frag->Navigate(NavigateDirection_FirstChild, &p2)) && p2 != nullptr) {
+        if (p2 == dying) {
+            p->revived = true;
+            return;
+        }
+        if (SUCCEEDED(p->parent_frag->Navigate(NavigateDirection_FirstChild, &p3)) && p3 != nullptr) {
+            if (p3 == dying) {
+                p->revived = true;
+            } else {
+                p->same_identity = (p2 == p3);
+                p->live_during_hook = lnv_a11y_win32_live_provider_count_for_test_(p->bridge);
+                p3->Release();
+            }
+        }
+        /* Keep p2 alive past dying's ~A11yNodeProvider() so unlink_provider(dying) runs with p2 live. */
+        p->held_p2 = p2;
+    }
+}
+
+struct ShrinkingListState {
+    uint32_t reported_count;
+    uint32_t fill_count;
+};
+
+static ShrinkingListState *g_shrinking_list_state = nullptr;
+
+static uint32_t shrinking_list_vchildren(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const ShrinkingListState *st = g_shrinking_list_state;
+    LNV_UNUSED(self);
+    if (st == nullptr) return 0u;
+    if (out_sub_ids == nullptr || max == 0u) return st->reported_count;
+    uint32_t n = st->fill_count < max ? st->fill_count : max;
+    for (uint32_t i = 0u; i < n; ++i) out_sub_ids[i] = 7u + i;
+    return n;
+}
+
+static LnvResult shrinking_list_sem_info(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self);
+    if (sub_id == 0u) {
+        io_info->base.role = LNV_ROLE_LIST;
+        io_info->base.name = "Shrinking List";
+        return LNV_OK;
+    }
+    if (sub_id == 7u) {
+        io_info->base.role = LNV_ROLE_LIST_ITEM;
+        io_info->base.name = "Only Surviving Child";
+        io_info->base.states |= LNV_SEM_STATE_SELECTED;
+        return LNV_OK;
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static void test_a11y_release_identity_and_shrinking_children(void)
+{
+    ensure_uia_outer_sta();
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+
+    /* Part 1 (H2): Re-acquiring a provider twice while its predecessor has ref_count == 0
+     * must evict the dying slot so COM identity holds and subsequent disconnect hits the live replacement. */
+    LnvNode btn = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_ACCESSIBLE_NAME, "Identity Button"));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), btn));
+
+    /* Part 2 (UI7): Custom list whose virtual child count shrinks between count and fill queries. */
+    static LnvWidgetCallbacks cb_tbl;
+    LnvWidgetClassDesc wcd;
+    LnvWidgetClassId cid = 0u;
+    memset(&cb_tbl, 0, sizeof(cb_tbl));
+    cb_tbl.size = static_cast<uint32_t>(sizeof(cb_tbl));
+    cb_tbl.semantic_virtual_children = shrinking_list_vchildren;
+    cb_tbl.semantic_info = shrinking_list_sem_info;
+    memset(&wcd, 0, sizeof(wcd));
+    wcd.size = static_cast<uint32_t>(sizeof(wcd));
+    wcd.name = "AuditShrinkingList";
+    wcd.semantic_role = LNV_ROLE_LIST;
+    ShrinkingListState sstate = {2u, 0u};
+    g_shrinking_list_state = &sstate;
+    wcd.callbacks = &cb_tbl;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wcd, &cid) == LNV_OK);
+    LnvNode slist = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, cid, &slist) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), slist));
+
+    HWND hwnd = create_test_hwnd(20, 20, 240, 160, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+
+    IRawElementProviderFragmentRoot *root_prov = nullptr;
+    IRawElementProviderFragment *root_frag = nullptr;
+    IRawElementProviderFragment *btn_frag = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_prov)));
+    LNV_REQUIRE(SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment,
+                                                    reinterpret_cast<void **>(&root_frag))));
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &btn_frag)) && btn_frag != nullptr);
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 2u);
+
+    ReleaseIdentityProbe probe = {bridge, root_frag, nullptr, 0u, false, false, 0u};
+    lnv_a11y_win32_set_release_hook_for_test_(bridge, release_identity_hook, &probe);
+    btn_frag->Release();
+    lnv_a11y_win32_set_release_hook_for_test_(bridge, nullptr, nullptr);
+    LNV_CHECK_EQ_INT(static_cast<int>(probe.hits), 1);
+    LNV_CHECK(!probe.revived);
+    LNV_CHECK(probe.same_identity);
+    LNV_CHECK_EQ_U64(probe.live_during_hook, 3u);
+    LNV_REQUIRE(probe.held_p2 != nullptr);
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 2u);
+
+    /* A subsequent lookup after dying finished must still return the same held_p2. */
+    IRawElementProviderFragment *btn_again = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &btn_again)) && btn_again != nullptr);
+    LNV_CHECK(btn_again == probe.held_p2);
+    btn_again->Release();
+
+    /* Destroying btn must disconnect held_p2 cleanly once semantic deltas flush. */
+    lnv_node_destroy(ui, btn);
+    prI_step_frame(ui, 240.0f, 160.0f, 16000000LL);
+    IRawElementProviderSimple *p2_simple = nullptr;
+    LNV_REQUIRE(SUCCEEDED(probe.held_p2->QueryInterface(IID_IRawElementProviderSimple,
+                                                        reinterpret_cast<void **>(&p2_simple))));
+    ProviderOptions opts = ProviderOptions_ClientSideProvider;
+    LNV_CHECK(p2_simple->get_ProviderOptions(&opts) == kHrNotAvailable);
+    p2_simple->Release();
+    probe.held_p2->Release();
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 1u);
+
+    /* Part 2 (UI7): Now slist is the only child of root. Test count=2, fill=0. */
+    IRawElementProviderFragment *list_frag = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &list_frag)) && list_frag != nullptr);
+    IRawElementProviderFragment *child = reinterpret_cast<IRawElementProviderFragment *>(static_cast<uintptr_t>(1u));
+    LNV_CHECK(SUCCEEDED(list_frag->Navigate(NavigateDirection_FirstChild, &child)));
+    LNV_CHECK(child == nullptr);
+    child = reinterpret_cast<IRawElementProviderFragment *>(static_cast<uintptr_t>(1u));
+    LNV_CHECK(SUCCEEDED(list_frag->Navigate(NavigateDirection_LastChild, &child)));
+    LNV_CHECK(child == nullptr);
+
+    ISelectionProvider *sel_prov = nullptr;
+    LNV_REQUIRE(SUCCEEDED(list_frag->QueryInterface(IID_ISelectionProvider,
+                                                    reinterpret_cast<void **>(&sel_prov))));
+    SAFEARRAY *sa = nullptr;
+    LNV_CHECK(SUCCEEDED(sel_prov->GetSelection(&sa)));
+    LNV_REQUIRE(sa != nullptr);
+    LONG ub = -1;
+    LNV_CHECK(SUCCEEDED(SafeArrayGetUBound(sa, 1, &ub)));
+    LNV_CHECK_EQ_INT(static_cast<int>(ub), -1);
+    SafeArrayDestroy(sa);
+
+    /* Now test count=2, fill=1 (sub_id=7, selected): LastChild must return sub_id=7, not uninitialized buf[1]. */
+    sstate.reported_count = 2u;
+    sstate.fill_count = 1u;
+    child = nullptr;
+    LNV_CHECK(SUCCEEDED(list_frag->Navigate(NavigateDirection_LastChild, &child)));
+    LNV_REQUIRE(child != nullptr);
+    IRawElementProviderSimple *child_simple = nullptr;
+    LNV_REQUIRE(SUCCEEDED(child->QueryInterface(IID_IRawElementProviderSimple,
+                                                reinterpret_cast<void **>(&child_simple))));
+    VARIANT name_v;
+    VariantInit(&name_v);
+    LNV_CHECK(SUCCEEDED(child_simple->GetPropertyValue(UIA_NamePropertyId, &name_v)));
+    LNV_CHECK(name_v.vt == VT_BSTR && name_v.bstrVal != nullptr &&
+              wcscmp(name_v.bstrVal, L"Only Surviving Child") == 0);
+    VariantClear(&name_v);
+    child_simple->Release();
+    child->Release();
+
+    sa = nullptr;
+    LNV_CHECK(SUCCEEDED(sel_prov->GetSelection(&sa)));
+    LNV_REQUIRE(sa != nullptr);
+    ub = -1;
+    LNV_CHECK(SUCCEEDED(SafeArrayGetUBound(sa, 1, &ub)));
+    LNV_CHECK_EQ_INT(static_cast<int>(ub), 0);
+    SafeArrayDestroy(sa);
+
+    sel_prov->Release();
+    list_frag->Release();
+    root_frag->Release();
+    root_prov->Release();
+    g_shrinking_list_state = nullptr;
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -5451,6 +5660,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.table_header", test_a11y_table_header},
     {"a11y.win32.tree_table_property_grid", test_a11y_tree_table_property_grid},
     {"a11y.win32.checkable_toggle_pattern", test_a11y_checkable_toggle_pattern},
+    {"a11y.win32.release_identity_and_shrinking_children", test_a11y_release_identity_and_shrinking_children},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

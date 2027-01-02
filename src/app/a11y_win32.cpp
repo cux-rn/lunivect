@@ -1716,8 +1716,13 @@ public:
                 buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
                 if (buf == nullptr) return E_OUTOFMEMORY;
             }
-            (void)lnv_ui_semantic_children_ex(ui, self_id, buf, n);
-            LnvSemanticId child = (dir == NavigateDirection_FirstChild) ? buf[0] : buf[n - 1u];
+            uint32_t got = lnv_ui_semantic_children_ex(ui, self_id, buf, n);
+            if (got > n) got = n;
+            if (got == 0u) {
+                if (buf != stack_buf) free(buf);
+                return S_OK;
+            }
+            LnvSemanticId child = (dir == NavigateDirection_FirstChild) ? buf[0] : buf[got - 1u];
             if (buf != stack_buf) free(buf);
             A11yNodeProvider *prov = core_->find_or_create_sem(child, false);
             if (prov == nullptr) return E_OUTOFMEMORY;
@@ -2143,7 +2148,8 @@ public:
             buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
             if (buf == nullptr) return E_OUTOFMEMORY;
         }
-        if (n > 0u) (void)lnv_ui_semantic_children_ex(ui, target, buf, n);
+        uint32_t got = (n > 0u) ? lnv_ui_semantic_children_ex(ui, target, buf, n) : 0u;
+        if (got > n) got = n;
 
         auto child_is_selected = [&](LnvSemanticId cid) -> bool {
             LnvSemanticInfo ci = lnv_semantic_info_init();
@@ -2154,7 +2160,7 @@ public:
         };
 
         uint32_t sel_count = 0u;
-        for (uint32_t i = 0u; i < n; ++i) {
+        for (uint32_t i = 0u; i < got; ++i) {
             if (child_is_selected(buf[i])) sel_count++;
         }
         SAFEARRAY *sa = SafeArrayCreateVector(VT_UNKNOWN, 0, sel_count);
@@ -2163,7 +2169,7 @@ public:
             return E_OUTOFMEMORY;
         }
         LONG out_i = 0;
-        for (uint32_t i = 0u; i < n && static_cast<uint32_t>(out_i) < sel_count; ++i) {
+        for (uint32_t i = 0u; i < got && static_cast<uint32_t>(out_i) < sel_count; ++i) {
             if (child_is_selected(buf[i])) {
                 A11yNodeProvider *prov = core_->find_or_create_sem(buf[i], false);
                 if (prov == nullptr) {
@@ -2866,9 +2872,22 @@ void A11yBridgeCore::index_insert_locked(A11yNodeProvider *p)
 {
     if (p->indexed_ || p->disconnected_) return;
     if (p->is_root_) {
+        if (root_indexed != nullptr && root_indexed != p) {
+            root_indexed->indexed_ = false;
+            root_indexed->disconnected_ = true;
+        }
         root_indexed = p;
         p->indexed_ = true;
         return;
+    }
+    /* Evict any dying provider still occupying the same (node.id, sub_id) slot between final
+     * Release() and unlink_provider() so COM identity and selective disconnect see the replacement. */
+    {
+        A11yNodeProvider *existing = prov_find_locked(p->id_);
+        if (existing != nullptr && existing != p) {
+            index_remove_locked(existing);
+            existing->disconnected_ = true;
+        }
     }
     if (prov_cap == 0u || (prov_count + prov_tombs + 1u) * 10u >= prov_cap * 7u) {
         uint32_t ncap = (prov_cap == 0u) ? 64u : ((prov_count * 2u >= prov_cap / 2u) ? prov_cap * 2u : prov_cap);
