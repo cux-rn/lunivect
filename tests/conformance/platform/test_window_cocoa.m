@@ -601,7 +601,9 @@ static void test_cocoa_release_behind_two(void)
     for (i = 1; i <= 6; ++i) {
         mac_mouse(i <= 3 ? kCGEventLeftMouseDragged : kCGEventRightMouseDragged, x + 10.0 * i, y - 15.0 * i);
         lnv_sleep_ns(12 * LNV_NS_PER_MS);
-        if (i == 3) mac_mouse(kCGEventLeftMouseUp, x + 30.0, y - 45.0);
+        if (i != 3) continue;
+        mac_mouse(kCGEventLeftMouseUp, x + 30.0, y - 45.0);
+        lnv_sleep_ns(12 * LNV_NS_PER_MS);       /* or the system may say that it was where the next movement goes */
     }
     mac_mouse(kCGEventRightMouseUp, x + 60.0, y - 90.0);
     lnv_sleep_ns(100 * LNV_NS_PER_MS);
