@@ -1967,6 +1967,75 @@ static void test_mi_batch3_obj_hash_names_and_norm_prio(void)
     mi_fx_destroy_(&f);
 }
 
+/* R6: Untrusted glTF cameras and lights with non-finite, zero, negative, or inverted bounds must be rejected. */
+static void test_mi_gltf_invalid_camera_and_light(void)
+{
+    static const char k_bad_persp_fov[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":0.0,\"znear\":0.1}}],"
+        "\"nodes\":[{\"camera\":0}]}";
+    static const char k_bad_persp_zfar[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":1.0,\"znear\":5.0,\"zfar\":1.0}}],"
+        "\"nodes\":[{\"camera\":0}]}";
+    static const char k_bad_ortho_mag[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"cameras\":[{\"type\":\"orthographic\",\"orthographic\":{\"xmag\":0.0,\"ymag\":1.0,\"znear\":0.1,\"zfar\":10.0}}],"
+        "\"nodes\":[{\"camera\":0}]}";
+    static const char k_bad_light_neg[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"point\",\"intensity\":-5.0,\"color\":[1,1,1]}]}},"
+        "\"nodes\":[{\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}}]}";
+    static const char k_bad_spot_cone[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"spot\",\"intensity\":1.0,"
+        "\"spot\":{\"innerConeAngle\":1.2,\"outerConeAngle\":0.5}}]}},"
+        "\"nodes\":[{\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}}]}";
+    static const char k_good_cam_light[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"],"
+        "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":1.0,\"znear\":0.1,\"zfar\":100.0}}],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"spot\",\"intensity\":2.0,\"color\":[1,0.5,0.2],"
+        "\"spot\":{\"innerConeAngle\":0.3,\"outerConeAngle\":0.6}}]}},"
+        "\"nodes\":[{\"camera\":0,\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}}]}";
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_bad_persp_fov, sizeof(k_bad_persp_fov) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_bad_persp_zfar, sizeof(k_bad_persp_zfar) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_bad_ortho_mag, sizeof(k_bad_ortho_mag) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_bad_light_neg, sizeof(k_bad_light_neg) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_bad_spot_cone, sizeof(k_bad_spot_cone) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+
+    /* Valid camera and spot light must still import cleanly. */
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_good_cam_light, sizeof(k_good_cam_light) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_OK);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+
+    mi_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
     {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
@@ -1987,5 +2056,6 @@ LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.batch3_tangent_math_and_dup_mtl", test_mi_batch3_tangent_math_and_dup_mtl},
     {"ext.model_import.gltf_alignment", test_mi_gltf_alignment},
     {"ext.model_import.batch3_obj_hash_names_and_norm_prio", test_mi_batch3_obj_hash_names_and_norm_prio},
+    {"ext.model_import.gltf_invalid_camera_and_light", test_mi_gltf_invalid_camera_and_light},
 };
 LNV_TEST_SUITE_COUNT(model_import);

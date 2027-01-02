@@ -1223,30 +1223,69 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
                 dn->has_cam = true;
                 dn->cam = lnv_r3d_camera_init();
                 if (cn->camera->type == cgltf_camera_type_orthographic) {
+                    float xmag = cn->camera->data.orthographic.xmag;
+                    float ymag = cn->camera->data.orthographic.ymag;
+                    float znear = cn->camera->data.orthographic.znear;
+                    float zfar = cn->camera->data.orthographic.zfar;
+                    if (!isfinite(xmag) || !(xmag > 0.0f) || !isfinite(xmag * 2.0f) ||
+                        !isfinite(ymag) || !(ymag > 0.0f) || !isfinite(ymag * 2.0f) ||
+                        !isfinite(znear) || !isfinite(zfar) || !(zfar > znear)) {
+                        r = LNV_ERR_INVALID_DATA;
+                        goto fail;
+                    }
                     dn->cam.projection = LNV_R3D_PROJ_ORTHOGRAPHIC;
-                    dn->cam.ortho_width = cn->camera->data.orthographic.xmag * 2.0f;
-                    dn->cam.ortho_height = cn->camera->data.orthographic.ymag * 2.0f;
-                    dn->cam.z_near = cn->camera->data.orthographic.znear;
-                    dn->cam.z_far = cn->camera->data.orthographic.zfar;
-                } else {
+                    dn->cam.ortho_width = xmag * 2.0f;
+                    dn->cam.ortho_height = ymag * 2.0f;
+                    dn->cam.z_near = znear;
+                    dn->cam.z_far = zfar;
+                } else if (cn->camera->type == cgltf_camera_type_perspective) {
+                    float yfov = cn->camera->data.perspective.yfov;
+                    float aspect = cn->camera->data.perspective.aspect_ratio;
+                    float znear = cn->camera->data.perspective.znear;
+                    float zfar = cn->camera->data.perspective.has_zfar ? cn->camera->data.perspective.zfar : 0.0f;
+                    if (!isfinite(yfov) || !(yfov > 0.0f && yfov < 3.14159265f) ||
+                        !isfinite(aspect) || aspect < 0.0f ||
+                        !isfinite(znear) || !(znear > 0.0f) ||
+                        (cn->camera->data.perspective.has_zfar && (!isfinite(zfar) || !(zfar > znear)))) {
+                        r = LNV_ERR_INVALID_DATA;
+                        goto fail;
+                    }
                     dn->cam.projection = LNV_R3D_PROJ_PERSPECTIVE;
-                    dn->cam.fov_y_rad = cn->camera->data.perspective.yfov;
-                    dn->cam.aspect = cn->camera->data.perspective.aspect_ratio;
-                    dn->cam.z_near = cn->camera->data.perspective.znear;
-                    dn->cam.z_far = cn->camera->data.perspective.has_zfar ? cn->camera->data.perspective.zfar : 0.0f;
+                    dn->cam.fov_y_rad = yfov;
+                    dn->cam.aspect = aspect;
+                    dn->cam.z_near = znear;
+                    dn->cam.z_far = zfar;
+                } else {
+                    r = LNV_ERR_INVALID_DATA;
+                    goto fail;
                 }
             }
             if (cn->light != NULL) {
+                float c0 = cn->light->color[0], c1 = cn->light->color[1], c2 = cn->light->color[2];
+                float inten = cn->light->intensity;
+                float rng = cn->light->range;
+                float inner = cn->light->spot_inner_cone_angle;
+                float outer = cn->light->spot_outer_cone_angle;
+                if (!isfinite(c0) || c0 < 0.0f || !isfinite(c1) || c1 < 0.0f || !isfinite(c2) || c2 < 0.0f ||
+                    !isfinite(inten) || inten < 0.0f || !isfinite(rng) || rng < 0.0f) {
+                    r = LNV_ERR_INVALID_DATA;
+                    goto fail;
+                }
+                if (cn->light->type == cgltf_light_type_spot &&
+                    (!isfinite(inner) || !isfinite(outer) || inner < 0.0f || !(outer > 0.0f) || inner > outer)) {
+                    r = LNV_ERR_INVALID_DATA;
+                    goto fail;
+                }
                 dn->has_light = true;
                 dn->light = lnv_r3d_light_init();
-                dn->light.color = lnv_vec3(cn->light->color[0], cn->light->color[1], cn->light->color[2]);
-                dn->light.intensity = cn->light->intensity;
-                dn->light.range = cn->light->range;
+                dn->light.color = lnv_vec3(c0, c1, c2);
+                dn->light.intensity = inten;
+                dn->light.range = rng;
                 dn->light.kind = (cn->light->type == cgltf_light_type_point) ? LNV_R3D_LIGHT_POINT :
                                  (cn->light->type == cgltf_light_type_spot)  ? LNV_R3D_LIGHT_SPOT :
                                                                                LNV_R3D_LIGHT_DIRECTIONAL;
-                dn->light.inner_cone_rad = cn->light->spot_inner_cone_angle;
-                dn->light.outer_cone_rad = cn->light->spot_outer_cone_angle;
+                dn->light.inner_cone_rad = inner;
+                dn->light.outer_cone_rad = outer;
             }
         }
     }
