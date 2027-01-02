@@ -1026,6 +1026,38 @@ static void lnv_uisem_tell_value_(LnvUi *ui, LnvNode node, LnvPropId prop, const
     }
 }
 
+/* Copy an interned LNV_VALUE_STRING into a caller-owned stack or heap buffer so subsequent
+ * lnv_node_set calls or VALUE_CHANGED listeners cannot free the pointer under our feet. */
+static LnvResult lnv_uisem_copy_str_val_(LnvUi *ui, LnvValue *v, char *stack_buf, size_t stack_cap,
+                                         char **out_heap, size_t *out_cap)
+{
+    *out_heap = NULL;
+    *out_cap = 0u;
+    if (v->type != LNV_VALUE_STRING) return LNV_OK;
+    if (v->u.str.ptr == NULL || v->u.str.len == 0u) {
+        v->u.str.ptr = "";
+        v->u.str.len = 0u;
+        return LNV_OK;
+    }
+    if (v->u.str.len < stack_cap) {
+        memcpy(stack_buf, v->u.str.ptr, v->u.str.len);
+        stack_buf[v->u.str.len] = '\0';
+        v->u.str.ptr = stack_buf;
+        return LNV_OK;
+    }
+    if (v->u.str.len == SIZE_MAX) {
+        return lnv_ui_fail_(ui, LNV_ERR_OVERFLOW,
+                            "lnv_ui_semantic_action(SET_VALUE): string length overflow");
+    }
+    *out_cap = v->u.str.len + 1u;
+    *out_heap = (char *)lnv_alloc(ui->alloc, *out_cap, 1u);
+    if (*out_heap == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(*out_heap, v->u.str.ptr, v->u.str.len);
+    (*out_heap)[v->u.str.len] = '\0';
+    v->u.str.ptr = *out_heap;
+    return LNV_OK;
+}
+
 static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg)
 {
     LnvUiNode_ *n;
@@ -1128,9 +1160,9 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
     if (action == LNV_SEM_ACTION_SET_VALUE) {
         const LnvUiPropEntry_ *pe;
         LnvValue old_v, new_v;
-        char old_str_stack[256];
-        char *old_str_heap = NULL;
-        size_t old_str_cap = 0u;
+        char old_str_stack[256], new_str_stack[256];
+        char *old_str_heap = NULL, *new_str_heap = NULL;
+        size_t old_str_cap = 0u, new_str_cap = 0u;
         const LnvAllocator *alloc = ui->alloc;
         if (arg == NULL) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_semantic_action(SET_VALUE): arg is NULL");
@@ -1147,27 +1179,8 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         }
         (void)lnv_uiprop_eval_(ui, n, pe, &old_v);
         /* Copy old string before lnv_node_set releases the interned pool entry (36#1). */
-        if (old_v.type == LNV_VALUE_STRING) {
-            if (old_v.u.str.ptr == NULL || old_v.u.str.len == 0u) {
-                old_v.u.str.ptr = "";
-                old_v.u.str.len = 0u;
-            } else if (old_v.u.str.len < sizeof(old_str_stack)) {
-                memcpy(old_str_stack, old_v.u.str.ptr, old_v.u.str.len);
-                old_str_stack[old_v.u.str.len] = '\0';
-                old_v.u.str.ptr = old_str_stack;
-            } else {
-                if (old_v.u.str.len == SIZE_MAX) {
-                    return lnv_ui_fail_(ui, LNV_ERR_OVERFLOW,
-                                        "lnv_ui_semantic_action(SET_VALUE): string length overflow");
-                }
-                old_str_cap = old_v.u.str.len + 1u;
-                old_str_heap = (char *)lnv_alloc(alloc, old_str_cap, 1u);
-                if (old_str_heap == NULL) return LNV_ERR_OUT_OF_MEMORY;
-                memcpy(old_str_heap, old_v.u.str.ptr, old_v.u.str.len);
-                old_str_heap[old_v.u.str.len] = '\0';
-                old_v.u.str.ptr = old_str_heap;
-            }
-        }
+        r = lnv_uisem_copy_str_val_(ui, &old_v, old_str_stack, sizeof(old_str_stack), &old_str_heap, &old_str_cap);
+        if (r != LNV_OK) return r;
         r = lnv_node_set(ui, id.node, pe->id, arg);
         if (r != LNV_OK) {
             if (old_str_heap != NULL) lnv_free(alloc, old_str_heap, old_str_cap, 1u);
@@ -1176,10 +1189,15 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         n = lnv_ui_get_node_(ui, id.node);
         if (n != NULL) {
             (void)lnv_uiprop_eval_(ui, n, pe, &new_v);
-            lnv_uisem_tell_value_(ui, id.node, pe->id, &old_v, &new_v);
+            /* Copy new string as well: a VALUE_CHANGED listener can overwrite the property before later listeners run. */
+            r = lnv_uisem_copy_str_val_(ui, &new_v, new_str_stack, sizeof(new_str_stack), &new_str_heap, &new_str_cap);
+            if (r == LNV_OK) {
+                lnv_uisem_tell_value_(ui, id.node, pe->id, &old_v, &new_v);
+            }
         }
+        if (new_str_heap != NULL) lnv_free(alloc, new_str_heap, new_str_cap, 1u);
         if (old_str_heap != NULL) lnv_free(alloc, old_str_heap, old_str_cap, 1u);
-        return LNV_OK;
+        return r;
     }
     if (action == LNV_SEM_ACTION_INCREMENT || action == LNV_SEM_ACTION_DECREMENT) {
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_VALUE);

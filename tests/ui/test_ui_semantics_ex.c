@@ -2566,6 +2566,130 @@ static void test_checkable_flag(void)
     lnv_context_destroy(ctx);
 }
 
+static void *sem_poison_alloc_(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *base = (const LnvAllocator *)user;
+    return base->alloc(base->user, size, align);
+}
+
+static void *sem_poison_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    const LnvAllocator *base = (const LnvAllocator *)user;
+    void *p = base->alloc(base->user, new_size, align);
+    if (p == NULL) return NULL;
+    if (ptr != NULL) {
+        memcpy(p, ptr, old_size < new_size ? old_size : new_size);
+        memset(ptr, 0xDD, old_size);
+        base->free(base->user, ptr, old_size, align);
+    }
+    return p;
+}
+
+static void sem_poison_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    const LnvAllocator *base = (const LnvAllocator *)user;
+    if (ptr == NULL) return;
+    if (size > 0u) memset(ptr, 0xDD, size);
+    base->free(base->user, ptr, size, align);
+}
+
+typedef struct SemNewStrCap_ {
+    LnvNode tf;
+    bool replace;
+    uint32_t calls;
+    char got_new[400];
+    size_t got_new_len;
+} SemNewStrCap_;
+
+static void sem_new_str_cb1_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    SemNewStrCap_ *c = (SemNewStrCap_ *)user;
+    (void)ev;
+    if (c->replace) {
+        c->replace = false;
+        (void)lnv_node_set_string(ui, c->tf, LNV_PROP_TEXT, "overwritten_by_first_listener");
+    }
+}
+
+static void sem_new_str_cb2_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    SemNewStrCap_ *c = (SemNewStrCap_ *)user;
+    const LnvValueChangedEventArgs *va = (const LnvValueChangedEventArgs *)ev->args;
+    (void)ui;
+    if (ev->type == LNV_UI_EVENT_VALUE_CHANGED && va != NULL && va->new_value.type == LNV_VALUE_STRING) {
+        size_t n = va->new_value.u.str.len;
+        if (n >= sizeof(c->got_new)) n = sizeof(c->got_new) - 1u;
+        if (va->new_value.u.str.ptr != NULL && n > 0u) {
+            memcpy(c->got_new, va->new_value.u.str.ptr, n);
+        }
+        c->got_new[n] = '\0';
+        c->got_new_len = va->new_value.u.str.len;
+        c->calls++;
+    }
+}
+
+/* SET_VALUE new_value string must stay valid across VALUE_CHANGED listeners even when the first
+ * listener overwrites LNV_PROP_TEXT and frees the old interned string (sibling of KI-205). */
+static void test_set_value_new_string_uaf(void)
+{
+    LnvTrackingAllocator ta;
+    LnvAllocator poison = lnv_allocator_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, tf;
+    SemNewStrCap_ cap;
+    LnvValue nv;
+    LnvAllocStats st;
+    char long_new[320];
+    int pass;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, NULL) == LNV_OK);
+    poison.alloc = sem_poison_alloc_;
+    poison.realloc = sem_poison_realloc_;
+    poison.free = sem_poison_free_;
+    poison.user = &ta.iface;
+    cd.allocator = &poison;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+    memset(&cap, 0, sizeof(cap));
+    cap.tf = tf;
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, sem_new_str_cb1_, &cap, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, sem_new_str_cb2_, &cap, NULL));
+
+    memset(long_new, 'Z', sizeof(long_new) - 1u);
+    long_new[sizeof(long_new) - 1u] = '\0';
+
+    for (pass = 0; pass < 2; ++pass) {
+        const char *want = pass == 0 ? "unique_short_new_value_12345" : long_new;
+        size_t want_len = strlen(want);
+        LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "initial_text"));
+        cap.replace = true;
+        cap.calls = 0u;
+        cap.got_new[0] = '\0';
+        cap.got_new_len = 0u;
+        memset(&nv, 0, sizeof(nv));
+        nv.type = LNV_VALUE_STRING;
+        nv.u.str.ptr = want;
+        nv.u.str.len = want_len;
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(tf), LNV_SEM_ACTION_SET_VALUE, &nv));
+        LNV_CHECK_EQ_INT((int)cap.calls, 1);
+        LNV_CHECK_EQ_U64(cap.got_new_len, want_len);
+        LNV_CHECK(memcmp(cap.got_new, want, want_len) == 0);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&ta, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -2589,5 +2713,6 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.observer_announce_flood_safe", test_observer_announce_flood_safe},
     {"ui.semantics.ex.focus_action_destroyed_returns_stale", test_focus_action_destroyed_returns_stale},
     {"ui.semantics.ex.checkable_flag", test_checkable_flag},
+    {"ui.semantics.ex.set_value_new_string_uaf", test_set_value_new_string_uaf},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);
