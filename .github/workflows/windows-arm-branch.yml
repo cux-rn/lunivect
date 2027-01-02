@@ -1,85 +1,14 @@
 # SPDX-License-Identifier: MIT
-name: lnv_add_app on a Mac (branch)
+name: Windows ARM64 (branch)
 on:
   push:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  mac:
+  call:
     permissions:
       contents: read
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: All of it
-        run: |
-          command -v ninja >/dev/null || brew install ninja
-          cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
-          cmake --build --preset macos-clang-debug > build.log 2>&1 || { grep -a 'error' -A8 build.log | head -60; exit 1; }
-          B=build/macos-clang-debug
-          echo "==== tools"; python3 tests/tools/test_iconc.py $B/tools/iconc/iconc; python3 tests/tools/test_add_app.py cmake
-          echo "==== photo-folder"
-          cmake --install $B --component photo-folder --prefix "$PWD/pf"; find pf; cat "pf/图片文件夹.app/Contents/Info.plist" | head -30
-          plutil -lint pf/*.app/Contents/Info.plist; codesign -dv pf/*.app 2>&1 | head; codesign --force --sign - pf/*.app; codesign --verify --strict pf/*.app && echo signed
-          grep -A1 '^====' pf/*.app/Contents/Resources/THIRD_PARTY_NOTICES.txt | grep -v '^=\|^--' || true
-          mkdir shots; iconutil -c iconset pf/*.app/Contents/Resources/app.icns -o shots/app.iconset; ls -l shots/app.iconset
-          for s in 16 32; do $B/tools/iconc/iconc examples/photo-folder/photo-folder.svg --png $s shots/own$s.png; done
-          echo "==== smoke"
-          CI=1 python3 tools/checks/check_install_smoke.py --build-dir $B --require-shared 2>&1 | tee smoke.log | grep -a 'install smoke\|check app\|ERROR\|lint\|OK\|codesign\|iconutil\|says no\|Error' || true
-          grep -q 'ALL CHECKS PASSED' smoke.log || { tail -80 smoke.log; exit 1; }
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: app-shots
-          path: |
-            shots/
-            smoke.log
-          if-no-files-found: ignore
-  linux:
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: All of it
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev \
-            libwayland-dev libwayland-bin libegl-dev libdecor-0-dev libdbus-1-dev libibus-1.0-dev libfontconfig-dev desktop-file-utils appstream shared-mime-info xvfb fonts-dejavu-core libvulkan1 mesa-vulkan-drivers > apt.log 2>&1 || { tail -40 apt.log; exit 1; }
-          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
-          cmake --build --preset linux-gcc-release > build.log 2>&1 || { grep -a 'error' -A8 build.log | head -60; exit 1; }
-          B=build/linux-gcc-release
-          echo "==== tools"; python3 tests/tools/test_iconc.py $B/tools/iconc/iconc; python3 tests/tools/test_add_app.py cmake
-          echo "==== photo-folder"; cmake --install $B --component photo-folder --prefix "$PWD/pf"; find pf; cat pf/share/applications/*.desktop pf/share/metainfo/*
-          grep -A1 '^====' $(find pf -name THIRD_PARTY_NOTICES.txt) | grep -v '^=\|^--' || true
-          echo "==== smoke"
-          CI=1 python3 tools/checks/check_install_smoke.py --build-dir $B --require-shared 2>&1 | tee smoke.log | grep -a 'install smoke\|check app\|ERROR\|says no\|Error' || true
-          grep -q 'ALL CHECKS PASSED' smoke.log || { tail -80 smoke.log; exit 1; }
-      - name: Memory of hello-ui after 10000 frames
-        if: always()
-        run: |
-          cat > mem.py <<'PY'
-          import subprocess, sys, time
-          p = subprocess.Popen([sys.argv[1], "--frames", "10500"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-          seen, t0 = [], time.time()
-          while p.poll() is None and time.time() - t0 < 600:
-              try:
-                  text = open(f"/proc/{p.pid}/smaps_rollup").read()
-                  seen.append(sum(int(l.split()[1]) for l in text.splitlines() if l.startswith("Private_")))
-              except (OSError, ValueError):
-                  pass
-              time.sleep(0.1)
-          seen = [v for v in seen if v > 0]
-          print(f"rc {p.returncode}, {time.time() - t0:.0f} s, {len(seen)} looks, at a tenth of the time {seen[len(seen) // 10]} KB, at the end {seen[-3]} KB")
-          PY
-          B=build/linux-gcc-release; E=$(find $B -name hello-ui -type f | head -1)
-          cp "$E" ui600; sed -i 's/#define LNV_APP_STATS_DEFAULT 600u/#define LNV_APP_STATS_DEFAULT 10000u/' src/app/app.c; git diff --stat
-          cmake --build --preset linux-gcc-release --target hello-ui > build2.log 2>&1 || { tail -30 build2.log; exit 1; }
-          cp "$E" ui10000
-          for i in 1 2 3; do for w in 600 10000; do echo "==== hello-ui with $w: $(xvfb-run -a python3 mem.py ./ui$w)"; done; done
+    uses: ./.github/workflows/windows-arm.yml
+    with:
+      builds: win-msvc-release
+      core: 'true'
