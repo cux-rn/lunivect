@@ -329,7 +329,10 @@ LnvDBusConnection_ *lnv_dbus_client_connect_(const LnvDBusApi_ *api, const char 
         if (rem_ns <= 0) goto fail;
         wait_ms = (int)(rem_ns / 1000000ll + (rem_ns % 1000000ll != 0));
         if (dbus_fd < 0 && api->conn_get_unix_fd != NULL) (void)api->conn_get_unix_fd(conn, &dbus_fd);
-        if (dbus_fd < 0 && wait_ms > 20) wait_ms = 20;
+        /* Never a long wait here, also with the descriptor: one pass of libdbus either reads or writes. When the answer of the bus
+           arrives just before the second pass, that one reads it, and our next line stays unsent. libdbus does not tell (only messages
+           count as "to send"), and the bus waits for that line: nothing would ever become readable (KI-2413). */
+        if (wait_ms > LNV_DBUS_AUTH_PASS_MS_) wait_ms = LNV_DBUS_AUTH_PASS_MS_;
 
         if (ops != NULL && ops->wake_fd >= 0) {
             wake_idx = nfd;

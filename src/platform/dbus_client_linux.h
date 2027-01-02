@@ -46,6 +46,7 @@ LNV_EXTERN_C_BEGIN
 #define LNV_DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER_ 1u
 #define LNV_DBUS_TIMEOUT_MS_          2000
 #define LNV_DBUS_HANDSHAKE_TIMEOUT_MS_ 5000
+#define LNV_DBUS_AUTH_PASS_MS_        10      /* longest wait between two passes of the authentication */
 
 typedef struct LnvDBusConnection_ LnvDBusConnection_;
 typedef struct LnvDBusMessage_ LnvDBusMessage_;
