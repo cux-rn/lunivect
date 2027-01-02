@@ -4340,6 +4340,23 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
     return LNV_OK;
 }
 
+/* What the device is asked for, of what the driver has. */
+static void lnv_vk_choose_features_(const VkPhysicalDeviceFeatures *have, VkPhysicalDeviceFeatures *want)
+{
+    want->samplerAnisotropy = have->samplerAnisotropy;
+    want->independentBlend = have->independentBlend;
+    want->depthBiasClamp = have->depthBiasClamp;
+    want->imageCubeArray = have->imageCubeArray;
+    want->drawIndirectFirstInstance = have->drawIndirectFirstInstance;
+    want->shaderStorageImageWriteWithoutFormat = have->shaderStorageImageWriteWithoutFormat;
+    /* A mesh of somebody else can have an index that is not in its vertex buffer, and nobody looks (KI-015). Then the driver stays inside the
+     * buffer instead of taking the device away. The GPU of a phone (Adreno 750) needs 0.4 % more time for it on average. */
+    want->robustBufferAccess = have->robustBufferAccess;
+}
+
+void lnv_vk_choose_features_for_test_(const VkPhysicalDeviceFeatures *have, VkPhysicalDeviceFeatures *want);
+void lnv_vk_choose_features_for_test_(const VkPhysicalDeviceFeatures *have, VkPhysicalDeviceFeatures *want) { lnv_vk_choose_features_(have, want); }
+
 static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
 {
     VkExtensionProperties *exts = NULL;
@@ -4420,12 +4437,7 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
 
     LNV_VK_ZERO(want);
     want.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    want.features.samplerAnisotropy = have.features.samplerAnisotropy;
-    want.features.independentBlend = have.features.independentBlend;
-    want.features.depthBiasClamp = have.features.depthBiasClamp;
-    want.features.imageCubeArray = have.features.imageCubeArray;
-    want.features.drawIndirectFirstInstance = have.features.drawIndirectFirstInstance;
-    want.features.shaderStorageImageWriteWithoutFormat = have.features.shaderStorageImageWriteWithoutFormat;
+    lnv_vk_choose_features_(&have.features, &want.features);
     tail = &want.pNext;
     if (core13) {
         LNV_VK_ZERO(f13);
