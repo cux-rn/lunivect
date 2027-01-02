@@ -293,6 +293,7 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
     return legal_map
 
 
+EXTERNAL_URL_RE = re.compile(r"https?://[^\s)>\"'`]+")
 CITED_EXAMPLE_RE = re.compile(r"\b(examples|apps)/([A-Za-z0-9][A-Za-z0-9_-]*)")
 # Only sources: there may be pictures and objects of a run in these folders.
 EXAMPLE_SUFFIXES = {".c", ".cpp", ".gradle", ".h", ".hlsl", ".java", ".json", ".lnvl", ".lua", ".md", ".pbxproj", ".plist", ".properties", ".swift",
@@ -308,7 +309,8 @@ def cited_example_files(repo_root: pathlib.Path) -> list[tuple[str, pathlib.Path
         texts.append(repo_root / "SKILL.md")
     cited: dict[str, str] = {}
     for p in texts:
-        for folder, name in CITED_EXAMPLE_RE.findall(p.read_text(encoding="utf-8")):
+        body = EXTERNAL_URL_RE.sub("", p.read_text(encoding="utf-8"))
+        for folder, name in CITED_EXAMPLE_RE.findall(body):
             cited.setdefault(f"{folder}/{name}", p.relative_to(repo_root).as_posix())
     out = []
     for name in sorted(cited):

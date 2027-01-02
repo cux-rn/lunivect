@@ -27,6 +27,7 @@ import time
 
 TARGETS = [
     "utf8",
+    "parse_f64",
     "path",
     "path_ops",
     "file_path",
@@ -47,6 +48,8 @@ TARGETS = [
     "drop_hdrop",
     "xdnd_messages",
     "locale_tag",
+    "date_style",
+    "dbus_reply",
     "single_instance_ipc",
     "fs_watch_queue",
     "user_dirs",
@@ -111,9 +114,10 @@ RE_SANITIZER_START = re.compile(
 DEFAULT_MIN_SECONDS = 3600
 DEFAULT_SATURATION_TAIL_FRAC = 0.25
 DEFAULT_SATURATION_MAX_PCT = 1.0
-DEFAULT_MAX_CORPUS_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_CORPUS_BYTES = 256 * 1024
 DEFAULT_LOG_TAIL_LINES = 300
 DEFAULT_MAX_RSS_TIMELINE_POINTS = 240
+RE_SHA1_NAME = re.compile(r"^[0-9a-f]{40}$")
 
 
 def parse_fuzz_log(text):
@@ -299,7 +303,12 @@ def cap_corpus_dir(merged_dir, preserve_names, max_bytes):
 
 
 def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes):
-    """Run libFuzzer `-merge=1` to minimize `work_corpus` onto `seed_src` and cap total size."""
+    """Run libFuzzer `-merge=1` to minimize `work_corpus` onto named regression seeds and cap total size.
+
+    Human-named seed/regression files (names not matching a 40-hex SHA-1 libFuzzer output) are
+    always preserved; previously merged SHA-1 corpus files participate in `-merge=1` via
+    `work_corpus` so bloated targets can be re-minimized cleanly down to `max_bytes`.
+    """
     out_dir = pathlib.Path(out_dir)
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -308,7 +317,7 @@ def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes):
     preserve = []
     if seed_src.is_dir():
         for p in sorted(seed_src.iterdir()):
-            if p.is_file():
+            if p.is_file() and not RE_SHA1_NAME.match(p.name):
                 shutil.copy2(p, out_dir / p.name)
                 preserve.append(p.name)
 

@@ -1199,7 +1199,11 @@ LnvResult lnv_linux_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc,
     LNV_UNUSED(flags);
     LNV_UNUSED(enable_bg_audio);
 
+#if defined(LNV_PLATFORM_HAS_SDL3)
     bus = (LnvLinuxDBus_ *)lnv_linux_sdl_ensure_dbus_(p, 0u);
+#else
+    bus = NULL;
+#endif
     if (bus == NULL || lnv_linux_dbus_state_(bus) == LNV_DBUS_STATE_FAILED_) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_media_controls_create: D-Bus session bus unavailable");
@@ -1476,10 +1480,42 @@ void lnv_linux_media_controls_emit_props_for_test_(void *bus_ptr)
     lnv_mpris_emit_props_changed_(bus, &rec, k_props, (uint32_t)(sizeof(k_props) / sizeof(k_props[0])));
 }
 
+void lnv_linux_media_controls_dispatch_for_test_(void *bus_ptr, void *msg_ptr, uint32_t caps)
+{
+    LnvLinuxDBus_ *bus = (LnvLinuxDBus_ *)bus_ptr;
+    LnvDBusMessage_ *msg = (LnvDBusMessage_ *)msg_ptr;
+    LnvMprisRec_ rec;
+    LnvMprisRec_ *prev;
+    if (bus == NULL || msg == NULL) return;
+    memset(&rec, 0, sizeof(rec));
+    rec.bus = bus;
+    rec.alive = true;
+    rec.registered = true;
+    rec.caps = caps;
+    rec.rate = 1.0;
+    rec.dur_ns = 120000000000ll;
+    (void)snprintf(rec.app_id, sizeof(rec.app_id), "org.lunivect.fuzz");
+    (void)snprintf(rec.display_name, sizeof(rec.display_name), "Fuzz");
+    (void)snprintf(rec.track_path, sizeof(rec.track_path), "/org/lunivect/MediaPlayer2/Track/t1");
+    (void)snprintf(rec.title, sizeof(rec.title), "Title");
+    if (lnv_mutex_init(&rec.mu) != LNV_OK) return;
+    rec.has_mu = true;
+    prev = lnv_mpris_hub_.active;
+    lnv_mpris_hub_.active = &rec;
+    lnv_mpris_on_message_(bus, NULL, msg);
+    lnv_mpris_hub_.active = prev;
+    lnv_mutex_destroy(&rec.mu);
+}
+
 uint64_t lnv_linux_media_controls_dbus_tid_for_test_(LnvPlatform *p)
 {
+#if defined(LNV_PLATFORM_HAS_SDL3)
     LnvLinuxDBus_ *bus = (LnvLinuxDBus_ *)lnv_linux_sdl_ensure_dbus_(p, 0u);
     return bus != NULL ? lnv_linux_dbus_worker_tid_(bus) : 0ull;
+#else
+    LNV_UNUSED(p);
+    return 0ull;
+#endif
 }
 
 #endif /* __linux__ && !__ANDROID__ */

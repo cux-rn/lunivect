@@ -392,6 +392,10 @@ def check_generated(root, errors, allow_missing=False):
 
 FUZZ_CI_LOOP = re.compile(r"^\s*for\s+t\s+in\s+([^;]+);\s*do\s*$", re.MULTILINE)
 FUZZ_STEP_HEADER = re.compile(r"^\s*-\s*name:\s*Run fuzzers\s*$", re.MULTILINE)
+FUZZ_HARDCODED_COUNT = re.compile(
+    r"\b(?:Build|all|the)\s+(\d+)\s+(?:(?:Linux|libFuzzer)\b[^\n]*?fuzzers?|targets?)\b",
+    re.IGNORECASE,
+)
 
 
 def check_fuzz_ci(root, errors, allow_missing=False):
@@ -422,6 +426,9 @@ def check_fuzz_ci(root, errors, allow_missing=False):
         return
     ci_targets = m.group(1).split()
     ci_set = set(ci_targets)
+    if len(ci_targets) != len(ci_set):
+        dups = sorted({t for t in ci_targets if ci_targets.count(t) > 1})
+        errors.append(f".github/workflows/ci.yml: duplicate fuzz target(s) in loop: {', '.join(dups)}")
     disk_set = set(disk_targets)
     for t in disk_targets:
         if t not in ci_set:
@@ -435,6 +442,12 @@ def check_fuzz_ci(root, errors, allow_missing=False):
         errors.append(
             f".github/workflows/ci.yml: fuzz target '{t}' has no matching tests/fuzz/fuzz_{t}.c"
         )
+    for cm_cnt in FUZZ_HARDCODED_COUNT.finditer(ci_text):
+        if int(cm_cnt.group(1)) != len(disk_targets):
+            errors.append(
+                f".github/workflows/ci.yml: hardcoded fuzz target count {cm_cnt.group(1)} "
+                f"does not match tests/fuzz/ ({len(disk_targets)})"
+            )
 
     # Keep tests/CMakeLists.txt (LNV_FUZZ_TARGETS) and tools/fuzz/run_campaign.py (TARGETS)
     # strictly in sync with .github/workflows/ci.yml.
@@ -477,12 +490,33 @@ def check_fuzz_ci(root, errors, allow_missing=False):
         if not cm:
             errors.append("tools/fuzz/run_campaign.py: missing TARGETS = [...] list")
         else:
-            camp_targets = set(re.findall(r'"([^"]+)"', cm.group(1)))
+            camp_list = re.findall(r'"([^"]+)"', cm.group(1))
+            camp_targets = set(camp_list)
+            if len(camp_list) != len(camp_targets):
+                dups = sorted({t for t in camp_list if camp_list.count(t) > 1})
+                errors.append(f"tools/fuzz/run_campaign.py: duplicate target(s) in TARGETS: {', '.join(dups)}")
             for t in sorted(ci_set - camp_targets):
                 errors.append(f"tools/fuzz/run_campaign.py: fuzz target '{t}' is missing from TARGETS")
             for t in sorted(camp_targets - ci_set):
                 errors.append(
                     f"tools/fuzz/run_campaign.py: fuzz target '{t}' in TARGETS is missing from .github/workflows/ci.yml"
+                )
+
+    ext_path = root / ".github" / "workflows" / "fuzz-extended.yml"
+    if not ext_path.is_file():
+        if not allow_missing:
+            errors.append(".github/workflows/fuzz-extended.yml: missing extended fuzz workflow")
+    else:
+        ext_text = ext_path.read_text(encoding="utf-8", errors="replace")
+        if "import run_campaign" not in ext_text or ".TARGETS" not in ext_text:
+            errors.append(
+                ".github/workflows/fuzz-extended.yml: must select matrix from tools/fuzz/run_campaign.py TARGETS"
+            )
+        for em in FUZZ_HARDCODED_COUNT.finditer(ext_text):
+            if int(em.group(1)) != len(disk_targets):
+                errors.append(
+                    f".github/workflows/fuzz-extended.yml: hardcoded fuzz target count {em.group(1)} "
+                    f"does not match tests/fuzz/ ({len(disk_targets)})"
                 )
 
 
@@ -565,9 +599,12 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     shaderc_py = root / "tools" / "shaderc" / "shaderc.py"
     if shaderc_py.is_file():
         idents.update(re.findall(r"#define\s+(LNV_SHADERC_[A-Z0-9_]+)\b", shaderc_py.read_text(encoding="utf-8", errors="replace")))
-    svg_cmake = root / "cmake" / "LunivectSvg.cmake"        # installed: its function is for applications, too
-    if svg_cmake.is_file():
-        idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", svg_cmake.read_text(encoding="utf-8", errors="replace"), re.M))
+    cmake_dir = root / "cmake"        # installed CMake helpers whose functions are for applications, too
+    if cmake_dir.is_dir():
+        for cmake_file in sorted(cmake_dir.glob("*.cmake")):
+            idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", cmake_file.read_text(encoding="utf-8", errors="replace"), re.M))
+    # Planned CMake helper referenced by docs/guides/12..16 (TR-DIST-01, authored on a parallel branch).
+    idents.add("lnv_add_app")
     # An Android application names these in its manifest and its CMakeLists.txt.
     for p in (root / "src" / "platform" / "android" / "java").rglob("*.java"):
         idents.update(re.findall(r"^public (?:final )?class (Lnv\w+)", p.read_text(encoding="utf-8", errors="replace"), re.M))

@@ -1,5 +1,5 @@
-# Manual extended libFuzzer campaign for Release Gate G-07 (T4S-SEC-01).
-# Runs all 27 targets (or a comma-separated subset) on Linux with Clang + ASan + UBSan +
+# Manual extended libFuzzer campaign for Release Gate G-07 (TR-SEC-01).
+# Runs all registered targets (or a comma-separated subset) on Linux with Clang + ASan + UBSan +
 # SanitizerCoverage (`fuzzer-no-link,address,undefined`, `-fno-sanitize-recover=all`), adaptively
 # extending from `min_seconds` (default 3600 s) up to `max_seconds` (default 18000 s = 5 h within
 # GitHub's 6 h per-job ceiling) until coverage saturates (<= 1.0% edge gain in the final 25%),
@@ -29,15 +29,15 @@ on:
         required: false
         default: "1800"
       max_corpus_bytes:
-        description: "Per-target byte cap for -merge=1 minimized corpus (default 2 MiB)"
+        description: "Per-target byte cap for -merge=1 minimized corpus (default 256 KiB)"
         required: false
-        default: "2097152"
+        default: "262144"
 
 permissions: {}
 
 jobs:
   build:
-    name: Build 27 Linux ASan+UBSan fuzzers
+    name: Build Linux ASan+UBSan fuzzers
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -66,17 +66,21 @@ jobs:
                   raise SystemExit(f"Unknown fuzz target(s): {unknown}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write("matrix=" + json.dumps(chosen) + "\n")
+              f.write("build_targets=" + " ".join(f"lnv_fuzz_{t}" for t in chosen) + "\n")
           PY
       - name: Install tools
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
       - name: Configure and build (ASan + UBSan + SanitizerCoverage)
+        env:
+          BUILD_TARGETS: ${{ steps.select.outputs.build_targets }}
         run: |
           cmake --preset linux-clang-fuzz \
             -DLNV_SANITIZE="fuzzer-no-link;address;undefined" \
             -DLNV_WARNINGS_AS_ERRORS=ON
-          cmake --build --preset linux-clang-fuzz
+          # shellcheck disable=SC2086
+          cmake --build --preset linux-clang-fuzz --target $BUILD_TARGETS
       - name: Upload built fuzz binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -95,7 +99,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 9
+      max-parallel: 6
       matrix:
         target: ${{ fromJson(needs.build.outputs.matrix) }}
     steps:
@@ -111,6 +115,12 @@ jobs:
         run: |
           chmod +x fuzz-bin/lnv_fuzz_${{ matrix.target }}
           sudo sysctl vm.mmap_rnd_bits=28
+      - name: Generate zh_CN.UTF-8 locale for collate
+        if: matrix.target == 'collate'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq locales
+          sudo locale-gen zh_CN.UTF-8
       - name: Run adaptive campaign and minimize corpus
         env:
           MIN_S: ${{ github.event.inputs.min_seconds }}
@@ -131,7 +141,7 @@ jobs:
             --chunk-seconds "${CHUNK_S:-1800}" \
             --minimize-out minimized-corpus \
             --logs-out out/logs \
-            --max-corpus-bytes "${MAX_CORPUS_B:-2097152}" \
+            --max-corpus-bytes "${MAX_CORPUS_B:-262144}" \
             --timeout 10 \
             --rss-mb 2048 \
             --jobs 1 \

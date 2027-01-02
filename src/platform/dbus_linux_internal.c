@@ -20,7 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <SDL3/SDL.h>
+#if defined(LNV_PLATFORM_HAS_SDL3)
+#  include <SDL3/SDL.h>
+#endif
 
 typedef struct LnvDBusTaskNode_ {
     LnvDBusTaskFn_ fn;
@@ -505,12 +507,16 @@ void lnv_linux_dbus_wake_(LnvLinuxDBus_ *bus)
 
 void lnv_linux_dbus_wake_owner_(const LnvLinuxDBus_ *bus)
 {
+#if defined(LNV_PLATFORM_HAS_SDL3)
     if (bus != NULL && bus->wake_type != 0u && !lnv_linux_dbus_stopping_(bus)) {
         SDL_Event e;
         SDL_zero(e);
         e.type = bus->wake_type;
         (void)SDL_PushEvent(&e);
     }
+#else
+    LNV_UNUSED(bus);
+#endif
 }
 
 /* Bounded async task queue (LNV_DBUS_MAX_TASKS_ = 256, KI-1109):

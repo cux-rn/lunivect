@@ -146,6 +146,12 @@ class RunCampaignTests(unittest.TestCase):
             self.assertTrue((d / "new_small.bin").is_file())
             self.assertFalse((d / "new_big.bin").is_file())
 
+    def test_sha1_name_pattern_distinguishes_regression_seeds(self):
+        self.assertIsNotNone(rc.RE_SHA1_NAME.match("0123456789abcdef0123456789abcdef01234567"))
+        self.assertIsNone(rc.RE_SHA1_NAME.match("01_seed.bin"))
+        self.assertIsNone(rc.RE_SHA1_NAME.match("crash_mp4_edit_start_max.mp4"))
+        self.assertEqual(rc.DEFAULT_MAX_CORPUS_BYTES, 256 * 1024)
+
     def test_merge_reports_and_g07_verdict(self):
         def make_row(target, elapsed=3600.0, saturated=True, exit_code=0):
             return {

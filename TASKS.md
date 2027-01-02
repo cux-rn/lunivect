@@ -341,10 +341,10 @@
 | TR-ADR-01 | `ADR-0024`：1.0 最终稳定范围扩展与应用打包工具定案 | Phase 5–7 核心定型 | done（`docs/adr/0024-what-1.0-promises.md`，Accepted 2027-01-02，PR #551；照它冻结是 `TR-ABI-01`） |
 | TR-ABI-01 | 全范围（含 Phase 5–7）API 冻结、ABI 基线刷新、**`pkg-config`（`.pc`）**、**macOS Release 与三桌面可复现 CI**、全平台 SDK（含 Prefab AAR / XCFramework+SPM）与合并发行版 | TR-ADR-01, T6-VAL-01, T7-COMPAT-01 | not started |
 | TR-DOC-01 | 1.0 全量文档刷新（API 参考、教程、排障手册、**`SUPPORT.md`**、`.clang-format` 与 `CONTRIBUTING.md` 的 DCO 条款、`SKILL.md`、迁移指南、`feature-matrix.md`） | TR-ABI-01 | not started |
-| TR-SEC-01 | 全范围解析器自审与全部 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）G-07 长时 Fuzz 达标 | T6-S3D-01, T7-AND-01 | not started |
+| TR-SEC-01 | 全范围解析器自审与全部 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）G-07 长时 Fuzz 达标 | T6-S3D-01, T7-AND-01 | in progress（Neon，2027-01-01 起）：自审表和 68 个目标 done，长时间活动还在跑，见 `docs/handoff/2027-01-02-release-flow.md` |
 | TR-SEC-02 | 1.0 免费安全工具组合闭环与高危问题清零（原 `T4S-SEC-02`：G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md` + `T5-QA-01` Gemini 审查闭环；1.0 后申 OSS-Fuzz/OSTIF） | T5-SEC-01, T5-QA-01, TR-SEC-01 | not started |
 | TR-BRAND-01 | 品牌资产收尾（`KI-006`/`KI-007`）、反向域名 `app-id` 与 Phase 5–7 新依赖声明核验（原 `T4S-BRAND-01`；`KI-001` 与既有法律终审已于 2026-12-14 完成） | T6-DEP-01, T7-AND-01 | not started |
-| TR-DIST-01 | 四平台应用上架指南（带核验日期与官方出处，含 iOS `PrivacyInfo.xcprivacy`）、跨平台应用打包工具（含自测）与发布制品 GitHub Artifact Attestations | TR-ADR-01, TR-ABI-01, T7-AND-01, T7-IOS-01, T7-WIN-01 | not started |
+| TR-DIST-01 | 四平台应用上架指南（带核验日期与官方出处，含 iOS `PrivacyInfo.xcprivacy`）、跨平台应用打包工具（含自测）与发布制品 GitHub Artifact Attestations | TR-ADR-01, TR-ABI-01, T7-AND-01, T7-IOS-01, T7-WIN-01 | in progress（Neon；`lnv_add_app` 在任务 14）：上架指南 12–16 和手动发布流程写好，试跑通过；正式发布那一半没有跑过 |
 | TR-VAL-01 | 负责人全量实机与硬件验收清单（原 `T4S-VAL-01` 10 项 + Phase 5–7 新增 5 项，共 15 项） | T6-VAL-01, T7-COMPAT-01 | `blocked (待 Phase 5–7 完成并由负责人执行实机验收)` |
 | TR-REL-01 | 1.0 RC 冻结、全门禁复核、Artifact Attestations 验真与 `v1.0.0` 正式发布（原 `T4S-REL-01`） | TR-ABI-01, TR-DOC-01, TR-SEC-02, TR-BRAND-01, TR-DIST-01, TR-VAL-01 | not started |
 

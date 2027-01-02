@@ -348,10 +348,11 @@ def merge_static_archives_deterministic(
         for idx, arc in enumerate(archives):
             if not arc.is_file():
                 raise FileNotFoundError(f"missing static archive: {arc}")
+            arc_abs = arc.resolve()
             sub = tmp / f"in_{idx}"
             sub.mkdir()
             res = subprocess.run(
-                [str(llvm_ar), "x", str(arc)],
+                [str(llvm_ar), "x", str(arc_abs)],
                 cwd=str(sub),
                 capture_output=True,
                 text=True,
