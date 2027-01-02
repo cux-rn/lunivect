@@ -1,13 +1,39 @@
 # SPDX-License-Identifier: MIT
-name: Windows ARM64 (branch)
+name: codesign and names (branch)
 on:
   push:
     branches: [claude/win-arm64-ci]
 permissions: {}
 jobs:
-  call:
+  mac:
     permissions:
       contents: read
-    uses: ./.github/workflows/windows-arm.yml
-    with:
-      builds: win-msvc-release
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Names
+        run: |
+          cat > m.py <<'E'
+          import plistlib, pathlib, shutil, subprocess, unicodedata
+          full = "-Probe- & -Söhne- - 图片 🎵"
+          names = ["plain", "-Probe-", "a & b", "Söhne", "图片", "🎵", "a 🎵", "a 图片 🎵", "Söhne 图片", "Söhne - 🎵", full, unicodedata.normalize("NFD", full), full.replace("🎵", "x"), full[1:], "é", "ö 图"]
+          pathlib.Path("m.c").write_text("int main(void) { return 0; }\n")
+          subprocess.run(["clang", "m.c", "-o", "m"], check=True)
+          def crash(name, deep, same, twice):
+              root = pathlib.Path("t"); shutil.rmtree(root, ignore_errors=True)
+              app = root / (name + ".app"); (app / "Contents/MacOS").mkdir(parents=True); (app / "Contents/Resources").mkdir()
+              exe = name if same else "prog"
+              shutil.copy("m", app / "Contents/MacOS" / exe)
+              (app / "Contents/Resources/a.txt").write_text("a")
+              (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": exe, "CFBundleIdentifier": "org.lunivect.probe", "CFBundleName": "x", "CFBundlePackageType": "APPL"}))
+              out = []
+              for i in range(1 + twice):
+                  r = subprocess.run(["codesign", "--force", *(["--deep"] if deep else []), "--sign", "-", str(app)], capture_output=True, text=True)
+                  out.append(r.returncode)
+              v = subprocess.run(["codesign", "--verify", "--strict", str(app)], capture_output=True, text=True).returncode
+              return out, v
+          for n in names:
+              print("====", repr(n), "deep", crash(n, True, True, 1), "flat", crash(n, False, True, 1), "other program name", crash(n, True, False, 1), flush=True)
+          E
+          sw_vers; python3 m.py
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null | head; f=$(ls ~/Library/Logs/DiagnosticReports/codesign* 2>/dev/null | head -1); [ -n "$f" ] && head -c 6000 "$f" || true
