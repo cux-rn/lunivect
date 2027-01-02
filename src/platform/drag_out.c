@@ -1091,6 +1091,8 @@ bool lnv_drag_shell_copy_mime_list_malloc_(LnvDragShell_ *shell, char **out_nul_
         for (i = 0u; ok && i < pl->mime_count; ++i) {
             ok = lnv_drag_nul_list_append_(&buf, &used, &cap, &count, pl->mimes[i].canon_mime);
         }
+#if defined(__linux__) && !defined(__ANDROID__)
+        /* On a Mac an offer has items of its own (offer_cocoa.m). A second one with the same types, and the Finder takes none of them. */
         if (pl->offer != NULL) {
             for (i = 0u; ok && i < pl->offer->offer.type_count; ++i) {
                 const char *cm = pl->offer->canon[i];
@@ -1102,6 +1104,7 @@ bool lnv_drag_shell_copy_mime_list_malloc_(LnvDragShell_ *shell, char **out_nul_
                 }
             }
         }
+#endif
     }
     lnv_mutex_unlock(&shell->mu);
 

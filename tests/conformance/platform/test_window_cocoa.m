@@ -357,8 +357,16 @@ static void test_cocoa_material(void)
                 printf("  the program does not go to the back\n");
             }
             front = fx_front(&f, w, ns);
-            fx_run(&f, 600);
-            if (front && !plain) LNV_CHECK(fx_see(&f, ns, 30, 100).b - fx_see(&f, ns, 30, 100).r > 15);
+            if (front && !plain) {
+                /* The system takes its time: mostly half a second, now and then more on a slow machine. */
+                MacPixel blue;
+                int tries = 0;
+                do {
+                    fx_run(&f, 250);
+                    blue = fx_see(&f, ns, 30, 100);
+                } while (blue.b - blue.r <= 15 && ++tries < 20);
+                LNV_CHECK(blue.b - blue.r > 15);
+            }
         }
         if (look && front) {
             /* What is drawn lies on it. */
