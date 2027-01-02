@@ -234,20 +234,22 @@ static LnvResult lnv_fsw_win_verify_place_(const LnvAllocator *alloc, HANDLE dir
             }
             continue;
         }
-        if (fr == LNV_ERR_LIMIT_EXCEEDED && n <= 32767u) {
-            WCHAR *big = (WCHAR *)lnv_alloc_array(alloc, (size_t)n, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+        if (fr == LNV_ERR_LIMIT_EXCEEDED && n > 0u && n <= 32767u) {
+            uint32_t cap = n;
+            size_t cap_bytes = (size_t)cap * sizeof(WCHAR);
+            WCHAR *big = (WCHAR *)lnv_alloc_array(alloc, (size_t)cap, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
             if (big == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            fr = lnv_os_final_path_(dir, big, n, modes[mi], &n, &err);
+            fr = lnv_os_final_path_(dir, big, cap, modes[mi], &n, &err);
             if (fr == LNV_OK) {
                 const WCHAR *tail = lnv_fsw_win_strip_volume_(big, n, out_tail_len);
                 if (tail != NULL) {
                     *out_heap = big;
-                    *out_heap_bytes = (size_t)n * sizeof(WCHAR);
+                    *out_heap_bytes = cap_bytes;
                     *out_tail = tail;
                     return LNV_OK;
                 }
             }
-            lnv_free(alloc, big, (size_t)n * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+            lnv_free(alloc, big, cap_bytes, LNV_ALIGNOF(WCHAR));
             if (fr == LNV_ERR_BUSY) return LNV_ERR_BUSY;
             continue;
         }

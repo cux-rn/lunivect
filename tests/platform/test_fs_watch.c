@@ -4276,6 +4276,68 @@ static void test_win32_place_fast_path(void)
     }
     tfsw_close_(&e);
 }
+
+/* Paths exceeding the 1024-WCHAR stack buffer in lnv_fsw_win_verify_place_ take the heap allocation path;
+ * lnv_free must receive the allocated capacity, not the shorter length returned by lnv_os_final_path_. */
+static void test_win32_verify_place_long_path(void)
+{
+    char base[TFSW_PATH_];
+    char deep[2048];
+    size_t seg_end[24];
+    WCHAR wbuf[2048];
+    int i, created = 0;
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvFsWatchDesc wd = lnv_fs_watch_desc_default();
+    LnvFsWatch *w = NULL;
+    LnvFsWatchId wid = 0u;
+    LnvAllocStats st;
+
+    LNV_REQUIRE(tfsw_temp_dir_(base, sizeof(base)));
+    LNV_REQUIRE(strlen(base) + 16u * 72u < sizeof(deep));
+    memcpy(deep, base, strlen(base) + 1u);
+    for (i = 0; i < 16; ++i) {
+        size_t cur = strlen(deep), wn = 0u, k;
+        (void)snprintf(deep + cur, sizeof(deep) - cur,
+                       "/verify_place_long_segment_%02d_0123456789abcdef0123456789abcdef_end", i);
+        seg_end[i] = strlen(deep);
+        memcpy(wbuf, L"\\\\?\\", 4u * sizeof(WCHAR));
+        LNV_REQUIRE(lnv_utf8_to_utf16(deep, seg_end[i], (uint16_t *)wbuf + 4, 2040u, &wn) == LNV_OK);
+        wbuf[4u + wn] = L'\0';
+        for (k = 4u; k < 4u + wn; ++k) {
+            if (wbuf[k] == L'/') wbuf[k] = L'\\';
+        }
+        if (!CreateDirectoryW(wbuf, NULL)) break;
+        created++;
+    }
+    LNV_REQUIRE(created == 16 && strlen(deep) > 1050u);
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_fs_watch_create(ctx, &wd, &w) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_fs_watch_add(w, deep, LNV_FS_WATCH_RECURSIVE, &wid), LNV_OK);
+    if (wid != 0u) (void)lnv_fs_watch_remove(w, wid);
+    lnv_fs_watch_destroy(w);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+
+    for (i = created - 1; i >= 0; --i) {
+        size_t wn = 0u, k;
+        memcpy(wbuf, L"\\\\?\\", 4u * sizeof(WCHAR));
+        if (lnv_utf8_to_utf16(deep, seg_end[i], (uint16_t *)wbuf + 4, 2040u, &wn) == LNV_OK) {
+            wbuf[4u + wn] = L'\0';
+            for (k = 4u; k < 4u + wn; ++k) {
+                if (wbuf[k] == L'/') wbuf[k] = L'\\';
+            }
+            (void)RemoveDirectoryW(wbuf);
+        }
+    }
+    (void)tfsw_remove_(base);
+}
 #endif
 
 LNV_TEST_SUITE(platform_fswatch) = {
@@ -4355,6 +4417,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},
     {"platform.fswatch.win32_is_link_unknown", test_win32_is_link_unknown},
     {"platform.fswatch.win32_place_fast_path", test_win32_place_fast_path},
+    {"platform.fswatch.win32_verify_place_long_path", test_win32_verify_place_long_path},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_fswatch);
