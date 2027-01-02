@@ -1084,7 +1084,14 @@ static void lnv_wtb_fini_(const LnvWidgetSelf *self)
         st->model->vtbl->unsubscribe(st->model, st->model_token);
         st->model_token = 0ull;
     }
-    lnv_wtb_clear_pool_(self->ui, st);
+    /* Realized and pooled cell children were already reclaimed post-order by lnv_uitree_reclaim_rec_;
+     * do not call delegate.unbind_cell with stale handles or re-enter user code during teardown (UI8). */
+    if (st->pool != NULL) {
+        lnv_free(self->ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtbCellSlot_), LNV_ALIGNOF(LnvWtbCellSlot_));
+        st->pool = NULL;
+        st->pool_count = 0u;
+        st->pool_cap = 0u;
+    }
     lnv_wtb_free_columns_(self->ui, st);
     lnv_hashmap_u64_destroy(&st->selected_keys);
     lnv_strbuf_destroy(&st->row_name);

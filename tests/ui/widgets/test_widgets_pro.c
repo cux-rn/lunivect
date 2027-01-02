@@ -24843,6 +24843,97 @@ static void test_pro_list_view_recycle_destroy_and_reentrancy(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+typedef struct WtbDestroyUnbindCtx_ {
+    uint32_t bind_calls;
+    uint32_t unbind_calls;
+    uint32_t stale_unbind_calls;
+} WtbDestroyUnbindCtx_;
+
+static LnvResult wtb_du_create_(LnvUi *ui, uint32_t col_id, void *user, LnvNode *out_cell)
+{
+    (void)col_id;
+    (void)user;
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out_cell);
+}
+
+static void wtb_du_bind_(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row, uint32_t col_id, void *user)
+{
+    WtbDestroyUnbindCtx_ *c = (WtbDestroyUnbindCtx_ *)user;
+    (void)m;
+    (void)row;
+    (void)col_id;
+    c->bind_calls++;
+    (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, "cell");
+}
+
+static void wtb_du_unbind_(LnvUi *ui, LnvNode cell, uint32_t col_id, void *user)
+{
+    WtbDestroyUnbindCtx_ *c = (WtbDestroyUnbindCtx_ *)user;
+    (void)col_id;
+    c->unbind_calls++;
+    if (!lnv_node_is_valid(ui, cell)) c->stale_unbind_calls++;
+}
+
+/* Audit UI8: destroying a TableView (or its LnvUi) must not invoke delegate.unbind_cell on already-reclaimed
+ * stale cell handles in lnv_wtb_fini_. */
+static void test_pro_table_view_destroy_no_stale_unbind(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode tv = {0u};
+        WlvRecModel_ model;
+        LnvTableColumnDesc col;
+        LnvTableCellDelegate dg;
+        WtbDestroyUnbindCtx_ uctx;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+
+        memset(&model, 0, sizeof(model));
+        model.base.vtbl = &g_wlv_rm_vtbl_;
+        model.count = 4u;
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &tv) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), tv) == LNV_OK);
+
+        col = lnv_table_column_desc_default();
+        col.column_id = 1u;
+        col.title_utf8 = "A";
+        col.width_dip = 120.0f;
+        LNV_REQUIRE(lnv_table_view_set_columns(ui, tv, &col, 1u) == LNV_OK);
+
+        memset(&uctx, 0, sizeof(uctx));
+        dg = lnv_table_cell_delegate_default();
+        dg.create_cell = wtb_du_create_;
+        dg.bind_cell = wtb_du_bind_;
+        dg.unbind_cell = wtb_du_unbind_;
+        dg.user = &uctx;
+        LNV_REQUIRE(lnv_table_view_set_delegate(ui, tv, &dg) == LNV_OK);
+        LNV_REQUIRE(lnv_table_view_set_model(ui, tv, &model.base) == LNV_OK);
+
+        pro_step_frame_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+        LNV_REQUIRE(uctx.bind_calls >= 4u);
+
+        if (mode == 0) {
+            lnv_node_destroy(ui, tv);
+            LNV_CHECK_EQ_U64(uctx.stale_unbind_calls, 0u);
+            LNV_CHECK_EQ_U64(uctx.unbind_calls, 0u);
+            lnv_ui_destroy(ui);
+        } else {
+            lnv_ui_destroy(ui);
+            LNV_CHECK_EQ_U64(uctx.stale_unbind_calls, 0u);
+            LNV_CHECK_EQ_U64(uctx.unbind_calls, 0u);
+        }
+        LNV_CHECK_EQ_U64(model.unsubs, 1u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_view_grid_cell_semantics", test_pro_table_view_grid_cell_semantics},
     {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
@@ -25041,5 +25132,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_scroll_destroy_uaf", test_pro_text_area_scroll_destroy_uaf},
     {"ui.pro.tree_view_unbind_and_exit_reentrancy", test_pro_tree_view_unbind_and_exit_reentrancy},
     {"ui.pro.list_view_recycle_destroy_and_reentrancy", test_pro_list_view_recycle_destroy_and_reentrancy},
+    {"ui.pro.table_view_destroy_no_stale_unbind", test_pro_table_view_destroy_no_stale_unbind},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
