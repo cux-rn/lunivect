@@ -63,8 +63,9 @@ size_t pos = 0u;
 uint32_t i, last = 0u;
 for (i = 0u; i < 20u; ++i) {
     if (i == 7u) last = (uint32_t)pos;
-    pos = pos * 3u + (i < 12u ? 5u : 9u);       /* /O2: last 是 0，应该是 5465 */
+    pos = pos * 3u + (i < 12u ? 5u : 9u);
 }
+printf("%u %zu\n", last, pos);      /* 应该是 5465 8716974120；/O2 编出来的印 0 3998925 */
 ```
 
 把循环次数放进变量，或者把 `==` 那一句写到算新值的后面，就没有了。认出它的办法：Release 的结果不对，Debug 和别的编译器都对。
