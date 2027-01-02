@@ -32,6 +32,7 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_FT_CACHE_CAP 32u
 #define LNV_TEXT_FAMILY_NAME_CAP 128u          /* of a family name with its NUL; longer ones are not used */
 #define LNV_TEXT_MAX_FAMILIES 65536u           /* in a list (RFC-0041 §10.8) */
+#define LNV_TEXT_MAX_COLLECTION_FACES 256u     /* per untrusted font file/collection (TTC face-count cap) */
 
 /* A function with several callers that would only make the program larger if it were inlined. */
 #if defined(_MSC_VER)

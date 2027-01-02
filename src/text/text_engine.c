@@ -1337,6 +1337,13 @@ LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollect
                                  "lnv_font_collection_create: source[%u] has 0 font faces", (unsigned)i);
             goto fail;
         }
+        if (num_faces > LNV_TEXT_MAX_COLLECTION_FACES) {
+            lnv_text_blob_release_(blob);
+            res = lnv_text_fail_(engine, LNV_ERR_LIMIT_EXCEEDED,
+                                 "lnv_font_collection_create: source[%u] has %u font faces (max %u)",
+                                 (unsigned)i, num_faces, (unsigned)LNV_TEXT_MAX_COLLECTION_FACES);
+            goto fail;
+        }
 
         for (fi = 0u; fi < num_faces; ++fi) {
             LnvFontFace *face = NULL;

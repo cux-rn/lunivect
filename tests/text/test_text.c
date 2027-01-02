@@ -6781,6 +6781,95 @@ static void test_justify_rfc0045(void)
     free(ttf);
 }
 
+/* LT6: TrueType Collection (TTC) face count must be bounded so a crafted TTC declaring thousands of
+ * duplicate face offsets cannot trigger unbounded face allocations in lnv_font_collection_create. */
+static uint8_t *build_wrapped_ttc_(const uint8_t *ttf, size_t ttf_sz, uint32_t num_faces, size_t *out_sz)
+{
+    uint32_t hdr = 12u + num_faces * 4u;
+    size_t min_ft = (size_t)num_faces * 32u + 64u;
+    size_t total = (size_t)hdr + ttf_sz;
+    uint8_t *ttc;
+    uint32_t i, num_tables;
+    if (total < min_ft) total = min_ft;
+    ttc = (uint8_t *)calloc(1u, total);
+    if (ttc == NULL) return NULL;
+    ttc[0] = 't'; ttc[1] = 't'; ttc[2] = 'c'; ttc[3] = 'f';
+    ttc[4] = 0u; ttc[5] = 1u; ttc[6] = 0u; ttc[7] = 0u; /* version 1.0 */
+    ttc[8] = (uint8_t)(num_faces >> 24);
+    ttc[9] = (uint8_t)(num_faces >> 16);
+    ttc[10] = (uint8_t)(num_faces >> 8);
+    ttc[11] = (uint8_t)(num_faces);
+    for (i = 0u; i < num_faces; ++i) {
+        size_t o = 12u + (size_t)i * 4u;
+        ttc[o + 0u] = (uint8_t)(hdr >> 24);
+        ttc[o + 1u] = (uint8_t)(hdr >> 16);
+        ttc[o + 2u] = (uint8_t)(hdr >> 8);
+        ttc[o + 3u] = (uint8_t)(hdr);
+    }
+    memcpy(ttc + hdr, ttf, ttf_sz);
+    /* Shift SFNT table offsets from TTF-relative to TTC-relative. */
+    num_tables = ((uint32_t)ttf[4] << 8) | (uint32_t)ttf[5];
+    for (i = 0u; i < num_tables; ++i) {
+        size_t rec = (size_t)hdr + 12u + (size_t)i * 16u;
+        uint32_t off = ((uint32_t)ttc[rec + 8u] << 24) | ((uint32_t)ttc[rec + 9u] << 16) |
+                       ((uint32_t)ttc[rec + 10u] << 8) | (uint32_t)ttc[rec + 11u];
+        off += hdr;
+        ttc[rec + 8u] = (uint8_t)(off >> 24);
+        ttc[rec + 9u] = (uint8_t)(off >> 16);
+        ttc[rec + 10u] = (uint8_t)(off >> 8);
+        ttc[rec + 11u] = (uint8_t)(off);
+    }
+    *out_sz = total;
+    return ttc;
+}
+
+static void test_collection_ttc_face_limit(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    TestFontSpec sp = {"TtcTest", 400u, 5u, false, false, false, 800, -200, 100, 700, -150, 50, 0x20u, 0x7Eu};
+    size_t ttf_sz = 0u, ok_sz = 0u, bomb_sz = 0u;
+    uint8_t *ttf = build_test_ttf(&sp, &ttf_sz);
+    uint8_t *ok_ttc = NULL;
+    uint8_t *bomb_ttc = NULL;
+
+    LNV_REQUIRE(ttf != NULL);
+    ok_ttc = build_wrapped_ttc_(ttf, ttf_sz, 2u, &ok_sz);
+    bomb_ttc = build_wrapped_ttc_(ttf, ttf_sz, 300u, &bomb_sz);
+    LNV_REQUIRE(ok_ttc != NULL && bomb_ttc != NULL);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    /* Legitimate 2-face TTC still loads cleanly. */
+    memset(&src, 0, sizeof(src));
+    src.data = ok_ttc;
+    src.data_size = ok_sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_CHECK_EQ_INT(lnv_font_collection_create(eng, &fcd, &col), LNV_OK);
+    if (col != NULL) { lnv_font_collection_release(col); col = NULL; }
+
+    /* Crafted 300-face TTC exceeds LNV_TEXT_MAX_COLLECTION_FACES (256) and must be rejected. */
+    src.data = bomb_ttc;
+    src.data_size = bomb_sz;
+    LNV_CHECK_EQ_INT(lnv_font_collection_create(eng, &fcd, &col), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(col == NULL);
+    if (col != NULL) lnv_font_collection_release(col);
+
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(bomb_ttc);
+    free(ok_ttc);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -6834,5 +6923,6 @@ LNV_TEST_SUITE(text_core) = {
 #endif
     {"text.android_fonts_xml_and_matching", test_android_fonts_xml_and_matching},
     {"text.android_utf16_sa_breaks", test_android_utf16_sa_breaks},
+    {"text.collection_ttc_face_limit", test_collection_ttc_face_limit},
 };
 LNV_TEST_SUITE_COUNT(text_core);
