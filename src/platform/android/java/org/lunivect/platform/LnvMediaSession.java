@@ -316,6 +316,7 @@ public final class LnvMediaSession {
         if (sSession == null) return;
         MAIN.removeCallbacks(LET_GO);
         sState = STOPPED;
+        if (sWantsFocus && sContext != null) LnvAudioFocus.instead(sContext, false);
         hide();
         sSession.release();
         sSession = null;

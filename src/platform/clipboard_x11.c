@@ -561,6 +561,7 @@ static LnvResult lnv_x11_clip_request_sync_(LnvX11Clip_ *c, LnvX11CAtom_ target,
     if (out_type != NULL) *out_type = 0ul;
     if (out_fmt != NULL) *out_fmt = 0;
 
+    if (sr->active) return LNV_ERR_BUSY;
     if (c->api->get_selection_owner(c->dpy, c->a_clip) == 0ul) return LNV_ERR_NOT_FOUND;
 
     memset(sr, 0, sizeof(*sr));

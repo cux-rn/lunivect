@@ -195,12 +195,13 @@ static LnvResult lnv_platform_be_set_text_input_(LnvPlatform *p, LnvPlatformWind
 
 static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
 {
-    if (p == NULL || p->host_cb_depth > 0u || p->in_system_call > 0u) return;
+    if (p == NULL || p->host_cb_depth > 0u || p->in_system_call > 0u || p->in_provide) return;
     p->reap_windows = false;
     for (;;) {
         LnvPlatformWindow *w = p->windows;
         while (w != NULL && !w->deferred_destroy) w = w->next;
         if (w == NULL) break;
+        lnv_platform_drag_on_window_destroy_(p, w->id);
         if (w->deferred_ime_stop) {
             w->deferred_ime_stop = false;
             if (!w->native_lost && p->be != NULL && p->be->window_set_text_input != NULL) {
@@ -1365,8 +1366,10 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     if (window->deferred_destroy) return;
     wid = window->id;
     if (p->focused_window_id == wid) p->focused_window_id = 0u;
-    lnv_platform_drag_on_window_destroy_(p, wid);
-    if (p->host_cb_depth > 0u || p->in_system_call > 0u) {
+    /* Never cancel an active drag synchronously during LnvDataOffer.provide/make_files: doing so
+     * frees active_drag_payload while the offer callback caller still holds it on the stack. */
+    if (!p->in_provide) lnv_platform_drag_on_window_destroy_(p, wid);
+    if (p->host_cb_depth > 0u || p->in_system_call > 0u || p->in_provide) {
         p->reap_windows = true;
         /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
         window->deferred_destroy = true;

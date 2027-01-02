@@ -716,6 +716,9 @@ LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id)
     LNV_VERIFY_ARG(platform != NULL && drag_id != 0ull);
     r = lnv_platform_enter_pub_(platform, fn);
     if (r != LNV_OK) return r;
+    if (platform->in_provide) {
+        return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION, "%s: called while content is being made", fn);
+    }
     if (platform->be->cancel_drag == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
                                   "%s: not supported by the %s backend", fn, platform->be->name);

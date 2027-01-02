@@ -922,6 +922,68 @@ static void test_drop_handler_of_a_host(void)
     offer_fx_end(&f);
 }
 
+static uint32_t g_p1_cancel_calls = 0u;
+
+static LnvResult p1_fake_cancel_drag(LnvPlatform *p, uint64_t drag_id)
+{
+    g_p1_cancel_calls++;
+    if (p->active_drag_id == drag_id) p->active_drag_id = 0ull;
+    return LNV_OK;
+}
+
+/* P1: cancel_drag and window_destroy called from inside LnvDataOffer.provide must not cancel/free
+ * the active drag payload while provide() is still on the stack. */
+static void test_drag_reentry_during_provide(void)
+{
+    OfferFx f;
+    LnvPlatformBackendIface be;
+    const LnvPlatformBackendIface *orig_be;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *win = NULL;
+    LnvEvent ev;
+
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_ALL));
+    orig_be = f.p->be;
+    be = *orig_be;
+    be.cancel_drag = p1_fake_cancel_drag;
+    f.p->be = &be;
+
+    wd.title = "DragSrc";
+    wd.width = 200u;
+    wd.height = 120u;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0x1234u;
+    wd.host_scale = 1.0f;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &win) == LNV_OK);
+
+    /* Simulate an active outgoing drag while inside LnvDataOffer.provide(). */
+    g_p1_cancel_calls = 0u;
+    f.p->active_drag_id = 42ull;
+    f.p->active_drag_source_wid = win->id;
+    f.p->in_provide = true;
+    lnv_platform_call_out_(f.p, true);
+
+    /* 1. lnv_platform_cancel_drag must be refused during provide(). */
+    LNV_CHECK_EQ_INT(lnv_platform_cancel_drag(f.p, 42ull), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(g_p1_cancel_calls, 0u);
+    LNV_CHECK_EQ_U64(f.p->active_drag_id, 42ull);
+
+    /* 2. Destroying the drag source window during provide() must defer cancelling the drag until unwind. */
+    lnv_platform_window_destroy(win);
+    LNV_CHECK_EQ_U64(g_p1_cancel_calls, 0u);
+    LNV_CHECK_EQ_U64(f.p->active_drag_id, 42ull);
+
+    /* Once provide() finishes and deferred windows are reaped, the drag cancels cleanly. */
+    lnv_platform_call_back_(f.p, true);
+    f.p->in_provide = false;
+    (void)lnv_platform_poll_event(f.p, &ev);
+    LNV_CHECK_EQ_U64(g_p1_cancel_calls, 1u);
+    LNV_CHECK_EQ_U64(f.p->active_drag_id, 0ull);
+
+    f.p->be = orig_be;
+    offer_fx_end(&f);
+}
+
 LNV_TEST_SUITE(clip_offer) = {
     { "platform.host.offer_made_at_once", test_offer_made_at_once },
     { "platform.host.offer_leaves_out", test_offer_leaves_out },
@@ -936,5 +998,6 @@ LNV_TEST_SUITE(clip_offer) = {
     { "platform.host.drop_handler_inside_the_host", test_drop_inside_the_host },
     { "platform.host.offer_other_threads_and_backends", test_offer_other_threads_and_backends },
     { "platform.host.drop_handler", test_drop_handler_of_a_host },
+    { "platform.host.drag_reentry_during_provide", test_drag_reentry_during_provide },
 };
 LNV_TEST_SUITE_COUNT(clip_offer);
