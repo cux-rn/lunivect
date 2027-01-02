@@ -349,6 +349,7 @@ static void fp_window(LnvContext *ctx, const FpOpts *opt)
     LnvWindowDesc wd = lnv_window_desc_default();
     dd.backend = opt->backend;
     ad.app_name = "Lunivect bench-frame-parts";
+    ad.frame_stats_capacity = 10000u; /* FW_FRAMES and more: a slice of ten seconds at 240 Hz, and the CSV file */
     ad.gpu = &dd;
     run.ctx = ctx;
     run.scene = opt->scene;

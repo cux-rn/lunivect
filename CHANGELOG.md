@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- An application keeps the times of its last 600 frames and no longer of 10,000, which took 860 KB in every program (KI-2316). Set `LnvAppDesc::frame_stats_capacity` for more.
 - Vulkan: an index of a draw that is not in the vertex buffer no longer can take the device away (`robustBufferAccess`, KI-015). On a phone the GPU needs 0.4 % more time on average. With Metal and OpenGL ES an application still has to check a mesh of somebody else.
 - Fixed: on Windows the modules of Media Foundation stay loaded until the program ends. `mfreadwrite.dll` was unloaded with the last decoder, while a thread of the system could still be in it (KI-1256).
 - Fixed: a program crashed, or its memory was overwritten, when a screen reader set the value of a widget of the application that says it is a list of tabs (KI-2308).

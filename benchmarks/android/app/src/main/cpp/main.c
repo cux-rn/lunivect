@@ -70,6 +70,7 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
     if (strcmp(fb_backend, "gles3") == 0) gd.backend = LNV_GPU_BACKEND_GLES3;
     if (strcmp(fb_backend, "vulkan") == 0) gd.backend = LNV_GPU_BACKEND_VULKAN;
     ad.app_name = "Lunivect Frame Bench";
+    ad.frame_stats_capacity = 10000u; /* FW_FRAMES and more: a slice of ten seconds at 240 Hz */
     ad.gpu = &gd;
     memset(&fb_run, 0, sizeof(fb_run));
     fb_run.ctx = ctx;

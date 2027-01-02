@@ -35,7 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SOAK_ROWS = 2000, SOAK_ROWS_MOST = 4000, SOAK_PICTURES = 6, SOAK_STREAMS = 4, SOAK_ROUNDS_MOST = 240 };
+enum { SOAK_ROWS = 2000, SOAK_ROWS_MOST = 4000, SOAK_PICTURES = 6, SOAK_STREAMS = 4, SOAK_ROUNDS_MOST = 240, SOAK_FRAMES_KEPT = 10000 };
 
 typedef struct SoakRows {
     LnvListModel base;
@@ -48,6 +48,7 @@ typedef struct SoakRows {
 
 typedef struct Soak {
     LnvContext *ctx;
+    LnvAllocator touched; /* under `heap` */
     LnvTrackingAllocator heap;
     LnvApp *app;
     LnvWindow *window;
@@ -69,6 +70,30 @@ typedef struct Soak {
     const char *failed;         /* the first thing that went wrong */
     LnvResult why;
 } Soak;
+
+/* The heap of a program that has used all of its memory once: large blocks are written when they are taken. A system gives a page to a process when it
+ * is written for the first time, so a ring that fills up over minutes looks just like a leak of the process (KI-2316). */
+enum { SOAK_LARGE = 16384 };
+
+static void *touched_alloc(void *user, size_t size, size_t align)
+{
+    void *const p = lnv_alloc((const LnvAllocator *)user, size, align);
+    if (p != NULL && size >= (size_t)SOAK_LARGE) memset(p, 0xA5, size);
+    return p;
+}
+
+static void *touched_realloc(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    unsigned char *const p = (unsigned char *)lnv_realloc((const LnvAllocator *)user, ptr, old_size, new_size, align);
+    if (p != NULL && new_size >= (size_t)SOAK_LARGE && new_size > old_size) memset(p + old_size, 0xA5, new_size - old_size);
+    return p;
+}
+
+static void touched_free(void *user, void *ptr, size_t size, size_t align) { lnv_free((const LnvAllocator *)user, ptr, size, align); }
+
+/* The frames of a round, as the app tells them. Written once before anything is measured, for the same reason. */
+static LnvFrameStats g_stats[SOAK_FRAMES_KEPT];
+static double g_frame_us[SOAK_FRAMES_KEPT];
 
 static uint32_t soak_random(Soak *s, uint32_t below)
 {
@@ -462,12 +487,20 @@ static bool soak_setup(Soak *s, bool software)
     LnvListViewDelegate del = lnv_list_view_delegate_default();
     LnvNode row, text;
     uint32_t i;
-    soak_must(s, lnv_tracking_allocator_init(&s->heap, lnv_default_allocator()), "the heap");
+    s->touched = lnv_allocator_init();
+    s->touched.alloc = touched_alloc;
+    s->touched.realloc = touched_realloc;
+    s->touched.free = touched_free;
+    s->touched.user = (void *)(uintptr_t)lnv_default_allocator();
+    memset(g_stats, 0xA5, sizeof(g_stats));
+    memset(g_frame_us, 0xA5, sizeof(g_frame_us));
+    soak_must(s, lnv_tracking_allocator_init(&s->heap, &s->touched), "the heap");
     cd.allocator = &s->heap.iface;
     soak_must(s, lnv_context_create(&cd, &s->ctx), "the context");
     if (s->failed != NULL) return false;
     if (software) gd.flags |= LNV_GPU_DEVICE_SOFTWARE;
     ad.app_name = "Lunivect soak";
+    ad.frame_stats_capacity = (uint32_t)SOAK_FRAMES_KEPT; /* a round of a long run has thousands */
     ad.gpu = &gd;
     soak_must(s, lnv_app_create(s->ctx, &ad, &s->app), "the app");
     if (s->failed != NULL) return false;
@@ -564,9 +597,9 @@ static int by_size(const void *a, const void *b)
 /* The frames of the first window since `since_ns`. */
 static uint32_t soak_frame_times(const Soak *s, int64_t since_ns, double out[SOAK_WHAT_COUNT])
 {
-    static LnvFrameStats stats[10000];
-    static double us[10000];
-    const uint32_t n = lnv_app_frame_stats(s->app, stats, 10000u);
+    LnvFrameStats *const stats = g_stats;
+    double *const us = g_frame_us;
+    const uint32_t n = lnv_app_frame_stats(s->app, stats, (uint32_t)SOAK_FRAMES_KEPT);
     uint32_t i, k = 0u;
     for (i = 0u; i < n; ++i) {
         if (stats[i].window_id != lnv_window_id(s->window) || stats[i].t_record_begin_ns < since_ns) continue;

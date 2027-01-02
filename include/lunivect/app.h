@@ -95,7 +95,7 @@ typedef struct LnvAppDesc {
     const char *app_name;               /* optional, copied */
     const LnvGpuDeviceDesc *gpu;        /* NULL = defaults */
     LnvAppCallbacks callbacks;
-    uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
+    uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats, 88 bytes each; 0 = 600 */
     LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
     const LnvBuiltinThemeOptions *theme_options; /* NULL = default accent and density, which is COMFORTABLE on Android and iOS and
                                                   * REGULAR elsewhere; copied during create */

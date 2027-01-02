@@ -97,7 +97,7 @@ LNV_EXTERN_C_END
 #  include <wchar.h>
 #endif
 
-#define LNV_APP_STATS_DEFAULT 10000u
+#define LNV_APP_STATS_DEFAULT 600u /* ten seconds at 60 Hz, 52 KB; whoever measures asks for more */
 #define LNV_APP_RETRY_NS (250 * LNV_NS_PER_MS)          /* device recovery retry while the driver resets */
 #define LNV_APP_SLOT_WAIT_NS (1000 * LNV_NS_PER_MS)     /* longest wait for a swapchain slot */
 #define LNV_APP_CALLED_WAIT_NS (2 * LNV_NS_PER_MS)      /* the same where the display calls: it says a little after its call what it shows */
@@ -3470,7 +3470,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (app->stats == NULL || app->stats_gpu_frame == NULL) {
         lnv_app_create_undo_(app);
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
-                                (unsigned)desc->frame_stats_capacity);
+                                (unsigned)(desc->frame_stats_capacity != 0 ? desc->frame_stats_capacity : LNV_APP_STATS_DEFAULT));
     }
 #if defined(_WIN32)
     {
