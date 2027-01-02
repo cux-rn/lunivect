@@ -1934,7 +1934,7 @@ Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` 
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 ```
 
-Accepts NULL. Must not be called between acquire and present in the same frame. @thread owner thread @ownership Consumes `swapchain`. @return None.
+Accepts NULL. Must not be called between acquire and present in the same frame. macOS: if the window is closed next, hide it first (`lnv_platform_window_hide`, `-[NSWindow orderOut:]`), or the system keeps its last picture in memory; `lnv_window_destroy` does. @thread owner thread @ownership Consumes `swapchain`. @return None.
 
 #### `lnv_gpu_swapchain_format`
 

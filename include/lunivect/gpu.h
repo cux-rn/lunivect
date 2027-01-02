@@ -1120,7 +1120,7 @@ LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
 /** Create a swapchain targeting `desc->surface`. For `LNV_GPU_ALPHA_PREMULTIPLIED` on Windows, DirectComposition hosts the swapchain and `LNV_GPU_PRESENT_IMMEDIATE` presents tear-free (no `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`). @thread owner thread @ownership Caller owns `*out_swapchain`; destroy with `lnv_gpu_swapchain_destroy` before `device` and the native surface. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDesc *desc,
                                            LnvGpuSwapchain **out_swapchain);
-/** Accepts NULL. Must not be called between acquire and present in the same frame. @thread owner thread @ownership Consumes `swapchain`. @return None. */
+/** Accepts NULL. Must not be called between acquire and present in the same frame. macOS: if the window is closed next, hide it first (`lnv_platform_window_hide`, `-[NSWindow orderOut:]`), or the system keeps its last picture in memory; `lnv_window_destroy` does. @thread owner thread @ownership Consumes `swapchain`. @return None. */
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 /**
  * Return the concrete pixel format chosen for `swapchain` (RFC-0022 B-02).
