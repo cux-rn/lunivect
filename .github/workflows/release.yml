@@ -555,6 +555,7 @@ jobs:
   assemble:
     name: Assemble bundle and SHA256SUMS.txt
     needs:
+      - validate-publish
       - sdk-windows-x64
       - sdk-windows-arm64
       - sdk-linux-x64
@@ -562,6 +563,16 @@ jobs:
       - android-aar
       - ios-xcframework
       - amalgamation-and-source
+    if: >-
+      ${{ always() &&
+          (needs.validate-publish.result == 'success' || needs.validate-publish.result == 'skipped') &&
+          needs.sdk-windows-x64.result == 'success' &&
+          needs.sdk-windows-arm64.result == 'success' &&
+          needs.sdk-linux-x64.result == 'success' &&
+          needs.sdk-macos-arm64.result == 'success' &&
+          needs.android-aar.result == 'success' &&
+          needs.ios-xcframework.result == 'success' &&
+          needs.amalgamation-and-source.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
