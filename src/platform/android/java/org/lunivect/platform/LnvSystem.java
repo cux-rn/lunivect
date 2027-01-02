@@ -21,6 +21,7 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.drawable.ColorDrawable;
@@ -417,6 +418,10 @@ public final class LnvSystem {
                 final Window window = activity.getWindow();
                 if (window == null) return;
                 window.setBackgroundDrawable(new ColorDrawable(color));
+                /* Match opaque system bars to the window background so light/dark bar icons stay legible (KI-2411);
+                 * leave transparent bars alone for edge-to-edge apps, and Android 15+ ignores these automatically. */
+                if (Color.alpha(window.getStatusBarColor()) != 0) window.setStatusBarColor(color);
+                if (Color.alpha(window.getNavigationBarColor()) != 0) window.setNavigationBarColor(color);
                 if (Build.VERSION.SDK_INT >= 30) {
                     final int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                     final WindowInsetsController c = window.getInsetsController();
