@@ -1072,6 +1072,82 @@ static void test_s3d_tells_its_views(void)
     s3d_fx_destroy_(&f);
 }
 
+/* R7: Extreme finite keyframes must not overflow float differences / dt*tangent into Inf or NaN. */
+static void test_s3d_anim_extreme_float_interpolation(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = s3d_list_backends_(backends);
+    LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
+    S3dFx_ f;
+    LnvS3dNode none = {0}, n = {0};
+    LnvS3dClip clip_lin = {0}, clip_cubic = {0};
+    LnvS3dTransform trs;
+    LnvS3dClipPlayDesc pd;
+
+    LNV_REQUIRE(s3d_fx_init_(&f, primary));
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, none, "extreme", &n) == LNV_OK);
+
+    /* Linear: v0 = -3e38, v1 = +3e38 -> float (v1 - v0) overflows to +Inf; midpoint must stay finite near 0. */
+    {
+        float times[2] = {0.0f, 1.0f};
+        float vals[6] = {-3.0e38f, 0.0f, 0.0f, 3.0e38f, 0.0f, 0.0f};
+        LnvS3dAnimChannelDesc ch;
+        LnvS3dClipDesc cd;
+        memset(&ch, 0, sizeof(ch));
+        ch.target_node = n;
+        ch.path = LNV_S3D_ANIM_TRANSLATION;
+        ch.interpolation = LNV_S3D_INTERP_LINEAR;
+        ch.keyframe_count = 2u;
+        ch.times_sec = times;
+        ch.values = vals;
+        cd = lnv_s3d_clip_desc_init();
+        cd.name = "lin_extreme";
+        cd.channels = &ch;
+        cd.channel_count = 1u;
+        LNV_REQUIRE(lnv_s3d_clip_create(f.scene, &cd, &clip_lin) == LNV_OK);
+    }
+
+    pd = lnv_s3d_clip_play_desc_init();
+    LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip_lin, &pd));
+    LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.5));
+    LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, n, &trs));
+    LNV_CHECK(isfinite(trs.translation.x));
+    LNV_CHECK(fabsf(trs.translation.x) < 1.0e35f);
+    LNV_CHECK_OK(lnv_s3d_clip_stop(f.scene, clip_lin));
+
+    /* CubicSpline: large dt * huge opposite tangents must not overflow float into Inf - Inf = NaN. */
+    {
+        float times[2] = {0.0f, 1.0e25f};
+        float vals[18] = {
+            0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  1.0e25f, 0.0f, 0.0f,
+            -1.0e25f, 0.0f, 0.0f,  2.0f, 0.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+        };
+        LnvS3dAnimChannelDesc ch;
+        LnvS3dClipDesc cd;
+        memset(&ch, 0, sizeof(ch));
+        ch.target_node = n;
+        ch.path = LNV_S3D_ANIM_TRANSLATION;
+        ch.interpolation = LNV_S3D_INTERP_CUBICSPLINE;
+        ch.keyframe_count = 2u;
+        ch.times_sec = times;
+        ch.values = vals;
+        cd = lnv_s3d_clip_desc_init();
+        cd.name = "cubic_extreme";
+        cd.channels = &ch;
+        cd.channel_count = 1u;
+        LNV_REQUIRE(lnv_s3d_clip_create(f.scene, &cd, &clip_cubic) == LNV_OK);
+    }
+
+    pd = lnv_s3d_clip_play_desc_init();
+    LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip_cubic, &pd));
+    LNV_CHECK_OK(lnv_s3d_update(f.scene, 5.0e24));
+    LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, n, &trs));
+    LNV_CHECK(isfinite(trs.translation.x));
+    LNV_CHECK_OK(lnv_s3d_clip_stop(f.scene, clip_cubic));
+
+    s3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(scene3d) = {
     {"scene3d.tells_its_views", test_s3d_tells_its_views},
     {"scene3d.hierarchy_and_transforms", test_s3d_hierarchy_and_transforms},
@@ -1080,5 +1156,6 @@ LNV_TEST_SUITE(scene3d) = {
     {"scene3d.submit_visibility_morph_clock", test_s3d_submit_visibility_morph_clock},
     {"scene3d.batch3_node_cap_fanout_and_anim_fixes", test_s3d_batch3_node_cap_fanout_and_anim_fixes},
     {"scene3d.pr330_dirty_skip_and_create_oom", test_s3d_pr330_dirty_skip_and_create_oom},
+    {"scene3d.anim_extreme_float_interpolation", test_s3d_anim_extreme_float_interpolation},
 };
 LNV_TEST_SUITE_COUNT(scene3d);

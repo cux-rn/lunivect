@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "s3d_internal.h"
+#include <float.h>
 
 static uint32_t s3d_path_components_(LnvS3dAnimPath path, uint32_t morph_count)
 {
@@ -108,12 +109,14 @@ static void s3d_sample_channel_(const LnvS3dAnimChannel_ *ch, double time_sec, f
     }
 
     {
-        float t0 = ch->times_sec[lo];
-        float t1 = ch->times_sec[hi];
-        float dt = t1 - t0;
-        float u = (dt > 1e-7f) ? lnv_clampf((t_f - t0) / dt, 0.0f, 1.0f) : 0.0f;
+        double t0 = (double)ch->times_sec[lo];
+        double t1 = (double)ch->times_sec[hi];
+        double dt = t1 - t0;
+        double u = (dt > 1e-7) ? (((double)t_f - t0) / dt) : 0.0;
+        if (u < 0.0 || !isfinite(u)) u = 0.0;
+        else if (u > 1.0) u = 1.0;
 
-        if (ch->interpolation == LNV_S3D_INTERP_STEP || dt <= 1e-7f) {
+        if (ch->interpolation == LNV_S3D_INTERP_STEP || dt <= 1e-7) {
             memcpy(out_vals, &ch->values[(size_t)lo * stride + val_off], (size_t)comp * sizeof(float));
             return;
         }
@@ -124,29 +127,40 @@ static void s3d_sample_channel_(const LnvS3dAnimChannel_ *ch, double time_sec, f
                 LnvQuat qa = {v0[0], v0[1], v0[2], v0[3]};
                 LnvQuat qb = {v1[0], v1[1], v1[2], v1[3]};
                 LnvQuat qr = s3d_quat_slerp_shortest_(lnv_s3d_quat_normalize_safe_(qa),
-                                                      lnv_s3d_quat_normalize_safe_(qb), u);
+                                                      lnv_s3d_quat_normalize_safe_(qb), (float)u);
                 out_vals[0] = qr.x; out_vals[1] = qr.y; out_vals[2] = qr.z; out_vals[3] = qr.w;
             } else {
                 for (k = 0u; k < comp; ++k) {
-                    out_vals[k] = v0[k] + (v1[k] - v0[k]) * u;
+                    /* Compute in double as (1-u)*v0 + u*v1 so opposing near-FLT_MAX keyframes never overflow. */
+                    double v = (1.0 - u) * (double)v0[k] + u * (double)v1[k];
+                    if (!isfinite(v)) out_vals[k] = v0[k];
+                    else if (v > (double)FLT_MAX) out_vals[k] = FLT_MAX;
+                    else if (v < -(double)FLT_MAX) out_vals[k] = -FLT_MAX;
+                    else out_vals[k] = (float)v;
                 }
             }
             return;
         }
         /* LNV_S3D_INTERP_CUBICSPLINE (glTF 2.0 Hermite: [in_tangent, value, out_tangent]) */
         {
-            float u2 = u * u;
-            float u3 = u2 * u;
-            float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
-            float h10 = u3 - 2.0f * u2 + u;
-            float h01 = -2.0f * u3 + 3.0f * u2;
-            float h11 = u3 - u2;
+            double u2 = u * u;
+            double u3 = u2 * u;
+            double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+            double h10 = u3 - 2.0 * u2 + u;
+            double h01 = -2.0 * u3 + 3.0 * u2;
+            double h11 = u3 - u2;
             const float *p0 = &ch->values[(size_t)lo * stride + comp];
             const float *b0 = &ch->values[(size_t)lo * stride + 2u * comp];
             const float *a1 = &ch->values[(size_t)hi * stride + 0u];
             const float *p1 = &ch->values[(size_t)hi * stride + comp];
             for (k = 0u; k < comp; ++k) {
-                out_vals[k] = h00 * p0[k] + h10 * (dt * b0[k]) + h01 * p1[k] + h11 * (dt * a1[k]);
+                double t_b0 = (h10 != 0.0) ? (h10 * dt * (double)b0[k]) : 0.0;
+                double t_a1 = (h11 != 0.0) ? (h11 * dt * (double)a1[k]) : 0.0;
+                double v = h00 * (double)p0[k] + t_b0 + h01 * (double)p1[k] + t_a1;
+                if (!isfinite(v)) out_vals[k] = p0[k];
+                else if (v > (double)FLT_MAX) out_vals[k] = FLT_MAX;
+                else if (v < -(double)FLT_MAX) out_vals[k] = -FLT_MAX;
+                else out_vals[k] = (float)v;
             }
             if (ch->path == LNV_S3D_ANIM_ROTATION) {
                 LnvQuat qr = {out_vals[0], out_vals[1], out_vals[2], out_vals[3]};
