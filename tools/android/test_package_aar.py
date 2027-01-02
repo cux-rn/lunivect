@@ -2,12 +2,15 @@
 """Unit tests for tools/android/package_aar.py (RFC-0025 §10.1 item 6)."""
 import io
 import json
+import os
 import pathlib
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -206,6 +209,39 @@ class PackageAarTest(unittest.TestCase):
                 (folder / name).parent.mkdir(parents=True, exist_ok=True)
                 (folder / name).write_bytes(b"x")
             self.assertEqual([p.name for p in pkg.of_build(folder)], ["liblunivect.so", "liblunivect_android_entry.a", "liblnv_agdk.a"])
+
+    def test_merge_static_archives_resolves_relative_paths(self) -> None:
+        """Relative archive paths must resolve before llvm-ar runs with cwd inside a temp dir."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            rel_dir = root / "sub"
+            rel_dir.mkdir()
+            arc = rel_dir / "sample.a"
+            arc.write_bytes(b"!<arch>\n")
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(cmd, cwd=None, capture_output=False, text=False):
+                seen_cmds.append(list(cmd))
+                if cmd[1] == "x":
+                    arc_arg = pathlib.Path(cmd[2])
+                    self.assertTrue(arc_arg.is_absolute(), f"expected absolute path, got {cmd[2]}")
+                    self.assertTrue(arc_arg.is_file(), f"archive missing at {cmd[2]}")
+                    (pathlib.Path(cwd) / "a.o").write_bytes(b"OBJ")
+                elif cmd[1] == "rcsD":
+                    pathlib.Path(cmd[2]).write_bytes(b"!<arch>\nMERGED")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            old_cwd = pathlib.Path.cwd()
+            try:
+                os.chdir(root)
+                with mock.patch.object(pkg.subprocess, "run", side_effect=fake_run):
+                    merged = pkg.merge_static_archives_deterministic(
+                        [pathlib.Path("sub/sample.a")], pathlib.Path("/fake/llvm-ar")
+                    )
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual(merged, b"!<arch>\nMERGED")
+            self.assertEqual(len(seen_cmds), 2)
 
     def test_rejects_java_12_bytecode(self) -> None:
         with self.assertRaises(ValueError):
