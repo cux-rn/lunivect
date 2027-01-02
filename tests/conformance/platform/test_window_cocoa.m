@@ -19,7 +19,10 @@
 #include "../../platform/mac_other.h"
 #include "../../platform/mac_screen.h"
 
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <Block.h>
+#include <objc/runtime.h>
 
 typedef struct CocoaFx {
     LnvContext *ctx;
@@ -1038,6 +1041,466 @@ static void test_cocoa_ground(void)
     fx_done(&f);
 }
 
+/* ==== Live resize pacing measurement (KI-2412) ====================================================== */
+
+@interface LnvTestFakeDrawable_ : NSObject {
+@public
+    CFTimeInterval presented_time;
+}
+- (CFTimeInterval)presentedTime;
+@end
+@implementation LnvTestFakeDrawable_
+- (CFTimeInterval)presentedTime { return presented_time; }
+@end
+
+@interface LnvTestPhBox_ : NSObject {
+@public
+    MTLDrawablePresentedHandler blk;
+}
+@end
+@implementation LnvTestPhBox_
+- (void)dealloc
+{
+    if (blk != nil) Block_release(blk);
+    [super dealloc];
+}
+@end
+
+typedef id (*RpNextImp_)(id, SEL);
+typedef void (*RpVoidImp_)(id, SEL);
+typedef void (*RpAddPhImp_)(id, SEL, MTLDrawablePresentedHandler);
+
+static struct {
+    Method m_next, m_sched, m_present, m_addph;
+    RpNextImp_ orig_next;
+    RpVoidImp_ orig_sched, orig_present;
+    RpAddPhImp_ orig_addph;
+    CAMetalLayer *target_layer;
+    bool standin;
+    int64_t standin_delay_ns;
+    int64_t next_ns, sched_ns, present_ns;
+    uint32_t next_calls, sched_calls, present_calls;
+    atomic_uint ph_added, ph_fired, ph_seen, ph_dropped;
+    atomic_bool active;
+} g_rp;
+
+static void rp_fire_standin_(LnvTestPhBox_ *box, int64_t delay_ns)
+{
+    [box retain];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @autoreleasepool {
+            LnvTestFakeDrawable_ *fake = [[[LnvTestFakeDrawable_ alloc] init] autorelease];
+            fake->presented_time = CACurrentMediaTime();
+            atomic_fetch_add(&g_rp.ph_fired, 1u);
+            atomic_fetch_add(&g_rp.ph_seen, 1u);
+            if (box->blk != nil) box->blk((id<MTLDrawable>)fake);
+            [box release];
+        }
+    });
+}
+
+static void rp_swiz_present(id self, SEL cmd)
+{
+    const int64_t t0 = lnv_time_now_ns();
+    g_rp.orig_present(self, cmd);
+    if (atomic_load(&g_rp.active)) {
+        g_rp.present_ns += lnv_time_now_ns() - t0;
+        g_rp.present_calls += 1u;
+    }
+}
+
+static void rp_swiz_addph(id self, SEL cmd, MTLDrawablePresentedHandler block)
+{
+    if (!atomic_load(&g_rp.active) || block == nil) {
+        g_rp.orig_addph(self, cmd, block);
+        return;
+    }
+    atomic_fetch_add(&g_rp.ph_added, 1u);
+    if (g_rp.standin) {
+        LnvTestPhBox_ *box = [[[LnvTestPhBox_ alloc] init] autorelease];
+        const bool with_tx = g_rp.target_layer != nil && g_rp.target_layer.presentsWithTransaction;
+        const int64_t delay_ns = g_rp.standin_delay_ns;
+        box->blk = Block_copy(block);
+        if (with_tx) {
+            /* Real Mac: transaction-bound present cannot show until after windowDidResize: returns and CA commits. */
+            [box retain];
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                rp_fire_standin_(box, delay_ns);
+                [box release];
+            });
+            CFRunLoopWakeUp(CFRunLoopGetMain());
+        } else {
+            rp_fire_standin_(box, delay_ns);
+        }
+        return;
+    }
+    {
+        LnvTestPhBox_ *box = [[[LnvTestPhBox_ alloc] init] autorelease];
+        box->blk = Block_copy(block);
+        g_rp.orig_addph(self, cmd, ^(id<MTLDrawable> d) {
+            atomic_fetch_add(&g_rp.ph_fired, 1u);
+            if (d != nil && d.presentedTime > 0.0) atomic_fetch_add(&g_rp.ph_seen, 1u);
+            else atomic_fetch_add(&g_rp.ph_dropped, 1u);
+            if (box->blk != nil) box->blk(d);
+        });
+    }
+}
+
+static void rp_swiz_sched(id self, SEL cmd)
+{
+    const int64_t t0 = lnv_time_now_ns();
+    g_rp.orig_sched(self, cmd);
+    if (atomic_load(&g_rp.active)) {
+        g_rp.sched_ns += lnv_time_now_ns() - t0;
+        g_rp.sched_calls += 1u;
+    }
+}
+
+static id rp_swiz_next(id self, SEL cmd)
+{
+    const int64_t t0 = lnv_time_now_ns();
+    id d = g_rp.orig_next(self, cmd);
+    if (atomic_load(&g_rp.active)) {
+        g_rp.next_ns += lnv_time_now_ns() - t0;
+        g_rp.next_calls += 1u;
+    }
+    if (d != nil && g_rp.m_addph == NULL) {
+        Class cls = [d class];
+        g_rp.m_present = class_getInstanceMethod(cls, @selector(present));
+        g_rp.m_addph = class_getInstanceMethod(cls, @selector(addPresentedHandler:));
+        if (g_rp.m_present != NULL) {
+            g_rp.orig_present = (RpVoidImp_)method_setImplementation(g_rp.m_present, (IMP)rp_swiz_present);
+        }
+        if (g_rp.m_addph != NULL) {
+            g_rp.orig_addph = (RpAddPhImp_)method_setImplementation(g_rp.m_addph, (IMP)rp_swiz_addph);
+        }
+    }
+    return d;
+}
+
+static void rp_hooks_install(CAMetalLayer *layer)
+{
+    memset(&g_rp, 0, sizeof(g_rp));
+    g_rp.target_layer = layer;
+    g_rp.m_next = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
+    if (g_rp.m_next != NULL) {
+        g_rp.orig_next = (RpNextImp_)method_setImplementation(g_rp.m_next, (IMP)rp_swiz_next);
+    }
+    if (layer != nil && layer.device != nil) {
+        id<MTLCommandQueue> q = [layer.device newCommandQueue];
+        id<MTLCommandBuffer> cb = q != nil ? [q commandBuffer] : nil;
+        if (cb != nil) {
+            g_rp.m_sched = class_getInstanceMethod([cb class], @selector(waitUntilScheduled));
+            if (g_rp.m_sched != NULL) {
+                g_rp.orig_sched = (RpVoidImp_)method_setImplementation(g_rp.m_sched, (IMP)rp_swiz_sched);
+            }
+        }
+        [q release];
+    }
+}
+
+static void rp_hooks_remove(void)
+{
+    atomic_store(&g_rp.active, false);
+    if (g_rp.m_next != NULL && g_rp.orig_next != NULL) (void)method_setImplementation(g_rp.m_next, (IMP)g_rp.orig_next);
+    if (g_rp.m_sched != NULL && g_rp.orig_sched != NULL) (void)method_setImplementation(g_rp.m_sched, (IMP)g_rp.orig_sched);
+    if (g_rp.m_present != NULL && g_rp.orig_present != NULL) (void)method_setImplementation(g_rp.m_present, (IMP)g_rp.orig_present);
+    if (g_rp.m_addph != NULL && g_rp.orig_addph != NULL) (void)method_setImplementation(g_rp.m_addph, (IMP)g_rp.orig_addph);
+    memset(&g_rp, 0, sizeof(g_rp));
+}
+
+static void rp_hooks_reset(bool standin, int64_t delay_ns)
+{
+    atomic_store(&g_rp.active, false);
+    g_rp.standin = standin;
+    g_rp.standin_delay_ns = delay_ns;
+    g_rp.next_ns = g_rp.sched_ns = g_rp.present_ns = 0;
+    g_rp.next_calls = g_rp.sched_calls = g_rp.present_calls = 0u;
+    atomic_store(&g_rp.ph_added, 0u);
+    atomic_store(&g_rp.ph_fired, 0u);
+    atomic_store(&g_rp.ph_seen, 0u);
+    atomic_store(&g_rp.ph_dropped, 0u);
+    atomic_store(&g_rp.active, true);
+}
+
+typedef struct RpDrag {
+    CocoaFx *f;
+    LnvPlatformWindow *w;
+    LnvGpuSwapchain *sc;
+    bool call_wait;
+    double x, y;
+    atomic_bool done;
+    int64_t first_ns, last_ns;
+    int64_t sum_gap_ns, max_gap_ns;
+    int64_t sum_wait_ns, max_wait_ns;
+    int64_t sum_resize_ns, sum_acquire_ns, sum_draw_ns, sum_present_ns, sum_end_ns, max_step_ns;
+    uint32_t steps, gaps, together;
+    int32_t last_pw, last_ph;
+    uint32_t unique_sizes;
+} RpDrag;
+
+static void rp_live(void *user, LnvPlatform *p, uint32_t window)
+{
+    RpDrag *u = (RpDrag *)user;
+    LnvEvent e;
+    int32_t pw = 0, ph = 0;
+    int64_t t0, t1, t2, t3, t4, t5, t6;
+    LnvGpuTexture back = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+    LnvNativeSurface s;
+    bool tx = false;
+    while (lnv_platform_poll_event(p, &e)) {}
+    if (window != lnv_platform_window_id(u->w)) return;
+
+    t0 = lnv_time_now_ns();
+    if (u->steps == 0u) {
+        u->first_ns = t0;
+    } else {
+        const int64_t gap = t0 - u->last_ns;
+        u->sum_gap_ns += gap;
+        if (gap > u->max_gap_ns) u->max_gap_ns = gap;
+        u->gaps += 1u;
+    }
+    u->last_ns = t0;
+
+    lnv_platform_window_pixel_size(u->w, &pw, &ph);
+    if (pw != u->last_pw || ph != u->last_ph) {
+        u->last_pw = pw;
+        u->last_ph = ph;
+        u->unique_sizes += 1u;
+    }
+    if (lnv_platform_window_native_surface(u->w, &s) == LNV_OK && s.layer != NULL) {
+        tx = ((CAMetalLayer *)s.layer).presentsWithTransaction ? true : false;
+        u->together += tx ? 1u : 0u;
+    }
+
+    if (u->call_wait) {
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(u->sc, 2 * LNV_NS_PER_SEC));
+    }
+    t1 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_gpu_swapchain_resize(u->sc, (uint32_t)pw, (uint32_t)ph));
+    t2 = lnv_time_now_ns();
+    LNV_REQUIRE(lnv_gpu_begin_frame(u->f->dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_swapchain_acquire(u->sc, &back) == LNV_OK);
+    t3 = lnv_time_now_ns();
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(u->f->dev, &cmd) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = back;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_STORE;
+    att.clear[1] = 0.5f;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(u->f->dev, cmd));
+    t4 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(u->sc));
+    t5 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_gpu_end_frame(u->f->dev));
+    t6 = lnv_time_now_ns();
+
+    u->sum_wait_ns += t1 - t0;
+    if (t1 - t0 > u->max_wait_ns) u->max_wait_ns = t1 - t0;
+    u->sum_resize_ns += t2 - t1;
+    u->sum_acquire_ns += t3 - t2;
+    u->sum_draw_ns += t4 - t3;
+    u->sum_present_ns += t5 - t4;
+    u->sum_end_ns += t6 - t5;
+    if (t6 - t0 > u->max_step_ns) u->max_step_ns = t6 - t0;
+    if (u->steps < 12u) {
+        printf("    step %2u (%4dx%4d tx=%d): wait=%.2f acq=%.2f draw=%.2f pres=%.2f end=%.2f total=%.2f ms\n",
+               u->steps, (int)pw, (int)ph, tx ? 1 : 0, (double)(t1 - t0) / 1e6, (double)(t3 - t2) / 1e6,
+               (double)(t4 - t3) / 1e6, (double)(t5 - t4) / 1e6, (double)(t6 - t5) / 1e6, (double)(t6 - t0) / 1e6);
+    }
+    u->steps += 1u;
+}
+
+static void *rp_hand(void *user)
+{
+    RpDrag *u = (RpDrag *)user;
+    int i;
+    mac_mouse(kCGEventMouseMoved, u->x, u->y);
+    usleep(150000);
+    mac_mouse(kCGEventLeftMouseDown, u->x, u->y);
+    usleep(40000);
+    for (i = 1; i <= 120; ++i) {
+        const double far = (i <= 60 ? i : 120 - i) * 4.0;
+        mac_mouse(kCGEventLeftMouseDragged, u->x + far, u->y - far / 4.0);
+        usleep(8000);
+    }
+    mac_mouse(kCGEventLeftMouseUp, u->x, u->y);
+    atomic_store(&u->done, true);
+    return NULL;
+}
+
+static void rp_run_case(CocoaFx *f, LnvPlatformWindow *w, NSWindow *ns, LnvGpuSwapchain *sc,
+                        const char *label, bool call_wait, bool standin)
+{
+    RpDrag u;
+    pthread_t hand;
+    double elapsed_s;
+    memset(&u, 0, sizeof(u));
+    u.f = f;
+    u.w = w;
+    u.sc = sc;
+    u.call_wait = call_wait;
+
+    /* Warm up normal frames first so standin marks the display as active (not silent). */
+    [ns setFrame:NSMakeRect(160, 260, 420, 300) display:YES];
+    [ns orderFrontRegardless];
+    fx_run(f, 100);
+    rp_hooks_reset(standin, 7 * LNV_NS_PER_MS);
+    fx_fill(f, sc, 0.0f, 0.5f, 0.0f, 1.0f);
+    fx_run(f, 100);
+    rp_hooks_reset(standin, 7 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, rp_live, &u));
+    u.x = NSMaxX(ns.frame) - 2.0;
+    u.y = NSMinY(ns.frame) + 2.0;
+    LNV_REQUIRE(pthread_create(&hand, NULL, rp_hand, &u) == 0);
+    while (!atomic_load(&u.done)) fx_run(f, 10);
+    (void)pthread_join(hand, NULL);
+    fx_run(f, 150);
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f->p, NULL, NULL));
+    atomic_store(&g_rp.active, false);
+
+    elapsed_s = u.gaps > 0u ? (double)(u.last_ns - u.first_ns) / 1e9 : 0.0;
+    printf("  [%s] steps=%u (uniq=%u, tx=%u) rate=%.1f/s gap(avg=%.2f max=%.2f ms) "
+           "wait(avg=%.2f max=%.2f) acq=%.2f nextDrawable=%.2f(%u) draw=%.2f pres=%.2f "
+           "waitSched=%.2f(%u) drwPres=%.2f(%u) end=%.2f maxStep=%.2f ms | ph(add=%u fire=%u seen=%u drop=%u)\n",
+           label, u.steps, u.unique_sizes, u.together, elapsed_s > 0.0 ? (double)u.gaps / elapsed_s : 0.0,
+           u.gaps > 0u ? (double)u.sum_gap_ns / u.gaps / 1e6 : 0.0, (double)u.max_gap_ns / 1e6,
+           u.steps > 0u ? (double)u.sum_wait_ns / u.steps / 1e6 : 0.0, (double)u.max_wait_ns / 1e6,
+           u.steps > 0u ? (double)u.sum_acquire_ns / u.steps / 1e6 : 0.0,
+           g_rp.next_calls > 0u ? (double)g_rp.next_ns / g_rp.next_calls / 1e6 : 0.0, g_rp.next_calls,
+           u.steps > 0u ? (double)u.sum_draw_ns / u.steps / 1e6 : 0.0,
+           u.steps > 0u ? (double)u.sum_present_ns / u.steps / 1e6 : 0.0,
+           g_rp.sched_calls > 0u ? (double)g_rp.sched_ns / g_rp.sched_calls / 1e6 : 0.0, g_rp.sched_calls,
+           g_rp.present_calls > 0u ? (double)g_rp.present_ns / g_rp.present_calls / 1e6 : 0.0, g_rp.present_calls,
+           u.steps > 0u ? (double)u.sum_end_ns / u.steps / 1e6 : 0.0, (double)u.max_step_ns / 1e6,
+           atomic_load(&g_rp.ph_added), atomic_load(&g_rp.ph_fired), atomic_load(&g_rp.ph_seen), atomic_load(&g_rp.ph_dropped));
+    LNV_CHECK(u.steps >= 5u);
+}
+
+static void test_cocoa_resize_pace(void)
+{
+    CocoaFx f;
+    LnvPlatformWindow *w;
+    LnvGpuSwapchain *sc;
+    NSWindow *ns;
+    LnvNativeSurface s;
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LNV_REQUIRE(fx_init(&f));
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        fx_done(&f);
+        return;
+    }
+    d.title = "Resize pace";
+    d.width = 420;
+    d.height = 300;
+    d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &w) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &s) == LNV_OK);
+    ns = ((NSView *)s.window).window;
+    [ns setFrameOrigin:NSMakePoint(160, 260)];
+    [ns orderFrontRegardless];
+    fx_run(&f, 200);
+    sc = fx_swapchain(&f, w, LNV_GPU_ALPHA_OPAQUE);
+    LNV_REQUIRE(sc != NULL);
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &s) == LNV_OK);
+
+    rp_hooks_install((CAMetalLayer *)s.layer);
+    /* 1A: raw platform+GPU with swapchain_wait (as in test_cocoa_ground), real VM presentedHandler. */
+    rp_run_case(&f, w, ns, sc, "raw+wait vm", true, false);
+    /* 1B: raw platform+GPU with swapchain_wait, stand-in real-display presentedHandler (fires only after tx commit). */
+    rp_run_case(&f, w, ns, sc, "raw+wait standin", true, true);
+    /* 1C: raw platform+GPU without swapchain_wait (as in lnv_app_live_resize_), stand-in real-display presentedHandler. */
+    rp_run_case(&f, w, ns, sc, "raw-nowait standin", false, true);
+
+    /* 1D: color-space switch with stand-in real-display presentedHandler (normal + while presentsWithTransaction is YES). */
+    {
+        int i;
+        int64_t t_wait_sum = 0, t_wait_max = 0, t_pres_sum = 0;
+        rp_hooks_reset(true, 7 * LNV_NS_PER_MS);
+        fx_fill(&f, sc, 0.0f, 0.5f, 0.0f, 1.0f);
+        fx_run(&f, 50);
+        for (i = 0; i < 6; ++i) {
+            const LnvGpuColorSpace cs = (i % 2 == 0) ? LNV_GPU_COLOR_SPACE_DISPLAY_P3 : LNV_GPU_COLOR_SPACE_SRGB;
+            LnvGpuTexture back = {0};
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuColorAttachment att;
+            LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+            int64_t t0, t1, t2, t3;
+            t0 = lnv_time_now_ns();
+            LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2 * LNV_NS_PER_SEC));
+            t1 = lnv_time_now_ns();
+            LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, cs));
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+            memset(&att, 0, sizeof(att));
+            att.texture = back;
+            att.load = LNV_GPU_LOAD_CLEAR;
+            att.store = LNV_GPU_STORE_STORE;
+            att.clear[0] = 0.2f;
+            att.clear[3] = 1.0f;
+            rp.color = &att;
+            rp.color_count = 1u;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_end_render_pass(cmd);
+            LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+            t2 = lnv_time_now_ns();
+            LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+            t3 = lnv_time_now_ns();
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            t_wait_sum += t1 - t0;
+            if (t1 - t0 > t_wait_max) t_wait_max = t1 - t0;
+            t_pres_sum += t3 - t2;
+        }
+        printf("  [color-space standin] 6 switches: wait(avg=%.2f max=%.2f ms) pres(avg=%.2f ms)\n",
+               (double)t_wait_sum / 6.0 / 1e6, (double)t_wait_max / 1e6, (double)t_pres_sum / 6.0 / 1e6);
+        /* Check whether set_color_space clobbers an externally set presentsWithTransaction (live resize). */
+        ((CAMetalLayer *)s.layer).presentsWithTransaction = YES;
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+        {
+            LnvGpuTexture back = {0};
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuColorAttachment att;
+            LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+            memset(&att, 0, sizeof(att));
+            att.texture = back;
+            att.load = LNV_GPU_LOAD_CLEAR;
+            att.store = LNV_GPU_STORE_STORE;
+            att.clear[3] = 1.0f;
+            rp.color = &att;
+            rp.color_count = 1u;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_end_render_pass(cmd);
+            LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            printf("  [color-space during live-resize] presentsWithTransaction after present: %d\n",
+                   ((CAMetalLayer *)s.layer).presentsWithTransaction ? 1 : 0);
+        }
+        ((CAMetalLayer *)s.layer).presentsWithTransaction = NO;
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+    }
+
+    rp_hooks_remove();
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
 static LnvPlatformWindow *fx_quiet(CocoaFx *f, LnvPlatformWindowFlags flags, LnvPlatformWindow *parent, NSWindow **ns)
 {
     LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
@@ -1351,6 +1814,7 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.release_late", test_cocoa_release_late},
     {"conformance.platform.cocoa.release_gone", test_cocoa_release_gone},
     {"conformance.platform.cocoa.ground", test_cocoa_ground},
+    {"conformance.platform.cocoa.resize_pace", test_cocoa_resize_pace},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},
     {"conformance.platform.cocoa.signal", test_cocoa_signal},
