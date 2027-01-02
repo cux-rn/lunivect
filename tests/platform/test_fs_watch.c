@@ -4215,9 +4215,17 @@ static void test_list_read_error(void)
         before = e.r[0].app.overflows;
         LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:noacc", ""));
         LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:noacc/f", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:oksub", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:oksub/g", ""));
         lnv_atomic_store_u32(&e.w->test.fail_open_err, (uint32_t)EACCES, LNV_ORDER_RELEASE);
         LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:noacc", "noacc"));
-        LNV_CHECK(tfsw_flush_(&e, 0));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C noacc/"));
+        /* Move a readable directory in afterward so waiting for its child proves noacc's listing finished without
+         * calling tfsw_flush_ (which waits for skipped noacc/f on disk to appear in app state). */
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:oksub", "oksub"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C oksub/g"));
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&e.w->test.fail_open_err, LNV_ORDER_ACQUIRE), 0u);
+        LNV_CHECK(!tfsw_saw_(&e.r[0], "C noacc/f"));
         LNV_CHECK_EQ_INT(e.r[0].app.overflows, before);
 
         tfsw_clear_(&e.r[0]);
