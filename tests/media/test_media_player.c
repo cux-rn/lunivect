@@ -1766,6 +1766,58 @@ static void test_media_player_seek_during_gpu_device_loss(void)
 #endif
 }
 
+/* AM3: reading player->state in select_video_track / on_device_lost / on_device_restored while the
+ * media worker transitions PLAYING -> ENDED must synchronize on player->mtx (TSan clean). */
+static void test_media_player_device_lost_state_lock_race(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.device_lost_state_lock_race: LNV_MEDIA_CODEC_AV1=OFF\n");
+    return;
+#else
+    uint32_t round;
+    for (round = 0u; round < 3u; ++round) {
+        LnvContext *ctx = NULL;
+        char path[512];
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayerDesc pd;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPosition pos;
+        int64_t deadline;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        mp_fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+        LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_set_rate(player, 4.0f), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_play(player), LNV_OK);
+
+        deadline = lnv_time_now_ns() + 5000000000LL;
+        for (;;) {
+            LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_ERR_PRECONDITION);
+            if (round == 1u) {
+                LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(player, 0u), LNV_OK);
+                break;
+            }
+            if (round == 2u) {
+                LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_OK);
+                break;
+            }
+            LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+            if (pos.state == LNV_MEDIA_PLAYER_ENDED || lnv_time_now_ns() >= deadline) break;
+            lnv_thread_yield();
+        }
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -1783,5 +1835,6 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.pres_ring_reuse_updates_last_used_frame", test_media_player_pres_ring_reuse_updates_last_used_frame},
     {"media.player.device_lost_rollback_and_track_select", test_media_player_device_lost_rollback_and_track_select},
     {"media.player.seek_during_gpu_device_loss", test_media_player_seek_during_gpu_device_loss},
+    {"media.player.device_lost_state_lock_race", test_media_player_device_lost_state_lock_race},
 };
 LNV_TEST_SUITE_COUNT(media_player);

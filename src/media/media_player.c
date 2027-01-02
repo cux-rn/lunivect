@@ -3410,9 +3410,11 @@ LnvResult lnv_media_player_set_audio_output(LnvMediaPlayer *player, LnvAudioOutp
         do {
             r = mp_output_change_(p, output, bus, bitperfect, no_stretch, was_running, &again);
         } while (r == LNV_OK && again);
-        if (was_running && !p->worker_running && p->state != LNV_MEDIA_PLAYER_ERROR) { /* refused in the second turn */
+        if (was_running && !p->worker_running) { /* refused in the second turn */
             lnv_mutex_lock(&p->mtx);
-            if (mp_worker_start_(p) != LNV_OK) mp_fail_locked_(p, LNV_ERR_OUT_OF_MEMORY, "media worker start failed");
+            if (p->state != LNV_MEDIA_PLAYER_ERROR && mp_worker_start_(p) != LNV_OK) {
+                mp_fail_locked_(p, LNV_ERR_OUT_OF_MEMORY, "media worker start failed");
+            }
             lnv_mutex_unlock(&p->mtx);
         }
         if (r != LNV_OK) return r;
@@ -3507,6 +3509,7 @@ static LnvResult mp_change_video_decoder_(LnvMediaPlayer *player, uint32_t track
 LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index)
 {
     LnvResult r;
+    bool device_lost;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     if (player->source == NULL) return LNV_ERR_PRECONDITION;
@@ -3516,14 +3519,18 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
     /* Pictures of a part, or at the seam of two items, are RFC-0019 §9.4. */
     if (track_index != UINT32_MAX && (mp_has_next_(player, false) || mp_item_is_part_(player->cur))) return LNV_ERR_UNSUPPORTED;
 
+    lnv_mutex_lock(&player->mtx);
+    device_lost = (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST);
+    lnv_mutex_unlock(&player->mtx);
+
     if (mp_track_change_refused_(player, track_index,
                                  track_index == player->video_track_index &&
-                                     (player->video_dec != NULL || player->state == LNV_MEDIA_PLAYER_DEVICE_LOST),
+                                     (player->video_dec != NULL || device_lost),
                                  &r)) {
         return r;
     }
 
-    if (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) {
+    if (device_lost) {
         /* Keep DEVICE_LOST and defer opening the GPU video decoder until on_device_restored (KI-1249). */
         lnv_mutex_lock(&player->mtx);
         player->video_track_index = track_index;
@@ -4043,9 +4050,11 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
 
-    if (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) return LNV_OK; /* told twice: keep the state to come back to */
-
     lnv_mutex_lock(&player->mtx);
+    if (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) {
+        lnv_mutex_unlock(&player->mtx);
+        return LNV_OK; /* told twice: keep the state to come back to */
+    }
     cns = mp_clock_locked_(player, 0).content_ns;
     player->resume_pts_ns = cns;
     player->resume_state = player->state;
@@ -4101,9 +4110,13 @@ static void mp_restore_rollback_owner_(LnvMediaPlayer *player)
 LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
 {
     LnvResult r;
+    LnvMediaPlayerState st;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
-    if (player->state != LNV_MEDIA_PLAYER_DEVICE_LOST) return LNV_ERR_PRECONDITION;
+    lnv_mutex_lock(&player->mtx);
+    st = player->state;
+    lnv_mutex_unlock(&player->mtx);
+    if (st != LNV_MEDIA_PLAYER_DEVICE_LOST) return LNV_ERR_PRECONDITION;
 
 #if defined(LNV_HAS_GPU)
     if (player->gpu != NULL && lnv_gpu_device_is_lost(player->gpu)) {
