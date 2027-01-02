@@ -337,7 +337,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Render2D (RFC-0029 §5, `T6-FX-06`: `in progress`)
 
-- Waves under text that `lnv_canvas_draw_text_layout` or `lnv_canvas_draw_text_decorations` draws come out of the atlas: 1,000 of them cost 0.3 ms of CPU time in a frame instead of 1.5, and 0.3 instead of 73 while they scroll (Release, D3D11, the development computer). Programs without them are not a byte larger (KI-2241).
+- Waves under text that `lnv_canvas_draw_text_layout`, `lnv_canvas_draw_text_layout_ex` or `lnv_canvas_draw_text_decorations` draws come out of the atlas: 1,000 of them cost 0.3 ms of CPU time in a frame instead of 1.5, and 0.3 instead of 73 while they scroll (Release, D3D11, the development computer). Programs without them are not a byte larger (KI-2241).
 - `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width. Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
 - `lnv_canvas_fill_shape`: patterns (an image that repeats), diamond gradients, and a transform of its own for every paint. Gradients of the new functions are dithered. `lnv_canvas_draw_mesh_gradient`: a mesh of 2 x 2 to 8 x 8 colours.
 - `lnv_canvas_draw_border`: a width and a colour for each side.

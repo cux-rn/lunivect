@@ -588,7 +588,7 @@ struct LnvCanvas {
     float white_nits;          /* > 0 */
     float headroom;            /* >= 1 */
     LnvColor8 current;         /* lnv_r2d_canvas_set_current_ */
-    /* While lnv_canvas_draw_text_layout or _decorations is running: draws a wave quickly (KI-2241). False: not this one. NULL: as paths.
+    /* While a function that draws text with its lines is running: draws a wave quickly (KI-2241). False: not this one. NULL: as paths.
      * Here because only a program that calls those needs the code. */
     bool (*waves)(LnvCanvas *c, const LnvRect *r, double line_left, float width, const LnvPaint *paint);
     const LnvPaint *ink;       /* while text with a wide colour is drawn: LNV_PAINT_SOLID | LNV_PAINT_WIDE; NULL = the colour of the run */

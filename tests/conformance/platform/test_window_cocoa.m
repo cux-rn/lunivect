@@ -626,6 +626,52 @@ static void test_cocoa_release_behind_two(void)
     fx_done(&f);
 }
 
+static NSEvent *fx_event(NSWindow *ns, NSEventType type, double x, double y)
+{
+    return [NSEvent mouseEventWithType:type location:NSMakePoint(x, y) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:ns.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1.0f];
+}
+
+/* KI-2315: the system says that the button is up, but the event of it is still on its way. These events are only of this program, so no button is
+ * down for the system at any time. */
+static void test_cocoa_release_late(void)
+{
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w;
+    LnvVec2 up = {-1.0f, -1.0f};
+    uint32_t downs = 0u, ups = 0u;
+    int64_t end;
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_BORDERLESS, &ns);
+    LNV_REQUIRE(w != NULL);
+    (void)fx_front(&f, w, ns);
+    @autoreleasepool {
+        const double h = ns.contentView.frame.size.height;
+        NSEvent *const late = fx_event(ns, NSEventTypeLeftMouseUp, 80.0, h - 110.0);
+        [NSApp postEvent:fx_event(ns, NSEventTypeLeftMouseDown, 20.0, h - 20.0) atStart:NO];
+        [NSApp postEvent:fx_event(ns, NSEventTypeLeftMouseDragged, 50.0, h - 65.0) atStart:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * LNV_NS_PER_MS), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0u), ^{
+            [NSApp postEvent:late atStart:NO];
+        });
+        end = lnv_time_now_ns() + LNV_NS_PER_SEC / 2;
+        while (lnv_time_now_ns() < end) {
+            LnvEvent e;
+            if (!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_MS, &e)) continue;
+            downs += e.type == LNV_EVENT_POINTER_DOWN ? 1u : 0u;
+            if (e.type != LNV_EVENT_POINTER_UP) continue;
+            up.x = e.u.pointer.x;
+            up.y = e.u.pointer.y;
+            ups += 1u;
+        }
+    }
+    printf("  %u pressed, %u released, at %.1f %.1f\n", downs, ups, (double)up.x, (double)up.y);
+    LNV_CHECK(downs == 1u && ups == 1u);
+    LNV_CHECK(fabs((double)up.x - 80.0) < 1.0 && fabs((double)up.y - 110.0) < 1.0);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
 /* ==== A window that does not take the keyboard (RFC-0030 section 4.3) ============================================== */
 
 static bool fx_wait_other(CocoaFx *f, Other *o, const char *line)
@@ -1164,6 +1210,7 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
     {"conformance.platform.cocoa.release_behind", test_cocoa_release_behind},
     {"conformance.platform.cocoa.release_behind_two", test_cocoa_release_behind_two},
+    {"conformance.platform.cocoa.release_late", test_cocoa_release_late},
     {"conformance.platform.cocoa.ground", test_cocoa_ground},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},
