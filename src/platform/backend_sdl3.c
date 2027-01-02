@@ -97,6 +97,16 @@ typedef struct LnvSdlWindow_ {
 typedef struct LnvSdlClipSnapshot_ LnvSdlClipSnapshot_;
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+typedef struct LnvSdlDragOutHooks_ {
+    void (*pump)(LnvPlatform *p, void *state);
+    void (*destroy)(LnvPlatform *p, void *state);
+    LnvResult (*cancel)(LnvPlatform *p, void *state, uint64_t drag_id);
+    void (*cleanup)(LnvPlatform *p, void *state, uint64_t drag_id);
+    unsigned long (*x11_owner_win)(const void *state);
+} LnvSdlDragOutHooks_;
+#endif
+
 typedef struct LnvSdl_ {
     Uint32 wake_type;                  /* SDL event type posted by lnv_platform_wake */
     Uint32 dialog_type;                /* SDL event type carrying a dialog result */
@@ -108,6 +118,7 @@ typedef struct LnvSdl_ {
 #if defined(__linux__) && !defined(__ANDROID__)
     void *dbus_state;                  /* shared LnvLinuxDBus_ for system_prefs + MPRIS2 */
     bool is_wayland;
+    LnvSdlDragOutHooks_ drag_hooks;    /* installed on first lnv_platform_start_drag (KI-2408) */
 #endif
     void *drag_state;                  /* Cocoa / X11 / Wayland outgoing drag state */
     void *app_menu_state;
@@ -213,9 +224,8 @@ void lnv_sdl_win32_accept_drops_(bool on)
 unsigned long lnv_sdl_x11_drag_owner_win_(const LnvPlatform *p)
 {
     const LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p) : NULL;
-    const char *drv = SDL_GetCurrentVideoDriver();
-    return (s != NULL && s->drag_state != NULL && drv != NULL && strcmp(drv, "x11") == 0)
-               ? lnv_x11_drag_owner_window_(s->drag_state)
+    return (s != NULL && s->drag_state != NULL && s->drag_hooks.x11_owner_win != NULL)
+               ? s->drag_hooks.x11_owner_win(s->drag_state)
                : 0ul;
 }
 
@@ -1011,13 +1021,14 @@ static void lnv_sdl_destroy(LnvPlatform *p)
         if (drv != NULL && strcmp(drv, "x11") == 0) {
             if (p->drop_in_end != NULL) p->drop_in_end(p);
             if (p->x11_clip != NULL) lnv_x11_clip_destroy_(p);
-            lnv_x11_drag_destroy_(p, s->drag_state);
+            if (s->drag_hooks.destroy != NULL) s->drag_hooks.destroy(p, s->drag_state);
         } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
             if (p->drop_in_end != NULL) p->drop_in_end(p);
             if (p->wl_clip != NULL) lnv_wl_clip_destroy_(p);
             lnv_wayland_drag_destroy_(p, s->drag_state);
         }
         s->drag_state = NULL;
+        memset(&s->drag_hooks, 0, sizeof(s->drag_hooks));
     }
     /* Stop and join the shared D-Bus worker BEFORE freeing sys_prefs_state so no in-flight
      * callback can dereference freed state (PR #398 item 1). */
@@ -1122,7 +1133,7 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
         if (drv != NULL && strcmp(drv, "x11") == 0) {
             if (p->x11_clip != NULL) lnv_x11_clip_pump_(p);
             if (p->drop_in_pump != NULL) p->drop_in_pump(p);
-            lnv_x11_drag_pump_(p, s->drag_state);
+            if (s->drag_hooks.pump != NULL) s->drag_hooks.pump(p, s->drag_state);
         } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
             lnv_wayland_drag_pump_(p, s->drag_state);
             if (p->wl_clip != NULL) lnv_wl_clip_pump_(p);
@@ -1946,6 +1957,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
                                       "lnv_platform_window_create: X11 window did not obtain a 32-bit ARGB visual");
         }
         if (want_no_activate) lnv_x11_window_set_no_activate_hints_(w);
+        if (desc->background.a != 0u) (void)lnv_x11_window_set_background_(p, w, desc->background);
 #endif
     }
 #endif
@@ -3039,7 +3051,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     {
         const char *drv = SDL_GetCurrentVideoDriver();
         if (!is_headless && drv != NULL && strcmp(drv, "x11") == 0) {
-            out->outgoing_dnd = lnv_x11_drag_supported_(lnv_sdl_const_(p)->drag_state);
+            out->outgoing_dnd = (lnv_x11c_api_() != NULL);
         } else if (!is_headless && drv != NULL && strcmp(drv, "wayland") == 0) {
             out->outgoing_dnd = lnv_wayland_drag_supported_(lnv_sdl_const_(p)->drag_state);
         } else {
@@ -3087,6 +3099,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_click_through = lnv_x11_has_shape_ext_();
         out->window_opacity = cm;
         out->window_no_activate = true;
+        out->window_background = true;
         out->window_materials = 0u; /* RFC-0054 §4: 1.0 returns UNSUPPORTED on Linux */
     } else if (!is_headless && is_wayland) {
         const void *wds = lnv_sdl_const_(p)->drag_state;
@@ -3179,6 +3192,14 @@ static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow
     }
     if (sw->ground.nswindow == NULL) lnv_cocoa_layer_ground_(w->surface.layer, color);
     return LNV_OK;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (lnv_x11c_is_x11_driver_()) {
+        return lnv_x11_window_set_background_(p, w, color);
+    }
+    LNV_UNUSED(w);
+    LNV_UNUSED(color);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_background: unsupported on this Linux video driver");
 #else
     LNV_UNUSED(w);
     LNV_UNUSED(color);
@@ -3985,15 +4006,34 @@ static void lnv_sdl_cocoa_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
     lnv_cocoa_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
 }
 #elif defined(__linux__) && !defined(__ANDROID__)
+static void *lnv_sdl_x11_ensure_drag_state_(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    if (s->drag_state == NULL && !lnv_sdl_is_headless_()) {
+        s->drag_state = lnv_x11_drag_init_(p, s->wake_type);
+        if (s->drag_state != NULL) {
+            s->drag_hooks.pump = lnv_x11_drag_pump_;
+            s->drag_hooks.destroy = lnv_x11_drag_destroy_;
+            s->drag_hooks.cancel = lnv_x11_cancel_drag_;
+            s->drag_hooks.cleanup = lnv_x11_cleanup_drag_;
+            s->drag_hooks.x11_owner_win = lnv_x11_drag_owner_window_;
+        }
+    }
+    return s->drag_state;
+}
+
 LnvResult lnv_sdl_linux_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
                                     LnvDragPayload_ *payload, bool *out_is_sync)
 {
     const char *drv = SDL_GetCurrentVideoDriver();
     if (drv != NULL && strcmp(drv, "x11") == 0) {
-        return lnv_x11_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+        return lnv_x11_start_drag_(p, lnv_sdl_x11_ensure_drag_state_(p), src, drag_id, payload, out_is_sync);
     }
     if (drv != NULL && strcmp(drv, "wayland") == 0) {
-        return lnv_wayland_start_drag_(p, lnv_sdl_(p)->drag_state, src, drag_id, payload, out_is_sync);
+        LnvSdl_ *s = lnv_sdl_(p);
+        s->drag_hooks.cancel = lnv_wayland_cancel_drag_;
+        s->drag_hooks.cleanup = lnv_wayland_cleanup_drag_;
+        return lnv_wayland_start_drag_(p, s->drag_state, src, drag_id, payload, out_is_sync);
     }
     return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                               "lnv_platform_start_drag: unsupported SDL3 video driver '%s'",
@@ -4001,23 +4041,13 @@ LnvResult lnv_sdl_linux_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint
 }
 static LnvResult lnv_sdl_linux_cancel_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
 {
-    const char *drv = SDL_GetCurrentVideoDriver();
-    if (drv != NULL && strcmp(drv, "x11") == 0) {
-        return lnv_x11_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
-    }
-    if (drv != NULL && strcmp(drv, "wayland") == 0) {
-        return lnv_wayland_cancel_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
-    }
-    return LNV_ERR_UNSUPPORTED;
+    LnvSdl_ *s = lnv_sdl_(p);
+    return (s->drag_hooks.cancel != NULL) ? s->drag_hooks.cancel(p, s->drag_state, drag_id) : LNV_ERR_UNSUPPORTED;
 }
 static void lnv_sdl_linux_cleanup_drag_wrap_(LnvPlatform *p, uint64_t drag_id)
 {
-    const char *drv = SDL_GetCurrentVideoDriver();
-    if (drv != NULL && strcmp(drv, "x11") == 0) {
-        lnv_x11_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
-    } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
-        lnv_wayland_cleanup_drag_(p, lnv_sdl_(p)->drag_state, drag_id);
-    }
+    LnvSdl_ *s = lnv_sdl_(p);
+    if (s->drag_hooks.cleanup != NULL) s->drag_hooks.cleanup(p, s->drag_state, drag_id);
 }
 #endif
 
@@ -4369,9 +4399,7 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         }
         {
             const char *drv = SDL_GetCurrentVideoDriver();
-            if (drv != NULL && strcmp(drv, "x11") == 0) {
-                s->drag_state = lnv_x11_drag_init_(p, first);
-            } else if (drv != NULL && strcmp(drv, "wayland") == 0) {
+            if (drv != NULL && strcmp(drv, "wayland") == 0) {
                 s->is_wayland = true;
                 s->drag_state = lnv_wayland_drag_init_(p, first);
             }
@@ -4442,7 +4470,15 @@ void *lnv_linux_sdl_sys_prefs_state_for_test_(const LnvPlatform *p)
 
 void *lnv_sdl_drag_state_for_test_(const LnvPlatform *p)
 {
-    return (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_const_(p)->drag_state : NULL;
+    if (p == NULL || p->kind != LNV_PLATFORM_BACKEND_SDL3) return NULL;
+    {
+        const LnvSdl_ *s = lnv_sdl_const_(p);
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (s->drag_state == NULL && drv != NULL && strcmp(drv, "x11") == 0) {
+            return lnv_sdl_x11_ensure_drag_state_((LnvPlatform *)(uintptr_t)p);
+        }
+        return s->drag_state;
+    }
 }
 #endif
 

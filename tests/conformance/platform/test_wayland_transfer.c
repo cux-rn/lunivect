@@ -30,7 +30,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2238,6 +2240,9 @@ typedef struct TWlPeer {
     TWlPeerSendMode send_mode;
     const uint8_t *payload;
     size_t payload_len;
+    const char *alt_mime;
+    const uint8_t *alt_payload;
+    size_t alt_payload_len;
     int hang_fds[8];
     uint32_t hang_fd_count;
     LnvAtomicU32 send_calls;
@@ -2332,6 +2337,10 @@ static void twl_peer_ds_send_(void *d, struct wl_data_source *s, const char *mim
     mode = p->send_mode;
     payload = p->payload;
     payload_len = p->payload_len;
+    if (mime != NULL && p->alt_mime != NULL && strcmp(mime, p->alt_mime) == 0) {
+        payload = p->alt_payload;
+        payload_len = p->alt_payload_len;
+    }
     pthread_mutex_unlock(&p->mu);
 
     sigemptyset(&ps); sigaddset(&ps, SIGPIPE);
@@ -2585,6 +2594,9 @@ static uint32_t twl_peer_create_source_(TWlPeer *p, TWlSrv *srv, const char *con
     p->send_mode = mode;
     p->payload = payload;
     p->payload_len = payload_len;
+    p->alt_mime = NULL;
+    p->alt_payload = NULL;
+    p->alt_payload_len = 0u;
     if (p->src != NULL) {
         p->api.proxy_destroy((struct wl_proxy *)p->src);
         p->src = NULL;
@@ -6142,6 +6154,610 @@ static void test_wayland_fractional_scale(void)
     twl_srv_stop_(&srv);
 }
 
+/* ==== Test 17 (KI-2056): Wayland legacy drop portal file transfer (fake D-Bus portal) ========= */
+
+typedef enum TWlPortalMode {
+    TWL_PORTAL_OK = 0,
+    TWL_PORTAL_EMPTY = 1,
+    TWL_PORTAL_ERROR = 2,
+    TWL_PORTAL_HANG = 3
+} TWlPortalMode;
+
+typedef struct TWlPortalSrv {
+    int listen_fd;
+    int stop_pipe[2];
+    pthread_t th;
+    bool started;
+    pthread_mutex_t mu;
+    TWlPortalMode mode;
+    const char *expected_key;
+    const char *reply_paths[4];
+    uint32_t reply_count;
+    uint32_t calls;
+    bool saw_method;
+    bool saw_expected_key;
+} TWlPortalSrv;
+
+static uint32_t twl_u32_le_(const unsigned char *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void twl_put_u32_le_(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+    p[2] = (unsigned char)((v >> 16) & 0xFFu);
+    p[3] = (unsigned char)((v >> 24) & 0xFFu);
+}
+
+static bool twl_mem_contains_(const unsigned char *hay, size_t hlen, const char *needle)
+{
+    size_t nlen = strlen(needle), i;
+    if (nlen == 0u || nlen > hlen) return false;
+    for (i = 0u; i + nlen <= hlen; ++i) {
+        if (memcmp(hay + i, needle, nlen) == 0) return true;
+    }
+    return false;
+}
+
+static void twl_portal_write_all_(int fd, const void *buf, size_t len)
+{
+    const unsigned char *p = (const unsigned char *)buf;
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t n = send(fd, p + off, len - off, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        off += (size_t)n;
+    }
+}
+
+static bool twl_portal_read_line_(int fd, int stop_fd, char *out, size_t cap)
+{
+    size_t len = 0u;
+    for (;;) {
+        struct pollfd pfds[2];
+        unsigned char ch = 0u;
+        ssize_t n;
+        pfds[0].fd = stop_fd; pfds[0].events = POLLIN; pfds[0].revents = 0;
+        pfds[1].fd = fd;      pfds[1].events = POLLIN; pfds[1].revents = 0;
+        if (poll(pfds, 2u, 2000) <= 0) return false;
+        if ((pfds[0].revents & POLLIN) != 0) return false;
+        n = recv(fd, &ch, 1u, 0);
+        if (n <= 0) return false;
+        if (len == 0u && ch == 0u) continue;
+        if (ch == '\n') {
+            if (len > 0u && out[len - 1u] == '\r') len--;
+            out[len] = '\0';
+            return true;
+        }
+        if (len + 1u < cap) out[len++] = (char)ch;
+    }
+}
+
+static bool twl_portal_recv_exact_(int fd, int stop_fd, unsigned char *buf, size_t need)
+{
+    size_t got = 0u;
+    while (got < need) {
+        struct pollfd pfds[2];
+        ssize_t n;
+        pfds[0].fd = stop_fd; pfds[0].events = POLLIN; pfds[0].revents = 0;
+        pfds[1].fd = fd;      pfds[1].events = POLLIN; pfds[1].revents = 0;
+        if (poll(pfds, 2u, 2000) <= 0) return false;
+        if ((pfds[0].revents & POLLIN) != 0) return false;
+        n = recv(fd, buf + got, need - got, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        got += (size_t)n;
+    }
+    return true;
+}
+
+static bool twl_portal_recv_dbus_(int fd, int stop_fd, unsigned char *buf, size_t cap,
+                                  size_t *out_len, uint32_t *out_serial)
+{
+    uint32_t body_len, hdr_len;
+    size_t padded_hdr, total;
+    if (!twl_portal_recv_exact_(fd, stop_fd, buf, 16u)) return false;
+    body_len = twl_u32_le_(buf + 4u);
+    *out_serial = twl_u32_le_(buf + 8u);
+    hdr_len = twl_u32_le_(buf + 12u);
+    padded_hdr = 16u + (((size_t)hdr_len + 7u) & ~7u);
+    total = padded_hdr + (size_t)body_len;
+    if (total > cap) return false;
+    if (total > 16u && !twl_portal_recv_exact_(fd, stop_fd, buf + 16u, total - 16u)) return false;
+    *out_len = total;
+    return true;
+}
+
+static void twl_portal_send_hello_(int fd, uint32_t reply_serial, uint32_t srv_serial)
+{
+    unsigned char pkt[41];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = (unsigned char)'l';
+    pkt[1] = 2u; /* METHOD_RETURN */
+    pkt[3] = 1u;
+    twl_put_u32_le_(pkt + 4u, 9u);
+    twl_put_u32_le_(pkt + 8u, srv_serial);
+    twl_put_u32_le_(pkt + 12u, 15u);
+    pkt[16] = 5u; pkt[17] = 1u; pkt[18] = (unsigned char)'u'; pkt[19] = 0u;
+    twl_put_u32_le_(pkt + 20u, reply_serial);
+    pkt[24] = 8u; pkt[25] = 1u; pkt[26] = (unsigned char)'g'; pkt[27] = 0u;
+    pkt[28] = 1u; pkt[29] = (unsigned char)'s'; pkt[30] = 0u;
+    twl_put_u32_le_(pkt + 32u, 4u);
+    memcpy(pkt + 36u, ":1.1", 5u);
+    twl_portal_write_all_(fd, pkt, sizeof(pkt));
+}
+
+static void twl_portal_send_as_reply_(int fd, uint32_t reply_serial, uint32_t srv_serial,
+                                      const char *const *paths, uint32_t count)
+{
+    unsigned char pkt[1024];
+    size_t pos = 36u;
+    uint32_t i;
+    memset(pkt, 0, sizeof(pkt));
+    for (i = 0u; i < count; ++i) {
+        size_t slen = strlen(paths[i]);
+        if (i > 0u) pos = (pos + 3u) & ~3u;
+        if (pos + 4u + slen + 1u > sizeof(pkt)) break;
+        twl_put_u32_le_(pkt + pos, (uint32_t)slen);
+        memcpy(pkt + pos + 4u, paths[i], slen + 1u);
+        pos += 4u + slen + 1u;
+    }
+    pkt[0] = (unsigned char)'l';
+    pkt[1] = 2u; /* METHOD_RETURN */
+    pkt[3] = 1u;
+    twl_put_u32_le_(pkt + 4u, (uint32_t)(pos - 32u));
+    twl_put_u32_le_(pkt + 8u, srv_serial);
+    twl_put_u32_le_(pkt + 12u, 16u);
+    /* Field 5: REPLY_SERIAL */
+    pkt[16] = 5u; pkt[17] = 1u; pkt[18] = (unsigned char)'u'; pkt[19] = 0u;
+    twl_put_u32_le_(pkt + 20u, reply_serial);
+    /* Field 8: SIGNATURE = "as" */
+    pkt[24] = 8u; pkt[25] = 1u; pkt[26] = (unsigned char)'g'; pkt[27] = 0u;
+    pkt[28] = 2u; pkt[29] = (unsigned char)'a'; pkt[30] = (unsigned char)'s'; pkt[31] = 0u;
+    /* Body: array byte length */
+    twl_put_u32_le_(pkt + 32u, (uint32_t)(pos - 36u));
+    twl_portal_write_all_(fd, pkt, pos);
+}
+
+static void twl_portal_send_error_(int fd, uint32_t reply_serial, uint32_t srv_serial, const char *err_name)
+{
+    unsigned char pkt[160];
+    size_t nlen = strlen(err_name);
+    size_t f4_end = 16u + 4u + 4u + nlen + 1u;
+    size_t f5_off = (f4_end + 7u) & ~7u;
+    size_t hdr_arr_len = (f5_off + 8u) - 16u;
+    size_t total = 16u + ((hdr_arr_len + 7u) & ~7u);
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = (unsigned char)'l';
+    pkt[1] = 3u; /* ERROR */
+    pkt[3] = 1u;
+    twl_put_u32_le_(pkt + 4u, 0u);
+    twl_put_u32_le_(pkt + 8u, srv_serial);
+    twl_put_u32_le_(pkt + 12u, (uint32_t)hdr_arr_len);
+    pkt[16] = 4u; pkt[17] = 1u; pkt[18] = (unsigned char)'s'; pkt[19] = 0u;
+    twl_put_u32_le_(pkt + 20u, (uint32_t)nlen);
+    memcpy(pkt + 24u, err_name, nlen + 1u);
+    pkt[f5_off] = 5u; pkt[f5_off + 1u] = 1u; pkt[f5_off + 2u] = (unsigned char)'u'; pkt[f5_off + 3u] = 0u;
+    twl_put_u32_le_(pkt + f5_off + 4u, reply_serial);
+    twl_portal_write_all_(fd, pkt, total);
+}
+
+static void twl_portal_handle_client_(TWlPortalSrv *s, int cfd)
+{
+    char line[256];
+    unsigned char msg[4096];
+    size_t mlen = 0u;
+    uint32_t serial = 0u, srv_serial = 1u;
+    TWlPortalMode init_mode;
+
+    pthread_mutex_lock(&s->mu);
+    init_mode = s->mode;
+    pthread_mutex_unlock(&s->mu);
+    if (init_mode == TWL_PORTAL_HANG) {
+        struct pollfd pfd;
+        pfd.fd = s->stop_pipe[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        (void)poll(&pfd, 1u, 3000);
+        return;
+    }
+
+    while (twl_portal_read_line_(cfd, s->stop_pipe[0], line, sizeof(line))) {
+        if (strncmp(line, "AUTH", 4u) == 0) {
+            const char *ok = "OK 0123456789abcdef0123456789abcdef\r\n";
+            twl_portal_write_all_(cfd, ok, strlen(ok));
+        } else if (strcmp(line, "NEGOTIATE_UNIX_FD") == 0) {
+            const char *ans = "AGREE_UNIX_FD\r\n";
+            twl_portal_write_all_(cfd, ans, strlen(ans));
+        } else if (strcmp(line, "BEGIN") == 0) {
+            break;
+        } else {
+            const char *rej = "REJECTED EXTERNAL\r\n";
+            twl_portal_write_all_(cfd, rej, strlen(rej));
+        }
+    }
+
+    if (!twl_portal_recv_dbus_(cfd, s->stop_pipe[0], msg, sizeof(msg), &mlen, &serial)) return;
+    twl_portal_send_hello_(cfd, serial, srv_serial++);
+
+    if (!twl_portal_recv_dbus_(cfd, s->stop_pipe[0], msg, sizeof(msg), &mlen, &serial)) return;
+    if (!twl_mem_contains_(msg, mlen, "org.freedesktop.portal.FileTransfer") ||
+        !twl_mem_contains_(msg, mlen, "RetrieveFiles")) {
+        twl_portal_send_error_(cfd, serial, srv_serial++, "org.freedesktop.DBus.Error.UnknownMethod");
+        return;
+    }
+
+    {
+        TWlPortalMode mode;
+        const char *paths[4];
+        uint32_t pcount, i;
+        bool ok_dest = twl_mem_contains_(msg, mlen, "org.freedesktop.portal.Documents") &&
+                       twl_mem_contains_(msg, mlen, "/org/freedesktop/portal/documents");
+        bool ok_key = false;
+        pthread_mutex_lock(&s->mu);
+        mode = s->mode;
+        pcount = s->reply_count;
+        for (i = 0u; i < pcount && i < 4u; ++i) paths[i] = s->reply_paths[i];
+        ok_key = (s->expected_key == NULL) || twl_mem_contains_(msg, mlen, s->expected_key);
+        s->calls++;
+        s->saw_method = ok_dest;
+        s->saw_expected_key = ok_key;
+        pthread_mutex_unlock(&s->mu);
+
+        if (mode == TWL_PORTAL_OK) {
+            twl_portal_send_as_reply_(cfd, serial, srv_serial++, paths, pcount);
+        } else if (mode == TWL_PORTAL_EMPTY) {
+            twl_portal_send_as_reply_(cfd, serial, srv_serial++, NULL, 0u);
+        } else {
+            twl_portal_send_error_(cfd, serial, srv_serial++, "org.freedesktop.DBus.Error.Failed");
+        }
+    }
+}
+
+static void *twl_portal_thread_(void *arg)
+{
+    TWlPortalSrv *s = (TWlPortalSrv *)arg;
+    for (;;) {
+        struct pollfd pfds[2];
+        int cfd;
+        pfds[0].fd = s->stop_pipe[0]; pfds[0].events = POLLIN; pfds[0].revents = 0;
+        pfds[1].fd = s->listen_fd;    pfds[1].events = POLLIN; pfds[1].revents = 0;
+        if (poll(pfds, 2u, 2000) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if ((pfds[0].revents & POLLIN) != 0) break;
+        if ((pfds[1].revents & POLLIN) == 0) continue;
+        cfd = accept4(s->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (cfd < 0) continue;
+        twl_portal_handle_client_(s, cfd);
+        (void)close(cfd);
+    }
+    return NULL;
+}
+
+static bool twl_portal_start_(TWlPortalSrv *s, const char *sock_path)
+{
+    struct sockaddr_un sa;
+    size_t plen = strlen(sock_path);
+    memset(s, 0, sizeof(*s));
+    s->listen_fd = -1;
+    s->stop_pipe[0] = s->stop_pipe[1] = -1;
+    if (plen >= sizeof(sa.sun_path)) return false;
+    if (pipe2(s->stop_pipe, O_CLOEXEC) != 0) return false;
+    s->listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s->listen_fd < 0) return false;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    memcpy(sa.sun_path, sock_path, plen + 1u);
+    (void)unlink(sock_path);
+    if (bind(s->listen_fd, (const struct sockaddr *)&sa, (socklen_t)sizeof(sa)) != 0 ||
+        listen(s->listen_fd, 4) != 0) {
+        return false;
+    }
+    if (pthread_mutex_init(&s->mu, NULL) != 0) return false;
+    if (pthread_create(&s->th, NULL, twl_portal_thread_, s) != 0) {
+        pthread_mutex_destroy(&s->mu);
+        return false;
+    }
+    s->started = true;
+    return true;
+}
+
+static void twl_portal_stop_(TWlPortalSrv *s, const char *sock_path)
+{
+    if (s->started) {
+        char b = 'q';
+        if (write(s->stop_pipe[1], &b, 1u) < 0) { /* best-effort wake */ }
+        pthread_join(s->th, NULL);
+        pthread_mutex_destroy(&s->mu);
+        s->started = false;
+    }
+    if (s->listen_fd >= 0) close(s->listen_fd);
+    if (s->stop_pipe[0] >= 0) close(s->stop_pipe[0]);
+    if (s->stop_pipe[1] >= 0) close(s->stop_pipe[1]);
+    if (sock_path != NULL) (void)unlink(sock_path);
+}
+
+static void twl_run_legacy_drop_(LnvPlatform *p, TWlSrv *srv, uint32_t src_idx,
+                                 uint32_t *out_begin, uint32_t *out_pos, uint32_t *out_file,
+                                 uint32_t *out_done, char out_files[4][160], int64_t *out_drop_ms)
+{
+    TWlSrvCmd cmd;
+    int64_t drop_t0, end;
+    *out_begin = *out_pos = *out_file = *out_done = 0u;
+    if (out_drop_ms != NULL) *out_drop_ms = 0;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_DND_ENTER;
+    cmd.dnd_source_idx = src_idx;
+    cmd.x = 30; cmd.y = 40;
+    cmd.actions = 1u; cmd.action = 1u;
+    twl_srv_exec_(srv, cmd);
+    end = lnv_time_now_ns() + 40LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_DROP_BEGIN) (*out_begin)++;
+            else if (ev.type == LNV_EVENT_DROP_POSITION) (*out_pos)++;
+        }
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    drop_t0 = lnv_time_now_ns();
+    cmd.kind = TWL_CMD_DND_DROP;
+    twl_srv_exec_(srv, cmd);
+    end = drop_t0 + 3000LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_DROP_BEGIN) (*out_begin)++;
+            else if (ev.type == LNV_EVENT_DROP_POSITION) (*out_pos)++;
+            else if (ev.type == LNV_EVENT_DROP_FILE && ev.u.drop.text != NULL) {
+                if (*out_file < 4u) {
+                    snprintf(out_files[*out_file], 160u, "%s", ev.u.drop.text);
+                }
+                (*out_file)++;
+            } else if (ev.type == LNV_EVENT_DROP_COMPLETE) {
+                (*out_done)++;
+            }
+        }
+        if (*out_done > 0u) break;
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    if (out_drop_ms != NULL) *out_drop_ms = (lnv_time_now_ns() - drop_t0) / LNV_NS_PER_MS;
+}
+
+static void test_wayland_legacy_portal_files(void)
+{
+    TWlSrv srv;
+    TWlPeer peer;
+    TWlEnvSave sv;
+    TWlPortalSrv portal;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    TWlSrvCmd cmd;
+    char sock_path[384], dbus_addr[416];
+    char *old_dbus = NULL;
+    const char *env_dbus = getenv("DBUS_SESSION_BUS_ADDRESS");
+    uint32_t nb = 0u, np = 0u, nf = 0u, nd = 0u;
+    char files[4][160];
+
+    if (!twl_srv_start_(&srv, false)) return;
+    if (env_dbus != NULL) old_dbus = strdup(env_dbus);
+    /* Point SDL_DBus_Init at a nonexistent Unix path instead of unsetting the variable,
+     * so libdbus does not invoke X11 autolaunch (which leaks a read buffer under LSan). */
+    snprintf(dbus_addr, sizeof(dbus_addr), "unix:path=%s/no-bus.sock", srv.runtime_dir);
+    setenv("DBUS_SESSION_BUS_ADDRESS", dbus_addr, 1);
+    twl_env_set_(&sv, &srv);
+
+    snprintf(sock_path, sizeof(sock_path), "%s/dbus-portal.sock", srv.runtime_dir);
+    snprintf(dbus_addr, sizeof(dbus_addr), "unix:path=%s", sock_path);
+    LNV_REQUIRE(twl_portal_start_(&portal, sock_path));
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.width = 320; wd.height = 200; wd.title = "wl-portal-drop";
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    twl_pump_ms_(p, 60u);
+    LNV_REQUIRE(twl_peer_start_(&peer, &srv));
+
+    /* Use clipboard first so our wl_data_device stays active for legacy LNV_EVENT_DROP_* (KI-2056). */
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.kind = TWL_CMD_FOCUS_SURFACE;
+    twl_srv_exec_(&srv, cmd);
+    twl_pump_ms_(p, 50u);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "keep-wl-dd"));
+    twl_pump_ms_(p, 30u);
+
+    setenv("DBUS_SESSION_BUS_ADDRESS", dbus_addr, 1);
+
+    /* 17a. application/vnd.portal.files resolves via FileTransfer.RetrieveFiles over text/uri-list,
+     * keeping only absolute paths (ignoring relative paths). */
+    {
+        static const char *const k_m[] = {"application/vnd.portal.files", "text/uri-list"};
+        static const char k_key[] = "portal-key-files-1";
+        static const char k_fb[] = "file:///tmp/wrong-fallback.txt\r\n";
+        uint32_t src_idx;
+        pthread_mutex_lock(&portal.mu);
+        portal.mode = TWL_PORTAL_OK;
+        portal.expected_key = k_key;
+        portal.reply_paths[0] = "/run/user/1000/doc/f1/alpha.txt";
+        portal.reply_paths[1] = "relative/ignored.txt";
+        portal.reply_paths[2] = "/run/user/1000/doc/f1/beta two.png";
+        portal.reply_count = 3u;
+        pthread_mutex_unlock(&portal.mu);
+
+        src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 1u, false,
+                                          TWL_PEER_NORMAL, (const uint8_t *)k_key, sizeof(k_key));
+        pthread_mutex_lock(&peer.mu);
+        peer.alt_mime = "text/uri-list";
+        peer.alt_payload = (const uint8_t *)k_fb;
+        peer.alt_payload_len = strlen(k_fb);
+        pthread_mutex_unlock(&peer.mu);
+
+        twl_run_legacy_drop_(p, &srv, src_idx, &nb, &np, &nf, &nd, files, NULL);
+        pthread_mutex_lock(&portal.mu);
+        LNV_CHECK_EQ_U64(portal.calls, 1u);
+        LNV_CHECK(portal.saw_method);
+        LNV_CHECK(portal.saw_expected_key);
+        pthread_mutex_unlock(&portal.mu);
+        LNV_CHECK_EQ_U64(nb, 1u);
+        LNV_CHECK(np >= 1u);
+        LNV_CHECK_EQ_U64(nf, 2u);
+        LNV_CHECK(strcmp(files[0], "/run/user/1000/doc/f1/alpha.txt") == 0);
+        LNV_CHECK(strcmp(files[1], "/run/user/1000/doc/f1/beta two.png") == 0);
+        LNV_CHECK_EQ_U64(nd, 1u);
+    }
+
+    /* 17b. application/vnd.portal.filetransfer (official xdg-desktop-portal / SDL3 wire MIME). */
+    {
+        static const char *const k_m[] = {"application/vnd.portal.filetransfer", "text/uri-list"};
+        static const char k_key[] = "portal-key-ft-2";
+        uint32_t src_idx;
+        pthread_mutex_lock(&portal.mu);
+        portal.mode = TWL_PORTAL_OK;
+        portal.expected_key = k_key;
+        portal.reply_paths[0] = "/run/user/1000/doc/f2/gamma.pdf";
+        portal.reply_count = 1u;
+        pthread_mutex_unlock(&portal.mu);
+
+        src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 1u, false,
+                                          TWL_PEER_NORMAL, (const uint8_t *)k_key, strlen(k_key));
+        twl_run_legacy_drop_(p, &srv, src_idx, &nb, &np, &nf, &nd, files, NULL);
+        pthread_mutex_lock(&portal.mu);
+        LNV_CHECK_EQ_U64(portal.calls, 2u);
+        LNV_CHECK(portal.saw_method);
+        LNV_CHECK(portal.saw_expected_key);
+        pthread_mutex_unlock(&portal.mu);
+        LNV_CHECK_EQ_U64(nb, 1u);
+        LNV_CHECK_EQ_U64(nf, 1u);
+        LNV_CHECK(strcmp(files[0], "/run/user/1000/doc/f2/gamma.pdf") == 0);
+        LNV_CHECK_EQ_U64(nd, 1u);
+    }
+
+    /* 17c. Portal returns empty list (e.g. directory drop) -> falls back to text/uri-list. */
+    {
+        static const char *const k_m[] = {"application/vnd.portal.filetransfer", "text/uri-list"};
+        static const char k_key[] = "portal-key-empty-3";
+        static const char k_fb[] = "file:///tmp/fallback%20dir\r\n";
+        uint32_t src_idx;
+        pthread_mutex_lock(&portal.mu);
+        portal.mode = TWL_PORTAL_EMPTY;
+        portal.expected_key = k_key;
+        portal.reply_count = 0u;
+        pthread_mutex_unlock(&portal.mu);
+
+        src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 1u, false,
+                                          TWL_PEER_NORMAL, (const uint8_t *)k_key, strlen(k_key));
+        pthread_mutex_lock(&peer.mu);
+        peer.alt_mime = "text/uri-list";
+        peer.alt_payload = (const uint8_t *)k_fb;
+        peer.alt_payload_len = strlen(k_fb);
+        pthread_mutex_unlock(&peer.mu);
+
+        twl_run_legacy_drop_(p, &srv, src_idx, &nb, &np, &nf, &nd, files, NULL);
+        pthread_mutex_lock(&portal.mu);
+        LNV_CHECK_EQ_U64(portal.calls, 3u);
+        pthread_mutex_unlock(&portal.mu);
+        LNV_CHECK_EQ_U64(nb, 1u);
+        LNV_CHECK_EQ_U64(nf, 1u);
+        LNV_CHECK(strcmp(files[0], "/tmp/fallback dir") == 0);
+        LNV_CHECK_EQ_U64(nd, 1u);
+    }
+
+    /* 17d. Portal D-Bus error without fallback MIME -> clean DROP_COMPLETE with 0 files. */
+    {
+        static const char *const k_m[] = {"application/vnd.portal.files"};
+        static const char k_key[] = "portal-key-err-4";
+        uint32_t src_idx;
+        pthread_mutex_lock(&portal.mu);
+        portal.mode = TWL_PORTAL_ERROR;
+        portal.expected_key = k_key;
+        pthread_mutex_unlock(&portal.mu);
+
+        src_idx = twl_peer_create_source_(&peer, &srv, k_m, 1u, 1u, false,
+                                          TWL_PEER_NORMAL, (const uint8_t *)k_key, strlen(k_key));
+        twl_run_legacy_drop_(p, &srv, src_idx, &nb, &np, &nf, &nd, files, NULL);
+        pthread_mutex_lock(&portal.mu);
+        LNV_CHECK_EQ_U64(portal.calls, 4u);
+        pthread_mutex_unlock(&portal.mu);
+        LNV_CHECK_EQ_U64(nb, 1u);
+        LNV_CHECK_EQ_U64(nf, 0u);
+        LNV_CHECK_EQ_U64(nd, 1u);
+    }
+
+    /* 17e. Untrusted non-UTF-8 transfer key -> rejected before D-Bus, falls back safely. */
+    {
+        static const char *const k_m[] = {"application/vnd.portal.files", "text/uri-list"};
+        static const uint8_t k_bad[] = {0xFFu, 0xFEu, 0x80u};
+        static const char k_fb[] = "file:///tmp/safe-after-bad-key.txt\r\n";
+        uint32_t src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 1u, false,
+                                                   TWL_PEER_NORMAL, k_bad, sizeof(k_bad));
+        pthread_mutex_lock(&peer.mu);
+        peer.alt_mime = "text/uri-list";
+        peer.alt_payload = (const uint8_t *)k_fb;
+        peer.alt_payload_len = strlen(k_fb);
+        pthread_mutex_unlock(&peer.mu);
+
+        twl_run_legacy_drop_(p, &srv, src_idx, &nb, &np, &nf, &nd, files, NULL);
+        pthread_mutex_lock(&portal.mu);
+        LNV_CHECK_EQ_U64(portal.calls, 4u);
+        pthread_mutex_unlock(&portal.mu);
+        LNV_CHECK_EQ_U64(nb, 1u);
+        LNV_CHECK_EQ_U64(nf, 1u);
+        LNV_CHECK(strcmp(files[0], "/tmp/safe-after-bad-key.txt") == 0);
+        LNV_CHECK_EQ_U64(nd, 1u);
+    }
+
+    /* 17f. Unresponsive portal -> 1 s deadline expires and falls back to text/uri-list within 1.5 s. */
+    {
+        static const char *const k_m[] = {"application/vnd.portal.filetransfer", "text/uri-list"};
+        static const char k_key[] = "portal-key-hang-5";
+        static const char k_fb[] = "file:///tmp/timeout-fallback.txt\r\n";
+        int64_t drop_ms = 0;
+        uint32_t src_idx;
+        pthread_mutex_lock(&portal.mu);
+        portal.mode = TWL_PORTAL_HANG;
+        portal.expected_key = k_key;
+        pthread_mutex_unlock(&portal.mu);
+
+        src_idx = twl_peer_create_source_(&peer, &srv, k_m, 2u, 1u, false,
+                                          TWL_PEER_NORMAL, (const uint8_t *)k_key, strlen(k_key));
+        pthread_mutex_lock(&peer.mu);
+        peer.alt_mime = "text/uri-list";
+        peer.alt_payload = (const uint8_t *)k_fb;
+        peer.alt_payload_len = strlen(k_fb);
+        pthread_mutex_unlock(&peer.mu);
+
+        twl_run_legacy_drop_(p, &srv, src_idx, &nb, &np, &nf, &nd, files, &drop_ms);
+        LNV_CHECK(drop_ms < 1500);
+        LNV_CHECK_EQ_U64(nb, 1u);
+        LNV_CHECK_EQ_U64(nf, 1u);
+        LNV_CHECK(strcmp(files[0], "/tmp/timeout-fallback.txt") == 0);
+        LNV_CHECK_EQ_U64(nd, 1u);
+    }
+
+    pthread_mutex_lock(&srv.mu);
+    LNV_CHECK_EQ_U64(srv.protocol_errors, 0u);
+    pthread_mutex_unlock(&srv.mu);
+
+    if (old_dbus != NULL) { setenv("DBUS_SESSION_BUS_ADDRESS", old_dbus, 1); free(old_dbus); }
+    else unsetenv("DBUS_SESSION_BUS_ADDRESS");
+
+    twl_peer_stop_(&peer);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    twl_portal_stop_(&portal, sock_path);
+    twl_env_restore_(&sv);
+    twl_srv_stop_(&srv);
+}
+
 LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.clip_serial_and_roundtrip", test_wayland_clip_serial_and_roundtrip},
     {"conformance.platform.wayland_transfer.clip_lazy_and_async", test_wayland_clip_lazy_and_async},
@@ -6159,6 +6775,7 @@ LNV_TEST_SUITE(wayland_transfer) = {
     {"conformance.platform.wayland_transfer.drag_out_offer_and_session", test_wayland_drag_out_offer_and_session},
     {"conformance.platform.wayland_transfer.display_color", test_wayland_display_color},
     {"conformance.platform.wayland_transfer.fractional_scale", test_wayland_fractional_scale},
+    {"conformance.platform.wayland_transfer.legacy_portal_files", test_wayland_legacy_portal_files},
 };
 LNV_TEST_SUITE_COUNT(wayland_transfer);
 

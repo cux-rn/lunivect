@@ -1764,6 +1764,13 @@ static void test_window_background(void)
     LNV_CHECK_OK(lnv_platform_caps_ex(lnv_app_platform(f.app), &cx));
 #if defined(_WIN32)
     LNV_CHECK(cx.window_background);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    {
+        LnvPlatformCaps pc;
+        lnv_platform_caps(lnv_app_platform(f.app), &pc);
+        if (strcmp(pc.video_driver, "x11") == 0) LNV_CHECK(cx.window_background);
+        else LNV_CHECK(!cx.window_background);
+    }
 #endif
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
     LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light) == LNV_OK);

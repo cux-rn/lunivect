@@ -415,6 +415,7 @@ public final class LnvSystem {
         activity.runOnUiThread(new Runnable() {
             @Override public void run() {
                 final Window window = activity.getWindow();
+                if (window == null) return;
                 window.setBackgroundDrawable(new ColorDrawable(color));
                 if (Build.VERSION.SDK_INT >= 30) {
                     final int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;

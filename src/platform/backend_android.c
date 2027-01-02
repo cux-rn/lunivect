@@ -1736,6 +1736,7 @@ static void lnv_and_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->multi_window = false;
     out->window_insets = (st != NULL && st->bridge != NULL && st->bridge->agdk != NULL);
     out->window_display_color = st != NULL && st->has_system;
+    out->window_background = st != NULL && st->has_system;
     out->haptics = (st != NULL) ? st->has_vibrator : false;
     out->orientation = true;
     out->back_intercept = true;
@@ -2129,6 +2130,9 @@ static LnvResult lnv_and_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         w->surface.window = st->cur_nw;
     } else {
         memset(&w->surface, 0, sizeof(w->surface));
+    }
+    if (desc->background.a != 0u && st->has_system) {
+        (void)lnv_and_window_set_background(p, w, desc->background);
     }
     return LNV_OK;
 }

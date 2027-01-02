@@ -819,7 +819,7 @@ static bool lnv_x11_query_xdnd_aware_(LnvX11DragState_ *st, LnvX11Xid_ win,
     return true;
 }
 
-static LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int root_y,
+static __attribute__((noinline)) LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int root_y,
                                           long *out_ver, LnvX11Xid_ *out_proxy)
 {
     LnvX11Xid_ root = st->api.root_window(st->dpy, st->api.default_screen(st->dpy));
@@ -1125,7 +1125,7 @@ static void lnv_x11_complete_now_(LnvX11DragState_ *st, LnvDragAction action, Ln
     }
 }
 
-static void lnv_x11_handle_motion_(LnvX11DragState_ *st, int root_x, int root_y, unsigned long ev_time)
+static __attribute__((noinline)) void lnv_x11_handle_motion_(LnvX11DragState_ *st, int root_x, int root_y, unsigned long ev_time)
 {
     long ver = 0;
     LnvX11Xid_ proxy = 0ul;
