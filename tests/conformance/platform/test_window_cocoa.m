@@ -572,6 +572,60 @@ static void test_cocoa_release_behind(void)
     fx_done(&f);
 }
 
+/* KI-2315: the left button and the right one are held together, and let go one after the other in different places. */
+static void test_cocoa_release_behind_two(void)
+{
+    CocoaFx f;
+    NSWindow *ns;
+    LnvPlatformWindow *w;
+    LnvVec2 left = {-1.0f, -1.0f}, right = {-1.0f, -1.0f};
+    uint32_t ups = 0u;
+    double x, y;
+    int64_t end;
+    int i;
+    if (!on_("LNV_TEST_MOUSE")) {
+        printf("  skip: LNV_TEST_MOUSE=1 lets the mouse move\n");
+        return;
+    }
+    LNV_REQUIRE(fx_init(&f));
+    w = fx_window(&f, LNV_PLATFORM_WINDOW_BORDERLESS, &ns);
+    LNV_REQUIRE(w != NULL);
+    (void)fx_front(&f, w, ns);
+    x = NSMinX(ns.frame) + 20.0;
+    y = NSMaxY(ns.frame) - 20.0;
+    mac_mouse(kCGEventMouseMoved, x, y);
+    fx_run(&f, 100);
+    mac_mouse(kCGEventLeftMouseDown, x, y);
+    mac_mouse(kCGEventRightMouseDown, x, y);
+    fx_run(&f, 100);
+    for (i = 1; i <= 6; ++i) {
+        mac_mouse(i <= 3 ? kCGEventLeftMouseDragged : kCGEventRightMouseDragged, x + 10.0 * i, y - 15.0 * i);
+        lnv_sleep_ns(12 * LNV_NS_PER_MS);
+        if (i == 3) mac_mouse(kCGEventLeftMouseUp, x + 30.0, y - 45.0);
+    }
+    mac_mouse(kCGEventRightMouseUp, x + 60.0, y - 90.0);
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);
+    end = lnv_time_now_ns() + LNV_NS_PER_SEC;
+    while (lnv_time_now_ns() < end) {
+        LnvEvent e;
+        if (!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_MS, &e) || e.type != LNV_EVENT_POINTER_UP) continue;
+        ups += 1u;
+        if (e.u.pointer.button == LNV_BUTTON_LEFT) {
+            left.x = e.u.pointer.x;
+            left.y = e.u.pointer.y;
+        } else if (e.u.pointer.button == LNV_BUTTON_RIGHT) {
+            right.x = e.u.pointer.x;
+            right.y = e.u.pointer.y;
+        }
+    }
+    printf("  released: left at %.1f %.1f, right at %.1f %.1f\n", (double)left.x, (double)left.y, (double)right.x, (double)right.y);
+    LNV_CHECK_EQ_U64(ups, 2u);
+    LNV_CHECK(fabs((double)left.x - 50.0) < 1.0 && fabs((double)left.y - 65.0) < 1.0);
+    LNV_CHECK(fabs((double)right.x - 80.0) < 1.0 && fabs((double)right.y - 110.0) < 1.0);
+    lnv_platform_window_destroy(w);
+    fx_done(&f);
+}
+
 /* ==== A window that does not take the keyboard (RFC-0030 section 4.3) ============================================== */
 
 static bool fx_wait_other(CocoaFx *f, Other *o, const char *line)
@@ -1109,6 +1163,7 @@ LNV_TEST_SUITE(window_cocoa) = {
     {"conformance.platform.cocoa.fullscreen", test_cocoa_fullscreen},
     {"conformance.platform.cocoa.click_through", test_cocoa_click_through},
     {"conformance.platform.cocoa.release_behind", test_cocoa_release_behind},
+    {"conformance.platform.cocoa.release_behind_two", test_cocoa_release_behind_two},
     {"conformance.platform.cocoa.ground", test_cocoa_ground},
     {"conformance.platform.cocoa.no_activate", test_cocoa_no_activate},
     {"conformance.platform.cocoa.no_activate_over", test_cocoa_no_activate_over},
