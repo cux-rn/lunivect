@@ -1,4 +1,4 @@
-# 13. Linux 分发：Flathub 与 AppImage
+# 14. Linux 分发：Flathub 与 AppImage
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
 > 工程里生成 `.desktop`、图标与 AppStream 元数据的方法，1.0 会带 `lnv_add_app`。
@@ -7,7 +7,7 @@ Linux 桌面跨发行版分发主要走两条路：**Flathub（Flatpak 沙盒应
 
 ---
 
-## 13.1 Flathub（Flatpak）
+## 14.1 Flathub（Flatpak）
 
 ### 账户与提交流程
 
@@ -59,7 +59,7 @@ Linux 桌面跨发行版分发主要走两条路：**Flathub（Flatpak 沙盒应
 
 ---
 
-## 13.2 AppImage
+## 14.2 AppImage
 
 ### 账户与分发特点
 

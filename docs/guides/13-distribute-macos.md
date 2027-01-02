@@ -1,4 +1,4 @@
-# 12. macOS 分发：Mac App Store 与公证（Notarization）
+# 13. macOS 分发：Mac App Store 与公证（Notarization）
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
 > 工程里生成 `.app` 束、`Info.plist`、图标与权限文件的方法，1.0 会带 `lnv_add_app`。
@@ -7,7 +7,7 @@ macOS 应用有两条官方分发路径：**Mac App Store**（强制启用 App S
 
 ---
 
-## 12.1 账户与费用
+## 13.1 账户与费用
 
 - **Apple Developer Program**：无论走 Mac App Store 还是 Developer ID 公证，都需要加入 Apple Developer Program，年费 **99 美元**（[Enroll in the Apple Developer Program](https://developer.apple.com/programs/enroll/)，核对日期：2027-01-02）。
 - **个人（Individual）**：需要开启双重认证（2FA）的 Apple Account，并达到所在地区法定成年年龄（同上，核对日期：2027-01-02）。
@@ -15,7 +15,7 @@ macOS 应用有两条官方分发路径：**Mac App Store**（强制启用 App S
 
 ---
 
-## 12.2 商店外分发：Developer ID 与公证（Notarization）
+## 13.2 商店外分发：Developer ID 与公证（Notarization）
 
 ### 必备前提与文件
 
@@ -54,7 +54,7 @@ Apple 公证服务已于 2023 年 11 月 1 日起停止接受 `altool` 及 Xcode
 
 ---
 
-## 12.3 Mac App Store
+## 13.3 Mac App Store
 
 ### 额外硬性要求
 
@@ -73,7 +73,7 @@ Apple 公证服务已于 2023 年 11 月 1 日起停止接受 `altool` 及 Xcode
 
 ---
 
-## 12.4 Lunivect 程序要注意的事项
+## 13.4 Lunivect 程序要注意的事项
 
 - **隐私清单（`PrivacyInfo.xcprivacy`）**：
   - Apple 文档写明：`PrivacyInfo.xcprivacy` 中的**数据收集声明适用于所有平台**（含 macOS），而 Required Reason API 声明的要求范围列明为 iOS、iPadOS、tvOS、visionOS 和 watchOS（[Privacy manifest files](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files)，核对日期：2027-01-02）。
@@ -90,7 +90,7 @@ Apple 公证服务已于 2023 年 11 月 1 日起停止接受 `altool` 及 Xcode
 
 ---
 
-## 12.5 常见拒绝 / 公证失败原因
+## 13.5 常见拒绝 / 公证失败原因
 
 | 渠道 | 常见原因 | 对应规定 | 核对出处与日期 |
 |---|---|---|---|

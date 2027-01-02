@@ -1,11 +1,11 @@
-# 15. iOS / iPadOS 分发：App Store
+# 16. iOS / iPadOS 分发：App Store
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
 > 工程搭建、Swift 包接入、后台音频与隐私清单配置见[第 8 章](08-ios.md)和[第 9 章](09-ios-app.md)；生成 `Info.plist`、图标与打包配置的方法 1.0 会带 `lnv_add_app`。
 
 ---
 
-## 15.1 账户、费用与测试渠道
+## 16.1 账户、费用与测试渠道
 
 - **Apple Developer Program**：上架 App Store 与使用 TestFlight 均需要加入 Apple Developer Program，年费 **99 美元**；个人账号需要开启双重认证（2FA）的 Apple Account 且达到法定成年年龄，组织账号需要合法实体身份、**9 位 D-U-N-S 编号**（政府机构除外）、组织域名邮箱与公开网站（[Enroll in the Apple Developer Program](https://developer.apple.com/programs/enroll/)，核对日期：2027-01-02）。
 - **TestFlight 内测与公测**：
@@ -15,7 +15,7 @@
 
 ---
 
-## 15.2 SDK 版本与 App Store Connect 必备文件
+## 16.2 SDK 版本与 App Store Connect 必备文件
 
 生成 `Info.plist`、应用图标与打包配置的方法 1.0 会带 `lnv_add_app`。提交到 App Store Connect 前需满足：
 
@@ -31,7 +31,7 @@
 
 ---
 
-## 15.3 Lunivect 程序要注意的事项
+## 16.3 Lunivect 程序要注意的事项
 
 - **隐私清单（`PrivacyInfo.xcprivacy`）**：
   - Apple 要求所有 iOS / iPadOS 应用及其集成的第三方 SDK 通过名为 `PrivacyInfo.xcprivacy` 的属性列表，声明收集的数据类型以及所使用的 **Required Reason API** 及批准理由；必须加入目标的 Resources 才能被 Xcode 汇总进隐私报告（[Privacy manifest files](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files)；[Describing use of required reason API](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)，核对日期：2027-01-02）。
@@ -56,7 +56,7 @@
 
 ---
 
-## 15.4 常见拒绝原因
+## 16.4 常见拒绝原因
 
 | 常见原因 | 对应条款 | 核对出处与日期 |
 |---|---|---|

@@ -603,7 +603,7 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     if cmake_dir.is_dir():
         for cmake_file in sorted(cmake_dir.glob("*.cmake")):
             idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", cmake_file.read_text(encoding="utf-8", errors="replace"), re.M))
-    # Planned CMake helper referenced by docs/guides/11..15 (TR-DIST-01, authored on a parallel branch).
+    # Planned CMake helper referenced by docs/guides/12..16 (TR-DIST-01, authored on a parallel branch).
     idents.add("lnv_add_app")
     # An Android application names these in its manifest and its CMakeLists.txt.
     for p in (root / "src" / "platform" / "android" / "java").rglob("*.java"):

@@ -1,4 +1,4 @@
-# 11. Windows 分发：Microsoft Store 与 winget
+# 12. Windows 分发：Microsoft Store 与 winget
 
 > 本文所有外部规则均在 **2027-01-02** 核对对应官方页面，每条规则后注明出处与核对日期。官方页面未说明的细则均写“没有查到”。
 > 工程里生成应用清单、图标与安装包元数据的方法，1.0 会带 `lnv_add_app`。
@@ -7,7 +7,7 @@ Windows 上最常见的两条正式分发渠道是 **Microsoft Store**（MSIX �
 
 ---
 
-## 11.1 Microsoft Store
+## 12.1 Microsoft Store
 
 ### 账户与注册
 
@@ -57,7 +57,7 @@ Microsoft Store 接受两种打包方式，生成清单与图标资源的方法 
 
 ---
 
-## 11.2 winget（Windows Package Manager 社区仓库）
+## 12.2 winget（Windows Package Manager 社区仓库）
 
 ### 账户与提交流程
 

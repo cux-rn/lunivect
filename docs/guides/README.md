@@ -17,11 +17,11 @@
 | 8 | [iOS 和 iPadOS](08-ios.md) | 入口 `lnv_ios_main`、前后台、安全区、`Info.plist`、编译和打包、没有 Mac 时怎么办 | [`examples/device-test/`](../../examples/device-test/) |
 | 9 | [从零开始做一个 iOS 程序](09-ios-app.md) | 空的 Xcode 工程到装上手机：安装包、C 和 Swift 各一份、签名、分成几个部分、体积、后台播放、隐私清单、发布自己的包 | [`examples/ios-app/`](../../examples/ios-app/) |
 | 10 | [从零开始做一个安卓程序](10-android-app.md) | 空文件夹到装上手机：AAR、工程的每个文件、打开文件、锁屏播放、权限（一小段 Java）、体积、发布、出错时 | [`examples/android-app/`](../../examples/android-app/) |
-| 11 | [Windows 分发：Microsoft Store 与 winget](11-distribute-windows.md) | Partner Center 账户、MSIX 与签名 MSI/EXE、WACK、隐私政策与能力声明、winget 多文件 YAML 清单与 10 步校验 | — |
-| 12 | [macOS 分发：Mac App Store 与公证](12-distribute-macos.md) | Apple 开发者账户、Developer ID + Hardened Runtime + `notarytool`/`stapler`、Mac App Store 沙盒与隔离属性、IME 与音频 | — |
-| 13 | [Linux 分发：Flathub 与 AppImage](13-distribute-linux.md) | Flathub 提交流程、MetaInfo 与 `flatpak-builder-lint`、最小权限与 XDG Portal/MPRIS、AppImage AppDir 与 FUSE 2 | — |
-| 14 | [Android 分发：Google Play](14-distribute-android.md) | Play Console 账户与 12 人 14 天封闭测试、AAB 与 Play App Signing、API 36 与 16 KB 页对齐、Data safety 与前台媒体服务声明 | [`examples/android-app/`](../../examples/android-app/) |
-| 15 | [iOS / iPadOS 分发：App Store](15-distribute-ios.md) | Apple 开发者账户与 TestFlight、Xcode/SDK 时限、`PrivacyInfo.xcprivacy` 与 `privacy.py`、后台音频、`Info.plist` 与常见拒审 | [`examples/ios-app/`](../../examples/ios-app/) |
+| 12 | [Windows 分发：Microsoft Store 与 winget](12-distribute-windows.md) | Partner Center 账户、MSIX 与签名 MSI/EXE、WACK、隐私政策与能力声明、winget 多文件 YAML 清单与 10 步校验 | — |
+| 13 | [macOS 分发：Mac App Store 与公证](13-distribute-macos.md) | Apple 开发者账户、Developer ID + Hardened Runtime + `notarytool`/`stapler`、Mac App Store 沙盒与隔离属性、IME 与音频 | — |
+| 14 | [Linux 分发：Flathub 与 AppImage](14-distribute-linux.md) | Flathub 提交流程、MetaInfo 与 `flatpak-builder-lint`、最小权限与 XDG Portal/MPRIS、AppImage AppDir 与 FUSE 2 | — |
+| 15 | [Android 分发：Google Play](15-distribute-android.md) | Play Console 账户与 12 人 14 天封闭测试、AAB 与 Play App Signing、API 36 与 16 KB 页对齐、Data safety 与前台媒体服务声明 | [`examples/android-app/`](../../examples/android-app/) |
+| 16 | [iOS / iPadOS 分发：App Store](16-distribute-ios.md) | Apple 开发者账户与 TestFlight、Xcode/SDK 时限、`PrivacyInfo.xcprivacy` 与 `privacy.py`、后台音频、`Info.plist` 与常见拒审 | [`examples/ios-app/`](../../examples/ios-app/) |
 
 ## 延伸阅读
 
