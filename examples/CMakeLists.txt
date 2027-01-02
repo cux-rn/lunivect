@@ -62,6 +62,36 @@ if(TARGET Lunivect::GPU AND LNV_GPU_VULKAN)
     endif()
 endif()
 
+# embed-gles3: an offscreen OpenGL host (ES 3.0 through EGL, 3.3 through WGL) that Lunivect draws into; Core + GPU only.
+set(_lnv_host_gl "")
+if(TARGET Lunivect::GPU AND LNV_GPU_GLES3)
+    if(WIN32)
+        set(_lnv_host_gl opengl32 gdi32 user32)
+    elseif(ANDROID)
+        set(_lnv_host_gl EGL m)
+    else()
+        find_path(LNV_EGL_INCLUDE_DIR EGL/egl.h)
+        find_library(LNV_EGL_LIBRARY EGL)
+        mark_as_advanced(LNV_EGL_INCLUDE_DIR LNV_EGL_LIBRARY)
+        if(LNV_EGL_INCLUDE_DIR AND LNV_EGL_LIBRARY)
+            set(_lnv_host_gl ${LNV_EGL_LIBRARY} m)
+        else()
+            message(STATUS "embed-gles3 is left out: there are no EGL headers here (libegl-dev)")
+        endif()
+    endif()
+endif()
+if(_lnv_host_gl)
+    add_executable(embed-gles3 embed-gles3/main.c)
+    target_link_libraries(embed-gles3 PRIVATE Lunivect::GPU ${_lnv_host_gl})
+    lnv_apply_defaults(embed-gles3)
+    if(LNV_BUILD_TESTS AND NOT ANDROID)
+        add_test(NAME example.embed_gles3 COMMAND embed-gles3)
+        # 77: no OpenGL 3.3, as on a Windows without a driver for the graphics card.
+        set_tests_properties(example.embed_gles3 PROPERTIES TIMEOUT 120 LABELS "unit" SKIP_RETURN_CODE 77
+            ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
+    endif()
+endif()
+
 # hello-ui: App + UI, pure UI window (callbacks.frame = NULL, needs a display).
 if(TARGET Lunivect::App AND TARGET Lunivect::UI)
     add_executable(hello-ui hello-ui/main.c)
@@ -225,6 +255,44 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET SDL3::SDL3-static
         target_link_libraries(machine-demo PRIVATE m)
     endif()
     lnv_apply_defaults(machine-demo)
+endif()
+
+# photo-folder: the pictures of a folder, with everything that a program on a desktop needs around them: files, settings, undo, the trash, a
+# hotkey. Meant for reading. Everything but the window is a library, and the test goes through all of it without one.
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Image AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    set(_photo_folder "${CMAKE_CURRENT_SOURCE_DIR}/photo-folder")
+    set(_photo_inc "${CMAKE_CURRENT_BINARY_DIR}/photo-folder-gen/photo-folder.lnvl.inc")
+    add_custom_command(OUTPUT "${_photo_inc}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/photo-folder-gen"
+        COMMAND "${CMAKE_COMMAND}" "-DIN=${_photo_folder}/photo-folder.lnvl" "-DOUT=${_photo_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
+        DEPENDS "${_photo_folder}/photo-folder.lnvl" "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
+        VERBATIM)
+    add_library(lunivect_photo_folder STATIC photo-folder/photos.c "${_photo_inc}")
+    target_include_directories(lunivect_photo_folder PUBLIC photo-folder PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/photo-folder-gen")
+    target_link_libraries(lunivect_photo_folder PUBLIC Lunivect::Layout Lunivect::Platform Lunivect::Image)
+    lnv_apply_defaults(lunivect_photo_folder)
+    add_executable(photo-folder photo-folder/main.c)
+    target_link_libraries(photo-folder PRIVATE lunivect_photo_folder Lunivect::App)
+    lnv_apply_defaults(photo-folder)
+    if(LNV_BUILD_TESTS)
+        set(_lnv_tests "${PROJECT_SOURCE_DIR}/tests")
+        add_executable(lnv_photo_folder_tests "${_lnv_tests}/apps/test_photo_folder.c" "${_lnv_tests}/golden/golden.c" "${_lnv_tests}/unit/files_fixture.c"
+            "${_lnv_tests}/unit/lnv_test_runner.c")
+        target_include_directories(lnv_photo_folder_tests PRIVATE "${_lnv_tests}/unit" "${_lnv_tests}/golden")
+        target_link_libraries(lnv_photo_folder_tests PRIVATE lunivect_photo_folder)
+        target_compile_definitions(lnv_photo_folder_tests PRIVATE _CRT_SECURE_NO_WARNINGS
+            LNV_GOLDEN_REF_DIR="${_lnv_tests}/golden/ref" LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")
+        # WARP, lavapipe (or llvmpipe), and the graphics card of a Mac.
+        if(LNV_GPU_D3D11 OR LNV_GPU_METAL OR (LNV_GPU_VULKAN AND NOT WIN32))
+            target_compile_definitions(lnv_photo_folder_tests PRIVATE LNV_PHOTO_FOLDER_DRAWS=1)
+        endif()
+        if(NOT WIN32)
+            target_link_libraries(lnv_photo_folder_tests PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_photo_folder_tests)
+        add_test(NAME example.photo_folder COMMAND lnv_photo_folder_tests photo_folder.)
+        set_tests_properties(example.photo_folder PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
 endif()
 
 # device-test: what a phone or a tablet does with Lunivect, for people who have the device but no computer with it (T7-IOS-01). On iOS
